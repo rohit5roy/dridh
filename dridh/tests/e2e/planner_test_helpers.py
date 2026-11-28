@@ -26,20 +26,36 @@ IDEATOR_SESSION = "inquiry-000000000013"
 DESIGNER_SESSION = "designer-000000000013"
 
 
+DIAGRAMS = {
+    "### System Context and Architecture\n": (
+        "```mermaid\nflowchart LR\n  customer([Customer]) -->|places order| api[Order API]\n  api --> svc[CMP-01 Order Service]\n"
+        "  svc -->|order.created| bus[(Event bus)]\n  bus --> notify[CMP-02 Notification Service]\n  notify -->|email| customer\n"
+        "  svc --> db[(Orders DB)]\n```\n\n"),
+    "### Internal and External Data Flow\n": (
+        "```mermaid\nsequenceDiagram\n  participant C as Customer\n  participant O as Order Service\n  participant P as Payment provider\n"
+        "  participant N as Notification Service\n  C->>O: Submit order\n  O->>P: Authorise payment (idempotency key)\n  P-->>O: Authorised\n"
+        "  O-->>C: Order confirmed\n  O-)N: order.created\n  N-->>C: Confirmation email\n```\n\n"),
+}
+
+
 def seed_approved_baseline(project: Path, *, feature: str | None = None, design_approved: bool = True,
-                           design_ticked: int = 0) -> tuple[WorkspaceInfo, str]:
+                           design_ticked: int = 0, diagrams: bool = False) -> tuple[WorkspaceInfo, str]:
     """Create a new-codebase workspace with approved Use Case and TDD revisions.
 
     ``feature``: create that feature first and keep the documents in its folder (``docs/dridh/001-.../``), with the
     Ideator and Designer sessions bound to it, as a project with feature folders has them. Without it the documents use
     the legacy names in the project root.
     ``design_approved=False`` leaves the TDD waiting for review with ``design_ticked`` checklist items ticked.
+    ``diagrams=True`` adds two Mermaid diagrams to the TDD (a flowchart and a sequence diagram).
     """
     project = Path(project).resolve()
     project.mkdir(parents=True, exist_ok=True)
     fixture_dir = Path(__file__).parent / "fixtures"
     use_case_text = (fixture_dir / "planner-use-cases.md").read_text(encoding="utf-8")
     tdd_text = (fixture_dir / "planner-feature-tdd.md").read_text(encoding="utf-8")
+    if diagrams:
+        for heading, block in DIAGRAMS.items():
+            tdd_text = tdd_text.replace(heading, heading + "\n" + block, 1)
 
     use_case_validation = validate_use_cases(use_case_text, file="001-USE-CASES.md")
     if not use_case_validation.ok:

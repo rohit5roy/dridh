@@ -21,6 +21,7 @@
       <a class="hide-sm" href="#wins">wins</a>
       <a class="hide-sm" href="#board">how it works</a>
       <a class="hide-sm" href="#bench">benchmarks</a>
+      <a class="hide-sm" href="#desktop">desktop</a>
       <a class="hide-sm" href="#start">get started</a>
       <a class="hide-sm" href="#faq">faq</a>
       <a class="strong gh-link" href="https://github.com/rohit5roy/dridh"><svg class="gh" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.37A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>github</a>
@@ -84,7 +85,7 @@
         <p class="caveat">scripts, pipes and agents are refused at every gate</p>
       </figure>
       <figure class="panel win wide" id="win-05" data-stage="0">
-        <figcaption><small>05</small><b>Open and Local</b><span>Dridh has no servers of its own: the code index, its search model, the state, the documents and every test run stay on your computer</span></figcaption>
+        <figcaption><small>05</small><b>Open and Local</b><span>Dridh has no servers of its own: the code index, its search model, the state and every test run stay on your computer, and its documents are plain Markdown in your own repository</span></figcaption>
         <div class="local" data-chart="local"><p class="nojs">Everything runs locally and is open source; only model prompts go to the provider you set in OpenCode, and GitHub delivery is off by default.</p></div>
         <p class="caveat">the search model ships with each release and runs offline · <a href="https://github.com/rohit5roy/dridh">source on GitHub →</a></p>
       </figure>
@@ -119,7 +120,7 @@
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="11" height="9"/><rect x="18" y="5" width="11" height="9"/><rect x="3" y="18" width="11" height="9"/><rect x="18" y="18" width="11" height="9"/></svg><h3>Isolated execution</h3><p>One worktree, branch and test container per story.</p></article>
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><circle cx="14" cy="14" r="8"/><path d="m20 20 8 8"/><path d="M10 14h8M14 10v8"/></svg><h3>Code Reacher</h3><p>A local index: search by meaning, call graphs, endpoints.</p></article>
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><path d="M26 16a10 10 0 1 1-3-7"/><path d="M26 4v6h-6"/></svg><h3>Recovery built in</h3><p>17 failure scenarios, each covered by a test.</p></article>
-          <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="22"/><path d="M19 5v22"/><path d="M22 10h4M22 14h4M22 18h4"/></svg><h3>Inside OpenCode</h3><p>Panel, coverage matrix, metrics, lots with diffs.</p></article>
+          <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="22"/><path d="M19 5v22"/><path d="M22 10h4M22 14h4M22 18h4"/></svg><h3>Inside OpenCode</h3><p>Terminal and desktop panels: documents, coverage, metrics, lots with diffs.</p></article>
         </div>
       </div>
     </div>
@@ -168,6 +169,40 @@
     </div>
   </section>
 
+  <section class="spec" id="desktop" data-stage="4">
+    <div class="wrap cols">
+      <h2 class="label">in the desktop app</h2>
+      <div class="desk">
+        <p class="desk-lead">The same plugin adds a <b>Dridh</b> tab beside every session in the OpenCode desktop app (2.4 or later): your feature's stages, its documents with real diagrams, the review checklist, and Approve with the confirmation you type. It follows the app's light and dark themes. The terminal panel stays as it is; both work on the same OpenCode server.</p>
+        <figure class="desk-video">
+          <video src="assets/video/desktop-review.mp4" poster="assets/video/desktop-review.jpg" width="1120" height="800" controls muted playsinline preload="none" aria-label="Reviewing a technical design in the OpenCode desktop app: reading it with its diagrams, asking for changes, ticking the checklist and approving with the typed confirmation"></video>
+          <figcaption>Recorded in the real desktop app by the same run that checks every pull request: read the design, open a diagram, ask for changes, tick the checklist, approve.</figcaption>
+        </figure>
+        <div class="shots three">
+          <figure><a href="assets/img/desktop-design.png"><img src="assets/img/desktop-design.png" width="804" height="750" loading="lazy" alt="A technical design in the Dridh tab of the OpenCode desktop app: an outline on the left, and its architecture drawn as a real diagram"></a><figcaption>Documents read like documents: an outline, and Mermaid drawn as diagrams.</figcaption></figure>
+          <figure><a href="assets/img/desktop-approve.png"><img src="assets/img/desktop-approve.png" width="560" height="660" loading="lazy" alt="The Approve dialog: the document, its revision and checklist, and the exact phrase Dridh asks you to type"></a><figcaption>Approving still means typing Dridh's own confirmation. Agents cannot.</figcaption></figure>
+          <figure><a href="assets/img/desktop-overview.png"><img src="assets/img/desktop-overview.png" width="804" height="750" loading="lazy" alt="The Dridh tab: the feature in design review, whose turn it is, the documents with their status and checklist progress, and every document as a tree"></a><figcaption>Where the feature is, whose turn it is, and every document as a tree.</figcaption></figure>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="spec" id="documents" data-stage="3">
+    <div class="wrap cols">
+      <h2 class="label">your documents</h2>
+      <div class="docs">
+        <div class="doctree" data-doctree role="img" aria-label="A docs/dridh folder with one numbered folder per feature: 001-ORDER-INTAKE holds its use cases, technical design, plans, ledger and component plans, all approved; 002-REFUNDS holds use cases waiting for review"><span>docs/dridh/</span><span>├── <b>001-ORDER-INTAKE/</b>  <i>Order intake · delivery</i></span><span>│   ├── 001-USE-CASES.md  <em class="ok">approved</em></span><span>│   ├── 002-TECHNICAL-DESIGN.md  <em class="ok">approved</em></span><span>│   ├── 003-CENTRAL-PLAN-INDEX.md  <em class="ok">approved</em></span><span>│   ├── 004-TEST-PLAN.md  <em class="ok">approved</em></span><span>│   ├── 005-PROJECT-STRUCTURE-PLAN.md  <em class="ok">approved</em></span><span>│   ├── 006-PLANNING-REVIEW-CHECKLIST.md<em class="ok"> approved</em></span><span>│   ├── 007-LEDGER.md  <em>recorded</em></span><span>│   └── components/CMP-01/</span><span>│       ├── 001-COMPONENT-MASTER.md  <em class="ok">approved</em></span><span>│       └── 002-PHASE-1-ORDER-SERVICE.md<em class="ok"> approved</em></span><span>└── <b>002-REFUNDS/</b>  <i>Refunds · use case review</i></span><span>    └── 001-USE-CASES.md  <em class="wait">waiting for review</em></span>
+        </div>
+        <ul class="docs-points">
+          <li><b>One folder per feature.</b> Numbered as features are created; files numbered in the order the stages write them. A new feature never overwrites another's documents.</li>
+          <li><b>Plain Markdown, in your repository.</b> Read them, diff them and review them like code.</li>
+          <li><b>Delivered with the code.</b> With delivery on, Dridh commits the feature's folder to its integration branch, so the documents arrive in the same pull request. A file edited outside Dridh is left out and named.</li>
+          <li><b>The whole tree, with status.</b> <code>dridh documents tree</code>, <code>/dridh-files</code> in the terminal panel, and <i>All documents</i> in the desktop app.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
   <section class="spec" id="start" data-stage="5">
     <div class="wrap cols">
       <h2 class="label">get started</h2>
@@ -184,9 +219,9 @@
       <div class="faq">
         <details><summary>Which model does Dridh use?</summary><p>The one OpenCode is set to. To pin a model for a project, set models.provider and models.default in .opencode/dridh/dridh.yaml.</p></details>
         <details><summary>Can an agent approve something by mistake?</summary><p>No. Approvals need an interactive terminal and the exact confirmation text. Scripts, pipes and agents are refused, and no bridge operation approves, ticks a checklist, starts a run or completes a feature.</p></details>
-        <details><summary>What leaves my machine?</summary><p>Dridh's state, documents and code index stay in your project. Model calls go to whichever provider OpenCode uses. The embedding model for code search comes with the release and runs locally. Delivery to GitHub is off unless you turn it on.</p></details>
+        <details><summary>What leaves my machine?</summary><p>Dridh's state and code index stay in your project, and its documents are Markdown files in <code>docs/dridh/</code> of your repository. Model calls go to whichever provider OpenCode uses. The embedding model for code search comes with the release and runs locally. Delivery to GitHub is off unless you turn it on.</p></details>
         <details><summary>Do I need Docker?</summary><p>No, but it is used when present: each story's tests then run in their own container. Without Docker they run on your machine, and the evidence says so.</p></details>
-        <details><summary>Which platforms are supported?</summary><p>Linux and macOS with OpenCode 2.2.5 or later. Windows is not supported. Dridh is pre-1.0.</p></details>
+        <details><summary>Which platforms are supported?</summary><p>Linux and macOS with OpenCode 2.2.5 or later; the desktop app panel needs OpenCode 2.4 or later (approving from it needs macOS or Linux). OpenCode's browser version does not load plugin panels yet. Windows is not supported. Dridh is pre-1.0.</p></details>
       </div>
     </div>
   </section>

@@ -334,14 +334,26 @@ function DocumentView(props: {
     let heading: Element | null = svg
     while (heading && !/^H[1-4]$/.test(heading.tagName)) heading = heading.previousElementSibling ?? heading.parentElement
     const title = heading && heading !== svg ? heading.textContent?.trim() || "Diagram" : "Diagram"
-    const copy = svg.cloneNode(true) as SVGElement
-    copy.removeAttribute("width")
-    copy.removeAttribute("height")
-    copy.style.maxWidth = "100%"
+    // The app colours a diagram through the box it sits in (lines, labels, background), so the box is copied with it,
+    // and its computed colours are carried over in case its rules depend on where it sits in the document.
+    const box = (svg.parentElement ?? svg) as HTMLElement
+    const look = getComputedStyle(box)
+    const copy = box.cloneNode(true) as HTMLElement
+    const drawing = (copy.tagName.toLowerCase() === "svg" ? copy : copy.querySelector("svg")) as SVGElement | null
+    if (drawing) {
+      drawing.removeAttribute("width")
+      drawing.removeAttribute("height")
+      drawing.style.maxWidth = "100%"
+      drawing.style.width = "100%"
+      drawing.style.height = "auto"
+    }
     copy.style.width = "100%"
-    copy.style.height = "auto"
+    copy.style.maxWidth = "none"
+    copy.style.backgroundColor = look.backgroundColor
+    copy.style.color = look.color
+    copy.style.cursor = "default"
     ctx.dialogs.open(() => (
-      <ui.Dialog title={title} size="x-large"><div class="dridh-diagram">{copy}</div></ui.Dialog>
+      <ui.Dialog title={title} size="x-large"><div class="dridh-diagram" style={{ "background-color": look.backgroundColor }}>{copy}</div></ui.Dialog>
     ))
   }
 

@@ -415,3 +415,37 @@ button:active { transform: scale(.97); }
 .fresh .run-stats.is-three { margin-top: 18px; }
 @media (max-width: 560px) { .fresh-grid { grid-template-columns: repeat(35, minmax(0, 1fr)); gap: 1px; } }
 @media (prefers-reduced-motion: reduce) { .fresh.is-in .fresh-grid i.is-edited { animation: none; background: var(--pass); } }
+
+/* In the desktop app: a lead paragraph, the recording, then screenshots. */
+.desk { display: flex; flex-direction: column; gap: 24px; }
+.desk-lead { max-width: 72ch; color: var(--dim); }
+.desk-lead b { color: var(--text); font-weight: 600; }
+.desk-video { margin: 0; }
+.desk-video video { display: block; width: 100%; height: auto; border: 1px solid var(--line); box-shadow: var(--panel-shadow); background: #000; }
+.shots.three { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+@media (max-width: 900px) { .shots.three { grid-template-columns: minmax(0, 1fr); } }
+.desk-video figcaption { margin-top: 8px; font: 12px var(--mono); color: var(--dim); }
+
+/* Your documents: the tree draws itself line by line when it comes into view. */
+.docs { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 32px; align-items: start; }
+.doctree { margin: 0; padding: 20px 24px; border: 1px solid var(--line); background: var(--raise); box-shadow: var(--panel-shadow);
+  font: 13px/1.8 var(--mono); overflow-x: auto; color: var(--text); }
+/* Each line: the branch and name on the left, the status in a right-hand column. */
+.doctree > span { display: flex; white-space: pre; }
+.doctree > span > em, .doctree > span > i { flex-shrink: 0; margin-left: auto; padding-left: 24px; }
+.doctree b { color: var(--amber); font-weight: 700; }
+.doctree i { font-style: normal; color: var(--dim); }
+.doctree em { font-style: normal; color: var(--dim); }
+.doctree em.ok { color: var(--pass); }
+.doctree em.wait { color: var(--amber); }
+.doctree.is-ready > span { opacity: 0; transform: translateX(-6px); transition: opacity 360ms var(--ease-out), transform 360ms var(--ease-out); }
+.doctree.is-in > span { opacity: 1; transform: none; }
+.docs-points { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 16px; color: var(--dim); }
+.docs-points b { color: var(--text); font-weight: 600; }
+.docs-points code { font-size: 13px; color: var(--text); }
+@media (max-width: 900px) { .docs { grid-template-columns: minmax(0, 1fr); } .doctree { font-size: 12px; } }
+@media (max-width: 520px) {
+  .doctree { font-size: 10.5px; padding: 14px; }
+  .doctree > span > i { display: none; }  /* a phone shows the files and their status; the feature names are in the folder names */
+  .doctree > span > em { padding-left: 12px; }
+}

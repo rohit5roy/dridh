@@ -44,3 +44,17 @@ if (release) {
     .then((latest) => { if (latest && /^v\d+\.\d+\.\d+/.test(latest.tag_name || "")) release.textContent = latest.tag_name; })
     .catch(() => {});
 }
+
+/* "Your documents": the tree appears line by line, top to bottom, the first time it comes into view. */
+for (const tree of document.querySelectorAll("[data-doctree]")) {
+  if (reduce || !("IntersectionObserver" in window)) continue;
+  const lines = [...tree.children];
+  lines.forEach((line, index) => { line.style.transitionDelay = `${index * 70}ms`; });
+  tree.classList.add("is-ready");
+  const watch = new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return;
+    tree.classList.add("is-in");
+    watch.disconnect();
+  }, { threshold: 0.3 });
+  watch.observe(tree);
+}
