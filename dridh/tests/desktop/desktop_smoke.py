@@ -68,7 +68,7 @@ VISUALISE = (1076, 378)        # "Visualise" on the Use Cases item, overview at 
 JOURNEY_BRANCH = (748, 398)    # EF-01.1, an exception branch hanging under SF-01.2 (the journey fitted to the panel)
 JOURNEY_IN_DOCUMENT = (601, 289)  # "In the document" in UC-01's stretch
 JOURNEY_FULL_SCREEN = (1170, 217)  # "Full screen" in the journey toolbar
-SEND_BUTTON = (429, 757)      # the dark send button of the message box; covered while the journey is full screen
+SEND_BUTTON = (429, 757)      # the send button of the message box (grey or dark); covered while the journey is full screen
 STEP_MARKER = (595, 317)       # the green "1" of SF-01.1, the first step of UC-01's stretch
 
 
@@ -349,7 +349,7 @@ def main() -> int:
         before = colour(SEND_BUTTON)
         click(JOURNEY_FULL_SCREEN, 3)
         after = colour(SEND_BUTTON)
-        step("21-journey-full-screen", sum(before) < 200 and sum(after) > 600,
+        step("21-journey-full-screen", sum(before) < 600 and sum(after) > 720,  # the send button, then the full-screen page over it
              f"the journey covers the whole window: send button rgb {before} before, {after} while full screen")
         keys("Escape", wait=2)
         click(JOURNEY_IN_DOCUMENT, 5)
