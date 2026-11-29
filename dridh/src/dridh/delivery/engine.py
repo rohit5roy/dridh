@@ -28,7 +28,7 @@ from dridh.planner.service import PlannerService
 from dridh.state.documents import DocumentRepository, content_hash
 from dridh.state.execution import ExecutionRepository
 from dridh.state.runs import RunRepository
-from dridh.state.store import StateStore
+from dridh.state.store import StateStore, utc_now
 from dridh.workspace.documents_layout import feature_layout
 from dridh.workspace.layout import WorkspaceInfo
 from dridh.workspace.worktree import WorktreeManager
@@ -392,6 +392,133 @@ class DeliveryEngine:
                 if behind.returncode != 0:
                     raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "The local integration branch diverged from the remote; reconcile it (no force-push).")
         return info.path
+
+    # ---------------------------------------------------- merging, in order (a person starts it)
+
+    def merge_order(self, run_id: str) -> list[dict[str, Any]]:
+        """The story PRs in the order they merge: every story after the stories it depends on, otherwise plan order."""
+        with self._store() as store:
+            run = RunRepository(store.read(), self.workspace.workspace_id).get_run(run_id)
+            prs = {row["story_id"]: dict(row) for row in store.read().execute(
+                "SELECT * FROM pull_request WHERE workspace_id=? AND story_id IS NOT NULL ORDER BY created_at", (self.workspace.workspace_id,))}
+        stories = self.planner.execution_stories(run["planner_session_id"])
+        by_id = {story["story_id"]: story for story in stories}
+        ordered: list[dict[str, Any]] = []
+        placed: set[str] = set()
+
+        def place(story_id: str, trail: tuple[str, ...] = ()) -> None:
+            if story_id in placed or story_id not in by_id:
+                return
+            if story_id in trail:
+                raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "The stories depend on each other in a circle; there is no merge order.",
+                                 details=(" -> ".join((*trail, story_id)),))
+            for dependency in by_id[story_id]["dependencies"]:
+                place(dependency, (*trail, story_id))
+            placed.add(story_id)
+            pr = prs.get(story_id)
+            ordered.append({"story_id": story_id, "title": by_id[story_id]["title"], "dependencies": list(by_id[story_id]["dependencies"]),
+                            "number": pr and pr["number"], "url": pr and pr["url"], "head_sha": pr and pr["head_sha"],
+                            "merged": self.gates(story_id).get("REMOTE_MERGED", {}).get("status") == "PASS"})
+
+        for story in stories:
+            place(story["story_id"])
+        return ordered
+
+    def documents_branch(self, feature: str) -> str:
+        return f"dridh/documents/{feature}"
+
+    def merge_in_order(self, run_id: str, *, sleep=time.sleep) -> dict[str, Any]:  # type: ignore[no-untyped-def]
+        """Merge every story PR in dependency order, then the feature's documents PR, through GitHub's own merge.
+
+        Before each merge: the PRs it depends on are merged, its base is the target branch, and its required checks
+        passed for the exact head Dridh recorded (GitHub refuses the merge if the head moved). The first problem stops
+        the run and says why; nothing already merged is reverted; running it again continues where it stopped.
+        """
+        if not self.config.merge:
+            raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "Merging is off.", recovery="Set delivery.merge: true in .opencode/dridh/dridh.yaml.")
+        with self._store() as store:
+            run = RunRepository(store.read(), self.workspace.workspace_id).get_run(run_id)
+            feature = store.read().execute("SELECT slug FROM feature WHERE id=?", (run["feature_id"],)).fetchone()["slug"]
+        order = self.merge_order(run_id)
+        missing = [item["story_id"] for item in order if not item["number"]]
+        if missing:
+            raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "Every story needs a delivered PR before merging starts.",
+                             details=tuple(missing), recovery="Run `dridh deliver run` first.")
+        adapter, target = self.adapter(), self.config.target_branch
+        merged: list[dict[str, Any]] = []
+
+        def stop(story_id: str, reason: str) -> dict[str, Any]:
+            return {"run_id": run_id, "merged": merged, "stopped_at": story_id, "reason": reason, "complete": False,
+                    "recovery": "Fix the cause on GitHub, then run `dridh deliver merge` again: it continues from here."}
+
+        for item in order:
+            story_id, number, head = item["story_id"], int(item["number"]), item["head_sha"]
+            view = adapter.pr_view(number)
+            if view.get("merged"):
+                if not item["merged"]:
+                    self._gate(story_id, "REMOTE_MERGED", "PASS", {"number": number, "merged_by": "GitHub (before this run)"}, head)
+                continue
+            if view["head_sha"] != head:
+                return stop(story_id, f"PR #{number}'s head moved from {head[:10]} to {view['head_sha'][:10]} after it was checked.")
+            waiting = [dep for dep in item["dependencies"] if self.gates(dep).get("REMOTE_MERGED", {}).get("status") != "PASS"]
+            if waiting:
+                return stop(story_id, f"PR #{number} depends on {', '.join(waiting)}, which is not merged.")
+            if view["base_ref"] != target:  # a stacked PR: its predecessors are in the target branch now
+                adapter.update_base(number, target)
+            checks = self.wait_for_checks(story_id, sleep=sleep)
+            if checks["state"] != "PASS":
+                return stop(story_id, f"PR #{number}'s required checks are {checks['state']}: " + "; ".join(checks.get("reasons", [])[:3]))
+            try:
+                result = adapter.merge_pr(number, sha=head, method=self.config.merge_method, title=f"{story_id}: {item['title']}"[:200])
+            except DridhError as exc:  # not mergeable: a conflict, a required review, a protection rule
+                return stop(story_id, f"GitHub refused to merge PR #{number}: {exc.message} {' '.join(exc.details)}".strip())
+            if not result.get("merged"):
+                return stop(story_id, f"GitHub did not merge PR #{number}.")
+            self._gate(story_id, "REMOTE_MERGED", "PASS", {"number": number, "method": self.config.merge_method, "merge_sha": result.get("sha")}, head)
+            with self._store() as store, store.transaction() as connection:
+                connection.execute("UPDATE pull_request SET state='MERGED', merged_at=?, updated_at=? WHERE workspace_id=? AND number=?",
+                                   (utc_now(), utc_now(), self.workspace.workspace_id, number))
+            merged.append({"story_id": story_id, "number": number, "sha": result.get("sha")})
+        documents = self._merge_documents(run, feature, sleep=sleep)
+        if documents.get("stopped"):
+            return {**stop("documents", documents["stopped"]), "documents": documents}
+        return {"run_id": run_id, "merged": merged, "documents": documents, "complete": True}
+
+    def _merge_documents(self, run: dict[str, Any], feature: str, *, sleep=time.sleep) -> dict[str, Any]:  # type: ignore[no-untyped-def]
+        """Last: one PR that brings the feature's documents folder to the target branch, then its merge."""
+        adapter, target, branch = self.adapter(), self.config.target_branch, self.documents_branch(feature)
+        existing = adapter.find_pr(branch)
+        if existing and existing["state"] == "MERGED":
+            return {"number": existing["number"], "merged": True}
+        if existing is None or existing["state"] != "OPEN":
+            self._git("fetch", self.config.remote, check=False)
+            base = self._git("rev-parse", f"{self.config.remote}/{target}").stdout.strip()
+            worktree = self.worktrees.allocate_from_commit(f"documents-{feature}", feature, base, branch).path
+            committed = self._commit_documents(worktree, run["feature_id"], feature)
+            if self._git("rev-parse", "HEAD", cwd=worktree).stdout.strip() == base:
+                return {"merged": False, "skipped": "the target branch already has the feature's documents" if committed["folder"] else
+                        "the feature has no documents folder", "left_out": committed["skipped"]}
+            self._git("push", self.config.remote, f"{branch}:{branch}", cwd=worktree)  # never forced
+            body = (f"The documents of feature `{feature}` ({committed['folder']}), as Dridh recorded them.\n\n"
+                    + "\n".join(f"- `{path}`" for path in committed["committed"])
+                    + ("\n\nLeft out (edited outside Dridh since it was recorded):\n" + "\n".join(f"- `{path}`" for path in committed["skipped"])
+                       if committed["skipped"] else ""))
+            existing = adapter.create_pr(title=f"Dridh documents for {feature}", body=body, head=branch, base=target)
+            existing = {**existing, "state": "OPEN"}
+        number, head = int(existing["number"]), existing["head_sha"]
+        deadline = time.monotonic() + self.config.checks_timeout_seconds
+        while True:
+            result = evaluate_checks(adapter.check_runs(head), required=self.config.required_checks, optional=self.config.optional_checks)
+            if result["state"] != "PENDING" or time.monotonic() >= deadline:
+                break
+            sleep(self.config.poll_seconds)
+        if result["state"] != "PASS":
+            return {"number": number, "merged": False, "stopped": f"The documents PR #{number}'s checks are {result['state']}."}
+        try:
+            merged = adapter.merge_pr(number, sha=head, method=self.config.merge_method, title=f"Dridh documents for {feature}")
+        except DridhError as exc:
+            return {"number": number, "merged": False, "stopped": f"GitHub refused to merge the documents PR #{number}: {exc.message}"}
+        return {"number": number, "merged": bool(merged.get("merged")), "sha": merged.get("sha")}
 
     def _index_revision(self) -> str | None:
         with self._store() as store:

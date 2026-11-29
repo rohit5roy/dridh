@@ -79,7 +79,7 @@ flowchart LR
 | Technical design | A validated technical design document (`002-TECHNICAL-DESIGN.md`) | Tick the checklist, then `dridh designer approve <session>` |
 | Plan | Central plan, component plans, story cards, test plan (`003-` to `006-`, and `components/`) | Tick the checklist, then `dridh planner approve <session>` |
 | Execution | One Git worktree and branch per story; each story's tests run in their own Docker container (on the host when Docker is missing). Every use-case flow must be proven by a passing test named for it, or recorded in the ledger (`007-LEDGER.md`) as a deviation | `dridh execute start <feature>`, then a verdict per checkpoint lot (`dridh execute review`), and a decision on each deviation (`dridh ledger approve`) |
-| Delivery | Optional stacked pull requests on GitHub (off by default; Dridh never merges). The feature's documents are committed with its code | `dridh feature complete` |
+| Delivery | Optional stacked pull requests on GitHub (off by default). With `delivery.merge: true`, `dridh deliver merge` merges them in dependency order after you type a confirmation, then a last PR with the feature's documents | `dridh feature complete` |
 
 ### Where the documents are
 
@@ -107,6 +107,17 @@ approval, edited outside Dridh). The same tree is `/dridh-files` (or `t`) in the
 documents* in the desktop panel. With delivery on, Dridh commits the feature's folder to its integration branch, so the
 documents arrive in the same pull request as the code; a document edited since Dridh recorded it is left out and listed.
 Features created before this layout keep their earlier file names.
+
+### Merging in order
+
+Dridh opens stacked pull requests and never merges them unless you turn it on (`delivery.merge: true` and, optionally,
+`delivery.merge_method: merge | squash | rebase` in `.opencode/dridh/dridh.yaml`). Then `dridh deliver merge <run_id>`
+lists the pull requests in the order they will merge and asks you to type a confirmation. Each one merges only after the
+pull requests it depends on, with its required checks green for the exact commit Dridh checked; a stacked pull request
+is moved onto the target branch first. Last, one pull request brings the feature's documents folder to the target
+branch. The first problem (a failing check, a moved branch, a required review, a conflict) stops the run and says why.
+Nothing merged is reverted, nothing is force-pushed, branch protection applies as usual, and running the command again
+continues where it stopped.
 
 Each approval shows what you are approving and asks you to type a confirmation. If a document changes afterwards, the
 approval goes stale and Dridh sends the feature back for review.

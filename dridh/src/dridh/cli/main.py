@@ -2562,7 +2562,7 @@ def deliver_run(
     _confirm(f"DELIVER {run_id[:8]} {len(todo)}",
              f"Push {len(todo)} story branch(es) and the integration branch to '{remote}', open PRs against '{target}' or stacked bases. "
              f"A failing check may trigger up to {engine.config.max_ci_repairs} Executor repair round(s) per story, pushed as ordinary commits. "
-             "Nothing is force-pushed and nothing is merged.")
+             "Nothing is force-pushed and nothing is merged (merging is `dridh deliver merge`).")
     runner = _controller(project, model or None)._story_runner_instance() if engine.config.max_ci_repairs > 0 else None  # noqa: SLF001
     results: list[dict[str, Any]] = []
     for story in todo:
@@ -2575,6 +2575,25 @@ def deliver_run(
         if not (outcome["integration"] or {}).get("unlocked"):
             break
     _emit({"run_id": run["id"], "results": results})
+
+
+@deliver_app.command("merge")
+def deliver_merge(run_id: str, project: str = PROJECT_OPTION) -> None:
+    """Merge the run's story PRs on GitHub in dependency order, then the feature's documents PR. Asks for a typed confirmation."""
+    engine = _delivery(project)
+    if not engine.config.merge:
+        raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "Merging is off.", recovery="Set delivery.merge: true in .opencode/dridh/dridh.yaml.")
+    order = engine.merge_order(run_id)
+    waiting = [item for item in order if not item["merged"]]
+    if not waiting:
+        raise DridhError(ErrorCode.INVALID_TRANSITION, "Every story PR of this run is merged already.")
+    target = engine.config.target_branch
+    lines = [f"  {index}. #{item['number'] or '?'} {item['story_id']}: {item['title']}" for index, item in enumerate(waiting, 1)]
+    _confirm(f"MERGE {run_id[:8]} {len(waiting)}",
+             f"Merge {len(waiting)} PR(s) into '{target}' on GitHub with '{engine.config.merge_method}', in this order:\n" + "\n".join(lines)
+             + "\nThen a last PR with the feature's documents. Each PR merges only when the PRs it depends on are merged and its "
+             "required checks passed for the head Dridh checked. The first problem stops the run; nothing is reverted or force-pushed.")
+    _emit(engine.merge_in_order(run_id))
 
 
 @deliver_app.command("checks")

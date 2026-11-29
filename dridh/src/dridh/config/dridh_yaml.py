@@ -107,6 +107,10 @@ class DeliveryConfig(BaseModel):
     poll_seconds: float = Field(default=30.0, gt=0, le=600)
     checks_timeout_seconds: float = Field(default=1800.0, gt=0, le=86400)
     max_ci_repairs: int = Field(default=2, ge=0, le=3)
+    # Merging the PRs is a further step a person starts with `dridh deliver merge` and a typed confirmation. Off by
+    # default. "merge" keeps stacked PRs clean; "squash" or "rebase" rewrite commits a later story's PR still contains.
+    merge: bool = False
+    merge_method: Literal["merge", "squash", "rebase"] = "merge"
 
 
 class ReviewConfig(BaseModel):
