@@ -211,9 +211,9 @@ def test_migration_to_v17_keeps_every_pull_request(tmp_path):
     db.commit()
     db.close()
     result = migrate_to_current(info.state_db)
-    assert [step["to_version"] for step in result["steps"]] == [17, 18]  # then v18 adds the Journey Map table
+    assert [step["to_version"] for step in result["steps"]] == [17, 18, 19]  # then v18 adds the Journey Map table
     assert result["steps"][0]["rows_preserved"] == {"pull_request": 1}
-    assert schema_version(info.state_db) == 18
+    assert schema_version(info.state_db) == 19
     db = sqlite3.connect(info.state_db)
     assert db.execute("SELECT name FROM sqlite_master WHERE name='use_case_journey_link'").fetchone() is not None
     assert db.execute("SELECT story_id FROM pull_request").fetchall() == [("ST-001",)]
