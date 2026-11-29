@@ -86,6 +86,10 @@ Every feature moves through one lifecycle, kept in Python/SQLite: `INITIALISED -
 - Correction loops are bounded. A failed worker or validation blocks handoff; never silently publish an invalid document.
 - Jev is advisory only. Any correction changes the source hash and requires a new review and approval.
 
+## Other repositories
+
+The project you run in is the anchor: it keeps the documents. When a feature also changes code in another repository, tell the human to list it with `dridh repo add <name> <folder or URL>` (a URL is cloned into a folder they confirm), or `/dridh-repo-add` in OpenCode, before the technical design is generated: the design then names each component's repository and the contracts it uses from other repositories, and every story runs and is delivered in its own repository. A repository listed but missing on this computer is cloned with `dridh repo clone <name>`. Search another repository's code with `code_reacher.lookup` and its `repository` name. You cannot add, clone or remove repositories yourself.
+
 ## Execution and delivery
 
 The Use Case gate leads to the Technical Designer and then the Planner (below); there is no other path. The generic `workflow.*` operations are retired: never create or plan a workflow.

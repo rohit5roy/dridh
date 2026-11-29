@@ -266,7 +266,8 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
         action = ({"kind": "index", "text": "Index the code: /dridh-index."} if current and current["id"] == "index"
                   else {"kind": "create", "text": "Select Dridh/Coordinator (Shift+Tab) and describe a feature."})
         return {"workspace": str(info.project_root), "mode": info.mode, "feature": None, "features": [],
-                "setup": setup, "human_action": action, "code_index": _code_index(info), "metrics": _metrics_summary(info), "models": _models_headline(info)}
+                "setup": setup, "human_action": action, "code_index": _code_index(info), "metrics": _metrics_summary(info), "models": _models_headline(info),
+                "repositories": _repositories_summary(info)}
     active = [f for f in features if f["stage"] != "COMPLETED"]
     chosen = next((f for f in features if f["slug"] == feature_ref), None) if feature_ref else (active or features)[-1]
     if chosen is None:
@@ -291,7 +292,54 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
         "metrics": _metrics_summary(info),
         "models": _models_headline(info),
         "coverage": _coverage_summary(info),
+        "repositories": _repositories_summary(info),
+        "delivery": _delivery_summary(info, runs),
     }
+
+
+def _delivery_summary(info: WorkspaceInfo, runs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """For the latest run: whether delivery and merging are on, and how many of its PRs are open or merged."""
+    from dridh.config.dridh_yaml import load_config
+
+    try:
+        config = load_config(info.root / "dridh.yaml").delivery
+    except (OSError, ValueError):
+        return None
+    if not config.enabled or not runs:
+        return None
+    run_id = runs[-1]["id"]
+    with StateStore(info.state_db, info.workspace_id) as store:
+        rows = store.read().execute("SELECT story_id, state FROM pull_request WHERE workspace_id=? AND id LIKE ?",
+                                    (info.workspace_id, f"pr-{run_id[:8]}-%")).fetchall()
+        merged = {r[0] for r in store.read().execute(
+            "SELECT story_id FROM story_gate WHERE workspace_id=? AND gate='REMOTE_MERGED' AND status='PASS'", (info.workspace_id,))}
+    stories = {row["story_id"] for row in rows}
+    return {"run_id": run_id, "merge_enabled": config.merge, "merge_method": config.merge_method,
+            "pull_requests": len(stories), "merged": len(stories & merged), "to_merge": len(stories - merged)}
+
+
+def _repositories_summary(info: WorkspaceInfo) -> list[dict[str, Any]]:
+    """The repositories when the project lists others (empty otherwise), with whether each is on this machine."""
+    from dridh.workspace import repositories as repos
+
+    if not repos.is_multi_repository(info):
+        return []
+    return [{"name": item["name"], "anchor": item["anchor"], "state": item["state"], "base_branch": item["base_branch"]}
+            for item in repos.describe(info)["repositories"]]
+
+
+def story_repositories(connection: Any, workspace_id: str) -> dict[str, str]:
+    """story ID -> repository name, from each story's component in the approved design (empty for one repository)."""
+    from dridh.planner.service import component_repository
+
+    found: dict[str, str] = {}
+    for row in connection.execute(
+            "SELECT s.story_id, c.definition_text FROM story s JOIN component c ON c.workspace_id=s.workspace_id AND c.component_id=s.component_id "
+            "WHERE s.workspace_id=? ORDER BY c.rowid", (workspace_id,)):
+        repository = component_repository(row["definition_text"]).get("repository")
+        if repository:
+            found[row["story_id"]] = repository
+    return found
 
 
 def _sections(markdown: str) -> list[dict[str, Any]]:
@@ -339,19 +387,27 @@ def lot_view(info: WorkspaceInfo, run_id: str, ordinal: int) -> dict[str, Any]:
         if lot is None:
             raise DridhError(ErrorCode.VALIDATION_FAILED, f"Run {run_id} has no lot {ordinal}.")
         stories = []
+        owners = story_repositories(store.read(), info.workspace_id)
         for story_id in lot["story_ids"]:
             attempts = repo.attempts(run_id, story_id)
             last = attempts[-1] if attempts else None
             evidence = (last or {}).get("evidence") or {}
             commit = (last or {}).get("commit_sha")
             diff = ""
+            repository = owners.get(story_id)
             if commit and re.fullmatch(r"[0-9a-f]{7,64}", commit):
-                shown = subprocess.run(["git", "show", "--stat", "--patch", "--format=%s%n", commit], cwd=info.project_root,  # noqa: S603, S607
+                from dridh.workspace.repositories import get as get_repository
+
+                try:
+                    folder = get_repository(info, repository).root
+                except DridhError:
+                    folder = info.project_root
+                shown = subprocess.run(["git", "show", "--stat", "--patch", "--format=%s%n", commit], cwd=folder,  # noqa: S603, S607
                                        capture_output=True, text=True, timeout=30, check=False)
                 diff = shown.stdout[:MAX_DIFF_CHARS]
             tests = evidence.get("tests") or {}
             stories.append({
-                "story_id": story_id, "attempts": len(attempts), "status": (last or {}).get("status"), "kind": (last or {}).get("kind"),
+                "story_id": story_id, "repository": repository, "attempts": len(attempts), "status": (last or {}).get("status"), "kind": (last or {}).get("kind"),
                 "commit": commit, "summary": evidence.get("summary"), "changed_files": evidence.get("changed_files") or [],
                 "tests": {"command": tests.get("command"), "exit_code": tests.get("exit_code"),
                           "tail": str(tests.get("output") or tests.get("stdout") or "")[-1500:]},

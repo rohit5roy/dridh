@@ -80,7 +80,7 @@ export default Plugin.define({
           "Technical Designer operations: designer.start, designer.answer, designer.status, designer.generate, designer.parity and designer.gate. " +
           "TDD generation, validation and reconciliation are deterministic; TDD approval is terminal-only. " +
           "Planner operations: planner.start, planner.clarify, planner.status, planner.generate, planner.sync and planner.gate. Planner requires the current human-approved TDD and Code Reacher index for existing repositories; planning handoff remains subject to human review. "
-          + "Lifecycle operations: coordinator.create_feature, coordinator.status, coordinator.sync and coordinator.transition; read-only coordinator.get_context, coordinator.query, coordinator.validate, coordinator.list_reviews {status} and coordinator.review_checklist {review_id} (what a human still has to tick; agents cannot tick or approve). Code Reacher (query the codebase index BEFORE searching files by hand): code_reacher.lookup {query,limit,semantic}, code_reacher.symbol {name}, code_reacher.dependencies {symbol,direction,depth}, code_reacher.index_status, code_reacher.code_for {target} (code implementing a story, component, use case or flow) and code_reacher.owners {path} (which stories/use cases a file implements); only the Coordinator may call code_reacher.index. Unresolved call edges are reported as unresolved, never guessed. A feature advances only when the current stage's own evidence is satisfied; completing a feature and every approval are terminal-only. Returns the bridge data object.",
+          + "Lifecycle operations: coordinator.create_feature, coordinator.status, coordinator.sync and coordinator.transition; read-only coordinator.get_context, coordinator.query, coordinator.validate, coordinator.list_reviews {status} and coordinator.review_checklist {review_id} (what a human still has to tick; agents cannot tick or approve). Code Reacher (query the codebase index BEFORE searching files by hand): code_reacher.lookup {query,limit,semantic,repository}, code_reacher.symbol {name}, code_reacher.dependencies {symbol,direction,depth}, code_reacher.index_status, code_reacher.code_for {target} (code implementing a story, component, use case or flow) and code_reacher.owners {path} (which stories/use cases a file implements); only the Coordinator may call code_reacher.index. Unresolved call edges are reported as unresolved, never guessed. A feature advances only when the current stage's own evidence is satisfied; completing a feature and every approval are terminal-only. Returns the bridge data object.",
         input: {
           type: "object",
           properties: {
@@ -145,7 +145,7 @@ export default Plugin.define({
         name: "code",
         description:
           "Search this project's code with Code Reacher. Use it FIRST, before grep or glob: it finds code by meaning, not only by exact text. " +
-          "Operations: lookup {query, limit, semantic} finds classes, methods and functions by what they do or by words in their names (start here); " +
+          "Operations: lookup {query, limit, semantic, repository} finds classes, methods and functions by what they do or by words in their names (start here); " +
           "symbol {name} returns one class, method or function with its signature, parameters and location; " +
           "dependencies {symbol, direction: callers|callees|both, depth} returns the call graph around it; " +
           "code_for {target} returns the code implementing a story, component, use case or flow; owners {path} returns the stories and use cases a file implements; " +
@@ -158,6 +158,7 @@ export default Plugin.define({
             query: { type: "string", description: "lookup: what you are looking for, in plain words or identifiers" },
             limit: { type: "number", description: "lookup: maximum results (default 10)" },
             semantic: { type: "boolean", description: "lookup: also search by meaning (default true)" },
+            repository: { type: "string", description: "lookup: another repository this project lists, by name (default: this project)" },
             name: { type: "string", description: "symbol: a qualified or simple name" },
             symbol: { type: "string", description: "dependencies: a qualified name" },
             direction: { type: "string", enum: ["callers", "callees", "both"], description: "dependencies: which way to follow calls" },

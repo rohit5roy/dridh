@@ -542,7 +542,37 @@ class DesignerService:
             raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "The approved Use Case source changed after Technical Designer discovery began.")
         return source
 
-    def _validate_generation(self, generated: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
+    def _repository_names(self) -> list[str]:
+        """The repositories a component may live in, anchor first; empty for a single-repository project."""
+        from dridh.workspace.repositories import is_multi_repository, repositories
+
+        return [item.name for item in repositories(self.workspace)] if is_multi_repository(self.workspace) else []
+
+    @staticmethod
+    def _check_repositories(components: list[dict[str, Any]], names: list[str]) -> None:
+        """Each component lives in one listed repository and names the contracts it uses from other repositories."""
+        by_key = {item["key"]: item for item in components}
+        for index, item in enumerate(components):
+            if not names:
+                item.pop("repository", None)
+                item.pop("uses", None)
+                continue
+            if item.get("repository") not in names:
+                raise DridhError(ErrorCode.WORKER_FAILED, "Every component must name the repository it lives in.",
+                                 details=(item["name"], f"found: {item.get('repository')!r}", "valid: " + ", ".join(names)))
+            uses = item.get("uses", [])
+            if not isinstance(uses, list):
+                raise DridhError(ErrorCode.WORKER_FAILED, f"components[{index}].uses must be an array.")
+            cleaned = []
+            for use in uses:
+                if not isinstance(use, dict) or use.get("component_key") not in by_key or use["component_key"] == item["key"]:
+                    raise DridhError(ErrorCode.WORKER_FAILED, "A used contract must name another defined component key.",
+                                     details=(item["name"], str(use)[:200]))
+                contract = _required_text(use.get("contract"), f"components[{index}].uses.contract", limit=400)
+                cleaned.append({"component_key": use["component_key"], "contract": contract})
+            item["uses"] = cleaned
+
+    def _validate_generation(self, generated: dict[str, Any], source: dict[str, Any], repositories: list[str] | None = None) -> dict[str, Any]:
         generated = redact(generated)
         components = generated.get("components")
         decisions = generated.get("decisions")
@@ -575,6 +605,7 @@ class DesignerService:
             item.setdefault("owner", "OPEN — accountable owner confirmation required")
             item.setdefault("inputs_outputs", "OPEN — interface contracts need confirmation")
             item.setdefault("dependencies", "OPEN — dependency ownership needs confirmation")
+        self._check_repositories(components, repositories or [])
         decision_keys: set[str] = set()
         for index, item in enumerate(decisions):
             if not isinstance(item, dict):
@@ -713,6 +744,10 @@ class DesignerService:
                     f"- Inputs / Outputs / Contracts: {component.get('inputs_outputs', 'OPEN — contract details require confirmation')}",
                     f"- Dependencies: {component.get('dependencies', 'OPEN — dependency confirmation required')}",
                     f"- Related Use Cases / Flows: {', '.join(component.get('use_case_ids', []) + component.get('flow_ids', [])) or 'N/A'}",
+                    *([f"- Repository: {component['repository']}"] if component.get("repository") else []),
+                    *(["- Uses across repositories: " + "; ".join(
+                        f"{component_ids[use['component_key']]} ({next(c.get('repository', '') for c in components if c['key'] == use['component_key'])}): "
+                        f"{use['contract']}" for use in component["uses"])] if component.get("uses") else []),
                 ])
                 for item, component in zip(component_rows, components, strict=True)
             ],
@@ -876,6 +911,7 @@ class DesignerService:
         if missing:
             raise DridhError(ErrorCode.VALIDATION_FAILED, "Technical inquiry is incomplete.", details=tuple(missing))
         source = self._validate_source_current(payload)
+        names = self._repository_names()
         generated = self._worker(
             "dridh/workers/designer-doc-generator",
             "Generate a complete technical design proposal from the approved Use Case baseline and technical inquiry. "
@@ -884,7 +920,12 @@ class DesignerService:
             "Component items: key,name,status(EXISTING/NEW),responsibility,owner,inputs_outputs,dependencies,use_case_ids,flow_ids. "
             "Decision items: key,title,context,decision,alternatives,rationale,consequences,reversibility,evidence,component_keys,related_ids. "
             "Risk items: title,description,mitigation. Traceability items: uc_id,flow_ids,component_keys,decision_keys,api_event. "
-            "Do not allocate CMP, DD or R IDs. Do not mark requirements approved.\nSOURCE:\n"
+            "Do not allocate CMP, DD or R IDs. Do not mark requirements approved.\n"
+            + (("REPOSITORIES (this feature may change several; the first is the anchor, which keeps the documents): "
+                + json.dumps(names) + ". Every component item also has repository (one of these names) and uses (an array of "
+                "{component_key, contract} for each API, event or schema it uses from a component in another repository; empty when none). "
+                "Search another repository's code with code_reacher.lookup and its repository name.\n") if names else "")
+            + "SOURCE:\n"
             + json.dumps({"revision_id": source["revision_id"], "sha256": source["sha256"], "model": {
                 "use_cases": [{"id": item.use_case_id, "title": item.title} for item in source["model"].use_cases],
                 "flows": [{"id": item.flow_id, "uc": item.parent_use_case_id} for item in source["model"].flows],
@@ -892,7 +933,7 @@ class DesignerService:
             }}, ensure_ascii=False)
             + "\nINQUIRY:\n" + json.dumps(payload, ensure_ascii=False),
             model=model,
-            validate=lambda reply: self._validate_generation(reply, source),
+            validate=lambda reply: self._validate_generation(reply, source, names),
         )
         with StateStore(self.workspace.state_db, self.workspace.workspace_id) as store:
             layout = session_layout(store.connection, self.workspace.workspace_id, designer=payload["session_id"], ideator=payload["ideator_session_id"])
@@ -969,6 +1010,9 @@ class DesignerService:
                             "responsibility": component["responsibility"],
                             "use_case_ids": component["use_case_ids"],
                             "flow_ids": component["flow_ids"],
+                            **({"repository": component["repository"],
+                                "uses": [{"component_id": component_ids[use["component_key"]], "contract": use["contract"]}
+                                         for use in component.get("uses", [])]} if component.get("repository") else {}),
                         }
                         for row, component in zip(component_rows, generated["components"], strict=True)
                     ],

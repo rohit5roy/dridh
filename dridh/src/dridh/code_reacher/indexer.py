@@ -143,8 +143,11 @@ class CodeIndexer:
             self._provider = default_provider()
         return self._provider
 
-    def index(self, *, embed: bool = True, root: Path | None = None, progress: Progress | None = None) -> dict[str, Any]:
+    def index(self, *, embed: bool = True, root: Path | None = None, progress: Progress | None = None, repository: str = ".") -> dict[str, Any]:
         """Index ``root`` (default: the project). A clean Git tree is identified by its HEAD commit.
+
+        ``repository`` is ``.`` for the project itself, or the name of another listed repository (see
+        dridh.workspace.repositories); each repository keeps its own current index.
 
         ``progress(phase, done, total)`` is called as work advances: ``files`` while files are parsed, ``embeddings``
         while vectors are written. It must not raise; it is for display only."""
@@ -154,18 +157,19 @@ class CodeIndexer:
             # Taken before reading any file: a file saved while this run reads the tree changes the fingerprint again,
             # so the change is picked up by the next check instead of being lost.
             fingerprint = change_fingerprint(folder)
-            result = self._index(embed=embed, root=folder)
+            result = self._index(embed=embed, root=folder, repository=repository)
             if result["unchanged"] and embed:
                 # Embedding is incremental: an unchanged snapshot still gets the vectors an interrupted run never wrote.
                 result["embeddings"] = {**self._embed(result["run_id"], result["source_sha"]), "snapshot_unchanged": True}
+            if repository != ".":  # the change check below follows the project's own folder only
+                return {**result, "repository": repository}
             with StateStore(self.workspace.state_db, self.workspace.workspace_id) as store, store.transaction() as connection:
                 for key, value in ((ROOT_KEY, str(folder)), (FINGERPRINT_KEY, fingerprint)):
                     connection.execute("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
         return result
 
-    def _index(self, *, embed: bool, root: Path | None) -> dict[str, Any]:
+    def _index(self, *, embed: bool, root: Path | None, repository: str = ".") -> dict[str, Any]:
         root = (root or self.workspace.project_root).resolve()
-        repository = "."
         files, skipped = discover(root)
         snapshot = snapshot_id(root, files)
         python_packages = frozenset(posixpath.dirname(f.path) for f in files if f.language == "python" and posixpath.basename(f.path) == "__init__.py")
@@ -435,8 +439,11 @@ def _reread(root: Path, path: str, language: str, sha256: str, python_packages: 
     return embedding_texts(parse(item, python_packages, source), source)
 
 
-def require_index(connection: Any, workspace_id: str) -> Any:
-    run = _current_run(connection, workspace_id, ".")
+def require_index(connection: Any, workspace_id: str, repository: str = ".") -> Any:
+    run = _current_run(connection, workspace_id, repository)
+    if run is None and repository != ".":
+        raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, f"Repository '{repository}' has not been indexed yet.",
+                         recovery=f"Run `dridh index --repository {repository}`.")
     if run is None:
         raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "No successful Code Reacher index exists for this workspace.",
                          recovery="The Dridh Coordinator builds the index with code_reacher.index; from a terminal, run `dridh index`.")

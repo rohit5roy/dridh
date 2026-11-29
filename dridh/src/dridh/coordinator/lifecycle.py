@@ -164,7 +164,7 @@ class StageEvidence:
         if stage == "CODEBASE_INDEXING":
             with StateStore(self.workspace.state_db, self.workspace.workspace_id) as store:
                 row = store.read().execute(
-                    "SELECT id, status, source_sha FROM code_index_run WHERE workspace_id=? ORDER BY started_at DESC LIMIT 1",
+                    "SELECT id, status, source_sha FROM code_index_run WHERE workspace_id=? AND repository_path='.' ORDER BY started_at DESC LIMIT 1",
                     (self.workspace.workspace_id,),
                 ).fetchone()
             if row is None or row["status"] != "SUCCEEDED":

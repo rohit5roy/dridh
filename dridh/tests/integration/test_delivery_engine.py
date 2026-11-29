@@ -41,7 +41,7 @@ class FakeGitHub:
         sha = git(self.root, "rev-parse", head)
         self.prs[number] = {"title": title, "body": body, "head": head, "base": base}
         self.heads[number] = sha
-        return {"number": number, "url": f"https://github.com/o/r/pull/{number}", "head_sha": sha, "base_sha": "b"}
+        return {"number": number, "url": f"https://github.com/o/{self.root.name}/pull/{number}", "head_sha": sha, "base_sha": "b"}
 
     def pr_view(self, number):
         merged = self.prs[number].get("merged", False)
@@ -64,7 +64,7 @@ class FakeGitHub:
         if sha != self.heads[number]:
             raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "Head branch was modified.")
         remote = Path(git(self.root, "remote", "get-url", "origin"))
-        clone = remote.parent / f"merge-{number}"
+        clone = remote.parent / f"merge-{remote.stem}-{number}"
         subprocess.run(["git", "clone", "-q", "-b", pr["base"], str(remote), str(clone)], check=True)
         git(clone, "-c", "user.name=GitHub", "-c", "user.email=noreply@github.com", "fetch", "-q", "origin", pr["head"])
         git(clone, "-c", "user.name=GitHub", "-c", "user.email=noreply@github.com", "merge", "--no-ff", "-q", "-m", title, "FETCH_HEAD")
@@ -76,7 +76,7 @@ class FakeGitHub:
     def find_pr(self, head):
         for number, pr in self.prs.items():
             if pr["head"] == head:
-                return {"number": number, "url": f"https://github.com/o/r/pull/{number}", "head_sha": self.heads[number],
+                return {"number": number, "url": f"https://github.com/o/{self.root.name}/pull/{number}", "head_sha": self.heads[number],
                         "state": "MERGED" if pr.get("merged") else "OPEN"}
         return None
 

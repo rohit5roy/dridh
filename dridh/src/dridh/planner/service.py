@@ -179,6 +179,41 @@ def _overlap(left: str, right: str) -> bool:
     return a == b or not a or not b or a.startswith(b + "/") or b.startswith(a + "/")
 
 
+_REPOSITORY_LINE = re.compile(r"(?m)^- Repository: ([a-z0-9][a-z0-9-]*)\s*$")
+_USES_LINE = re.compile(r"(?m)^- Uses across repositories: (.+)$")
+
+
+def component_repository(definition: str) -> dict[str, Any]:
+    """The repository a TDD component lives in and the components whose contracts it uses, read from its definition.
+    Empty for a single-repository design."""
+    found = _REPOSITORY_LINE.search(definition or "")
+    if not found:
+        return {}
+    uses = _USES_LINE.search(definition)
+    return {"repository": found.group(1), "uses": sorted(set(re.findall(r"CMP-\d+", uses.group(1)))) if uses else []}
+
+
+def _assign_repositories(stories: list[dict[str, Any]], components: list[dict[str, Any]]) -> None:
+    """Give each story its component's repository, and make a story that uses another repository's contract depend on the
+    stories that provide it. A contract crosses repositories, so the provider must be integrated (and later merged) first."""
+    by_component = {item["id"]: item for item in components}
+    if not any(item.get("repository") for item in components):
+        return
+    providers: dict[str, list[str]] = {}
+    for story in stories:
+        story["repository"] = by_component[story["component_id"]].get("repository")
+        providers.setdefault(story["component_id"], []).append(story["key"])
+    for story in stories:
+        for used in by_component[story["component_id"]].get("uses", []):
+            if by_component.get(used, {}).get("repository") in (None, story["repository"]):
+                continue  # inside one repository the planner orders stories itself
+            for provider in providers.get(used, []):
+                if provider not in story["dependencies"]:
+                    story["dependencies"].append(provider)
+                    story["dependency_rationale"][provider] = (
+                        f"Uses the contract of {used} from repository {by_component[used]['repository']}; Dridh orders it after the provider.")
+
+
 def _topological(stories: list[dict[str, Any]]) -> tuple[list[str], dict[str, int]]:
     by_key = {item["key"]: item for item in stories}
     dependencies = {key: list(item["dependencies"]) for key, item in by_key.items()}
@@ -390,7 +425,7 @@ class PlannerService:
                 run = store.connection.execute(
                     """SELECT r.id, r.source_sha, r.repository_path, r.files_seen, r.files_indexed
                        FROM code_index_run r
-                       WHERE r.workspace_id=? AND r.status='SUCCEEDED'
+                       WHERE r.workspace_id=? AND r.repository_path='.' AND r.status='SUCCEEDED'
                        ORDER BY r.completed_at DESC, r.started_at DESC LIMIT 1""",
                     (self.workspace.workspace_id,),
                 ).fetchone()
@@ -409,6 +444,16 @@ class PlannerService:
                     (run["id"],),
                 ).fetchall()
                 code_index["files"] = [dict(row) for row in rows]
+            others: dict[str, list[dict[str, Any]]] = {}  # the other listed repositories, each from its own current index
+            for other in store.connection.execute(
+                    "SELECT repository_path, id FROM code_index_run r WHERE workspace_id=? AND repository_path!='.' AND status='SUCCEEDED' "
+                    "AND started_at=(SELECT MAX(started_at) FROM code_index_run x WHERE x.workspace_id=r.workspace_id AND "
+                    "x.repository_path=r.repository_path AND x.status='SUCCEEDED')", (self.workspace.workspace_id,)).fetchall():
+                others[other["repository_path"]] = [dict(row) for row in store.connection.execute(
+                    "SELECT f.path, f.language, COUNT(e.id) AS symbols FROM code_file f LEFT JOIN code_entity e ON e.file_id=f.id "
+                    "WHERE f.index_run_id=? GROUP BY f.id ORDER BY f.path LIMIT 250", (other["id"],))]
+            if others:
+                code_index["repositories"] = others
             source = {
                 "tdd_path": gate["tdd_path"],
                 "tdd_revision_id": gate["tdd_revision_id"],
@@ -441,7 +486,8 @@ class PlannerService:
         return {
             "branch_slug": self._branch_slug(),
             "source": source,
-            "components": [{"id": c.component_id, "name": c.component_name, "definition": c.definition_text} for c in tdd.components],
+            "components": [{"id": c.component_id, "name": c.component_name, "definition": c.definition_text, **component_repository(c.definition_text)}
+                           for c in tdd.components],
             "use_cases": [{"id": u.use_case_id, "title": u.title, "actor": u.primary_actor_id} for u in use_cases.use_cases],
             "flows": [{"id": f.flow_id, "use_case_id": f.parent_use_case_id, "type": f.flow_type, "subject": f.subject,
                        "actor": f.actor_id, "action": f.action_text, "result": f.result_text, "origin": f.origin_step_flow_id}
@@ -568,6 +614,7 @@ class PlannerService:
             unknown = sorted(set(story["dependencies"]) - keys)
             if unknown:
                 raise DridhError(ErrorCode.WORKER_FAILED, "Story references an unknown dependency key.", details=(key, *unknown))
+        _assign_repositories(normalised, baseline["components"])
         order, depths = _topological(normalised)
         return {
             "summary": str(result.get("summary", "Central story map validated."))[:2000],
@@ -637,7 +684,10 @@ class PlannerService:
             "The approved API and event references are supplied as api_contract. Python attaches each story's approved contract to the "
             "story the Executor receives, so a card must not restate a signature with different parameters (that is rejected), and must "
             "not tell the Executor to consult the TDD or use case document, which it cannot read. Name an operation without parentheses, "
-            "or copy its approved signature exactly."
+            "or copy its approved signature exactly. When components carry a repository (several repositories), every story belongs to "
+            "its component's repository: its file_ownership paths are relative to that repository's root, and a story never changes two "
+            "repositories. Python orders a story that uses another repository's contract (the component's uses) after the stories "
+            "that provide it; the other repositories' indexed files are in code_index.repositories."
         ]
         code_index = baseline.get("code_index", {})
         if not code_index.get("required", False):
@@ -934,7 +984,7 @@ class PlannerService:
                 right_paths = right["file_ownership"] + right["resource_ownership"]
                 if not right_paths or ancestors[left_key] & {right_key} or ancestors[right_key] & {left_key}:
                     continue
-                if any(_overlap(a, b) for a in left_paths for b in right_paths):
+                if left.get("repository") == right.get("repository") and any(_overlap(a, b) for a in left_paths for b in right_paths):
                     continue
                 partners[left_key].append(right_key)
                 partners[right_key].append(left_key)
@@ -1102,7 +1152,8 @@ class PlannerService:
                 "",
                 "### File Ownership",
                 "",
-                ", ".join(item["file_ownership"]) or item.get("infrastructure_rationale", "Infrastructure work; no feature file ownership."),
+                (f"In repository `{item['repository']}`: " if item.get("repository") else "")
+                + (", ".join(item["file_ownership"]) or item.get("infrastructure_rationale", "Infrastructure work; no feature file ownership.")),
                 "",
                 "### Shared Resource Ownership",
                 "",
@@ -1933,7 +1984,7 @@ class PlannerService:
                 "approved_contract": story_contract(item, api_events),
                 "todos": item["todos"], "acceptance_criteria": item["acceptance_criteria"],
                 "definition_of_done": item["definition_of_done"], "file_ownership": item["file_ownership"],
-                "infrastructure": bool(item.get("infrastructure")),
+                "infrastructure": bool(item.get("infrastructure")), "repository": item.get("repository"),
                 "dependencies": [ids[dep] for dep in item["dependencies"]], "status": rows.get(ids[key], "NOT_STARTED"),
             })
         return result
