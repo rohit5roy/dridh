@@ -343,6 +343,7 @@ def main() -> int:
                 # Only the stub: with OpenCode's own providers enabled, a session could start on a hosted default model
                 # (seen as "Big Pickle" retrying opencode.ai in the network-less container) instead of the stub.
                 "enabled_providers": ["dridhtest"],
+                "agent": {"build": {"model": "dridhtest/scripted"}},  # the agent the first message goes to
                 "providers": {
                     "dridhtest": {
                         "name": "E2E local stub",
@@ -411,6 +412,9 @@ def main() -> int:
             # OpenCode is launched directly into a session, so the plugin's views live in its right panel, leaving the
             # conversation visible on the left. Setup-choice dialogs are asserted but intentionally not saved.
             smoke.wait("0-session-route", "Ask anything", timeout=120, capture=False)
+            # Type only once the stub is the selected model: a message sent while providers still load falls back to
+            # OpenCode's built-in default (opencode/big-pickle), which is unavailable offline.
+            smoke.wait("0-session-model", "Scripted", timeout=120, capture=False)
             keys("Start this TUI screenshot session.", "Enter")
             smoke.wait("0-session-active", "NO_SCRIPT_FOR_ROLE", timeout=120, capture=False)
 
