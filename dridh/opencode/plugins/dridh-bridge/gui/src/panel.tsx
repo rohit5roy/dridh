@@ -173,13 +173,23 @@ function Overview(props: { env: Env; project: string; state: Json; onOpen: (stag
                 </button>
                 <Show when={item.key === "use_cases"}>
                   <ui.Tooltip value="Every use case as one tree of user journeys">
-                    <ui.Button variant="neutral" size="small" icon="branch" onClick={props.onJourneys}>Visualise</ui.Button>
+                    <ui.Button variant="neutral" size="small" icon="eye" onClick={props.onJourneys}>Visualise</ui.Button>
                   </ui.Tooltip>
                 </Show>
                 <Pill status={documentStatus(item.doc)} env={props.env} />
               </div>
             )}
           </For>
+          <Show when={props.state.documents?.use_cases?.document}>
+            <button type="button" class="dridh-doc-card dridh-doc-card--link" onClick={props.onJourneys}>
+              <span class="dridh-doc-card__icon dridh-doc-card__icon--journeys"><ui.Icon name="file-tree" /></span>
+              <span class="dridh-doc-card__body">
+                <span class="dridh-doc-card__title">Use case journeys</span>
+                <span class="dridh-muted dridh-small">Every use case as one tree: success steps and the branches off each step</span>
+              </span>
+              <ui.Icon name="chevron-right" size="small" />
+            </button>
+          </Show>
         </Show>
       </section>
 
@@ -634,7 +644,7 @@ function DocumentView(props: {
           <span class="dridh-mono dridh-muted">{doc()?.path ?? summary()?.document}</span>
         </div>
         <Show when={props.stage === "use_cases" && props.onJourneys}>
-          <ui.Button variant="ghost" size="small" icon="branch" onClick={() => props.onJourneys!()}>Visualise</ui.Button>
+          <ui.Button variant="ghost" size="small" icon="eye" onClick={() => props.onJourneys!()}>Visualise</ui.Button>
         </Show>
         <Pill status={status()} env={props.env} />
       </div>
