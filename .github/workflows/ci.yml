@@ -238,6 +238,9 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
           node --test --test-reporter=spec tests/*.test.mjs | tee "$RUNNER_TEMP/plugin-node.log"
+          # The desktop panel: what its main process may run (repositories, merge, approvals) and the clone folder rules.
+          npm --prefix gui run typecheck
+          npm --prefix gui test | tee -a "$RUNNER_TEMP/plugin-node.log"
 
       - name: Summarise plugin test results
         if: always()
