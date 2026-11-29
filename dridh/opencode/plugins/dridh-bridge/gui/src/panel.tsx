@@ -225,7 +225,7 @@ function Repositories(props: { env: Env; project: string }) {
                     <span class="dridh-muted dridh-small">{item.anchor ? " · anchor, keeps the documents" : ` · pull requests to ${item.base_branch}`}</span>
                   </span>
                   <span class="dridh-mono dridh-muted dridh-repo__path" title={item.url ?? ""}>{item.path}</span>
-                  <Show when={item.reason && item.state !== "missing"}><span class="dridh-small dridh-repo__reason">{item.reason}</span></Show>
+                  <Show when={item.reason && item.state !== "missing"}><span class={`dridh-small ${item.state === "ready" ? "dridh-muted" : "dridh-repo__reason"}`}>{item.reason}</span></Show>
                 </span>
                 <span class="dridh-repo__side">
                   <Pill status={REPOSITORY_STATE[item.state] ?? { label: item.state, tone: "neutral" }} env={props.env} />

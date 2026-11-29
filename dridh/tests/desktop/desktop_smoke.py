@@ -8,9 +8,12 @@ Runs the packaged app (an extracted AppImage) on a virtual screen (Xvfb), with a
    checklist items ticked (the HOME itself is the project, so the app's own sessions open in it).
 3. The app opens the session; the Dridh tab, the reading view, Request changes, the checklist, Approve with the typed
    confirmation, and the All documents tree are driven with the mouse and keyboard.
+4. The project lists a second repository, `payments`, that is not on this computer: the Repositories section shows it
+   missing, and Clone… clones it from its (local) remote into the folder typed in the dialog.
 
 The panel cannot be read from outside the app, so each step that changes something is checked against what Dridh
-recorded: both missing checklist items are ticked, and the design is approved under the reviewer typed in the dialog.
+recorded: both missing checklist items are ticked, the design is approved under the reviewer typed in the dialog, and
+the cloned repository is ready in the folder that was typed.
 Screenshots of every step go to --out with steps.json. Exit code 0 only when every check passed.
 
 Usage: desktop_smoke.py --app DIR --dridh PATH --out DIR [--repo DIR] [--dark] [--record]
@@ -51,6 +54,8 @@ CHECKLIST_LINK = (590, 766)    # "2 checklist items left to check" scrolls to th
 UNTICKED = ((523, 516), (523, 651))
 APPROVE = (1208, 766)
 BACK = (496, 124)
+PANEL_BODY = (900, 500)        # anywhere over the panel's content, for the scroll wheel
+CLONE_BUTTON = (1190, 740)     # "Clone…" beside the missing repository, once the overview is scrolled to the end
 
 
 class Failed(Exception):
@@ -124,6 +129,19 @@ def main() -> int:
         before = state()
         if before.get("human_action", {}).get("kind") != "checklist":
             raise Failed(f"the seeded project is not waiting for review: {before.get('human_action')}")
+        # A second repository the project lists but this computer does not have: its remote is a local bare repository.
+        seed_repo = home.parent / f"{home.name}-payments-seed"
+        for git_args in (["init", "-q", "-b", "main", str(seed_repo)], ["-C", str(seed_repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                                                                   "commit", "-q", "--allow-empty", "-m", "base"],
+                     ["clone", "-q", "--bare", str(seed_repo), str(home.parent / f"{home.name}-payments.git")]):
+            run(["git", *git_args], env=env)
+        clone_into = home.parent / f"{home.name}-payments"
+        config_path = home / ".opencode" / "dridh" / "dridh.yaml"
+        config_path.write_text(config_path.read_text().replace("repositories: []\n", "") + "repositories:\n- name: payments\n"
+                               f"  url: file://{home.parent / (home.name + '-payments.git')}\n  path: ../{home.name}-payments-missing\n  base_branch: main\n")
+        listed = json.loads(run([str(dridh), "ui", "repositories", "--project", str(home)], env=env).stdout)
+        if [r["state"] for r in listed["repositories"]] != ["ready", "missing"]:
+            raise Failed(f"the second repository is not listed as missing: {listed}")
 
         xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-ac"],  # noqa: S603
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -133,7 +151,8 @@ def main() -> int:
             recorder = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "x11grab", "-video_size", f"{WIDTH}x{HEIGHT}",  # noqa: S603
                                          "-framerate", "20", "-i", DISPLAY, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                                          "-crf", "23", str(out / "desktop.mp4")], stdin=subprocess.PIPE, env=env)
-        flags = ["--no-sandbox", "--disable-gpu", "--force-device-scale-factor=1", *(["--force-dark-mode"] if args.dark else [])]
+        flags = ["--no-sandbox", "--disable-gpu", "--force-device-scale-factor=1", *(["--force-dark-mode"] if args.dark else []),
+                 *([f"--remote-debugging-port={os.environ['DRIDH_SMOKE_CDP']}"] if os.environ.get("DRIDH_SMOKE_CDP") else [])]
         app_process = subprocess.Popen([str(app / "ai.opencode"), *flags],  # noqa: S603
                                        cwd=app, env=env, stdout=log, stderr=subprocess.STDOUT)
         deadline = time.time() + 120
@@ -201,6 +220,23 @@ def main() -> int:
         tree = json.loads(run([str(dridh), "ui", "documents", "--project", str(home)], env=env).stdout)
         names = [node["name"] for node in tree["features"][0]["tree"]]
         step("10-all-documents-tree", names[:2] == ["001-USE-CASES.md", "002-TECHNICAL-DESIGN.md"], f"{tree['features'][0]['folder']}: {names}")
+
+        run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+        for _ in range(30):
+            run(["xdotool", "click", "5"], env=env)  # scroll the overview to its end: Repositories
+        time.sleep(2)
+        step("11-repositories-missing")
+        if os.environ.get("DRIDH_SMOKE_HOLD"):
+            time.sleep(float(os.environ["DRIDH_SMOKE_HOLD"]))  # keep the app open to look around (local runs only)
+        click(CLONE_BUTTON, 3)
+        keys("ctrl+a")
+        type_text(str(clone_into))
+        step("12-clone-dialog")
+        keys("Return", wait=12)
+        listed = json.loads(run([str(dridh), "ui", "repositories", "--project", str(home)], env=env).stdout)
+        payments = listed["repositories"][1]
+        step("13-repository-cloned", payments["state"] == "ready" and payments["path"] == str(clone_into) and (clone_into / ".git").is_dir(),
+             f"payments {payments['state']} in {payments['path']}")
         code = 0
     except Failed as failure:
         print(f"FAIL {failure}", file=sys.stderr)
@@ -215,7 +251,8 @@ def main() -> int:
             if process is not None:
                 process.terminate()
         run(["pkill", "-f", str(app / "resources" / "opencode-cli")])
-        shutil.rmtree(home, ignore_errors=True)
+        for leftover in (home, *home.parent.glob(f"{home.name}-payments*")):
+            shutil.rmtree(leftover, ignore_errors=True)
     return code
 
 

@@ -135,6 +135,8 @@ def status(repository: Repository) -> dict[str, Any]:
         return {**info, "state": "missing", "reason": f"{repository.root} does not exist on this machine."}
     top = _git(["rev-parse", "--show-toplevel"], cwd=repository.root)
     if top.returncode != 0 or Path(top.stdout.strip()).resolve() != repository.root.resolve():
+        if repository.anchor:  # a new project may have no Git yet; it only matters once stories run
+            return {**info, "reason": "No Git repository yet."}
         return {**info, "state": "not_git", "reason": f"{repository.root} is not the top folder of a Git repository."}
     actual = _remote_url(repository.root, repository.remote)
     if repository.url and actual and not _same_remote(actual, repository.url):
