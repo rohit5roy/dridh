@@ -26,6 +26,10 @@ FULL_REQUIRED_SCREENSHOTS = (
     "14-completion-matrix-deviation",
     "15-execution-lot-review",
     "16-documents-tree",
+    "17-repositories-and-pull-requests",
+    "18-merge-confirmation",
+    "19-merged",
+    "20-pull-requests-merged",
 )
 
 FIRST_RUN_REQUIRED_SCREENSHOTS = (

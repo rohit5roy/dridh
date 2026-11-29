@@ -284,7 +284,7 @@ function AddRepositoryDialog(props: { env: Env; project: string; anchorPath: str
         </label>
         <label class="dridh-field">
           <span class="dridh-field__label">Folder or URL</span>
-          <ui.TextInput value={source()} onInput={setSource} label="Folder or URL" placeholder="/work/payments or git@github.com:acme/payments.git" size="large" class="dridh-wide" />
+          <ui.TextInput value={source()} onInput={setSource} onSubmit={() => void submit()} label="Folder or URL" placeholder="/work/payments or git@github.com:acme/payments.git" size="large" class="dridh-wide" />
         </label>
         <Show when={url()}>
           <label class="dridh-field">

@@ -113,7 +113,10 @@ class DeliveryEngine:
 
     def adapter(self) -> GitHubAdapter:
         if self._adapter is None:
-            owner, repo = parse_remote(self._git("remote", "get-url", self.config.remote).stdout)
+            # The URL as configured, not as `insteadOf` rewrites it for transport (a mirror, ssh for https): it names
+            # the GitHub repository.
+            configured = self._git("config", "--get", f"remote.{self.config.remote}.url", check=False).stdout
+            owner, repo = parse_remote(configured or self._git("remote", "get-url", self.config.remote).stdout)
             self._adapter = GhCli(owner, repo)
         return self._adapter
 

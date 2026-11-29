@@ -653,7 +653,9 @@ def main() -> int:
     phase13_planner_checks()
     code_reacher_checks()
     worktree_permission_checks()
-    tui_smoke_step()
+    multi = multi_repository_step()
+    tui_smoke_step(multi)
+    multi_repository_merge_check(multi)
 
     # Results
     passed = sum(1 for r in RESULTS if r["status"] == "PASS")
@@ -671,7 +673,54 @@ def main() -> int:
     return 0 if RESULTS and all(r["status"] == "PASS" for r in RESULTS) else 1
 
 
-def tui_smoke_step() -> None:
+def multi_repository_step() -> dict[str, Any] | None:
+    """E2E-48: a feature across two repositories, from the approved design to an open, green PR in each repository.
+
+    The fixture (multi_repo_fixture.py) runs the real planner (deterministic workers), execution (scripted Executor)
+    and delivery against a stand-in GitHub per repository (fake_gh.py, backed by bare repositories). The merge is
+    done by a person from the terminal panel (E2E-47) and checked by E2E-49.
+    """
+    import multi_repo_fixture as fixture
+
+    project = PROJECTS / "orders"
+    saved = dict(os.environ)
+    try:
+        fixture.prepare(project)
+        result = fixture.deliver(project)
+    except Exception as exc:  # noqa: BLE001 - recorded as the failed check
+        record("E2E-48", "A feature across two repositories is planned, executed and delivered to each repository", False, f"{type(exc).__name__}: {exc}")
+        return None
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    order = [entry.split(":")[0] for entry in result["order"]]
+    repositories = {item["repository"] for item in result["stories"].values()}
+    numbers = sorted(item["pr"] for item in result["stories"].values() if item["repository"] == "notifications")
+    _, listed, _ = dridh_json(["ui", "repositories"], project=project)
+    ok = (repositories == {"orders", "notifications"} and order[0] == "notifications" and order == sorted(order, key=lambda name: name != "notifications")
+          and numbers[:1] == [1] and [r.get("state") for r in (listed or {}).get("repositories", [])] == ["ready", "ready"])
+    record("E2E-48", "A feature across two repositories is planned, executed and delivered to each repository", ok,
+           {"order": result["order"], "stories": result["stories"], "repositories": listed})
+    return {"project": project, **result} if ok else None
+
+
+def multi_repository_merge_check(multi: dict[str, Any] | None) -> None:
+    """E2E-49: the merge started from the terminal panel went through every PR in dependency order, documents last."""
+    import multi_repo_fixture as fixture
+
+    if multi is None:
+        record("E2E-49", "Merging in order across repositories from the terminal panel", False, "E2E-48 did not deliver the feature")
+        return
+    state = fixture.merged(multi["project"])
+    merged = [(item["repo"].split("/")[1], item["head"]) for item in state["merges"]]
+    expected = [entry.split(":")[0] for entry in multi["order"]]
+    ok = ([repo for repo, _ in merged[:-1]] == expected and merged[-1:] == [("orders", "dridh/documents/order-intake")]
+          and "docs/dridh/001-ORDER-INTAKE/002-TECHNICAL-DESIGN.md" in state["main"]["orders"]
+          and not any(path.startswith("docs/") for path in state["main"]["notifications"]))
+    record("E2E-49", "Merging in order across repositories from the terminal panel", ok, {"merged": merged, "expected": expected})
+
+
+def tui_smoke_step(multi: dict[str, Any] | None = None) -> None:
     """Drive the packaged install through the real terminal UI and retain its screen evidence."""
     output = EVIDENCE / "tui-screens"
     project = PROJECTS / "phase13-planner"
@@ -683,7 +732,8 @@ def tui_smoke_step() -> None:
         return
     completed = subprocess.run(
         [str(Path(DRIDH).with_name("python")), "/opt/e2e/tui_smoke.py", "--opencode", OPENCODE,
-         "--dridh", DRIDH, "--out", str(output), "--feature-project", str(project)],
+         "--dridh", DRIDH, "--out", str(output), "--feature-project", str(project),
+         *(["--multi-project", str(multi["project"]), "--merge-phrase", multi["phrase"]] if multi else [])],
         env=base_env(), capture_output=True, text=True, timeout=900, check=False,
     )
     (EVIDENCE / "tui-smoke.log").write_text(completed.stdout + completed.stderr, encoding="utf-8")

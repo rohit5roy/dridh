@@ -380,7 +380,8 @@ export default Plugin.define({
       try {
         process.stdout.write(`\n\x1b[1mDridh · ${title}\x1b[0m\n$ dridh ${args.join(" ")}\n\n`)
         code = await new Promise<number | null>((resolve) => {
-          const script = '"$0" "$@"; code=$?; printf "\\n[dridh exited %s] Press Enter to return to OpenCode " "$code"; read -r _; exit "$code"'
+          // Dridh asks on stderr; OpenCode's own stderr may go to a log file, so it is sent to the terminal the person sees.
+          const script = '"$0" "$@" 2>&1; code=$?; printf "\\n[dridh exited %s] Press Enter to return to OpenCode " "$code"; read -r _; exit "$code"'
           const child = spawn("sh", ["-c", script, bin(), ...argv], { cwd: root(), stdio: "inherit", env: { ...process.env, DRIDH_OUTPUT: "" } })
           child.on("error", () => resolve(null))
           child.on("exit", (exit) => resolve(exit))

@@ -3,18 +3,23 @@
 
 Runs the packaged app (an extracted AppImage) on a virtual screen (Xvfb), with a throwaway HOME:
 
-1. `dridh install` puts the plugin, including its desktop part, into the HOME's OpenCode configuration.
-2. A project in a feature folder is seeded: approved use cases, a technical design waiting for review with 8 of its 10
-   checklist items ticked (the HOME itself is the project, so the app's own sessions open in it).
+1. `dridh install` puts the plugin, including its desktop part, into the HOME's OpenCode configuration. Every model
+   provider is switched off, so nothing typed can ever reach a model.
+2. A feature across two repositories is seeded (tests/e2e/multi_repo_fixture.py; the HOME itself is the anchor, so the
+   app's own sessions open in it): approved use cases, a technical design waiting for review with 8 of its 10
+   checklist items ticked, and `notifications`, listed but not on this computer. GitHub is a local stand-in.
 3. The app opens the session; the Dridh tab, the reading view, Request changes, the checklist, Approve with the typed
    confirmation, and the All documents tree are driven with the mouse and keyboard.
-4. The project lists a second repository, `payments`, that is not on this computer: the Repositories section shows it
-   missing, and Clone… clones it from its (local) remote into the folder typed in the dialog.
+4. Repositories: Clone… clones `notifications` into the folder typed in the dialog; Add a repository adds a folder.
+5. The plan, execution and delivery then run without a model (each story's PR open on its own repository's GitHub),
+   and Merge in order… with the typed confirmation merges them all: dependency order across both repositories, the
+   anchor's documents last.
 
 The panel cannot be read from outside the app, so each step that changes something is checked against what Dridh
-recorded: both missing checklist items are ticked, the design is approved under the reviewer typed in the dialog, and
-the cloned repository is ready in the folder that was typed.
-Screenshots of every step go to --out with steps.json. Exit code 0 only when every check passed.
+recorded or what reached the stand-in GitHub: the checklist ticked, the design approved under the reviewer typed in
+the dialog, the repositories ready where they were typed, and every PR merged in order. Before text is typed into a
+dialog, the test checks that a dialog is open. Screenshots of every step go to --out with steps.json. Exit code 0 only
+when every check passed.
 
 Usage: desktop_smoke.py --app DIR --dridh PATH --out DIR [--repo DIR] [--dark] [--record]
   --app    the extracted AppImage (the folder holding ai.opencode)
@@ -29,6 +34,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -55,7 +61,9 @@ UNTICKED = ((523, 516), (523, 651))
 APPROVE = (1208, 766)
 BACK = (496, 124)
 PANEL_BODY = (900, 500)        # anywhere over the panel's content, for the scroll wheel
-CLONE_BUTTON = (1190, 740)     # "Clone…" beside the missing repository, once the overview is scrolled to the end
+CLONE_BUTTON = (1192, 719)     # "Clone…" beside the missing repository, once the overview is scrolled to the end
+ADD_REPOSITORY = (1180, 569)   # "Add a repository", same scroll position
+MERGE_BUTTON = (591, 473)      # "Merge N in order…" on the Pull requests card, once scrolled to the end
 
 
 class Failed(Exception):
@@ -110,6 +118,23 @@ def main() -> int:
         run(["xdotool", "type", "--delay", "30", text], env=env)
         time.sleep(wait)
 
+    def dialog_open() -> bool:
+        """A dialog dims the app behind it: the empty conversation area turns from white to grey. Checked before typing,
+        so text meant for a dialog never lands in the message box."""
+        pixel = run(["import", "-window", "root", "-crop", "1x1+40+300", "-depth", "8", "txt:-"], env=env).stdout
+        found = re.search(r"\((\d+),(\d+),(\d+)", pixel)
+        return bool(found) and max(int(v) for v in found.groups()) < 235
+
+    def into_dialog(name: str) -> None:
+        if not dialog_open():
+            raise Failed(f"{name}: the dialog did not open; nothing was typed")
+
+    def hold(name: str) -> None:
+        """Local runs only: DRIDH_SMOKE_HOLD=<step>:<seconds> keeps the app open there, to look around."""
+        wanted, _, seconds = os.environ.get("DRIDH_SMOKE_HOLD", "").partition(":")
+        if wanted == name:
+            time.sleep(float(seconds or 300))
+
     def state() -> dict:
         result = run([str(dridh), "ui", "state", "--json", "--project", str(home)], env=env)
         return json.loads(result.stdout)
@@ -118,30 +143,30 @@ def main() -> int:
         installed = run([str(dridh), "install"], env=env, timeout=300)
         if installed.returncode != 0 or not (home / ".config/opencode/dridh/plugin/dridh-bridge/gui/gui-experimental.cjs").is_file():
             raise Failed(f"dridh install did not place the desktop part: {installed.stdout[-400:]}{installed.stderr[-400:]}")
-        seed = run([str(dridh.with_name("python")), "-c",
-                    "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[2]);"
-                    "from tests.e2e.planner_test_helpers import seed_approved_baseline;"
-                    "seed_approved_baseline(Path(sys.argv[1]), feature='Order intake', design_approved=False, design_ticked=8, diagrams=True)",
-                    str(home), str(repo)], env=env, timeout=300)
+        # No model provider at all: the test never talks to a model, even if a keystroke reached the message box.
+        opencode_json = home / ".config" / "opencode" / "opencode.json"
+        settings = json.loads(opencode_json.read_text()) if opencode_json.is_file() else {}
+        opencode_json.write_text(json.dumps({**settings, "enabled_providers": ["dridh-e2e-no-provider"]}, indent=2))
+        # The feature across two repositories (tests/e2e/multi_repo_fixture.py): the design waits for review with 8 of
+        # its 10 checklist items ticked; `notifications` is listed but not on this computer; GitHub is a local stand-in.
+        python = str(dridh.with_name("python"))
+        fixture = str(repo / "tests" / "e2e" / "multi_repo_fixture.py")
+        seed = run([python, fixture, "prepare", str(home), "--design-review", "--diagrams", "--missing"], env=env, timeout=300)
         if seed.returncode != 0:
-            raise Failed(f"seeding failed: {seed.stderr[-800:]}")
+            raise Failed(f"seeding failed: {seed.stderr[-1200:]}")
+        env.update(json.loads((home.parent / f"github-for-{home.name}" / "env.json").read_text()))  # gh and Git reach the stand-in
         run([str(dridh), "feature", "sync", FEATURE, "--json", "--project", str(home)], env=env)
         before = state()
         if before.get("human_action", {}).get("kind") != "checklist":
             raise Failed(f"the seeded project is not waiting for review: {before.get('human_action')}")
-        # A second repository the project lists but this computer does not have: its remote is a local bare repository.
-        seed_repo = home.parent / f"{home.name}-payments-seed"
-        for git_args in (["init", "-q", "-b", "main", str(seed_repo)], ["-C", str(seed_repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
-                                                                   "commit", "-q", "--allow-empty", "-m", "base"],
-                     ["clone", "-q", "--bare", str(seed_repo), str(home.parent / f"{home.name}-payments.git")]):
-            run(["git", *git_args], env=env)
-        clone_into = home.parent / f"{home.name}-payments"
-        config_path = home / ".opencode" / "dridh" / "dridh.yaml"
-        config_path.write_text(config_path.read_text().replace("repositories: []\n", "") + "repositories:\n- name: payments\n"
-                               f"  url: file://{home.parent / (home.name + '-payments.git')}\n  path: ../{home.name}-payments-missing\n  base_branch: main\n")
         listed = json.loads(run([str(dridh), "ui", "repositories", "--project", str(home)], env=env).stdout)
-        if [r["state"] for r in listed["repositories"]] != ["ready", "missing"]:
-            raise Failed(f"the second repository is not listed as missing: {listed}")
+        if [(r["name"], r["state"]) for r in listed["repositories"]][1:] != [("notifications", "missing")]:
+            raise Failed(f"notifications is not listed as missing: {listed}")
+        clone_into = home.parent / f"{home.name}-notifications"
+        inventory = home.parent / f"{home.name}-inventory"  # a repository already on this computer, added from the panel
+        for git_args in (["init", "-q", "-b", "main", str(inventory)],
+                         ["-C", str(inventory), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base"]):
+            run(["git", *git_args], env=env)
 
         xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-ac"],  # noqa: S603
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -186,6 +211,7 @@ def main() -> int:
         keys("Escape", wait=1)
 
         click(REQUEST_CHANGES, 2)
+        into_dialog("4-request-changes")
         type_text("Payment retries are not covered. Add what happens when the payment provider times out.")
         click(PUT_IN_MESSAGE_BOX, 3)
         step("4-request-changes-in-message-box")
@@ -204,6 +230,7 @@ def main() -> int:
                          "print(s.approval_challenge(sys.argv[2])['confirmation'])",
                          str(home), str(before["documents"]["design"]["session_id"])], env=env).stdout.strip()
         click(APPROVE, 3)
+        into_dialog("7-approve-name")
         keys("ctrl+a")
         type_text(REVIEWER)
         step("7-approve-name")
@@ -221,22 +248,60 @@ def main() -> int:
         names = [node["name"] for node in tree["features"][0]["tree"]]
         step("10-all-documents-tree", names[:2] == ["001-USE-CASES.md", "002-TECHNICAL-DESIGN.md"], f"{tree['features'][0]['folder']}: {names}")
 
-        run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
-        for _ in range(30):
-            run(["xdotool", "click", "5"], env=env)  # scroll the overview to its end: Repositories
-        time.sleep(2)
+        def scroll_to_end() -> None:
+            run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+            for _ in range(30):
+                run(["xdotool", "click", "5"], env=env)
+            time.sleep(2)
+
+        def repositories() -> dict:
+            listed = json.loads(run([str(dridh), "ui", "repositories", "--project", str(home)], env=env).stdout)
+            return {r["name"]: r for r in listed["repositories"]}
+
+        scroll_to_end()
         step("11-repositories-missing")
-        if os.environ.get("DRIDH_SMOKE_HOLD"):
-            time.sleep(float(os.environ["DRIDH_SMOKE_HOLD"]))  # keep the app open to look around (local runs only)
+        hold("repositories")
         click(CLONE_BUTTON, 3)
+        into_dialog("12-clone-dialog")
         keys("ctrl+a")
         type_text(str(clone_into))
         step("12-clone-dialog")
         keys("Return", wait=12)
-        listed = json.loads(run([str(dridh), "ui", "repositories", "--project", str(home)], env=env).stdout)
-        payments = listed["repositories"][1]
-        step("13-repository-cloned", payments["state"] == "ready" and payments["path"] == str(clone_into) and (clone_into / ".git").is_dir(),
-             f"payments {payments['state']} in {payments['path']}")
+        notifications = repositories()["notifications"]
+        step("13-repository-cloned", notifications["state"] == "ready" and notifications["path"] == str(clone_into) and (clone_into / ".git").is_dir(),
+             f"notifications {notifications['state']} in {notifications['path']}")
+
+        click(ADD_REPOSITORY, 3)
+        into_dialog("14-add-repository-dialog")
+        type_text("inventory")
+        keys("Tab")
+        type_text(str(inventory))
+        step("14-add-repository-dialog")
+        keys("Return", wait=10)
+        added = repositories().get("inventory", {})
+        step("15-repository-added", added.get("state") == "ready" and added.get("path") == str(inventory), f"inventory {added.get('state')} in {added.get('path')}")
+
+        # Plan, execution and delivery run as the agents and the person would (no model): every story has a PR open
+        # on its own repository's GitHub with green checks. Then the person merges them in order from the panel.
+        delivered = run([python, fixture, "deliver", str(home)], env=env, timeout=900)
+        if delivered.returncode != 0:
+            raise Failed(f"delivery failed: {delivered.stderr[-1500:]}")
+        result = json.loads(delivered.stdout)
+        time.sleep(7)  # the panel refreshes every 5 seconds
+        scroll_to_end()
+        step("16-pull-requests-to-merge", state().get("delivery", {}).get("to_merge") == result["to_merge"],
+             f"{result['to_merge']} PRs: {', '.join(result['order'])}")
+        hold("merge")
+        click(MERGE_BUTTON, 6)
+        into_dialog("17-merge-confirmation")
+        step("17-merge-confirmation")
+        type_text(result["phrase"], wait=1.5)
+        keys("Return", wait=30)
+        merged = json.loads(run([python, fixture, "merged", str(home)], env=env).stdout)
+        heads = [f"{m['repo'].split('/')[1]}:{m['head'].split('/')[-1]}" for m in merged["merges"]]
+        ordered = [m["repo"].split("/")[1] for m in merged["merges"]] == [o.split(":")[0] for o in result["order"]] + [listed["anchor"]]
+        step("18-merged-in-order", ordered and heads[-1].endswith("order-intake") and state()["delivery"]["merged"] == result["to_merge"],
+             " → ".join(heads))
         code = 0
     except Failed as failure:
         print(f"FAIL {failure}", file=sys.stderr)
@@ -251,7 +316,7 @@ def main() -> int:
             if process is not None:
                 process.terminate()
         run(["pkill", "-f", str(app / "resources" / "opencode-cli")])
-        for leftover in (home, *home.parent.glob(f"{home.name}-payments*")):
+        for leftover in (home, *home.parent.glob(f"{home.name}-*"), *home.parent.glob(f"*-for-{home.name}")):
             shutil.rmtree(leftover, ignore_errors=True)
     return code
 

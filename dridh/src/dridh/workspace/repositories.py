@@ -69,7 +69,8 @@ def anchor_name(workspace: WorkspaceInfo) -> str:
 
 
 def _remote_url(root: Path, remote: str) -> str | None:
-    done = _git(["remote", "get-url", remote], cwd=root)
+    """The remote's URL as configured (before any `insteadOf` rewrite): the repository's identity, not its transport."""
+    done = _git(["config", "--get", f"remote.{remote}.url"], cwd=root)
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
