@@ -222,7 +222,18 @@
 .dridh-jnode__state--bad { color: var(--dridh-danger); border-color: color-mix(in srgb, var(--dridh-danger) 45%, transparent); }
 .dridh-jnode__state--warn { color: var(--dridh-attention); border-color: color-mix(in srgb, var(--dridh-attention) 45%, transparent); }
 /* the connected journey (option E): use cases left to right in journey order, each a lane of steps with branches below */
-.dridh-jmap { display: flex; align-items: flex-start; gap: 0; overflow-x: auto; padding: 4px 2px 12px; }
+.dridh-jmap-outer { flex: none; overflow-x: auto; padding-bottom: 8px; } /* flex: none, or the column shrinks it under the details */
+.dridh-jmap { display: flex; align-items: flex-start; gap: 0; width: max-content; padding: 4px 2px 4px; }
+.dridh-jmap--down { flex-direction: column; align-items: flex-start; }
+.dridh-jmap--down > .dridh-jjoin { align-self: flex-start; flex-direction: row; flex-wrap: wrap; min-width: 0; max-width: none; min-height: 40px; padding: 8px 0 8px 40px;
+  background: linear-gradient(var(--dridh-muted), var(--dridh-muted)) 24px 0 / 2px 100% no-repeat; }
+.dridh-seg { display: inline-flex; border: 1px solid var(--dridh-line); border-radius: 8px; overflow: hidden; }
+.dridh-seg__item { all: unset; padding: 2px 10px; font-size: 12px; cursor: pointer; }
+.dridh-seg__item + .dridh-seg__item { border-left: 1px solid var(--dridh-line); }
+.dridh-seg__item[aria-checked="true"] { background: var(--dridh-text); color: var(--dridh-surface); }
+.dridh-seg__item:focus-visible { outline: 2px solid var(--dridh-focus); outline-offset: -2px; }
+.dridh-jfull { position: fixed; inset: 0; z-index: 2147483000; height: auto; box-shadow: 0 0 0 100vmax rgb(0 0 0 / .35); }
+.dridh-journeys--full { flex: 1; min-height: 0; overflow: auto; }
 .dridh-jstretch { flex: none; border: 1px solid var(--dridh-line); border-radius: 12px; background: var(--dridh-surface); padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 10px; }
 .dridh-jstretch__head { display: flex; flex-direction: column; gap: 4px; }
 .dridh-jstretch__title { display: flex; align-items: center; gap: 8px; }
