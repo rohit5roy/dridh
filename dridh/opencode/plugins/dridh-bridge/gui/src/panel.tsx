@@ -1037,6 +1037,7 @@ export function JourneysView(props: { env: Env; project: string; state: Json; on
     }
     const watch = new ResizeObserver(() => fit())
     queueMicrotask(() => { if (outer) watch.observe(outer); fit() })
+    void document.fonts?.ready.then(() => fit()) // text widths change once the app's fonts are in
     onCleanup(() => watch.disconnect())
     createEffect(on(() => [layout(), JSON.stringify(folded()), JSON.stringify(hidden()), data(), selected()], () => queueMicrotask(fit)))
     return (

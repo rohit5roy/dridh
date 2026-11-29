@@ -324,7 +324,11 @@ def main() -> int:
         journeys = json.loads(run([str(dridh), "ui", "journeys", "--project", str(home)], env=env).stdout)
         flows = sum(len(uc["path"]) + sum(len(s["branches"]) for s in uc["path"]) for uc in journeys["use_cases"])
         states = {n["state"]["state"] for uc in journeys["use_cases"] for s in uc["path"] for n in [s, *s["branches"]] if "state" in n}
-        red, green, blue = colour(STEP_MARKER)  # the journey is on screen: SF-01.1's step marker is the success green
+        for _ in range(8):  # the journey is on screen once SF-01.1's step marker shows the success green (Fit settles after load)
+            red, green, blue = colour(STEP_MARKER)
+            if green > red + 40 and green > blue + 20:
+                break
+            time.sleep(1)
         step("19-use-case-journeys", journeys["validation"]["ok"] and flows == sum(journeys["counts"].values()) and states == {"proven"}
              and green > red + 40 and green > blue + 20,
              f"{len(journeys['use_cases'])} use cases, {flows} flows, all proven")
