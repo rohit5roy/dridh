@@ -7,7 +7,6 @@ import type { IpcClient, MountedSession, Persisted, SessionScreen, SetupContext 
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js"
 import { besideAnchor, type Challenge, type Failure, failure, isRepositoryUrl, readReply } from "./commands.ts"
 import type { DridhDesktop } from "./contract.ts"
-import { Portal } from "solid-js/web"
 
 type Json = any // eslint-disable-line @typescript-eslint/no-explicit-any -- `dridh ui` JSON, documented in the CLI
 
@@ -1019,6 +1018,29 @@ export function JourneysView(props: { env: Env; project: string; state: Json; on
   const [full, setFull] = createSignal(false) // the journey in a modal over the whole window
   const [scale, setScale] = createSignal(1) // how far Fit or Down scaled the map down
   const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && full()) { e.stopPropagation(); setFull(false) } }
+  // Full screen opens in the app's own dialog layer, the one place a plugin draws above the whole window (a panel's
+  // own fixed overlay stays inside the panel). The content fills the window; closing it any way returns here.
+  let fullDialog: { close(): void } | undefined
+  createEffect(on(full, (open) => {
+    if (!open) { fullDialog?.close(); fullDialog = undefined; return }
+    fullDialog = ctx.dialogs.open((dialog) => {
+      onCleanup(() => { fullDialog = undefined; setFull(false) })
+      return (
+        <div class="dridh dridh-jfull" role="dialog" aria-modal="true" aria-label="Use case journey, full screen">
+          <div class="dridh-doc__bar">
+            <div class="dridh-doc__heading">
+              <span class="dridh-doc__title">Use case journey · {data()?.feature?.name ?? ""}</span>
+              <span class="dridh-mono dridh-muted">{data()?.path}</span>
+            </div>
+            <Pill status={documentStatus(summary())} env={props.env} />
+            <ui.IconButton icon="close" label="Close full screen (Esc)" onClick={() => dialog.close()} />
+          </div>
+          <Show when={data()}><Body full={true} /></Show>
+        </div>
+      )
+    })
+  }, { defer: true }))
+  onCleanup(() => fullDialog?.close())
   window.addEventListener("keydown", onKey, true)
   onCleanup(() => window.removeEventListener("keydown", onKey, true))
 
@@ -1174,22 +1196,6 @@ export function JourneysView(props: { env: Env; project: string; state: Json; on
             <ui.Button variant="ghost" size="small" onClick={() => setFull(false)}>Show it here</ui.Button></div>
         }>
           <Body full={false} />
-        </Show>
-        <Show when={full()}>
-          {/* One copy at a time, so links find their target by ID; the modal sits over the whole window. */}
-          <Portal mount={document.body}>
-            <div class="dridh dridh-jfull" role="dialog" aria-modal="true" aria-label="Use case journey, full screen">
-              <div class="dridh-doc__bar">
-                <div class="dridh-doc__heading">
-                  <span class="dridh-doc__title">Use case journey · {data().feature?.name ?? ""}</span>
-                  <span class="dridh-mono dridh-muted">{data().path}</span>
-                </div>
-                <Pill status={documentStatus(summary())} env={props.env} />
-                <ui.IconButton icon="close" label="Close full screen (Esc)" onClick={() => setFull(false)} />
-              </div>
-              <Body full={true} />
-            </div>
-          </Portal>
         </Show>
       </Show>
     </div>

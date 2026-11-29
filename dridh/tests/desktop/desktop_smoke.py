@@ -346,9 +346,11 @@ def main() -> int:
         hold("journey-node")
         click(JOURNEY_BRANCH, 3)
         step("20-journey-branch-details")
-        dark = sum(colour(SEND_BUTTON)) < 200
+        before = colour(SEND_BUTTON)
         click(JOURNEY_FULL_SCREEN, 3)
-        step("21-journey-full-screen", dark and sum(colour(SEND_BUTTON)) > 600, "the journey covers the whole window")
+        after = colour(SEND_BUTTON)
+        step("21-journey-full-screen", sum(before) < 200 and sum(after) > 600,
+             f"the journey covers the whole window: send button rgb {before} before, {after} while full screen")
         keys("Escape", wait=2)
         click(JOURNEY_IN_DOCUMENT, 5)
         step("22-journey-to-document")
