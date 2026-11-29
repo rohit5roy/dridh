@@ -20,6 +20,9 @@ from dridh.state.store import StateStore
 from dridh.workspace.layout import init_workspace
 from tests.e2e.planner_test_helpers import tick_review
 
+RISK_CONTROLS = [{"flag": flag, "value": "NO", "rationale": "Not part of this order intake slice."} for flag in __import__("dridh.risk.flags", fromlist=["RISK_FLAGS"]).RISK_FLAGS]
+
+
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "ideator"
 
 
@@ -77,6 +80,7 @@ class Phase12Workers:
                     }
                 ],
                 "decisions": [],
+                "risk_controls": RISK_CONTROLS,
                 "risks": [
                     {
                         "title": "Duplicate order submission",
@@ -302,6 +306,7 @@ def test_tdd_traceability_must_cover_every_approved_flow(tmp_path: Path) -> None
         }],
         "decisions": [],
         "risks": [],
+        "risk_controls": RISK_CONTROLS,
         "sections": {},
         "traceability": [{
             "uc_id": "UC-01", "flow_ids": ["SF-01.1"],
