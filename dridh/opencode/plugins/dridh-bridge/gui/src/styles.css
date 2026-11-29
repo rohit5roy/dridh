@@ -169,3 +169,13 @@
 .dridh-tree__status--danger { color: var(--dridh-danger); }
 .dridh-tree__status--neutral { color: var(--dridh-muted); }
 .dridh-tree__empty { margin: 0; padding: 2px 8px 6px 32px; }
+
+/* Repositories: the anchor first, a missing one offers Clone. Wraps on a narrow panel. */
+.dridh-repos { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.dridh-repo { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border: 1px solid var(--dridh-line); border-radius: 10px; background: var(--dridh-surface); flex-wrap: wrap; }
+.dridh-repo__icon { color: var(--dridh-muted); display: flex; padding-top: 2px; }
+.dridh-repo__body { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dridh-repo__name { font-weight: 600; }
+.dridh-repo__path { overflow-wrap: anywhere; }
+.dridh-repo__reason { color: var(--dridh-danger); }
+.dridh-repo__side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-left: auto; }

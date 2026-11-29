@@ -108,6 +108,33 @@ documents* in the desktop panel. With delivery on, Dridh commits the feature's f
 documents arrive in the same pull request as the code; a document edited since Dridh recorded it is left out and listed.
 Features created before this layout keep their earlier file names.
 
+### Features across several repositories
+
+The repository you start in is the **anchor**: it keeps the feature's documents and Dridh's records. List the other
+repositories a feature may change; they can live anywhere on disk, with no common parent folder.
+
+```bash
+dridh repo add payments ../payments                      # a folder that is already a Git repository
+dridh repo add billing git@github.com:acme/billing.git   # a URL: Dridh proposes a folder and you confirm it
+dridh repo list                                          # each repository, and whether it is on this computer
+```
+
+On a computer without one of them, `dridh repo list` says so and `dridh repo clone <name>` clones it, with your own Git
+access, into a folder you confirm. Then:
+
+- **Design:** each component names its repository, and the contracts it uses from other repositories.
+- **Plan:** each story belongs to its component's repository; a story that uses another repository's contract waits
+  for the stories that provide it.
+- **Execution:** each story runs in a worktree of its own repository, with that repository's tests
+  (`test_command` per repository in `dridh.yaml`). The other repositories get only Dridh's branches.
+- **Delivery:** each repository gets its own pull requests and integration branch; each pull request links to the
+  anchor's documents. `dridh deliver merge` merges across repositories in dependency order, with the anchor's
+  documents last.
+
+Adding a repository later does not change approved work: the design is revised to use it and reviewed again. The
+terminal panel shows the repositories on the overview (`/dridh-repo-add`, `/dridh-repo-clone`), and the desktop panel
+has a *Repositories* section with *Add a repository* and *Clone…*.
+
 ### Merging in order
 
 Dridh opens stacked pull requests and never merges them unless you turn it on (`delivery.merge: true` and, optionally,
@@ -116,6 +143,7 @@ lists the pull requests in the order they will merge and asks you to type a conf
 pull requests it depends on, with its required checks green for the exact commit Dridh checked; a stacked pull request
 is moved onto the target branch first. Last, one pull request brings the feature's documents folder to the target
 branch. The first problem (a failing check, a moved branch, a required review, a conflict) stops the run and says why.
+In OpenCode it is `/dridh-merge` in the terminal panel, and *Merge in order…* in the desktop panel.
 Nothing merged is reverted, nothing is force-pushed, branch protection applies as usual, and running the command again
 continues where it stopped.
 
@@ -161,6 +189,8 @@ follows the app's light and dark themes. OpenCode's browser version does not loa
 | How is it going? | `/dridh-metrics` in OpenCode (or `m` in the Dridh panel), `dridh observe` in a terminal: stories, repairs, which model each agent uses and why, model tokens and cost by stage, model and story, reviews, deviations, code index |
 | Search your code | `dridh index`, `dridh code search "<query>"`, `dridh code for <story>` (in OpenCode the index is updated on its own when files change); `dridh code summarize` adds one-sentence summaries for code with few doc comments, so search finds it by what it does |
 | Deviations | `dridh ledger approve LDG-NN --reviewer <name>`, `dridh ledger reject`, `dridh ledger draft --story <blocked story>` |
+| Other repositories | `dridh repo list`, `dridh repo add <name> <folder or URL>`, `dridh repo clone <name>`, `dridh repo move <name> <folder>`, `dridh code search "<query>" --repository <name>` |
+| Merge | `dridh deliver merge <run_id>` (with `delivery.merge: true`): dependency order across repositories, documents last |
 | Check the setup | `dridh doctor` |
 | Safety | `dridh backup`, `dridh restore`, `dridh integrity`, `dridh recovery` |
 | Upgrade | run the install command again (or `dridh upgrade` after installing a newer wheel) |

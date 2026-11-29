@@ -16,7 +16,7 @@ import { isAbsolute, join } from "node:path"
 import type { MainContext } from "@opencode/plugin/gui/main"
 import { missingExecutableMessage, resolveDridhExecutable } from "../../src/executable.ts"
 import { readCliResult } from "../../src/cli-result.ts"
-import { CONFIRM, failure, permitted, pythonFromShebang, READ, RECORD, success, type Challenge } from "./commands.ts"
+import { CONFIRM, failure, permitted, pythonFromShebang, READ, RECORD, SLOW, success, type Challenge } from "./commands.ts"
 import { DridhDesktop } from "./contract.ts"
 import HELPER from "./confirm.py?raw"
 
@@ -34,8 +34,9 @@ const environment = () => ({ ...process.env, DRIDH_OUTPUT: "json", NO_COLOR: "1"
 /** Runs a listed command with --json and returns its data, or throws Dridh's own error. */
 function runJson(project: string, args: readonly string[]): Promise<unknown> {
   const bin = executable()
+  const timeout = permitted(SLOW, args) ? 30 * 60_000 : 60_000 // a clone can take a while
   return new Promise((resolve, reject) => {
-    execFile(bin, [...args, "--json", "--project", project], { cwd: project, timeout: 60_000, maxBuffer: 8 << 20, env: environment() },
+    execFile(bin, [...args, "--json", "--project", project], { cwd: project, timeout, maxBuffer: 8 << 20, env: environment() },
       (error, stdout, stderr) => {
         if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return reject(new Error(missingExecutableMessage(bin)))
         try {

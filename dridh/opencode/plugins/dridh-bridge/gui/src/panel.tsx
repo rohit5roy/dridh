@@ -5,7 +5,7 @@
  */
 import type { IpcClient, MountedSession, Persisted, SessionScreen, SetupContext } from "@opencode/plugin/gui"
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js"
-import { type Challenge, type Failure, failure, readReply } from "./commands.ts"
+import { besideAnchor, type Challenge, type Failure, failure, isRepositoryUrl, readReply } from "./commands.ts"
 import type { DridhDesktop } from "./contract.ts"
 
 type Json = any // eslint-disable-line @typescript-eslint/no-explicit-any -- `dridh ui` JSON, documented in the CLI
@@ -171,7 +171,249 @@ function Overview(props: { env: Env; project: string; state: Json; onOpen: (stag
       </section>
 
       <DocumentTree env={props.env} project={props.project} state={props.state} onOpen={props.onOpen} />
+
+      <Show when={props.state.delivery}>
+        <Delivery env={props.env} project={props.project} delivery={props.state.delivery} />
+      </Show>
+
+      <Repositories env={props.env} project={props.project} />
     </div>
+  )
+}
+
+const REPOSITORY_STATE: Record<string, Status> = {
+  ready: { label: "Ready", tone: "success" },
+  missing: { label: "Not on this computer", tone: "attention" },
+  not_git: { label: "Not a Git repository", tone: "danger" },
+  different_remote: { label: "Different remote", tone: "danger" },
+}
+
+/** The repositories a feature may change (`dridh ui repositories`): the anchor keeps the documents; a missing one is
+ *  cloned into a folder the person confirms; another can be added by its folder or URL. */
+function Repositories(props: { env: Env; project: string }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [data, setData] = createSignal<Json>()
+  const [error, setError] = createSignal<Failure>()
+  const load = async () => {
+    const reply = readReply<Json>(await desk.read({ project: props.project, args: ["ui", "repositories"] }).catch((e: unknown) => failure(e)))
+    if (reply.ok) { setData(reply.data); setError(undefined) } else setError(reply.error)
+  }
+  createEffect(on(() => props.project, () => void load()))
+  const anchorPath = () => String((data()?.repositories ?? [])[0]?.path ?? props.project)
+  const add = () => ctx.dialogs.open((dialog) => (
+    <AddRepositoryDialog env={props.env} project={props.project} anchorPath={anchorPath()} close={() => dialog.close()} done={load} />
+  ))
+  const clone = (item: Json) => ctx.dialogs.open((dialog) => (
+    <CloneDialog env={props.env} project={props.project} repository={item} close={() => dialog.close()} done={load} />
+  ))
+  return (
+    <section class="dridh-stack dridh-stack--tight" aria-labelledby="dridh-repositories">
+      <div class="dridh-card__head">
+        <h2 class="dridh-h2" id="dridh-repositories">Repositories</h2>
+        <ui.Button variant="ghost" size="small" icon="plus" onClick={add}>Add a repository</ui.Button>
+      </div>
+      <Show when={error()}><Problem error={error()!} /></Show>
+      <Show when={data()} fallback={<Show when={!error()}><div class="dridh-muted"><ui.Loader size="small" /></div></Show>}>
+        <ul class="dridh-repos">
+          <For each={data().repositories}>
+            {(item: Json) => (
+              <li class="dridh-repo">
+                <span class="dridh-repo__icon"><ui.Icon name={item.anchor ? "pin" : "folder"} /></span>
+                <span class="dridh-repo__body">
+                  <span class="dridh-repo__name">{item.name}
+                    <span class="dridh-muted dridh-small">{item.anchor ? " · anchor, keeps the documents" : ` · pull requests to ${item.base_branch}`}</span>
+                  </span>
+                  <span class="dridh-mono dridh-muted dridh-repo__path" title={item.url ?? ""}>{item.path}</span>
+                  <Show when={item.reason && item.state !== "missing"}><span class="dridh-small dridh-repo__reason">{item.reason}</span></Show>
+                </span>
+                <span class="dridh-repo__side">
+                  <Pill status={REPOSITORY_STATE[item.state] ?? { label: item.state, tone: "neutral" }} env={props.env} />
+                  <Show when={item.state === "missing" && item.can_clone}>
+                    <ui.Button variant="neutral" size="small" icon="download" onClick={() => clone(item)}>Clone…</ui.Button>
+                  </Show>
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+        <Show when={!data().multi_repository}>
+          <p class="dridh-muted dridh-small">Only this project. Add another repository when a feature also changes code there; the design then assigns each component to a repository.</p>
+        </Show>
+      </Show>
+    </section>
+  )
+}
+
+/** Add a repository: its folder on this computer, or its URL and the folder to clone it into (proposed, editable). */
+function AddRepositoryDialog(props: { env: Env; project: string; anchorPath: string; close: () => void; done: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [name, setName] = createSignal("")
+  const [source, setSource] = createSignal("")
+  const [into, setInto] = createSignal("")
+  const [edited, setEdited] = createSignal(false)
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal<Failure>()
+  const url = () => isRepositoryUrl(source())
+  const slug = () => name().trim()
+  createEffect(() => { if (!edited()) setInto(slug() ? besideAnchor(props.anchorPath, slug()) : "") })
+  const ready = () => Boolean(slug() && source().trim() && (!url() || into().trim()))
+  const submit = async () => {
+    if (!ready() || busy()) return
+    setBusy(true)
+    setError(undefined)
+    const args = ["repo", "add", slug(), source().trim(), ...(url() ? ["--into", into().trim()] : [])]
+    const reply = readReply<Json>(await desk.record({ project: props.project, args }).catch((e: unknown) => failure(e)))
+    setBusy(false)
+    if (!reply.ok) return setError(reply.error)
+    ctx.toast.show({ title: `${slug()} added`, description: reply.data?.cloned ? `Cloned into ${into().trim()} and indexed.` : "Its code is indexed for the agents.", variant: "success" })
+    await props.done()
+    props.close()
+  }
+  return (
+    <ui.Dialog title="Add a repository" description="A repository this project's features may change. Dridh opens its pull requests there; the documents stay in this project." size="fit"
+      footer={<><ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
+        <ui.Button variant="contrast" icon={url() ? "download" : "plus"} busy={busy()} disabled={!ready()} onClick={() => void submit()}>{url() ? "Clone and add" : "Add"}</ui.Button></>}>
+      <div class="dridh-dialog">
+        <Show when={error()}><Problem error={error()!} /></Show>
+        <label class="dridh-field">
+          <span class="dridh-field__label">Name</span>
+          <ui.TextInput value={name()} onInput={(v: string) => setName(v.toLowerCase().replace(/[^a-z0-9-]/g, "-"))} label="Name" placeholder="payments" size="large" class="dridh-wide" autofocus />
+          <span class="dridh-field__hint">Lowercase letters, digits and hyphens. The design names components by it.</span>
+        </label>
+        <label class="dridh-field">
+          <span class="dridh-field__label">Folder or URL</span>
+          <ui.TextInput value={source()} onInput={setSource} label="Folder or URL" placeholder="/work/payments or git@github.com:acme/payments.git" size="large" class="dridh-wide" />
+        </label>
+        <Show when={url()}>
+          <label class="dridh-field">
+            <span class="dridh-field__label">Clone into</span>
+            <ui.TextInput value={into()} onInput={(v: string) => { setEdited(true); setInto(v) }} onSubmit={() => void submit()} label="Clone into" size="large" class="dridh-wide dridh-mono" />
+            <span class="dridh-field__hint">Proposed: next to this project. Change it if you keep repositories elsewhere; the folders need no common parent.</span>
+          </label>
+        </Show>
+      </div>
+    </ui.Dialog>
+  )
+}
+
+/** Clone a listed repository that is missing on this computer, into the folder the person confirms. */
+function CloneDialog(props: { env: Env; project: string; repository: Json; close: () => void; done: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [into, setInto] = createSignal(String(props.repository.proposed_location ?? ""))
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal<Failure>()
+  const submit = async () => {
+    if (!into().trim() || busy()) return
+    setBusy(true)
+    setError(undefined)
+    const reply = readReply(await desk.record({ project: props.project, args: ["repo", "clone", props.repository.name, "--into", into().trim()] }).catch((e: unknown) => failure(e)))
+    setBusy(false)
+    if (!reply.ok) return setError(reply.error)
+    ctx.toast.show({ title: `${props.repository.name} cloned`, description: into().trim(), variant: "success" })
+    await props.done()
+    props.close()
+  }
+  return (
+    <ui.Dialog title={`Clone ${props.repository.name}`} description="This project lists it, but it is not on this computer." size="fit"
+      footer={<><ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
+        <ui.Button variant="contrast" icon="download" busy={busy()} disabled={!into().trim()} onClick={() => void submit()}>Clone here</ui.Button></>}>
+      <div class="dridh-dialog">
+        <Show when={error()}><Problem error={error()!} /></Show>
+        <dl class="dridh-facts"><dt>From</dt><dd class="dridh-mono">{props.repository.url}</dd></dl>
+        <label class="dridh-field">
+          <span class="dridh-field__label">Clone into</span>
+          <ui.TextInput value={into()} onInput={setInto} onSubmit={() => void submit()} label="Clone into" size="large" class="dridh-wide dridh-mono" autofocus />
+          <span class="dridh-field__hint">Proposed: next to this project. Dridh uses your own Git access and clones only after you confirm.</span>
+        </label>
+      </div>
+    </ui.Dialog>
+  )
+}
+
+/** The latest run's pull requests and, when merging is on, Merge in order with a typed confirmation. */
+function Delivery(props: { env: Env; project: string; delivery: Json }) {
+  const { ctx } = props.env
+  const ui = ctx.ui
+  const d = () => props.delivery
+  const merge = () => ctx.dialogs.open((dialog) => (
+    <TypedDecisionDialog env={props.env} project={props.project} args={["deliver", "merge", d().run_id]} title="Merge the pull requests in order"
+      description="Dridh merges each pull request on GitHub after the ones it depends on, only with its checks green, then the documents last. The first problem stops it; nothing is reverted."
+      action="Merge" done={`Merged in order`} close={() => dialog.close()} />
+  ))
+  return (
+    <section class="dridh-card dridh-stack dridh-stack--tight" aria-labelledby="dridh-delivery">
+      <div class="dridh-card__head">
+        <h2 class="dridh-h2" id="dridh-delivery">Pull requests</h2>
+        <span class="dridh-muted dridh-small">{d().merged} of {d().pull_requests} merged</span>
+      </div>
+      <Show when={d().merge_enabled} fallback={
+        <p class="dridh-muted dridh-small">Merging is yours on GitHub. To let Dridh merge them in order, set <code>delivery.merge: true</code> in <code>.opencode/dridh/dridh.yaml</code>.</p>}>
+        <Show when={d().to_merge > 0} fallback={<p class="dridh-muted dridh-small">Every pull request of this run is merged.</p>}>
+          <div><ui.Button variant="contrast" icon="branch" onClick={merge}>Merge {d().to_merge} in order…</ui.Button></div>
+        </Show>
+      </Show>
+    </section>
+  )
+}
+
+/** A decision with no reviewer name: Dridh shows what it will do and the phrase; the person types it. */
+function TypedDecisionDialog(props: { env: Env; project: string; args: string[]; title: string; description: string; action: string; done: string; close: () => void }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [challenge, setChallenge] = createSignal<Challenge>()
+  const [typed, setTyped] = createSignal("")
+  const [busy, setBusy] = createSignal(true)
+  const [error, setError] = createSignal<Failure>()
+  const [outcome, setOutcome] = createSignal<Json>()
+  let finished = false
+  onCleanup(() => { const c = challenge(); if (c && !finished) void desk.cancel(c.id) })
+  void (async () => {
+    const reply = readReply<Json>(await desk.begin({ project: props.project, args: props.args }).catch((e: unknown) => failure(e)))
+    setBusy(false)
+    if (!reply.ok) return setError(reply.error)
+    if (reply.data.done) { finished = true; return setOutcome(reply.data.result) }
+    setChallenge(reply.data as Challenge)
+  })()
+  const confirm = async () => {
+    const c = challenge()
+    if (!c || !typed().trim()) return
+    setBusy(true)
+    finished = true
+    const reply = readReply<Json>(await desk.finish({ id: c.id, typed: typed() }).catch((e: unknown) => failure(e)))
+    setBusy(false)
+    setChallenge(undefined)
+    if (!reply.ok) return setError(reply.error)
+    setOutcome(reply.data)
+    ctx.toast.show({ title: reply.data?.complete ? props.done : "Stopped", description: reply.data?.reason ?? "", variant: reply.data?.complete ? "success" : "default" })
+  }
+  return (
+    <ui.Dialog title={props.title} description={props.description} size="fit"
+      footer={<><ui.Button variant="ghost" onClick={props.close}>{outcome() ? "Close" : "Cancel"}</ui.Button>
+        <Show when={challenge()}><ui.Button variant="contrast" busy={busy()} disabled={!typed().trim()} onClick={() => void confirm()}>{props.action}</ui.Button></Show></>}>
+      <div class="dridh-dialog">
+        <Show when={error()}><Problem error={error()!} /></Show>
+        <Show when={busy() && !challenge()}><div class="dridh-center"><ui.Loader size="large" /></div></Show>
+        <Show when={challenge()}>
+          <Show when={challenge()!.summary}><pre class="dridh-summary">{challenge()!.summary}</pre></Show>
+          <div class="dridh-field" ref={(el) => setTimeout(() => el.querySelector("input")?.focus(), 50)}>
+            <span class="dridh-field__label">To continue, type exactly</span>
+            <code class="dridh-phrase">{challenge()!.expected}</code>
+            <ui.TextInput value={typed()} onInput={setTyped} onSubmit={() => void confirm()} label="Confirmation" placeholder="Type the text above" size="large" class="dridh-wide" autofocus invalid={Boolean(typed()) && !challenge()!.expected.startsWith(typed())} />
+          </div>
+        </Show>
+        <Show when={outcome()}>
+          <div class={`dridh-callout ${outcome().complete ? "dridh-callout--success" : "dridh-callout--attention"}`}>
+            <strong>{outcome().complete ? `Merged ${outcome().merged?.length ?? 0} pull request(s), then the documents.` : `Stopped at ${outcome().stopped_at}.`}</strong>
+            <Show when={outcome().reason}><span>{outcome().reason}</span></Show>
+            <Show when={outcome().recovery}><span>{outcome().recovery}</span></Show>
+          </div>
+          <ul class="dridh-small"><For each={outcome().merged ?? []}>{(m: Json) => <li class="dridh-mono">{m.repository} #{m.number} {m.story_id}</li>}</For></ul>
+        </Show>
+      </div>
+    </ui.Dialog>
   )
 }
 
@@ -231,7 +473,7 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
     <section class="dridh-stack dridh-stack--tight" aria-labelledby="dridh-all-documents">
       <div class="dridh-card__head">
         <h2 class="dridh-h2" id="dridh-all-documents">All documents</h2>
-        <span class="dridh-mono dridh-muted">{tree()?.root ?? "docs/dridh"}/</span>
+        <span class="dridh-mono dridh-muted">{(props.state?.repositories ?? []).length ? `${props.state.repositories[0].name}: ` : ""}{tree()?.root ?? "docs/dridh"}/</span>
       </div>
       <Show when={error()}><Problem error={error()!} /></Show>
       <Show when={tree()} fallback={<Show when={!error()}><div class="dridh-muted"><ui.Loader size="small" /></div></Show>}>

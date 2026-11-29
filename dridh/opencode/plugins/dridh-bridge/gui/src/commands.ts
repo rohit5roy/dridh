@@ -12,11 +12,22 @@ export const READ: readonly (readonly string[])[] = [
   ["ui", "state"],
   ["ui", "document"],
   ["ui", "documents"],
+  ["ui", "repositories"],
 ]
 
-/** Records a person makes without a typed confirmation, as in the terminal panel: ticking a checklist item. */
+/** Records a person makes without a typed confirmation, as in the terminal panel: ticking a checklist item, and the
+ *  repository list (adding a repository, or cloning a missing one into the folder the person confirmed in the dialog). */
 export const RECORD: readonly (readonly string[])[] = [
   ["reviews", "checklist"],
+  ["repo", "add"],
+  ["repo", "clone"],
+  ["repo", "move"],
+]
+
+/** Records that may take long (a clone); every other command must answer within a minute. */
+export const SLOW: readonly (readonly string[])[] = [
+  ["repo", "add"],
+  ["repo", "clone"],
 ]
 
 /** Decisions. Each one asks for the typed confirmation Dridh shows; the person types it in the app's dialog. */
@@ -24,6 +35,7 @@ export const CONFIRM: readonly (readonly string[])[] = [
   ["ideator", "approve"],
   ["designer", "approve"],
   ["planner", "approve"],
+  ["deliver", "merge"],
 ]
 
 /** Options the panel never passes itself: the project comes from the session, and the output format is fixed. */
@@ -80,4 +92,16 @@ export function pythonFromShebang(firstLine: string): string[] | undefined {
   if (!words.length) return undefined
   const program = words[0].endsWith("/env") ? words.slice(1) : words
   return program.length && /python[0-9.]*$/.test(program[0]) ? program : undefined
+}
+
+/** The folder next to the anchor: where Dridh proposes to clone a repository. Only a proposal; the person edits it. */
+export function besideAnchor(anchorPath: string, name: string): string {
+  const separator = anchorPath.includes("\\") && !anchorPath.includes("/") ? "\\" : "/"
+  const parent = anchorPath.replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, "")
+  return `${parent || separator}${parent.endsWith(separator) ? "" : separator}${name}`
+}
+
+/** URLs Git clones from (https, ssh, file, or user@host:path), as opposed to a folder on this computer. */
+export function isRepositoryUrl(text: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(text.trim()) || /^[\w.-]+@[\w.-]+:\S+$/.test(text.trim())
 }
