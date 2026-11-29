@@ -92,6 +92,7 @@ def test_generation_persists_usecase_projection_but_keeps_designer_locked_until_
     document = (project / "001-USE-CASES.md").read_text(encoding="utf-8")
     assert "ACT-01" in document and "UC-01" in document
     assert "SF-01.1" in document and "EF-01.1" in document
+    assert "## Journey Map" in document and "| UC-01 | STARTED_BY | ACT-01 | — |" in document  # from proposal.journey
     assert "| Q-001" not in document
     assert "Please clarify problem." in document
     assert (info.root / "artifacts" / "ideator" / session_id / "REVIEW-CHECKLIST.md").is_file()
@@ -105,6 +106,7 @@ def test_generation_persists_usecase_projection_but_keeps_designer_locked_until_
         assert [actor.actor_id for actor in model.actors] == ["ACT-01"]
         assert [item.use_case_id for item in model.use_cases] == ["UC-01"]
         assert [flow.flow_id for flow in model.flows] == ["SF-01.1", "EF-01.1"]
+        assert [(link.use_case_id, link.relation, link.reference) for link in model.links] == [("UC-01", "STARTED_BY", "ACT-01")]
 
     gate = service.gate(session_id)
     assert gate["unlocked"] is False

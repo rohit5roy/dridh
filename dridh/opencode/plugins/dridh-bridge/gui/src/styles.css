@@ -250,6 +250,14 @@
 .dridh-jnode__state--ok { color: var(--dridh-success); border-color: color-mix(in srgb, var(--dridh-success) 45%, transparent); }
 .dridh-jnode__state--bad { color: var(--dridh-danger); border-color: color-mix(in srgb, var(--dridh-danger) 45%, transparent); }
 .dridh-jnode__state--warn { color: var(--dridh-attention); border-color: color-mix(in srgb, var(--dridh-attention) 45%, transparent); }
+/* a Journey Map link (Table 1C): who starts a use case, and where the journey goes next */
+.dridh-jlink { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 11px;
+  line-height: 18px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--dridh-line); color: var(--dridh-muted); white-space: nowrap; }
+button.dridh-jlink { cursor: pointer; }
+button.dridh-jlink:hover, button.dridh-jlink:focus-visible { color: var(--dridh-text); border-color: var(--dridh-text); }
+.dridh-jlink--always_after { border-style: solid; border-width: 1.5px; color: var(--dridh-text); }
+.dridh-jlink--after { border-style: dashed; }
+.dridh-jlink--before { border-style: dotted; }
 .dridh-jnode__facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; padding: 0 12px 10px 34px; font-size: 12px; }
 .dridh-jnode__facts dt { color: var(--dridh-muted); }
 .dridh-jnode__facts dd { margin: 0; }

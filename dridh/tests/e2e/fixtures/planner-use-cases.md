@@ -1,6 +1,6 @@
 # Order Intake — Use Cases
 
-> **Standards Version:** 2.1.0  
+> **Standards Version:** 2.2.0  
 > **Document Status:** DRAFT  
 > **Last Updated:** 2026-11-06  
 > **Feature:** Order Intake
@@ -45,6 +45,13 @@ Customers need orders captured and paid for reliably.
 |---|---|---|---|---|---|---|---|
 | SF-02.1 | SUCCESS | — | Customer requests cancellation | ACT-01 | Submit cancellation | Cancellation is recorded | HIGH |
 | EF-02.1 | EXCEPTION | SF-02.1 | Order has already shipped | ACT-01 | Reject cancellation | Order is unchanged | HIGH |
+
+## Journey Map
+
+| Use Case | Relation | Reference | Condition |
+|---|---|---|---|
+| UC-01 | STARTED_BY | ACT-01 | The customer has a basket to submit |
+| UC-02 | AFTER | SF-01.2 | A paid order can be cancelled until it ships |
 
 ## Assumptions and Constraints
 

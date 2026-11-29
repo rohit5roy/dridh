@@ -49,7 +49,8 @@ INVOCATION_SCHEMA_VERSION = 14  # tool_invocation audit table
 LEDGER_SCHEMA_VERSION = 15  # ledger_entry + ledger_import
 FEATURE_FOLDER_SCHEMA_VERSION = 16  # feature_folder: each new feature's documents folder
 PULL_REQUEST_URL_SCHEMA_VERSION = 17  # pull_request unique by URL: several repositories each have a PR #1
-CURRENT_SCHEMA_VERSION = PULL_REQUEST_URL_SCHEMA_VERSION
+JOURNEY_MAP_SCHEMA_VERSION = 18  # use_case_journey_link: Table 1C of Standards 2.2.0
+CURRENT_SCHEMA_VERSION = JOURNEY_MAP_SCHEMA_VERSION
 
 _V2_ADDITIONS = """
 CREATE TABLE IF NOT EXISTS task_dependencies (
@@ -176,7 +177,7 @@ def migrate_v1_to_v2(db_path: Path) -> dict[str, Any]:
     try:
         conn.execute("PRAGMA foreign_keys = ON")
         current = _current_schema_version(conn)
-        if current in (PHASE3_SCHEMA_VERSION, PHASE5_SCHEMA_VERSION, USECASE_SCHEMA_VERSION, DESIGN_SCHEMA_VERSION, CDD_SCOPE_SCHEMA_VERSION, PLANNING_SCHEMA_VERSION, REVIEW_SCHEMA_VERSION, PHASE5_EXECUTION_SCHEMA_VERSION, PHASE5_COMPLETE_SCHEMA_VERSION, LIFECYCLE_SCHEMA_VERSION, RUNS_SCHEMA_VERSION, STORY_STATUS_SCHEMA_VERSION, INVOCATION_SCHEMA_VERSION, LEDGER_SCHEMA_VERSION, FEATURE_FOLDER_SCHEMA_VERSION, PULL_REQUEST_URL_SCHEMA_VERSION):
+        if current in (PHASE3_SCHEMA_VERSION, PHASE5_SCHEMA_VERSION, USECASE_SCHEMA_VERSION, DESIGN_SCHEMA_VERSION, CDD_SCOPE_SCHEMA_VERSION, PLANNING_SCHEMA_VERSION, REVIEW_SCHEMA_VERSION, PHASE5_EXECUTION_SCHEMA_VERSION, PHASE5_COMPLETE_SCHEMA_VERSION, LIFECYCLE_SCHEMA_VERSION, RUNS_SCHEMA_VERSION, STORY_STATUS_SCHEMA_VERSION, INVOCATION_SCHEMA_VERSION, LEDGER_SCHEMA_VERSION, FEATURE_FOLDER_SCHEMA_VERSION, PULL_REQUEST_URL_SCHEMA_VERSION, JOURNEY_MAP_SCHEMA_VERSION):
             return {"from_version": current, "to_version": current, "backup_path": None, "migrated": False}
         if current != PHASE2_SCHEMA_VERSION:
             raise DridhError(
@@ -502,6 +503,10 @@ def migrate_to_current(db_path: Path) -> dict[str, Any]:
         version = schema_version(db_path)
     if version == FEATURE_FOLDER_SCHEMA_VERSION:
         steps.append(migrate_v16_to_v17(db_path))
+        version = schema_version(db_path)
+    if version == PULL_REQUEST_URL_SCHEMA_VERSION:
+        from dridh.state.usecases import JOURNEY_LINK_STATEMENTS
+        steps.append(_apply_statements(db_path, expected=17, target=18, statements=JOURNEY_LINK_STATEMENTS, label="v17-journey-map"))
     return {
         "to_version": CURRENT_SCHEMA_VERSION,
         "steps": steps,

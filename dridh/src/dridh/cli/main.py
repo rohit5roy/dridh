@@ -27,7 +27,7 @@ from dridh.common.redaction import redact
 from dridh.cli.render import force_json, render, render_error, to_json, wants_json
 from dridh.document_contracts.findings import Finding, ValidationResult
 from dridh.document_contracts.ledger_store import load_ledger_decisions, record_ledger_decision
-from dridh.document_contracts.registry import ContractBundleError, load_contract_bundle
+from dridh.document_contracts.registry import DEFAULT_CONTRACT_VERSION, ContractBundleError, load_contract_bundle
 from dridh.document_contracts.markdown import parse_tables, plain
 from dridh.document_contracts.validator import (
     H_LEDGER,
@@ -959,7 +959,7 @@ app.add_typer(ledger_app, name="ledger")
 
 @contracts_app.command("verify")
 def contracts_verify(
-    version: str = typer.Option("2.1.0", "--version", help="Versioned standards/template bundle to verify."),
+    version: str = typer.Option(DEFAULT_CONTRACT_VERSION, "--version", help="Versioned standards/template bundle to verify."),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable contract metadata."),
 ) -> None:
     """Verify packaged standard and template hashes against their manifest."""
@@ -990,7 +990,7 @@ def contracts_verify(
 
 @contracts_app.command("show")
 def contracts_show(
-    version: str = typer.Option("2.1.0", "--version", help="Versioned standards/template bundle to display."),
+    version: str = typer.Option(DEFAULT_CONTRACT_VERSION, "--version", help="Versioned standards/template bundle to display."),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable contract metadata."),
 ) -> None:
     """Show verified versions, provenance and hashes for the packaged contract bundle."""
@@ -1110,7 +1110,7 @@ def validate_tdd_command(
     sanitize: bool = typer.Option(False, "--sanitize", help="Validate the sanitised text (comments and aside callouts removed). The file is never modified."),
     json_output: bool = JSON_OPTION,
 ) -> None:
-    """Validate a Technical Design Document against Tech-Design-Template 2.1.0."""
+    """Validate a Technical Design Document against the Tech-Design-Template of its Standards Version."""
 
     content = _read_input("tdd", path, json_output)
     details: dict[str, Any] | None = None

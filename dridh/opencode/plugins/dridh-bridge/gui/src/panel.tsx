@@ -845,7 +845,9 @@ function ChangesDialog(props: { env: Env; noun: string; file: string; screen: Se
 
 /** All the use cases as one tree of user journeys (`dridh ui journeys`): the feature at the root, its use cases, each
  *  one's success steps in order, and the branches that leave each step, colour-coded by kind. Every level folds open and
- *  closed. Everything shown comes from Dridh's reading of the document, which follows the numbering contract the
+ *  closed. How the use cases connect comes from the document's Journey Map (Table 1C) only: a use case shows who starts
+ *  it and what it must come before, and a flow shows the use cases that may or always come after it; a click on one
+ *  goes there. Everything shown comes from Dridh's reading of the document, which follows the numbering contract the
  *  validator enforces; the panel places nothing itself. */
 function JourneysView(props: { env: Env; project: string; state: Json; onBack: () => void; onDocument: (useCase: string) => void }) {
   const { ctx, desk } = props.env
@@ -868,6 +870,21 @@ function JourneysView(props: { env: Env; project: string; state: Json; onBack: (
   const setAll = (fold: boolean) => setClosed(Object.fromEntries(everything().map((id: string) => [id, fold])))
   const visible = (node: Json) => !hidden()[node.kind]
   const total = () => Object.values(data()?.counts ?? {}).reduce((sum: number, n) => sum + Number(n), 0)
+  const THEN: Record<string, string> = { AFTER: "then may", ALWAYS_AFTER: "then always" }
+  const goTo = (useCase: string) => {
+    setClosed((all) => ({ ...all, [ROOT]: false, [useCase]: false }))
+    queueMicrotask(() => document.getElementById(`dridh-uc-${useCase}`)?.scrollIntoView({ block: "start", behavior: "smooth" }))
+  }
+  const Next = (p: { node: Json }): JSX.Element => (
+    <For each={p.node.next ?? []}>
+      {(link: Json) => (
+        <button type="button" class={`dridh-jlink dridh-jlink--${link.relation.toLowerCase()}`} onClick={() => goTo(link.use_case)}
+          title={`${link.condition} · go to ${link.use_case} ${link.title}`}>
+          <ui.Icon name="arrow-right" size="small" />{THEN[link.relation] ?? link.relation} <span class="dridh-mono">{link.use_case}</span>
+        </button>
+      )}
+    </For>
+  )
 
   const Fold = (p: { id: string; count: number; noun: string }): JSX.Element => (
     <button type="button" class="dridh-jt__fold" aria-expanded={!closed()[p.id]} disabled={!p.count}
@@ -893,6 +910,7 @@ function JourneysView(props: { env: Env; project: string; state: Json; onBack: (
               <span class={`dridh-jnode__state dridh-jnode__state--${p.node.state.tone}`}>{p.node.state.label}</span>
             </Show>
           </button>
+          <Next node={p.node} />
         </div>
         <Show when={open()}>
           <dl class="dridh-jnode__facts">
@@ -902,6 +920,9 @@ function JourneysView(props: { env: Env; project: string; state: Json; onBack: (
             <dt>Result</dt><dd>{p.node.result}</dd>
             <dt>Priority</dt><dd>{p.node.priority}</dd>
             <Show when={p.node.origin}><dt>Leaves</dt><dd class="dridh-mono">{p.node.origin}</dd></Show>
+            <For each={p.node.next ?? []}>
+              {(link: Json) => <><dt>{link.relation === "ALWAYS_AFTER" ? "Always then" : "May then"}</dt><dd><span class="dridh-mono">{link.use_case}</span> {link.title}: {link.condition}</dd></>}
+            </For>
           </dl>
         </Show>
       </div>
@@ -948,6 +969,19 @@ function JourneysView(props: { env: Env; project: string; state: Json; onBack: (
             </div>
           </Show>
 
+          <Show when={data().journey && !data().journey.mapped}>
+            <div class="dridh-callout" role="note">
+              <strong>This document has no Journey Map.</strong>
+              <span>It was written under Standards 2.1.0, so nothing says how its use cases connect; they are shown side by side, unconnected.</span>
+            </div>
+          </Show>
+          <Show when={data().journey?.unresolved?.length}>
+            <div class="dridh-callout dridh-callout--danger" role="alert">
+              <strong>Journey links that could not be placed</strong>
+              <ul><For each={data().journey.unresolved}>{(row: Json) => <li><span class="dridh-mono">{row.use_case} {row.relation} {row.reference}</span>: {row.reason}</li>}</For></ul>
+            </div>
+          </Show>
+
           <div class="dridh-jt" role="tree" aria-label="Use case journeys">
             <div class="dridh-jt__root">
               <Fold id={ROOT} count={data().use_cases.length} noun="use cases" />
@@ -962,7 +996,7 @@ function JourneysView(props: { env: Env; project: string; state: Json; onBack: (
                     const flows = () => [...uc.path, ...uc.path.flatMap((s: Json) => s.branches)]
                     const tracked = () => flows().filter((n: Json) => n.state)
                     return (
-                      <li class="dridh-jt__item dridh-jt__item--uc" role="treeitem" aria-expanded={!closed()[uc.id]}>
+                      <li id={`dridh-uc-${uc.id}`} class="dridh-jt__item dridh-jt__item--uc" role="treeitem" aria-expanded={!closed()[uc.id]}>
                         <div class="dridh-jt__uc">
                           <Fold id={uc.id} count={uc.path.length} noun="steps" />
                           <span class="dridh-jt__uc-id dridh-mono">{uc.id}</span>
@@ -972,6 +1006,16 @@ function JourneysView(props: { env: Env; project: string; state: Json; onBack: (
                               {(kind: Json) => <Show when={uc.counts[kind.type]}><span class={`dridh-count dridh-k--${kind.kind}`} title={kind.label}>{uc.counts[kind.type]}</span></Show>}
                             </For>
                           </span>
+                          <For each={uc.starts ?? []}>
+                            {(start: Json) => <span class="dridh-jlink dridh-jlink--start" title={start.condition}><ui.Icon name="enter" size="small" />Started by {start.actor_name}</span>}
+                          </For>
+                          <For each={uc.before ?? []}>
+                            {(before: Json) => (
+                              <button type="button" class="dridh-jlink dridh-jlink--before" onClick={() => goTo(before.use_case)} title={`${before.condition} · go to ${before.use_case}`}>
+                                Before <span class="dridh-mono">{before.flow}</span>
+                              </button>
+                            )}
+                          </For>
                         </div>
                         <p class="dridh-jt__uc-meta dridh-muted dridh-small">
                           {uc.actor_name || uc.actor} · {uc.trigger}

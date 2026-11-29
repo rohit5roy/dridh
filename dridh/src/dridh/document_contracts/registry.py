@@ -11,7 +11,7 @@ import re
 import typing
 
 
-DEFAULT_CONTRACT_VERSION = "2.1.0"
+DEFAULT_CONTRACT_VERSION = "2.2.0"
 _VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 
 

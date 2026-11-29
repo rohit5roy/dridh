@@ -15,9 +15,16 @@ numbering contract, enforced by the use-case validator, so the tree is read stra
     └── UC-02 Cancel an order
         └── SF-02.1 ...
 
+How the use cases connect into the feature's one journey comes from the document's Journey Map (Table 1C) alone:
+who starts each use case (STARTED_BY), and which flow of another use case it comes AFTER, ALWAYS_AFTER or BEFORE.
+Each link is attached where it is read: a use case lists its starts and its BEFORE links, and a flow lists the use
+cases that may (AFTER) or always (ALWAYS_AFTER) follow it. A Standards 2.1.0 document has no map; its use cases are
+returned unconnected with ``journey.mapped`` false, never ordered by guesswork.
+
 Nothing is inferred or repaired. A document that does not validate still gets its tree, together with the validator's
 findings, and a branch whose origin is not a success step of its use case is listed under ``unattached`` rather than
-placed somewhere plausible. Read-only.
+placed somewhere plausible; a journey link whose use case or reference does not resolve is listed under
+``journey.unresolved``. Read-only.
 """
 
 from __future__ import annotations
@@ -58,7 +65,9 @@ def _node(flow: FlowRecord, actors: dict[str, str], states: dict[str, dict[str, 
 
 
 def journeys(model: UseCaseModel, *, states: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """``{use_cases: [{id, title, actor, trigger, category, path: [step + branches], unattached, counts}], counts, kinds}``.
+    """``{use_cases: [{id, title, actor, trigger, category, path: [step + branches], unattached, counts, starts, before}],
+    journey: {mapped, starts, links, unresolved}, counts, kinds}``; every flow node carries ``next`` (the use cases
+    that come after it).
 
     ``states``: optional per-flow execution state (flow ID -> {state, label, tone}) from the coverage matrix.
     """
@@ -89,11 +98,47 @@ def journeys(model: UseCaseModel, *, states: dict[str, dict[str, Any]] | None = 
             "id": use_case.use_case_id, "title": use_case.title, "actor": use_case.primary_actor_id,
             "actor_name": actors.get(use_case.primary_actor_id, ""), "trigger": use_case.trigger_text,
             "category": use_case.category, "path": path, "unattached": unattached, "counts": counts,
+            "starts": [], "before": [],
         })
     known = {use_case.use_case_id for use_case in model.use_cases}
     orphans = [_node(flow, actors, states) for flow in model.flows if flow.parent_use_case_id not in known]
-    return {"use_cases": use_cases, "orphans": orphans, "counts": totals,
+    return {"use_cases": use_cases, "orphans": orphans, "counts": totals, "journey": _connect(model, use_cases, actors),
             "kinds": [{"type": flow_type, **kind} for flow_type, kind in KINDS.items()]}
+
+
+def _connect(model: UseCaseModel, use_cases: list[dict[str, Any]], actors: dict[str, str]) -> dict[str, Any]:
+    """Attach each Table 1C row where it is read; rows that do not resolve are returned, not placed."""
+    by_id = {uc["id"]: uc for uc in use_cases}
+    nodes = {node["id"]: (uc, node) for uc in use_cases for step in uc["path"] for node in [step, *step["branches"]]}
+    nodes.update({node["id"]: (uc, node) for uc in use_cases for node in uc["unattached"]})
+    for _, node in nodes.values():
+        node["next"] = []
+    links, unresolved = [], []
+    for link in sorted(model.links, key=lambda item: item.position):
+        row = {"use_case": link.use_case_id, "relation": link.relation, "reference": link.reference, "condition": link.condition}
+        target = by_id.get(link.use_case_id)
+        if target is None:
+            unresolved.append({**row, "reason": "use case not in the document"})
+            continue
+        if link.relation == "STARTED_BY":
+            if link.reference not in actors:
+                unresolved.append({**row, "reason": "actor not in the Actors Registry"})
+                continue
+            target["starts"].append({"actor": link.reference, "actor_name": actors[link.reference], "condition": link.condition})
+        else:
+            owner, node = nodes.get(link.reference, (None, None))
+            if node is None or owner is target:
+                unresolved.append({**row, "reason": "not a flow of another use case"})
+                continue
+            row["reference_use_case"] = owner["id"]
+            if link.relation == "BEFORE":
+                target["before"].append({"flow": link.reference, "use_case": owner["id"], "condition": link.condition})
+            else:
+                node["next"].append({"use_case": target["id"], "title": target["title"], "relation": link.relation,
+                                     "condition": link.condition})
+        links.append(row)
+    return {"mapped": bool(model.links), "starts": [uc["id"] for uc in use_cases if uc["starts"]],
+            "links": links, "unresolved": unresolved}
 
 
 def document_journeys(content: str, file: str, *, states: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -124,9 +169,17 @@ def render(data: dict[str, Any]) -> str:
     marks = {"success": "●", "alternative": "↳", "exception": "✕", "boundary": "▲", "rule": "§"}
     lines = [f"{(data.get('feature') or {}).get('name') or 'Use cases'} · use cases"]
 
+    words = {"AFTER": "then may", "ALWAYS_AFTER": "then always"}
+
     def flow(node: dict[str, Any]) -> str:
         state = f"   [{node['state']['label']}]" if node.get("state") else ""
-        return f"{marks.get(node['kind'], '?')} {node['id']}  {node['title']}{state}"
+        onward = "".join(f"   → {words[n['relation']]} {n['use_case']} ({n['condition']})" for n in node.get("next", []))
+        return f"{marks.get(node['kind'], '?')} {node['id']}  {node['title']}{state}{onward}"
+
+    def use_case(uc: dict[str, Any]) -> str:
+        placed = [f"started by {s['actor_name']}" for s in uc.get("starts", [])]
+        placed += [f"before {b['flow']}" for b in uc.get("before", [])]
+        return f"{uc['id']}  {uc['title']}   ({uc['actor_name'] or uc['actor']}: {uc['trigger']})" + (f"   [{'; '.join(placed)}]" if placed else "")
 
     def walk(children: list[tuple[str, list[Any]]], prefix: str) -> None:
         for index, (text, grandchildren) in enumerate(children):
@@ -134,12 +187,17 @@ def render(data: dict[str, Any]) -> str:
             lines.append(f"{prefix}{'└── ' if last else '├── '}{text}")
             walk(grandchildren, prefix + ("    " if last else "│   "))
 
-    walk([(f"{uc['id']}  {uc['title']}   ({uc['actor_name'] or uc['actor']}: {uc['trigger']})",
+    walk([(use_case(uc),
            [*[(flow(step), [(flow(branch), []) for branch in step["branches"]]) for step in uc["path"]],
             *[(flow(loose) + "   (origin not a success step of this use case)", []) for loose in uc["unattached"]]])
           for uc in data["use_cases"]], "")
     if data.get("orphans"):
         lines.append("Flows of a use case the document does not define: " + ", ".join(n["id"] for n in data["orphans"]))
+    journey = data.get("journey") or {}
+    if journey and not journey.get("mapped"):
+        lines.append("No Journey Map in this document (Standards 2.1.0): the use cases are shown unconnected.")
+    for row in journey.get("unresolved", []):
+        lines.append(f"Journey link not placed: {row['use_case']} {row['relation']} {row['reference']} ({row['reason']}).")
     validation = data.get("validation") or {}
     if validation and not validation.get("ok"):
         lines.append(f"The document does not validate ({len(validation.get('errors', []))} error(s)); run `dridh validate use-cases`.")

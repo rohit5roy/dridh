@@ -19,7 +19,7 @@ from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.document_contracts.identifiers import CoordinatorIdAllocator
-from dridh.document_contracts.validator import STANDARDS_VERSION, validate_use_cases
+from dridh.document_contracts.validator import JOURNEY_RELATIONS, STANDARDS_VERSION, cyclic_nodes, validate_use_cases
 from dridh.integrations.opencode import OpenCodeRunner
 from dridh.jev import JevClient
 from dridh.orchestration.repair import call_with_repair
@@ -55,9 +55,10 @@ CHECKLIST = (
     "Every use case has an ordered primary success flow",
     "Every branch references an exact success-flow origin in the same use case",
     "Every actor and flow reference resolves",
+    "The Journey Map says who starts each use case and which flows it comes after or before",
     "Priority, assumptions, constraints and out-of-scope behaviour are documented",
     "Q&A log represents the complete discovery session",
-    "The canonical v2.1.0 Use Case validator passes",
+    f"The canonical v{STANDARDS_VERSION} Use Case validator passes",
     "The generated source revision and SQLite projection match",
 )
 
@@ -136,6 +137,59 @@ def _atomic_pair(json_path: Path, json_text: str, notes_path: Path, notes_text: 
         for _, backup in backups:
             if backup:
                 Path(backup).unlink(missing_ok=True)
+
+
+def _position(value: Any, size: int, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= size:
+        raise IdeatorError(f"journey {field} must be a 1-based position from 1 to {size}")
+    return value
+
+
+def _validate_journey(journey: Any, cases: list[dict[str, Any]], actor_names: set[str]) -> None:
+    """The proposal's journey rows: structure and references here; the rendered Table 1C is then checked by the validator."""
+    if not isinstance(journey, list) or not journey:
+        raise IdeatorError("proposal.journey must list who starts each use case and what it comes after or before")
+    placed: set[int] = set()
+    seen: set[tuple[Any, ...]] = set()
+    always: dict[tuple[int, int], int] = {}
+    waits: dict[str, set[str]] = {}
+    for link in journey:
+        if not isinstance(link, dict) or link.get("relation") not in JOURNEY_RELATIONS:
+            raise IdeatorError(f"each journey row needs a relation: {', '.join(JOURNEY_RELATIONS)}")
+        relation = link["relation"]
+        use_case = _position(link.get("use_case"), len(cases), "use_case")
+        if relation == "STARTED_BY":
+            actor = link.get("actor")
+            if not isinstance(actor, str) or actor.casefold() not in actor_names:
+                raise IdeatorError(f"journey row for use case {use_case} is STARTED_BY an unknown actor")
+            key: tuple[Any, ...] = (use_case, relation, actor.casefold())
+            link["condition"] = str(link.get("condition") or "").strip() or "—"
+        else:
+            source = _position(link.get("from_use_case"), len(cases), "from_use_case")
+            if source == use_case:
+                raise IdeatorError(f"journey row for use case {use_case} links to its own flow; its flows are already ordered")
+            flow = _position(link.get("from_flow"), len(cases[source - 1]["flows"]), "from_flow")
+            key = (use_case, relation, source, flow)
+            if not isinstance(link.get("condition"), str) or not link["condition"].strip():
+                raise IdeatorError(f"journey row for use case {use_case} needs a condition saying when the link applies")
+            if relation == "ALWAYS_AFTER":
+                if always.setdefault((source, flow), use_case) != use_case:
+                    raise IdeatorError(f"flow {flow} of use case {source} can ALWAYS lead to only one use case")
+                waits.setdefault(str(use_case), set()).add(str(source))
+            elif relation == "BEFORE":
+                waits.setdefault(str(source), set()).add(str(use_case))
+        if key in seen:
+            raise IdeatorError(f"journey row for use case {use_case} appears more than once")
+        seen.add(key)
+        placed.add(use_case)
+    unplaced = [str(n) for n in range(1, len(cases) + 1) if n not in placed]
+    if unplaced:
+        raise IdeatorError(f"journey does not place use case(s) {', '.join(unplaced)}: nothing starts them or leads to them")
+    if not any(link["relation"] == "STARTED_BY" for link in journey):
+        raise IdeatorError("journey needs at least one STARTED_BY row: a journey has a start")
+    cyclic = cyclic_nodes(waits)
+    if cyclic:
+        raise IdeatorError(f"ALWAYS_AFTER and BEFORE rows make use cases {', '.join(cyclic)} wait for each other")
 
 
 def _string_list(value: Any, field: str) -> list[str]:
@@ -471,10 +525,18 @@ class IdeatorService:
                 "Create a complete structured Use Case proposal from this discovery log and analysis. Return JSON only. "
                 "Required shape: {title, problem_statement, scope, out_of_scope, assumptions, constraints, priority, "
                 "actors:[{name,type,status,description}], use_cases:[{title,primary_actor,trigger,category,objective,priority,"
-                "flows:[{type,subject,actor,action,result,priority,origin_step}]}]}. "
+                "flows:[{type,subject,actor,action,result,priority,origin_step}]}], "
+                "journey:[{use_case,relation,actor,from_use_case,from_flow,condition}]}. "
                 "Actor references must use actor names. Flow types: SUCCESS, ALTERNATIVE, EXCEPTION, BOUNDARY, BUSINESS_RULE. "
                 "origin_step for a branch is the 1-based position of the success step it branches from. "
-                "Every use case needs at least one SUCCESS step. Do not invent requirements; record uncertainty as assumptions.\n"
+                "Every use case needs at least one SUCCESS step. "
+                "journey places every use case in the feature's one journey, from the discovery answers only: "
+                "use_case and from_use_case are 1-based positions in use_cases, from_flow is the 1-based position in that "
+                "use case's flows. relation STARTED_BY names the actor who starts it; AFTER (it can start once that flow "
+                "happened), ALWAYS_AFTER (it always follows that flow) and BEFORE (it must be completed before that flow) "
+                "name from_use_case and from_flow of a different use case. condition says when the link applies. "
+                "Every use case needs at least one row and at least one row is STARTED_BY. "
+                "Do not invent requirements or links; record uncertainty as assumptions.\n"
                 "DISCOVERY:\n" + json.dumps(payload, ensure_ascii=False) + "\nANALYSIS:\n" + json.dumps(inquirer, ensure_ascii=False),
                 model=model,
                 validate=self._validate_proposal,
@@ -508,7 +570,7 @@ class IdeatorService:
         if not validation.ok:
             raise DridhError(
                 ErrorCode.VALIDATION_FAILED,
-                "The generated Use Case document does not satisfy Standards 2.1.0.",
+                f"The generated Use Case document does not satisfy Standards {STANDARDS_VERSION}.",
                 details=tuple(validation.errors[:20]),
                 recovery="Correct the discovery answers and regenerate; generated Markdown is not accepted without deterministic validation.",
             )
@@ -638,7 +700,7 @@ class IdeatorService:
         }
 
     def _validate_proposal(self, proposal: dict[str, Any]) -> None:
-        required = {"title", "problem_statement", "scope", "out_of_scope", "assumptions", "constraints", "priority", "actors", "use_cases"}
+        required = {"title", "problem_statement", "scope", "out_of_scope", "assumptions", "constraints", "priority", "actors", "use_cases", "journey"}
         if not isinstance(proposal, dict):
             raise IdeatorError("proposal must be one JSON object")
         missing = required - set(proposal)
@@ -695,6 +757,7 @@ class IdeatorService:
                 flow_priority = flow.get("priority", case.get("priority", proposal["priority"]))
                 if not isinstance(flow_priority, str) or flow_priority not in PRIORITIES:
                     raise IdeatorError(f"flow in {case['title']!r} has an invalid priority")
+        _validate_journey(proposal["journey"], cases, names)
 
     def _render_document(self, proposal: dict[str, Any], *, questions: list[dict[str, Any]] | None = None,
                          source_document: str = "001-USE-CASES.md") -> tuple[str, dict[str, Any]]:
@@ -720,10 +783,12 @@ class IdeatorService:
                     success_ids: list[str] = []
                     flows_out: list[dict[str, str]] = []
                     ordered_types = ("SUCCESS", "ALTERNATIVE", "EXCEPTION", "BOUNDARY", "BUSINESS_RULE")
+                    by_position: dict[int, str] = {}
                     for flow_type in ordered_types:
-                        for flow in (item for item in case["flows"] if item["type"] == flow_type):
+                        for position, flow in ((n, item) for n, item in enumerate(case["flows"], 1) if item["type"] == flow_type):
                             family = FLOW_TYPES[flow_type]
                             flow_id = allocator.allocate(family, parent=uc_id, source_document=source_document)
+                            by_position[position] = flow_id
                             if flow_type == "SUCCESS":
                                 success_ids.append(flow_id)
                             flows_out.append({
@@ -744,7 +809,8 @@ class IdeatorService:
                                 flow["origin"] = success_ids[origin_index]
                             except (ValueError, IndexError):
                                 raise IdeatorError(f"Branch {flow['flow_id']} origin_step must reference a success-flow position in {uc_id}") from None
-                    cases.append({**case, "use_case_id": uc_id, "primary_actor_id": actor_ids[case["primary_actor"].casefold()], "flows_out": flows_out})
+                    cases.append({**case, "use_case_id": uc_id, "primary_actor_id": actor_ids[case["primary_actor"].casefold()],
+                                  "flows_out": flows_out, "flow_ids": by_position})
         sections = [
             f"# {_cell(proposal['title'])} — Use Cases",
             "",
@@ -793,7 +859,14 @@ class IdeatorService:
             for flow in case["flows_out"]:
                 sections.append(f"| {flow['flow_id']} | {flow['type']} | {flow['origin']} | {_cell(flow['subject'])} | {flow['actor_id']} | {_cell(flow['action'])} | {_cell(flow['result'])} | {flow['priority']} |")
             sections.append("")
-        sections += ["## Assumptions and Constraints", ""]
+        sections += ["## Journey Map", "", "| Use Case | Relation | Reference | Condition |", "|---|---|---|---|"]
+        for link in proposal["journey"]:
+            if link["relation"] == "STARTED_BY":
+                reference = actor_ids[link["actor"].casefold()]
+            else:
+                reference = cases[link["from_use_case"] - 1]["flow_ids"][link["from_flow"]]
+            sections.append(f"| {cases[link['use_case'] - 1]['use_case_id']} | {link['relation']} | {reference} | {_cell(link['condition'])} |")
+        sections += ["", "## Assumptions and Constraints", ""]
         for item in proposal["assumptions"]:
             sections.append(f"- **Assumption:** {_cell(item)}")
         for item in proposal["constraints"]:

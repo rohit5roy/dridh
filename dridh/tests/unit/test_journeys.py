@@ -53,3 +53,40 @@ def test_the_kinds_are_the_validators_flow_types_and_render_draws_the_tree():
     assert text[1].startswith("├── UC-01  Place an order") and any(line.startswith("└── UC-02  Cancel an order") for line in text)
     assert "│   ├── ● SF-01.1  Customer submits basket" in text and "│   │   ├── ↳ AF-01.1  Customer saves basket for later" in text
     assert "│       └── § BR-01.1  Order is over the review limit" in text and "        └── ✕ EF-02.1  Order has already shipped" in text
+
+
+def _without_map(text: str) -> str:
+    head, _, rest = text.partition("## Journey Map")
+    return head.replace("2.2.0", "2.1.0", 1) + rest[rest.index("## Assumptions"):]
+
+
+def test_the_journey_map_connects_use_cases_where_its_rows_say_and_nowhere_else():
+    data = document_journeys(_text(), "001-USE-CASES.md")
+    uc1, uc2 = data["use_cases"]
+    assert data["journey"]["mapped"] and data["journey"]["starts"] == ["UC-01"] and data["journey"]["unresolved"] == []
+    assert uc1["starts"] == [{"actor": "ACT-01", "actor_name": "Customer", "condition": "The customer has a basket to submit"}]
+    assert uc2["starts"] == [] and uc2["before"] == []
+    nodes = {n["id"]: n for uc in data["use_cases"] for step in uc["path"] for n in [step, *step["branches"]]}
+    assert nodes["SF-01.2"]["next"] == [{"use_case": "UC-02", "title": "Cancel an order", "relation": "AFTER",
+                                         "condition": "A paid order can be cancelled until it ships"}]
+    assert all(node["next"] == [] for flow_id, node in nodes.items() if flow_id != "SF-01.2")
+    text = render(data)
+    assert "SF-01.2  Payment is authorised   → then may UC-02 (A paid order can be cancelled until it ships)" in text
+    assert "[started by Customer]" in text and "No Journey Map" not in text
+
+
+def test_a_document_without_a_map_is_shown_unconnected_and_says_so():
+    data = document_journeys(_without_map(_text()), "001-USE-CASES.md")
+    assert data["validation"]["ok"] and data["validation"]["warnings"] == []  # 2.1.0 stays valid as it is
+    assert data["journey"] == {"mapped": False, "starts": [], "links": [], "unresolved": []}
+    assert all(uc["starts"] == [] for uc in data["use_cases"])
+    assert "No Journey Map in this document (Standards 2.1.0)" in render(data)
+
+
+def test_a_journey_row_that_does_not_resolve_is_reported_not_placed():
+    broken = _text().replace("| UC-02 | AFTER | SF-01.2 |", "| UC-02 | AFTER | SF-02.1 |")  # its own flow
+    data = document_journeys(broken, "001-USE-CASES.md")
+    assert [row["reason"] for row in data["journey"]["unresolved"]] == ["not a flow of another use case"]
+    assert all(n["next"] == [] for uc in data["use_cases"] for step in uc["path"] for n in [step, *step["branches"]])
+    assert any("JOURNEY_SELF_LINK" in e for e in data["validation"]["errors"])
+    assert "Journey link not placed: UC-02 AFTER SF-02.1" in render(data)

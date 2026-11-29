@@ -21,11 +21,40 @@ from datetime import UTC, datetime
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.document_contracts.findings import Finding
 from dridh.document_contracts.markdown import parse_tables, plain
-from dridh.document_contracts.validator import H_ACTORS, H_FLOWS, H_UC_SUMMARY, validate_use_cases
+from dridh.document_contracts.validator import H_ACTORS, H_FLOWS, H_JOURNEY, H_UC_SUMMARY, validate_use_cases
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+# Schema v18: Table 1C rows (TABLE-STANDARDS 4.6). The reference is an actor for STARTED_BY and a flow otherwise;
+# SQLite cannot express that as one foreign key, so a trigger refuses a reference that does not resolve.
+JOURNEY_LINK_STATEMENTS: tuple[str, ...] = (
+    """CREATE TABLE IF NOT EXISTS use_case_journey_link (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL,
+      document_id TEXT NOT NULL REFERENCES document(id) ON DELETE RESTRICT,
+      source_revision_id TEXT NOT NULL REFERENCES document_revision(id) ON DELETE RESTRICT,
+      use_case_id TEXT NOT NULL,
+      relation TEXT NOT NULL CHECK (relation IN ('STARTED_BY', 'AFTER', 'ALWAYS_AFTER', 'BEFORE')),
+      reference TEXT NOT NULL,
+      condition_text TEXT NOT NULL,
+      position INTEGER NOT NULL CHECK (position >= 1),
+      UNIQUE (workspace_id, use_case_id, relation, reference),
+      CHECK ((relation = 'STARTED_BY') = (reference GLOB 'ACT-[0-9][0-9]')),
+      FOREIGN KEY (workspace_id, use_case_id) REFERENCES use_case(workspace_id, use_case_id) ON DELETE RESTRICT,
+      FOREIGN KEY (document_id, workspace_id) REFERENCES document(id, workspace_id) ON DELETE RESTRICT,
+      FOREIGN KEY (source_revision_id, document_id) REFERENCES document_revision(id, document_id) ON DELETE RESTRICT
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS use_case_journey_link_guard BEFORE INSERT ON use_case_journey_link
+      WHEN NEW.workspace_id != (SELECT value FROM meta WHERE key = 'workspace_id')
+        OR NEW.document_id NOT IN (SELECT id FROM document WHERE workspace_id = NEW.workspace_id)
+        OR (NEW.relation = 'STARTED_BY' AND NEW.reference NOT IN (SELECT actor_id FROM actor WHERE workspace_id = NEW.workspace_id))
+        OR (NEW.relation != 'STARTED_BY' AND NEW.reference NOT IN (
+              SELECT flow_id FROM use_case_flow WHERE workspace_id = NEW.workspace_id AND parent_use_case_id != NEW.use_case_id))
+      BEGIN SELECT RAISE(ABORT, 'journey link must belong to this workspace and reference an actor or another use case''s flow'); END""",
+)
 
 
 @dataclass(frozen=True)
@@ -63,10 +92,22 @@ class FlowRecord:
 
 
 @dataclass(frozen=True)
+class JourneyLinkRecord:
+    """One Table 1C row: where a use case sits in the feature's journey (TABLE-STANDARDS 4.6)."""
+
+    use_case_id: str
+    relation: str  # STARTED_BY | AFTER | ALWAYS_AFTER | BEFORE
+    reference: str  # ACT-NN for STARTED_BY, else a flow ID of another use case
+    condition: str
+    position: int
+
+
+@dataclass(frozen=True)
 class UseCaseModel:
     actors: tuple[ActorRecord, ...]
     use_cases: tuple[UseCaseRecord, ...]
     flows: tuple[FlowRecord, ...]
+    links: tuple[JourneyLinkRecord, ...] = ()  # empty for a Standards 2.1.0 document, which has no Journey Map
 
 
 def _is_empty_row(row: object) -> bool:
@@ -130,7 +171,14 @@ def parse_use_case_model(content: str) -> UseCaseModel:
                 )
             )
     flows.sort(key=lambda f: (f.parent_use_case_id, f.step_order))
-    return UseCaseModel(actors=actors, use_cases=use_cases, flows=tuple(flows))
+    links = tuple(
+        JourneyLinkRecord(use_case_id=plain(row.cells[0]), relation=plain(row.cells[1]), reference=plain(row.cells[2]),
+                          condition=plain(row.cells[3]), position=index)
+        for table in tables
+        if table.header == H_JOURNEY
+        for index, row in enumerate((r for r in table.rows if not _is_empty_row(r)), start=1)
+    )
+    return UseCaseModel(actors=actors, use_cases=use_cases, flows=tuple(flows), links=links)
 
 
 def validated_model(content: str, file: str) -> UseCaseModel:
@@ -163,6 +211,7 @@ class UseCaseRepository:
         scope = (self.workspace_id, document_id)
         try:
             self.connection.execute("DELETE FROM use_case_import WHERE workspace_id = ? AND document_id = ?", scope)
+            self.connection.execute("DELETE FROM use_case_journey_link WHERE workspace_id = ? AND document_id = ?", scope)
             # Branches first: only SF rows are ever referenced as origins, so deleting branches
             # before success steps keeps every RESTRICT foreign key satisfied at each row.
             self.connection.execute("DELETE FROM use_case_flow WHERE workspace_id = ? AND document_id = ? AND origin_step_flow_id IS NOT NULL", scope)
@@ -204,6 +253,12 @@ class UseCaseRepository:
                         flow.priority,
                     ),
                 )
+            for link in model.links:
+                self.connection.execute(
+                    """INSERT INTO use_case_journey_link(id, workspace_id, document_id, source_revision_id, use_case_id, relation, reference, condition_text, position)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (str(uuid.uuid4()), self.workspace_id, document_id, revision_id, link.use_case_id, link.relation, link.reference, link.condition, link.position),
+                )
             self.connection.execute(
                 """INSERT INTO use_case_import(workspace_id, document_id, source_revision_id, actor_count, use_case_count, flow_count, imported_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
@@ -215,7 +270,7 @@ class UseCaseRepository:
                 "The use-case projection violates a canonical constraint; nothing was imported",
                 details=(str(exc),),
             ) from None
-        return {"actors": len(model.actors), "use_cases": len(model.use_cases), "flows": len(model.flows)}
+        return {"actors": len(model.actors), "use_cases": len(model.use_cases), "flows": len(model.flows), "links": len(model.links)}
 
     def import_marker(self, document_id: str) -> sqlite3.Row | None:
         """The record that an import happened. An empty document has a marker with zero counts."""
@@ -254,14 +309,22 @@ class UseCaseRepository:
                 (self.workspace_id, document_id),
             )
         )
-        return UseCaseModel(actors=actors, use_cases=use_cases, flows=flows)
+        links = tuple(
+            JourneyLinkRecord(r["use_case_id"], r["relation"], r["reference"], r["condition_text"], r["position"])
+            for r in self.connection.execute(
+                "SELECT * FROM use_case_journey_link WHERE workspace_id = ? AND document_id = ? ORDER BY position",
+                (self.workspace_id, document_id),
+            )
+        )
+        return UseCaseModel(actors=actors, use_cases=use_cases, flows=flows, links=links)
 
     def projection_revision_ids(self, document_id: str) -> set[str]:
         rows = self.connection.execute(
             """SELECT source_revision_id FROM actor WHERE workspace_id = ? AND document_id = ?
                UNION SELECT source_revision_id FROM use_case WHERE workspace_id = ? AND document_id = ?
-               UNION SELECT source_revision_id FROM use_case_flow WHERE workspace_id = ? AND document_id = ?""",
-            (self.workspace_id, document_id) * 3,
+               UNION SELECT source_revision_id FROM use_case_flow WHERE workspace_id = ? AND document_id = ?
+               UNION SELECT source_revision_id FROM use_case_journey_link WHERE workspace_id = ? AND document_id = ?""",
+            (self.workspace_id, document_id) * 4,
         ).fetchall()
         return {row[0] for row in rows}
 
