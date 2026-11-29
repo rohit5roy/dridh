@@ -124,6 +124,15 @@ def main() -> int:
         run(["xdotool", "type", "--delay", "30", text], env=env)
         time.sleep(wait)
 
+    def greenest(point: tuple[int, int], radius: int = 6) -> tuple[int, int, int]:
+        """The most success-green pixel in a small square around ``point``: a small marker drawn at a scale that varies
+        with the panel's width still lands inside it."""
+        side = 2 * radius + 1
+        text = run(["import", "-window", "root", "-crop", f"{side}x{side}+{point[0] - radius}+{point[1] - radius}",
+                    "-depth", "8", "txt:-"], env=env).stdout
+        pixels = [tuple(int(v) for v in m.groups()) for m in re.finditer(r"\((\d+),(\d+),(\d+)", text)]
+        return max(pixels, key=lambda rgb: rgb[1] - max(rgb[0], rgb[2]), default=(0, 0, 0))  # type: ignore[return-value]
+
     def colour(point: tuple[int, int]) -> tuple[int, int, int]:
         pixel = run(["import", "-window", "root", "-crop", f"1x1+{point[0]}+{point[1]}", "-depth", "8", "txt:-"], env=env).stdout
         found = re.search(r"\((\d+),(\d+),(\d+)", pixel)
@@ -325,7 +334,7 @@ def main() -> int:
         flows = sum(len(uc["path"]) + sum(len(s["branches"]) for s in uc["path"]) for uc in journeys["use_cases"])
         states = {n["state"]["state"] for uc in journeys["use_cases"] for s in uc["path"] for n in [s, *s["branches"]] if "state" in n}
         for _ in range(8):  # the journey is on screen once SF-01.1's step marker shows the success green (Fit settles after load)
-            red, green, blue = colour(STEP_MARKER)
+            red, green, blue = greenest(STEP_MARKER)
             if green > red + 40 and green > blue + 20:
                 break
             time.sleep(1)

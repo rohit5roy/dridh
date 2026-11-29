@@ -339,6 +339,10 @@ def main() -> int:
         if not args.first_run_only:
             opencode_config.update({
                 "model": "dridhtest/scripted",
+                "small_model": "dridhtest/scripted",
+                # Only the stub: with OpenCode's own providers enabled, a session could start on a hosted default model
+                # (seen as "Big Pickle" retrying opencode.ai in the network-less container) instead of the stub.
+                "enabled_providers": ["dridhtest"],
                 "providers": {
                     "dridhtest": {
                         "name": "E2E local stub",
