@@ -3,7 +3,7 @@
 # Disposable full-system E2E image for Dridh Phase 3.
 #
 # Pinned: Python 3.13.18 (base image), Node.js 24.22.2 with its bundled npm 11.19.1
-# (verified against the official SHASUMS256 list), uv 0.13.7, OpenCode CLI 2.3.2
+# (verified against the official SHASUMS256 list), uv 0.13.7, OpenCode CLI 2.4.2
 # (lock-pinned in .github/scripts/opencode-cli). The image contains no credentials, no
 # host configuration and no Docker socket. Build context: the repository root.
 

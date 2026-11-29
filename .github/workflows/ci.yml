@@ -7,11 +7,12 @@
 #      plugin-tests   TypeScript bridge client and TUI                                    }
 #      packaging      the built wheel installed into a clean environment                  }
 #   3  docker-e2e     full-system E2E, including real OpenCode TUI screenshots (Category C)        } in parallel
-#      desktop-e2e    the real OpenCode desktop app (2.4.2) with Dridh: review, approve, tree    }
+#      desktop-e2e    the real OpenCode desktop app (2.4.2) with Dridh: review, approve, repositories, merge  }
+#      opencode-compat the oldest supported OpenCode (2.2.5, 2.2.6): OpenCode tests and the terminal panel     }
 #      gate           the one required check for branch protection
 #
 # Toolchain versions and caches live in .github/actions/setup. Third-party actions are pinned to commit SHAs (kept
-# current by Dependabot). OpenCode is lock-pinned to 2.3.2 in .github/scripts/opencode-cli (Dridh supports 2.2.5 or later,
+# current by Dependabot). OpenCode is lock-pinned to 2.4.2 (the newest) in .github/scripts/opencode-cli; Dridh supports 2.2.5 or later (job opencode-compat,
 # see the README). Live model tests are a separate opt-in workflow (live-models.yml). Releases: release.yml.
 # Skipped tests are inventoried in each job summary and never counted as passed.
 
@@ -379,9 +380,105 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
+  opencode-compat:
+    name: "3 · Oldest supported OpenCode (${{ matrix.opencode }})"
+    needs: [python-tests, plugin-tests, packaging]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # CI runs the newest OpenCode (the lock pin); Dridh also supports these older releases, tested here.
+        opencode: ["2.2.5", "2.2.6"]
+    env:
+      CLI: ${{ matrix.opencode }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tmux and screenshot fonts
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install --no-install-recommends -y -q tmux fonts-dejavu-core >/dev/null
+
+      - name: Set up the toolchain and the locked Python dependencies
+        uses: ./.github/actions/setup
+        with:
+          node: "true"
+
+      - name: Install OpenCode ${{ matrix.opencode }} (an exact older release, outside the lock file)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/opencode-old" && cd "$RUNNER_TEMP/opencode-old"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund --save-exact "@opencode/cli@$CLI"
+          test "$(./node_modules/.bin/opencode --version)" = "opencode v$CLI"
+
+      - name: Build the plugin and install the wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd dridh/opencode/plugins/dridh-bridge && npm ci --no-audit --no-fund && npm run build)
+          (cd dridh && uv run python scripts/build_assets.py && DRIDH_SKIP_ASSET_BUILD=1 uv build --wheel --out-dir "$RUNNER_TEMP/dist")
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet "$RUNNER_TEMP"/dist/dridh-*.whl
+
+      - name: The tests that run OpenCode itself
+        shell: bash
+        working-directory: dridh
+        env:
+          DRIDH_OPENCODE_BIN: ${{ runner.temp }}/opencode-old/node_modules/.bin/opencode
+        run: |
+          set -euo pipefail
+          uv run pytest -m "not live and not docker" -q -rs tests/contract/test_orchestration_bridge_contract.py \
+            tests/integration/test_opencode_config.py tests/integration/test_doctor.py tests/integration/test_cli_polish.py
+
+      - name: Terminal panel, first run (no model)
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-project --with pillow==13.0.0 python dridh/tests/e2e/tui_smoke.py \
+            --opencode "$RUNNER_TEMP/opencode-old/node_modules/.bin/opencode" --dridh "$RUNNER_TEMP/venv/bin/dridh" \
+            --out "$RUNNER_TEMP/compat/first-run" --first-run-only
+          python3 dridh/tests/e2e/tui_smoke_contract.py "$RUNNER_TEMP/compat/first-run" --first-run-only --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Terminal panel, a feature across two repositories merged in order (no model)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python="$RUNNER_TEMP/venv/bin/python"
+          "$python" dridh/tests/e2e/multi_repo_fixture.py prepare "$RUNNER_TEMP/compat-work/orders" >/dev/null
+          "$python" dridh/tests/e2e/multi_repo_fixture.py deliver "$RUNNER_TEMP/compat-work/orders" > "$RUNNER_TEMP/delivered.json"
+          phrase=$("$python" -c "import json,sys; print(json.load(open(sys.argv[1]))['phrase'])" "$RUNNER_TEMP/delivered.json")
+          uv run --no-project --with pillow==13.0.0 python dridh/tests/e2e/tui_smoke.py \
+            --opencode "$RUNNER_TEMP/opencode-old/node_modules/.bin/opencode" --dridh "$RUNNER_TEMP/venv/bin/dridh" \
+            --out "$RUNNER_TEMP/compat/merge" --multi-project "$RUNNER_TEMP/compat-work/orders" --merge-phrase "$phrase" --multi-only
+          python3 dridh/tests/e2e/tui_smoke_contract.py "$RUNNER_TEMP/compat/merge" --multi-only --summary "$GITHUB_STEP_SUMMARY"
+          "$python" dridh/tests/e2e/multi_repo_fixture.py merged "$RUNNER_TEMP/compat-work/orders" \
+            | "$python" -c "import json,sys; m=json.load(sys.stdin)['merges']; assert len(m)==11 and m[-1]['head']=='dridh/documents/order-intake', m; print('merged in order:', len(m))"
+
+      - name: Scan evidence for credential material
+        if: always()
+        shell: bash
+        run: python3 .github/scripts/scan_secrets.py --paths "$RUNNER_TEMP/compat"
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: opencode-${{ matrix.opencode }}-compat
+          path: ${{ runner.temp }}/compat
+          if-no-files-found: warn
+          retention-days: 30
+
   gate:
     name: CI gate
-    needs: [changes, security, build, python-tests, plugin-tests, packaging, docker-e2e, desktop-e2e]
+    needs: [changes, security, build, python-tests, plugin-tests, packaging, docker-e2e, desktop-e2e, opencode-compat]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -394,7 +491,7 @@ jobs:
             changes=${{ needs.changes.result }} security=${{ needs.security.result }} build=${{ needs.build.result }}
             python-tests=${{ needs.python-tests.result }} plugin-tests=${{ needs.plugin-tests.result }}
             packaging=${{ needs.packaging.result }} docker-e2e=${{ needs.docker-e2e.result }}
-            desktop-e2e=${{ needs.desktop-e2e.result }}
+            desktop-e2e=${{ needs.desktop-e2e.result }} opencode-compat=${{ needs.opencode-compat.result }}
         run: |
           set -uo pipefail
           { echo "## CI gate"; echo; echo "| Stage job | Result |"; echo "|---|---|"; } >> "$GITHUB_STEP_SUMMARY"

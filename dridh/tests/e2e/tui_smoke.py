@@ -44,6 +44,7 @@ from pathlib import Path
 from tui_smoke_contract import (
     FIRST_RUN_REQUIRED_SCREENSHOTS,
     FULL_REQUIRED_SCREENSHOTS,
+    MULTI_ONLY_REQUIRED_SCREENSHOTS,
 )
 
 WIDTH, HEIGHT = 320, 87
@@ -300,6 +301,7 @@ def main() -> int:
     parser.add_argument("--first-run-only", action="store_true", help="exercise the first-run home route without a model or session panel")
     parser.add_argument("--multi-project", help="a delivered feature across two repositories (tests/e2e/multi_repo_fixture.py): merged from the panel")
     parser.add_argument("--merge-phrase", help="the confirmation `dridh deliver merge` asks for in --multi-project")
+    parser.add_argument("--multi-only", action="store_true", help="only the --multi-project journey, from OpenCode's home screen (no model)")
     args = parser.parse_args()
 
     opencode, dridh = Path(args.opencode).resolve(), Path(args.dridh).resolve()
@@ -357,13 +359,21 @@ def main() -> int:
         env = (f"env -i HOME={home} OPENCODE_CONFIG_DIR={config_dir} PATH={path} {github}TERM=xterm-256color "
                "COLORTERM=truecolor LANG=C.UTF-8 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1")
         subprocess.run(["tmux", "kill-session", "-t", SESSION], capture_output=True, check=False)  # noqa: S603, S607
-        route = f"--session {OPENCODE_SESSION} {project}" if not args.first_run_only else str(project)
+        light = args.first_run_only or args.multi_only  # no model, no session: OpenCode's home screen
+        if args.multi_only:
+            project = Path(args.multi_project).resolve().parent  # start beside it; the journey moves there with /cd
+        route = f"--session {OPENCODE_SESSION} {project}" if not light else str(project)
         tmux("new-session", "-d", "-s", SESSION, "-x", str(WIDTH), "-y", str(HEIGHT),
              f"{env} {opencode} --standalone {route} 2>{Path(tmp) / 'opencode.err'}")
-        required = FIRST_RUN_REQUIRED_SCREENSHOTS if args.first_run_only else FULL_REQUIRED_SCREENSHOTS
-        smoke = Smoke(out, require_side_by_side=not args.first_run_only, required_screenshots=required)
+        required = (FIRST_RUN_REQUIRED_SCREENSHOTS if args.first_run_only else MULTI_ONLY_REQUIRED_SCREENSHOTS if args.multi_only
+                    else FULL_REQUIRED_SCREENSHOTS)
+        smoke = Smoke(out, require_side_by_side=not light, required_screenshots=required)
         raw_json = ('{"ok"', '"error":')
         try:
+            if args.multi_only:
+                smoke.wait("0-home", "dridh ·", timeout=120, capture=False)
+                capture_multi_repository_merge(smoke, Path(args.multi_project).resolve(), args.merge_phrase or "")
+                return 0
             if args.first_run_only:
                 smoke.wait("1-first-run", "dridh · type /dridh to set up", timeout=120)
                 keys("/dridh")
