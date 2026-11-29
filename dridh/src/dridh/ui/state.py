@@ -351,10 +351,8 @@ def _sections(markdown: str) -> list[dict[str, Any]]:
     return out
 
 
-def document_view(info: WorkspaceInfo, stage_key: str, feature_ref: str | None = None) -> dict[str, Any]:
-    """One reviewable document: its text, outline, validation, concerns, Jev and checklist."""
-    from dridh.document_contracts.validator import validate_file
-
+def stage_document(info: WorkspaceInfo, stage_key: str, feature_ref: str | None = None) -> tuple[dict[str, Any], dict[str, Any], Any]:
+    """(workspace state, the stage's document summary, its path) for the feature: the one way the views find a document."""
     state = workspace_state(info, feature_ref)
     doc = (state.get("documents") or {}).get(stage_key)
     if not doc or not doc.get("document"):
@@ -362,6 +360,14 @@ def document_view(info: WorkspaceInfo, stage_key: str, feature_ref: str | None =
     path = (info.project_root / doc["document"]).resolve()
     if info.project_root.resolve() not in path.parents:
         raise DridhError(ErrorCode.VALIDATION_FAILED, "The document is outside the project.")
+    return state, doc, path
+
+
+def document_view(info: WorkspaceInfo, stage_key: str, feature_ref: str | None = None) -> dict[str, Any]:
+    """One reviewable document: its text, outline, validation, concerns, Jev and checklist."""
+    from dridh.document_contracts.validator import validate_file
+
+    state, doc, path = stage_document(info, stage_key, feature_ref)
     text = path.read_text(encoding="utf-8")[:MAX_DOCUMENT_CHARS]
     try:
         result = validate_file(path)

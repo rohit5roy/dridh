@@ -179,3 +179,66 @@
 .dridh-repo__path { overflow-wrap: anywhere; }
 .dridh-repo__reason { color: var(--dridh-danger); }
 .dridh-repo__side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-left: auto; }
+
+/* Use case journeys: the success path is a numbered spine; each branch hangs off its step with the colour of its kind.
+   Kinds take the app's state colours, so they follow light and dark mode. */
+.dridh, .dridh-dialog {
+  --dridh-k-success: var(--v2-state-fg-success);
+  --dridh-k-alternative: var(--v2-state-fg-info);
+  --dridh-k-exception: var(--v2-state-fg-danger);
+  --dridh-k-boundary: var(--v2-state-fg-warning);
+  --dridh-k-rule: color-mix(in srgb, var(--v2-state-fg-info) 55%, var(--v2-state-fg-danger)); /* purple, apart from alternative blue */
+}
+.dridh-journeys { padding: 16px 20px 24px; display: flex; flex-direction: column; gap: 16px; }
+.dridh-journeys__tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.dridh-journeys__buttons { display: flex; gap: 4px; }
+.dridh-legend { display: flex; flex-wrap: wrap; gap: 6px; }
+.dridh-legend__item { all: unset; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--dridh-line); border-radius: 999px; font-size: 12px; cursor: pointer; }
+.dridh-legend__item[aria-pressed="false"] { opacity: .45; text-decoration: line-through; }
+.dridh-legend__item:disabled { cursor: default; }
+.dridh-legend__item:focus-visible { outline: 2px solid var(--dridh-focus); outline-offset: 2px; }
+.dridh-legend__dot { width: 9px; height: 9px; border-radius: 50%; background: var(--k); }
+.dridh-legend__count { color: var(--dridh-muted); font-variant-numeric: tabular-nums; }
+.dridh-legend__item--success, .dridh-jnode--success, .dridh-count--success { --k: var(--dridh-k-success); }
+.dridh-legend__item--alternative, .dridh-jnode--alternative, .dridh-count--alternative { --k: var(--dridh-k-alternative); }
+.dridh-legend__item--exception, .dridh-jnode--exception, .dridh-count--exception { --k: var(--dridh-k-exception); }
+.dridh-legend__item--boundary, .dridh-jnode--boundary, .dridh-count--boundary { --k: var(--dridh-k-boundary); }
+.dridh-legend__item--rule, .dridh-jnode--rule, .dridh-count--rule { --k: var(--dridh-k-rule); }
+
+.dridh-journey { border: 1px solid var(--dridh-line); border-radius: 10px; padding: 10px 14px 14px; background: var(--dridh-surface); }
+.dridh-journey__head { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 2px 0; }
+.dridh-journey__head:focus-visible { outline: 2px solid var(--dridh-focus); outline-offset: 2px; border-radius: 6px; }
+.dridh-journey__id { color: var(--dridh-muted); }
+.dridh-journey__title { font-weight: 600; flex: 1; min-width: 0; }
+.dridh-journey__counts { display: flex; gap: 4px; }
+.dridh-count { min-width: 20px; padding: 0 6px; border-radius: 999px; font-size: 11px; text-align: center; color: var(--k); border: 1px solid color-mix(in srgb, var(--k) 45%, transparent); }
+.dridh-journey__meta { margin: 2px 0 10px 24px; }
+.dridh-link { all: unset; color: var(--v2-text-text-accent); cursor: pointer; }
+.dridh-link:hover { text-decoration: underline; }
+
+.dridh-path { list-style: none; margin: 0; padding: 0 0 0 10px; position: relative; }
+.dridh-path::before { content: ""; position: absolute; left: 21px; top: 14px; bottom: 14px; width: 2px; background: color-mix(in srgb, var(--dridh-k-success) 55%, transparent); }
+.dridh-path__step { position: relative; padding: 0 0 12px 36px; }
+.dridh-path__step:last-child { padding-bottom: 0; }
+.dridh-path__marker { position: absolute; left: 0; top: 6px; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 600; color: var(--dridh-surface); background: var(--dridh-k-success); }
+.dridh-path__toggle { all: unset; display: inline-flex; align-items: center; gap: 4px; margin: 6px 0 0 4px; font-size: 12px; color: var(--dridh-muted); cursor: pointer; }
+.dridh-path__toggle:focus-visible { outline: 2px solid var(--dridh-focus); outline-offset: 2px; }
+.dridh-branches { list-style: none; margin: 6px 0 0 14px; padding: 0 0 0 16px; border-left: 2px dashed var(--dridh-line); display: flex; flex-direction: column; gap: 6px; }
+.dridh-branches > li { position: relative; }
+.dridh-branches > li::before { content: ""; position: absolute; left: -16px; top: 17px; width: 14px; height: 2px; background: var(--dridh-line); }
+
+.dridh-jnode { border: 1px solid var(--dridh-line); border-left: 4px solid var(--k); border-radius: 8px; background: var(--dridh-raised); }
+.dridh-jnode--branch { background: color-mix(in srgb, var(--k) 6%, var(--dridh-raised)); }
+.dridh-jnode__head { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; flex-wrap: wrap; }
+.dridh-jnode__head:focus-visible { outline: 2px solid var(--dridh-focus); outline-offset: -2px; border-radius: 6px; }
+.dridh-jnode__id { color: var(--k); font-weight: 600; }
+.dridh-jnode__title { flex: 1; min-width: 140px; }
+.dridh-jnode__state { font-size: 11px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--dridh-line); color: var(--dridh-muted); white-space: nowrap; }
+.dridh-jnode__state--ok { color: var(--dridh-success); border-color: color-mix(in srgb, var(--dridh-success) 45%, transparent); }
+.dridh-jnode__state--bad { color: var(--dridh-danger); border-color: color-mix(in srgb, var(--dridh-danger) 45%, transparent); }
+.dridh-jnode__state--warn { color: var(--dridh-attention); border-color: color-mix(in srgb, var(--dridh-attention) 45%, transparent); }
+.dridh-jnode__facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; padding: 0 12px 10px; font-size: 12px; }
+.dridh-jnode__facts dt { color: var(--dridh-muted); }
+.dridh-jnode__facts dd { margin: 0; }
+.dridh-journey-card .dridh-doc-card__icon { color: var(--dridh-k-success); }

@@ -102,6 +102,13 @@ docs/dridh/
 └── 002-REFUNDS/
 ```
 
+**Use case journeys.** A use case is a set of journeys: its success path (SF-NN.N, in step order) and the branches that
+leave it at a step (AF alternative, EF exception, BE boundary, BR business rule, each naming its Origin Step). The desktop
+panel draws them as a tree: numbered steps on a green spine, each branch under its step in its own colour, folding open
+and closed, with a node's actor, action, result and, once stories run, its proof. `dridh usecases tree` prints the same
+tree. It is read from the document by the same parser and rules the validator applies; a branch whose origin is not a
+success step is listed as such, never placed by guesswork.
+
 `dridh documents tree` prints this tree with each document's status (approved, waiting for review, changed since
 approval, edited outside Dridh). The same tree is `/dridh-files` (or `t`) in the OpenCode terminal panel and *All
 documents* in the desktop panel. With delivery on, Dridh commits the feature's folder to its integration branch, so the

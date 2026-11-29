@@ -61,9 +61,12 @@ UNTICKED = ((523, 516), (523, 651))
 APPROVE = (1208, 766)
 BACK = (496, 124)
 PANEL_BODY = (900, 500)        # anywhere over the panel's content, for the scroll wheel
-CLONE_BUTTON = (1192, 719)     # "Clone…" beside the missing repository, once the overview is scrolled to the end
-ADD_REPOSITORY = (1180, 569)   # "Add a repository", same scroll position
+CLONE_BUTTON = (1184, 745)     # "Clone…" beside the missing repository, once the overview is scrolled to the end
+ADD_REPOSITORY = (1172, 609)   # "Add a repository", once notifications is cloned (its row has no button then)
 MERGE_BUTTON = (591, 473)      # "Merge N in order…" on the Pull requests card, once scrolled to the end
+JOURNEYS_CARD = (860, 614)     # "Use case journeys" on the overview, scrolled to the top
+JOURNEY_BRANCH = (700, 561)    # EF-01.1, an exception branch of UC-01, in the journeys view
+JOURNEY_IN_DOCUMENT = (882, 292)  # "In the document" under UC-01
 
 
 class Failed(Exception):
@@ -302,6 +305,24 @@ def main() -> int:
         ordered = [m["repo"].split("/")[1] for m in merged["merges"]] == [o.split(":")[0] for o in result["order"]] + [listed["anchor"]]
         step("18-merged-in-order", ordered and heads[-1].endswith("order-intake") and state()["delivery"]["merged"] == result["to_merge"],
              " → ".join(heads))
+        # The use cases as journeys: each success path with the branches off each step, colour-coded, every flow proven.
+        keys("Escape", wait=1)  # close the merge dialog
+        run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+        for _ in range(30):
+            run(["xdotool", "click", "4"], env=env)  # back to the top of the overview
+        time.sleep(2)
+        hold("journeys")
+        click(JOURNEYS_CARD, 5)
+        journeys = json.loads(run([str(dridh), "ui", "journeys", "--project", str(home)], env=env).stdout)
+        flows = sum(len(uc["path"]) + sum(len(s["branches"]) for s in uc["path"]) for uc in journeys["use_cases"])
+        states = {n["state"]["state"] for uc in journeys["use_cases"] for s in uc["path"] for n in [s, *s["branches"]] if "state" in n}
+        step("19-use-case-journeys", journeys["validation"]["ok"] and flows == sum(journeys["counts"].values()) and states == {"proven"},
+             f"{len(journeys['use_cases'])} use cases, {flows} flows, all proven")
+        hold("journey-node")
+        click(JOURNEY_BRANCH, 3)
+        step("20-journey-branch-details")
+        click(JOURNEY_IN_DOCUMENT, 5)
+        step("21-journey-to-document")
         code = 0
     except Failed as failure:
         print(f"FAIL {failure}", file=sys.stderr)
@@ -319,6 +340,8 @@ def main() -> int:
         for leftover in (home, *home.parent.glob(f"{home.name}-*"), *home.parent.glob(f"*-for-{home.name}")):
             shutil.rmtree(leftover, ignore_errors=True)
     return code
+
+
 
 
 if __name__ == "__main__":

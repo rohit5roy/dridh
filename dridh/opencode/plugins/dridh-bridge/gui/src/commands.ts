@@ -13,6 +13,7 @@ export const READ: readonly (readonly string[])[] = [
   ["ui", "document"],
   ["ui", "documents"],
   ["ui", "repositories"],
+  ["ui", "journeys"],
 ]
 
 /** Records a person makes without a typed confirmation, as in the terminal panel: ticking a checklist item, and the

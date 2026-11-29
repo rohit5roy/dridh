@@ -48,7 +48,6 @@ FLOW_TYPES = {
     "BOUNDARY": "boundary_flow",
     "BUSINESS_RULE": "business_rule",
 }
-FLOW_PREFIX = {"SUCCESS": "SF", "ALTERNATIVE": "AF", "EXCEPTION": "EF", "BOUNDARY": "BE", "BUSINESS_RULE": "BR"}
 CHECKLIST = (
     "Problem statement and scope reflect the approved discovery answers",
     "Every actor is registered and has a valid ACT-NN identifier",
@@ -792,8 +791,7 @@ class IdeatorService:
                 "|---|---|---|---|---|---|---|---|",
             ]
             for flow in case["flows_out"]:
-                label = {"SUCCESS": "SUCCESS", "ALTERNATIVE": "ALTERNATIVE", "EXCEPTION": "EXCEPTION", "BOUNDARY": "BOUNDARY", "BUSINESS_RULE": "BUSINESS_RULE"}[flow["type"]]
-                sections.append(f"| {flow['flow_id']} | {label} | {flow['origin']} | {_cell(flow['subject'])} | {flow['actor_id']} | {_cell(flow['action'])} | {_cell(flow['result'])} | {flow['priority']} |")
+                sections.append(f"| {flow['flow_id']} | {flow['type']} | {flow['origin']} | {_cell(flow['subject'])} | {flow['actor_id']} | {_cell(flow['action'])} | {_cell(flow['result'])} | {flow['priority']} |")
             sections.append("")
         sections += ["## Assumptions and Constraints", ""]
         for item in proposal["assumptions"]:

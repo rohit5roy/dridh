@@ -1432,6 +1432,15 @@ def usecases_import(path: str = PATH_ARGUMENT, project: str = PROJECT_OPTION) ->
     )
 
 
+@usecases_app.command("tree")
+def usecases_tree(feature: str | None = typer.Option(None, "--feature"), project: str = PROJECT_OPTION) -> None:
+    """The feature's use cases as journeys: each success path, and the branches that leave it at each step."""
+    from dridh.ui.journeys import feature_journeys, render
+
+    data = feature_journeys(_workspace(project), feature)
+    typer.echo(to_json(data) if wants_json() else render(data))
+
+
 @usecases_app.command("show")
 def usecases_show(path: str = PATH_ARGUMENT, project: str = PROJECT_OPTION) -> None:
     """Show the stored actors, use cases and flows for a document. Read-only."""
@@ -2719,6 +2728,15 @@ def deliver_status(run_id: str, project: str = PROJECT_OPTION) -> None:
 
 ui_app = typer.Typer(help="Read-only views for interfaces such as the OpenCode TUI plugin (JSON).", no_args_is_help=True)
 app.add_typer(ui_app, name="ui", hidden=True)
+
+
+@ui_app.command("journeys")
+def ui_journeys(feature: str | None = typer.Option(None, "--feature"), project: str = PROJECT_OPTION) -> None:
+    """The feature's use cases as journey trees (JSON), for the panels."""
+    from dridh.ui.journeys import feature_journeys
+    from dridh.ui.state import dump
+
+    typer.echo(dump(feature_journeys(_workspace(project), feature)))
 
 
 @ui_app.command("repositories")
