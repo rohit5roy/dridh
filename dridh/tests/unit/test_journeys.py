@@ -48,5 +48,8 @@ def test_flow_states_are_attached_only_where_given():
 
 def test_the_kinds_are_the_validators_flow_types_and_render_draws_the_tree():
     assert set(KINDS) == set(FLOW_TYPE_BY_PREFIX.values())
-    text = render(document_journeys(_text(), "001-USE-CASES.md"))
-    assert "├── ● SF-01.1  Customer submits basket" in text and "│   ├── ↳ AF-01.1" in text and "    └── § BR-01.1" in text
+    text = render({**document_journeys(_text(), "001-USE-CASES.md"), "feature": {"name": "Order intake"}}).splitlines()
+    assert text[0] == "Order intake · use cases"  # one tree: the feature, then every use case under it
+    assert text[1].startswith("├── UC-01  Place an order") and any(line.startswith("└── UC-02  Cancel an order") for line in text)
+    assert "│   ├── ● SF-01.1  Customer submits basket" in text and "│   │   ├── ↳ AF-01.1  Customer saves basket for later" in text
+    assert "│       └── § BR-01.1  Order is over the review limit" in text and "        └── ✕ EF-02.1  Order has already shipped" in text

@@ -4,13 +4,16 @@ A use case's success flows (SF-NN.N) are its main path, in step order. Every oth
 BE boundary, BR business rule) leaves the path at one success step, its Origin Step. That is the document's own
 numbering contract, enforced by the use-case validator, so the tree is read straight from the parsed document:
 
-    UC-01 Place an order                 (primary actor, trigger)
-    ├── SF-01.1 Customer submits basket
-    │   ├── AF-01.1 Customer saves basket for later
-    │   └── BE-01.1 Basket is empty
-    └── SF-01.2 Payment is authorised
-        ├── EF-01.1 Payment is declined
-        └── BR-01.1 Order is over the review limit
+    Order intake · use cases             (one tree for the feature)
+    ├── UC-01 Place an order             (primary actor, trigger)
+    │   ├── SF-01.1 Customer submits basket
+    │   │   ├── AF-01.1 Customer saves basket for later
+    │   │   └── BE-01.1 Basket is empty
+    │   └── SF-01.2 Payment is authorised
+    │       ├── EF-01.1 Payment is declined
+    │       └── BR-01.1 Order is over the review limit
+    └── UC-02 Cancel an order
+        └── SF-02.1 ...
 
 Nothing is inferred or repaired. A document that does not validate still gets its tree, together with the validator's
 findings, and a branch whose origin is not a success step of its use case is listed under ``unattached`` rather than
@@ -116,27 +119,29 @@ def feature_journeys(info: Any, feature_ref: str | None = None) -> dict[str, Any
 
 
 def render(data: dict[str, Any]) -> str:
-    """The journeys as text, as `tree` draws folders (for `dridh usecases tree`)."""
-    lines: list[str] = []
+    """All the use cases as one tree, as `tree` draws folders (for `dridh usecases tree`):
+    the feature, its use cases, each one's success steps, and the branches off each step."""
     marks = {"success": "●", "alternative": "↳", "exception": "✕", "boundary": "▲", "rule": "§"}
+    lines = [f"{(data.get('feature') or {}).get('name') or 'Use cases'} · use cases"]
 
-    def line(prefix: str, last: bool, node: dict[str, Any]) -> str:
+    def flow(node: dict[str, Any]) -> str:
         state = f"   [{node['state']['label']}]" if node.get("state") else ""
-        return f"{prefix}{'└── ' if last else '├── '}{marks.get(node['kind'], '?')} {node['id']}  {node['title']}{state}"
+        return f"{marks.get(node['kind'], '?')} {node['id']}  {node['title']}{state}"
 
-    for use_case in data["use_cases"]:
-        lines.append(f"{use_case['id']}  {use_case['title']}   ({use_case['actor_name'] or use_case['actor']}: {use_case['trigger']})")
-        children = [*[("step", n) for n in use_case["path"]], *[("loose", n) for n in use_case["unattached"]]]
-        for index, (role, node) in enumerate(children):
+    def walk(children: list[tuple[str, list[Any]]], prefix: str) -> None:
+        for index, (text, grandchildren) in enumerate(children):
             last = index == len(children) - 1
-            lines.append(line("", last, node) + ("   (origin not a success step of this use case)" if role == "loose" else ""))
-            for b_index, branch in enumerate(node.get("branches", [])):
-                lines.append(line("    " if last else "│   ", b_index == len(node["branches"]) - 1, branch))
-        lines.append("")
+            lines.append(f"{prefix}{'└── ' if last else '├── '}{text}")
+            walk(grandchildren, prefix + ("    " if last else "│   "))
+
+    walk([(f"{uc['id']}  {uc['title']}   ({uc['actor_name'] or uc['actor']}: {uc['trigger']})",
+           [*[(flow(step), [(flow(branch), []) for branch in step["branches"]]) for step in uc["path"]],
+            *[(flow(loose) + "   (origin not a success step of this use case)", []) for loose in uc["unattached"]]])
+          for uc in data["use_cases"]], "")
     if data.get("orphans"):
         lines.append("Flows of a use case the document does not define: " + ", ".join(n["id"] for n in data["orphans"]))
     validation = data.get("validation") or {}
     if validation and not validation.get("ok"):
         lines.append(f"The document does not validate ({len(validation.get('errors', []))} error(s)); run `dridh validate use-cases`.")
     lines.append("● main path   ↳ alternative   ✕ exception   ▲ boundary   § business rule")
-    return "\n".join(lines).rstrip() + "\n"
+    return "\n".join(lines) + "\n"

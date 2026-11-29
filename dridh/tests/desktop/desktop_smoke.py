@@ -61,12 +61,13 @@ UNTICKED = ((523, 516), (523, 651))
 APPROVE = (1208, 766)
 BACK = (496, 124)
 PANEL_BODY = (900, 500)        # anywhere over the panel's content, for the scroll wheel
-CLONE_BUTTON = (1184, 745)     # "Clone…" beside the missing repository, once the overview is scrolled to the end
-ADD_REPOSITORY = (1172, 609)   # "Add a repository", once notifications is cloned (its row has no button then)
+CLONE_BUTTON = (1192, 719)     # "Clone…" beside the missing repository, once the overview is scrolled to the end
+ADD_REPOSITORY = (1180, 569)   # "Add a repository", same view
 MERGE_BUTTON = (591, 473)      # "Merge N in order…" on the Pull requests card, once scrolled to the end
-JOURNEYS_CARD = (860, 614)     # "Use case journeys" on the overview, scrolled to the top
-JOURNEY_BRANCH = (700, 561)    # EF-01.1, an exception branch of UC-01, in the journeys view
-JOURNEY_IN_DOCUMENT = (882, 292)  # "In the document" under UC-01
+VISUALISE = (1076, 378)        # "Visualise" on the Use Cases item, overview at the top (with its Next step box)
+JOURNEY_BRANCH = (728, 536)    # EF-01.1, an exception branch of UC-01, in the journeys tree
+JOURNEY_IN_DOCUMENT = (924, 334)  # "In the document" under UC-01
+STEP_MARKER = (609, 368)       # the green "1" of SF-01.1 in the journeys tree
 
 
 class Failed(Exception):
@@ -120,6 +121,11 @@ def main() -> int:
     def type_text(text: str, wait: float = 0.8) -> None:
         run(["xdotool", "type", "--delay", "30", text], env=env)
         time.sleep(wait)
+
+    def colour(point: tuple[int, int]) -> tuple[int, int, int]:
+        pixel = run(["import", "-window", "root", "-crop", f"1x1+{point[0]}+{point[1]}", "-depth", "8", "txt:-"], env=env).stdout
+        found = re.search(r"\((\d+),(\d+),(\d+)", pixel)
+        return tuple(int(v) for v in found.groups()) if found else (0, 0, 0)  # type: ignore[return-value]
 
     def dialog_open() -> bool:
         """A dialog dims the app behind it: the empty conversation area turns from white to grey. Checked before typing,
@@ -312,11 +318,13 @@ def main() -> int:
             run(["xdotool", "click", "4"], env=env)  # back to the top of the overview
         time.sleep(2)
         hold("journeys")
-        click(JOURNEYS_CARD, 5)
+        click(VISUALISE, 5)
         journeys = json.loads(run([str(dridh), "ui", "journeys", "--project", str(home)], env=env).stdout)
         flows = sum(len(uc["path"]) + sum(len(s["branches"]) for s in uc["path"]) for uc in journeys["use_cases"])
         states = {n["state"]["state"] for uc in journeys["use_cases"] for s in uc["path"] for n in [s, *s["branches"]] if "state" in n}
-        step("19-use-case-journeys", journeys["validation"]["ok"] and flows == sum(journeys["counts"].values()) and states == {"proven"},
+        red, green, blue = colour(STEP_MARKER)  # the tree is on screen: SF-01.1's step marker is the success green
+        step("19-use-case-journeys", journeys["validation"]["ok"] and flows == sum(journeys["counts"].values()) and states == {"proven"}
+             and green > red + 40 and green > blue + 20,
              f"{len(journeys['use_cases'])} use cases, {flows} flows, all proven")
         hold("journey-node")
         click(JOURNEY_BRANCH, 3)
