@@ -65,9 +65,9 @@ CLONE_BUTTON = (1184, 745)     # "Clone…" beside the missing repository, once 
 ADD_REPOSITORY = (1172, 609)   # "Add a repository", once notifications is cloned (its row has no button then)
 MERGE_BUTTON = (591, 473)      # "Merge N in order…" on the Pull requests card, once scrolled to the end
 VISUALISE = (1076, 378)        # "Visualise" on the Use Cases item, overview at the top (with its Next step box)
-JOURNEY_BRANCH = (728, 536)    # EF-01.1, an exception branch of UC-01, in the journeys tree
-JOURNEY_IN_DOCUMENT = (924, 334)  # "In the document" under UC-01
-STEP_MARKER = (609, 368)       # the green "1" of SF-01.1 in the journeys tree
+JOURNEY_BRANCH = (934, 488)    # EF-01.1, an exception branch hanging under SF-01.2 in the connected journey
+JOURNEY_IN_DOCUMENT = (681, 319)  # "In the document" in UC-01's stretch
+STEP_MARKER = (669, 361)       # the green "1" of SF-01.1, the first step of UC-01's stretch
 
 
 class Failed(Exception):
@@ -311,7 +311,7 @@ def main() -> int:
         ordered = [m["repo"].split("/")[1] for m in merged["merges"]] == [o.split(":")[0] for o in result["order"]] + [listed["anchor"]]
         step("18-merged-in-order", ordered and heads[-1].endswith("order-intake") and state()["delivery"]["merged"] == result["to_merge"],
              " → ".join(heads))
-        # The use cases as journeys: each success path with the branches off each step, colour-coded, every flow proven.
+        # The use cases as one connected journey: each stretch's success path with its branches, colour-coded, every flow proven.
         keys("Escape", wait=1)  # close the merge dialog
         run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
         for _ in range(30):
@@ -322,7 +322,7 @@ def main() -> int:
         journeys = json.loads(run([str(dridh), "ui", "journeys", "--project", str(home)], env=env).stdout)
         flows = sum(len(uc["path"]) + sum(len(s["branches"]) for s in uc["path"]) for uc in journeys["use_cases"])
         states = {n["state"]["state"] for uc in journeys["use_cases"] for s in uc["path"] for n in [s, *s["branches"]] if "state" in n}
-        red, green, blue = colour(STEP_MARKER)  # the tree is on screen: SF-01.1's step marker is the success green
+        red, green, blue = colour(STEP_MARKER)  # the journey is on screen: SF-01.1's step marker is the success green
         step("19-use-case-journeys", journeys["validation"]["ok"] and flows == sum(journeys["counts"].values()) and states == {"proven"}
              and green > red + 40 and green > blue + 20,
              f"{len(journeys['use_cases'])} use cases, {flows} flows, all proven")
