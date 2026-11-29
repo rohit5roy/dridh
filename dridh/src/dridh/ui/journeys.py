@@ -65,9 +65,9 @@ def _node(flow: FlowRecord, actors: dict[str, str], states: dict[str, dict[str, 
 
 
 def journeys(model: UseCaseModel, *, states: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """``{use_cases: [{id, title, actor, trigger, category, path: [step + branches], unattached, counts, starts, before}],
-    journey: {mapped, starts, links, unresolved}, counts, kinds}``; every flow node carries ``next`` (the use cases
-    that come after it).
+    """``{use_cases: [{id, title, actor, trigger, category, path: [step + branches], unattached, counts, starts, after,
+    before}], journey: {mapped, starts, order, links, unresolved}, counts, kinds}``; every flow node carries ``next``
+    (the use cases that come after it) and ``after`` lists, on the use case, the flows it comes after.
 
     ``states``: optional per-flow execution state (flow ID -> {state, label, tone}) from the coverage matrix.
     """
@@ -98,7 +98,7 @@ def journeys(model: UseCaseModel, *, states: dict[str, dict[str, Any]] | None = 
             "id": use_case.use_case_id, "title": use_case.title, "actor": use_case.primary_actor_id,
             "actor_name": actors.get(use_case.primary_actor_id, ""), "trigger": use_case.trigger_text,
             "category": use_case.category, "path": path, "unattached": unattached, "counts": counts,
-            "starts": [], "before": [],
+            "starts": [], "after": [], "before": [],
         })
     known = {use_case.use_case_id for use_case in model.use_cases}
     orphans = [_node(flow, actors, states) for flow in model.flows if flow.parent_use_case_id not in known]
@@ -136,9 +136,50 @@ def _connect(model: UseCaseModel, use_cases: list[dict[str, Any]], actors: dict[
             else:
                 node["next"].append({"use_case": target["id"], "title": target["title"], "relation": link.relation,
                                      "condition": link.condition})
+                target["after"].append({"flow": link.reference, "use_case": owner["id"], "relation": link.relation,
+                                        "condition": link.condition})
         links.append(row)
     return {"mapped": bool(model.links), "starts": [uc["id"] for uc in use_cases if uc["starts"]],
-            "links": links, "unresolved": unresolved}
+            "order": _order(use_cases, links), "links": links, "unresolved": unresolved}
+
+
+def _order(use_cases: list[dict[str, Any]], links: list[dict[str, Any]]) -> list[str]:
+    """The use cases in journey order: each after the use cases it comes after, and before those it must precede.
+
+    Only placed links count. AFTER may return to an earlier use case (a customer orders again after cancelling), so a
+    link that would close a loop is skipped rather than reordering what came first; ties keep the document's order.
+    """
+    position = {uc["id"]: index for index, uc in enumerate(use_cases)}
+    edges: list[tuple[str, str]] = []
+    for row in links:
+        if row["relation"] == "STARTED_BY":
+            continue
+        source, target = row["reference_use_case"], row["use_case"]
+        edges.append((target, source) if row["relation"] == "BEFORE" else (source, target))
+    earlier: dict[str, set[str]] = {uc["id"]: set() for uc in use_cases}  # use case -> the use cases placed before it
+    for source, target in edges:  # in row order; a link that would make a use case come before itself is skipped
+        if source != target and not _reaches(earlier, target, source):
+            earlier[target].add(source)
+    placed: list[str] = []
+    waiting = sorted(earlier, key=position.__getitem__)
+    while waiting:
+        ready = next(uc for uc in waiting if earlier[uc] <= set(placed))
+        placed.append(ready)
+        waiting.remove(ready)
+    return placed
+
+
+def _reaches(earlier: dict[str, set[str]], start: str, goal: str) -> bool:
+    """True when ``goal`` already has to come after ``start``."""
+    seen, stack = set(), [goal]
+    while stack:
+        node = stack.pop()
+        if node == start:
+            return True
+        if node not in seen:
+            seen.add(node)
+            stack.extend(earlier[node])
+    return False
 
 
 def document_journeys(content: str, file: str, *, states: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:

@@ -65,7 +65,9 @@ def test_the_journey_map_connects_use_cases_where_its_rows_say_and_nowhere_else(
     uc1, uc2 = data["use_cases"]
     assert data["journey"]["mapped"] and data["journey"]["starts"] == ["UC-01"] and data["journey"]["unresolved"] == []
     assert uc1["starts"] == [{"actor": "ACT-01", "actor_name": "Customer", "condition": "The customer has a basket to submit"}]
-    assert uc2["starts"] == [] and uc2["before"] == []
+    assert uc2["starts"] == [] and uc2["before"] == [] and data["journey"]["order"] == ["UC-01", "UC-02"]
+    assert uc2["after"] == [{"flow": "SF-01.2", "use_case": "UC-01", "relation": "AFTER",
+                             "condition": "A paid order can be cancelled until it ships"}]
     nodes = {n["id"]: n for uc in data["use_cases"] for step in uc["path"] for n in [step, *step["branches"]]}
     assert nodes["SF-01.2"]["next"] == [{"use_case": "UC-02", "title": "Cancel an order", "relation": "AFTER",
                                          "condition": "A paid order can be cancelled until it ships"}]
@@ -78,7 +80,7 @@ def test_the_journey_map_connects_use_cases_where_its_rows_say_and_nowhere_else(
 def test_a_document_without_a_map_is_shown_unconnected_and_says_so():
     data = document_journeys(_without_map(_text()), "001-USE-CASES.md")
     assert data["validation"]["ok"] and data["validation"]["warnings"] == []  # 2.1.0 stays valid as it is
-    assert data["journey"] == {"mapped": False, "starts": [], "links": [], "unresolved": []}
+    assert data["journey"] == {"mapped": False, "starts": [], "order": ["UC-01", "UC-02"], "links": [], "unresolved": []}
     assert all(uc["starts"] == [] for uc in data["use_cases"])
     assert "No Journey Map in this document (Standards 2.1.0)" in render(data)
 
@@ -90,3 +92,16 @@ def test_a_journey_row_that_does_not_resolve_is_reported_not_placed():
     assert all(n["next"] == [] for uc in data["use_cases"] for step in uc["path"] for n in [step, *step["branches"]])
     assert any("JOURNEY_SELF_LINK" in e for e in data["validation"]["errors"])
     assert "Journey link not placed: UC-02 AFTER SF-02.1" in render(data)
+
+
+def test_journey_order_follows_the_links_and_an_after_loop_keeps_the_first_order():
+    from dridh.state.usecases import JourneyLinkRecord, parse_use_case_model
+    from dridh.ui.journeys import journeys
+
+    model = parse_use_case_model(_text())
+    reorder = lambda links: journeys(model.__class__(model.actors, model.use_cases, model.flows, links))["journey"]["order"]  # noqa: E731
+    start = JourneyLinkRecord("UC-02", "STARTED_BY", "ACT-01", "—", 1)
+    assert reorder((start, JourneyLinkRecord("UC-02", "BEFORE", "SF-01.1", "Sign in first", 2))) == ["UC-02", "UC-01"]
+    assert reorder((JourneyLinkRecord("UC-01", "STARTED_BY", "ACT-01", "—", 1),
+                    JourneyLinkRecord("UC-02", "AFTER", "SF-01.2", "Once paid", 2),
+                    JourneyLinkRecord("UC-01", "AFTER", "SF-02.1", "Order again", 3))) == ["UC-01", "UC-02"]

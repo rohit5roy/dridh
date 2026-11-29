@@ -843,20 +843,20 @@ function ChangesDialog(props: { env: Env; noun: string; file: string; screen: Se
   )
 }
 
-/** All the use cases as one tree of user journeys (`dridh ui journeys`): the feature at the root, its use cases, each
- *  one's success steps in order, and the branches that leave each step, colour-coded by kind. Every level folds open and
- *  closed. How the use cases connect comes from the document's Journey Map (Table 1C) only: a use case shows who starts
- *  it and what it must come before, and a flow shows the use cases that may or always come after it; a click on one
- *  goes there. Everything shown comes from Dridh's reading of the document, which follows the numbering contract the
- *  validator enforces; the panel places nothing itself. */
-function JourneysView(props: { env: Env; project: string; state: Json; onBack: () => void; onDocument: (useCase: string) => void }) {
+/** The feature's use cases as one connected journey (`dridh ui journeys`). Each use case is a stretch of it, laid out
+ *  left to right in journey order: who starts it, its success steps in order with a decision (◆) wherever branches
+ *  leave a step, and the outcome it ends in. Branches hang under the step they leave, colour-coded by kind. Arrows join
+ *  the stretches exactly where the document's Journey Map (Table 1C) says (AFTER, ALWAYS_AFTER, BEFORE); nothing is
+ *  placed by the panel itself. A click on a flow opens its details; a click on a link goes to the other end of it. */
+export function JourneysView(props: { env: Env; project: string; state: Json; onBack: () => void; onDocument: (useCase: string) => void }) {
   const { ctx, desk } = props.env
   const ui = ctx.ui
   const [data, setData] = createSignal<Json>()
   const [error, setError] = createSignal<Failure>()
-  const [closed, setClosed] = createSignal<Record<string, boolean>>({}) // folded nodes: the root, use cases and steps, by ID
+  const [folded, setFolded] = createSignal<Record<string, boolean>>({}) // use cases whose branches are hidden
   const [hidden, setHidden] = createSignal<Record<string, boolean>>({}) // branch kinds filtered out
   const [selected, setSelected] = createSignal<string>() // the flow whose details are open
+  const [flash, setFlash] = createSignal<string>() // the use case or flow just jumped to
   const summary = () => props.state.documents?.use_cases
   const load = async () => {
     const reply = readReply<Json>(await desk.read({ project: props.project, args: ["ui", "journeys"] }).catch((e: unknown) => failure(e)))
@@ -864,68 +864,145 @@ function JourneysView(props: { env: Env; project: string; state: Json; onBack: (
   }
   // Reload when the document or anything about its flows changes (a new revision, an approval, a story's progress).
   createEffect(on(() => JSON.stringify([props.project, summary()?.sha256, summary()?.status, props.state.coverage]), () => void load()))
-  const ROOT = "__feature"
-  const toggle = (id: string) => setClosed((all) => ({ ...all, [id]: !all[id] }))
-  const everything = () => [ROOT, ...(data()?.use_cases ?? []).flatMap((uc: Json) => [uc.id, ...uc.path.map((step: Json) => step.id)])]
-  const setAll = (fold: boolean) => setClosed(Object.fromEntries(everything().map((id: string) => [id, fold])))
+
+  const byId = createMemo(() => Object.fromEntries((data()?.use_cases ?? []).map((uc: Json) => [uc.id, uc])))
+  const ordered = createMemo(() => {
+    const order: string[] = data()?.journey?.order ?? (data()?.use_cases ?? []).map((uc: Json) => uc.id)
+    return order.map((id) => byId()[id]).filter(Boolean)
+  })
+  const nodes = createMemo(() => {
+    const all: Record<string, { node: Json; uc: Json }> = {}
+    for (const uc of data()?.use_cases ?? []) for (const step of uc.path) for (const node of [step, ...step.branches]) all[node.id] = { node, uc }
+    return all
+  })
   const visible = (node: Json) => !hidden()[node.kind]
   const total = () => Object.values(data()?.counts ?? {}).reduce((sum: number, n) => sum + Number(n), 0)
   const THEN: Record<string, string> = { AFTER: "then may", ALWAYS_AFTER: "then always" }
-  const goTo = (useCase: string) => {
-    setClosed((all) => ({ ...all, [ROOT]: false, [useCase]: false }))
-    queueMicrotask(() => document.getElementById(`dridh-uc-${useCase}`)?.scrollIntoView({ block: "start", behavior: "smooth" }))
+  const focusOn = (id: string, select = false) => {
+    const owner = nodes()[id]?.uc
+    if (owner) setFolded((all) => ({ ...all, [owner.id]: false }))
+    if (select) setSelected(id)
+    setFlash(id)
+    queueMicrotask(() => document.getElementById(`dridh-j-${id}`)?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" }))
+    setTimeout(() => setFlash((now) => (now === id ? undefined : now)), 1600)
   }
+  const details = () => (selected() ? nodes()[selected()!] : undefined)
+
   const Next = (p: { node: Json }): JSX.Element => (
     <For each={p.node.next ?? []}>
       {(link: Json) => (
-        <button type="button" class={`dridh-jlink dridh-jlink--${link.relation.toLowerCase()}`} onClick={() => goTo(link.use_case)}
-          title={`${link.condition} · go to ${link.use_case} ${link.title}`}>
+        <button type="button" class={`dridh-jlink dridh-jlink--${link.relation.toLowerCase()}`}
+          onClick={(e) => { e.stopPropagation(); focusOn(link.use_case) }} title={`${link.condition} · go to ${link.use_case} ${link.title}`}>
           <ui.Icon name="arrow-right" size="small" />{THEN[link.relation] ?? link.relation} <span class="dridh-mono">{link.use_case}</span>
         </button>
       )}
     </For>
   )
 
-  const Fold = (p: { id: string; count: number; noun: string }): JSX.Element => (
-    <button type="button" class="dridh-jt__fold" aria-expanded={!closed()[p.id]} disabled={!p.count}
-      title={p.count ? `${closed()[p.id] ? "Show" : "Hide"} ${p.count} ${p.noun}` : `No ${p.noun}`} onClick={() => toggle(p.id)}>
-      <Show when={p.count} fallback={<span class="dridh-jt__leaf" />}>
-        <ui.Icon name={closed()[p.id] ? "chevron-right" : "chevron-down"} size="small" />
-      </Show>
-    </button>
+  const Card = (p: { node: Json; marker?: number }): JSX.Element => (
+    <div id={`dridh-j-${p.node.id}`} role="button" tabIndex={0}
+      class={`dridh-jcard dridh-k--${p.node.kind} ${p.marker ? "" : "dridh-jcard--branch"} ${selected() === p.node.id ? "dridh-jcard--open" : ""} ${flash() === p.node.id ? "dridh-jflash" : ""}`}
+      aria-pressed={selected() === p.node.id} title={`${p.node.label} · ${p.node.id}: show the details`}
+      onClick={() => setSelected(selected() === p.node.id ? undefined : p.node.id)}
+      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(selected() === p.node.id ? undefined : p.node.id) } }}>
+      <div class="dridh-jcard__head">
+        <Show when={p.marker}><span class="dridh-jnode__marker">{p.marker}</span></Show>
+        <span class="dridh-jnode__id dridh-mono">{p.node.id}</span>
+        <Show when={p.node.state}><span class={`dridh-jnode__state dridh-jnode__state--${p.node.state.tone}`}>{p.node.state.label}</span></Show>
+      </div>
+      <span class="dridh-jcard__title">{p.node.title}</span>
+      <Show when={!p.marker}><span class="dridh-jcard__result">→ {p.node.result}</span></Show>
+      <Show when={p.node.next?.length}><div class="dridh-jcard__next"><Next node={p.node} /></div></Show>
+    </div>
   )
 
-  const Flow = (p: { node: Json; marker?: number; fold?: JSX.Element }): JSX.Element => {
-    const open = () => selected() === p.node.id
+  const Stretch = (p: { uc: Json }): JSX.Element => {
+    const uc = p.uc
+    const flows = () => [...uc.path, ...uc.path.flatMap((s: Json) => s.branches)]
+    const tracked = () => flows().filter((n: Json) => n.state)
+    const last = () => uc.path[uc.path.length - 1]
+    const ends = () => !last()?.next?.length // the main path ends the journey unless the map continues it
+    const onward = () => {
+      const next: Json[] = last()?.next ?? []
+      const always = next.find((n) => n.relation === "ALWAYS_AFTER")
+      if (always) return `always continues to ${always.use_case}`
+      return next.length ? `may continue to ${next.map((n) => n.use_case).join(", ")}` : "journey ends"
+    }
     return (
-      <div class={`dridh-jnode dridh-jnode--${p.node.kind} ${p.marker ? "" : "dridh-jnode--branch"} ${open() ? "dridh-jnode--open" : ""}`}>
-        <div class="dridh-jnode__row">
-          {p.fold}
-          <Show when={p.marker}><span class="dridh-jnode__marker">{p.marker}</span></Show>
-          <button type="button" class="dridh-jnode__head" aria-expanded={open()} onClick={() => setSelected(open() ? undefined : p.node.id)}
-            title={`${p.node.label} · ${p.node.id}: show the details`}>
-            <span class="dridh-jnode__id dridh-mono">{p.node.id}</span>
-            <span class="dridh-jnode__title">{p.node.title}</span>
-            <Show when={p.node.state}>
-              <span class={`dridh-jnode__state dridh-jnode__state--${p.node.state.tone}`}>{p.node.state.label}</span>
+      <section id={`dridh-j-${uc.id}`} class={`dridh-jstretch ${flash() === uc.id ? "dridh-jflash" : ""}`} aria-label={`${uc.id} ${uc.title}`}>
+        <header class="dridh-jstretch__head">
+          <div class="dridh-jstretch__title">
+            <span class="dridh-jt__uc-id dridh-mono">{uc.id}</span>
+            <span class="dridh-jt__uc-title">{uc.title}</span>
+            <span class="dridh-journey__counts">
+              <For each={data().kinds}>
+                {(kind: Json) => <Show when={uc.counts[kind.type]}><span class={`dridh-count dridh-k--${kind.kind}`} title={kind.label}>{uc.counts[kind.type]}</span></Show>}
+              </For>
+            </span>
+          </div>
+          <p class="dridh-muted dridh-small dridh-jstretch__meta">
+            {uc.actor_name || uc.actor} · {uc.trigger}
+            <Show when={tracked().length}> · {tracked().filter((n: Json) => n.state.tone === "ok").length} of {tracked().length} done</Show>
+          </p>
+          <div class="dridh-jstretch__links">
+            <Show when={!uc.starts.length && !uc.after.length && !uc.before.length && data().journey?.mapped}>
+              <span class="dridh-jlink">Not linked in the Journey Map</span>
             </Show>
-          </button>
-          <Next node={p.node} />
-        </div>
-        <Show when={open()}>
-          <dl class="dridh-jnode__facts">
-            <dt>Kind</dt><dd>{p.node.label}</dd>
-            <dt>Actor</dt><dd>{p.node.actor_name || p.node.actor} <span class="dridh-mono dridh-muted">{p.node.actor}</span></dd>
-            <dt>Action</dt><dd>{p.node.action}</dd>
-            <dt>Result</dt><dd>{p.node.result}</dd>
-            <dt>Priority</dt><dd>{p.node.priority}</dd>
-            <Show when={p.node.origin}><dt>Leaves</dt><dd class="dridh-mono">{p.node.origin}</dd></Show>
-            <For each={p.node.next ?? []}>
-              {(link: Json) => <><dt>{link.relation === "ALWAYS_AFTER" ? "Always then" : "May then"}</dt><dd><span class="dridh-mono">{link.use_case}</span> {link.title}: {link.condition}</dd></>}
+            <For each={uc.after}>
+              {(link: Json) => (
+                <button type="button" class={`dridh-jlink dridh-jlink--${link.relation.toLowerCase()}`} onClick={() => focusOn(link.flow, true)}
+                  title={`${link.condition} · show ${link.flow}`}>
+                  {link.relation === "ALWAYS_AFTER" ? "Always after" : "After"} <span class="dridh-mono">{link.flow}</span>
+                </button>
+              )}
             </For>
-          </dl>
+            <For each={uc.before}>
+              {(link: Json) => (
+                <button type="button" class="dridh-jlink dridh-jlink--before" onClick={() => focusOn(link.flow, true)} title={`${link.condition} · show ${link.flow}`}>
+                  Before <span class="dridh-mono">{link.flow}</span>
+                </button>
+              )}
+            </For>
+            <ui.Button variant="ghost" size="small" disabled={flows().length === uc.path.length}
+              onClick={() => setFolded((all) => ({ ...all, [uc.id]: !all[uc.id] }))}>{folded()[uc.id] ? "Show branches" : "Hide branches"}</ui.Button>
+            <ui.Button variant="ghost" size="small" onClick={() => props.onDocument(uc.id)}>In the document</ui.Button>
+          </div>
+        </header>
+        <div class="dridh-jstretch__lane">
+          <For each={uc.starts}>
+            {(start: Json) => <div class="dridh-jpill dridh-jpill--start" title={start.condition}><b>{start.actor_name}</b><span>starts here</span></div>}
+          </For>
+          <For each={uc.path}>
+            {(step: Json, i) => {
+              const branches = () => (folded()[uc.id] ? [] : step.branches.filter(visible))
+              return (
+                <>
+                  <Show when={i() > 0 || uc.starts.length}><span class="dridh-jarrow" aria-hidden="true" /></Show>
+                  <div class="dridh-jcol">
+                    <Card node={step} marker={step.step} />
+                    <Show when={branches().length}>
+                      <span class="dridh-jdecision" title={`${step.branches.length} branch${step.branches.length === 1 ? "" : "es"} leave ${step.id}`} />
+                      <div class="dridh-jcol__branches"><For each={branches()}>{(branch: Json) => <Card node={branch} />}</For></div>
+                    </Show>
+                  </div>
+                </>
+              )
+            }}
+          </For>
+          <Show when={last()}>
+            <span class="dridh-jarrow" aria-hidden="true" />
+            <div class={`dridh-jpill dridh-jpill--end ${ends() ? "" : "dridh-jpill--continues"}`}>
+              <b>✓ {last().result}</b><span>{onward()}</span>
+            </div>
+          </Show>
+        </div>
+        <Show when={uc.unattached.length}>
+          <div class="dridh-callout dridh-callout--danger">
+            <strong>Branches whose origin is not a success step of {uc.id}</strong>
+            <span class="dridh-mono">{uc.unattached.map((n: Json) => `${n.id} (${n.origin ?? "none"})`).join(", ")}</span>
+          </div>
         </Show>
-      </div>
+      </section>
     )
   }
 
@@ -934,7 +1011,7 @@ function JourneysView(props: { env: Env; project: string; state: Json; onBack: (
       <div class="dridh-doc__bar">
         <ui.IconButton icon="arrow-left" label="Back to the overview" onClick={props.onBack} />
         <div class="dridh-doc__heading">
-          <span class="dridh-doc__title">Use case journeys</span>
+          <span class="dridh-doc__title">Use case journey</span>
           <span class="dridh-mono dridh-muted">{data()?.path ?? summary()?.document}</span>
         </div>
         <Pill status={documentStatus(summary())} env={props.env} />
@@ -956,19 +1033,19 @@ function JourneysView(props: { env: Env; project: string; state: Json; onBack: (
               </For>
             </div>
             <div class="dridh-journeys__buttons">
-              <ui.Button variant="ghost" size="small" onClick={() => setAll(false)}>Expand all</ui.Button>
-              <ui.Button variant="ghost" size="small" onClick={() => setAll(true)}>Collapse all</ui.Button>
+              <span class="dridh-muted dridh-small">{data().use_cases.length} use case{data().use_cases.length === 1 ? "" : "s"} · {total()} flows</span>
+              <ui.Button variant="ghost" size="small" onClick={() => setFolded({})}>Show all branches</ui.Button>
+              <ui.Button variant="ghost" size="small" onClick={() => setFolded(Object.fromEntries(data().use_cases.map((uc: Json) => [uc.id, true])))}>Main paths only</ui.Button>
             </div>
           </div>
 
           <Show when={!data().validation?.ok}>
             <div class="dridh-callout dridh-callout--danger" role="alert">
               <strong>The use cases do not validate ({data().validation.errors.length} problem{data().validation.errors.length === 1 ? "" : "s"}).</strong>
-              <span>The tree shows the document as written; fix it before approving.</span>
+              <span>The journey shows the document as written; fix it before approving.</span>
               <ul><For each={data().validation.errors.slice(0, 5)}>{(e: Json) => <li>{typeof e === "string" ? e : e.message ?? JSON.stringify(e)}</li>}</For></ul>
             </div>
           </Show>
-
           <Show when={data().journey && !data().journey.mapped}>
             <div class="dridh-callout" role="note">
               <strong>This document has no Journey Map.</strong>
@@ -982,82 +1059,56 @@ function JourneysView(props: { env: Env; project: string; state: Json; onBack: (
             </div>
           </Show>
 
-          <div class="dridh-jt" role="tree" aria-label="Use case journeys">
-            <div class="dridh-jt__root">
-              <Fold id={ROOT} count={data().use_cases.length} noun="use cases" />
-              <ui.Icon name="branch" size="small" />
-              <span class="dridh-jt__root-title">{data().feature?.name ?? "Use cases"}</span>
-              <span class="dridh-muted dridh-small">{data().use_cases.length} use case{data().use_cases.length === 1 ? "" : "s"} · {total()} flows</span>
-            </div>
-            <Show when={!closed()[ROOT]}>
-              <ul class="dridh-jt__level">
-                <For each={data().use_cases}>
-                  {(uc: Json) => {
-                    const flows = () => [...uc.path, ...uc.path.flatMap((s: Json) => s.branches)]
-                    const tracked = () => flows().filter((n: Json) => n.state)
-                    return (
-                      <li id={`dridh-uc-${uc.id}`} class="dridh-jt__item dridh-jt__item--uc" role="treeitem" aria-expanded={!closed()[uc.id]}>
-                        <div class="dridh-jt__uc">
-                          <Fold id={uc.id} count={uc.path.length} noun="steps" />
-                          <span class="dridh-jt__uc-id dridh-mono">{uc.id}</span>
-                          <span class="dridh-jt__uc-title">{uc.title}</span>
-                          <span class="dridh-journey__counts">
-                            <For each={data().kinds}>
-                              {(kind: Json) => <Show when={uc.counts[kind.type]}><span class={`dridh-count dridh-k--${kind.kind}`} title={kind.label}>{uc.counts[kind.type]}</span></Show>}
-                            </For>
-                          </span>
-                          <For each={uc.starts ?? []}>
-                            {(start: Json) => <span class="dridh-jlink dridh-jlink--start" title={start.condition}><ui.Icon name="enter" size="small" />Started by {start.actor_name}</span>}
-                          </For>
-                          <For each={uc.before ?? []}>
-                            {(before: Json) => (
-                              <button type="button" class="dridh-jlink dridh-jlink--before" onClick={() => goTo(before.use_case)} title={`${before.condition} · go to ${before.use_case}`}>
-                                Before <span class="dridh-mono">{before.flow}</span>
-                              </button>
-                            )}
-                          </For>
-                        </div>
-                        <p class="dridh-jt__uc-meta dridh-muted dridh-small">
-                          {uc.actor_name || uc.actor} · {uc.trigger}
-                          <Show when={tracked().length}> · {tracked().filter((n: Json) => n.state.tone === "ok").length} of {tracked().length} done</Show>
-                          {" · "}<button type="button" class="dridh-link" onClick={() => props.onDocument(uc.id)}>In the document</button>
-                        </p>
-                        <Show when={!closed()[uc.id]}>
-                          <ul class="dridh-jt__level">
-                            <For each={uc.path}>
-                              {(step: Json) => {
-                                const branches = () => step.branches.filter(visible)
-                                return (
-                                  <li class="dridh-jt__item dridh-k--success" role="treeitem" aria-expanded={!closed()[step.id]}>
-                                    <Flow node={step} marker={step.step} fold={<Fold id={step.id} count={branches().length} noun="branches" />} />
-                                    <Show when={branches().length && !closed()[step.id]}>
-                                      <ul class="dridh-jt__level">
-                                        <For each={branches()}>
-                                          {(branch: Json) => <li class={`dridh-jt__item dridh-k--${branch.kind}`} role="treeitem"><Flow node={branch} /></li>}
-                                        </For>
-                                      </ul>
-                                    </Show>
-                                  </li>
-                                )
-                              }}
-                            </For>
-                            <For each={uc.unattached}>
-                              {(branch: Json) => (
-                                <li class={`dridh-jt__item dridh-k--${branch.kind}`} role="treeitem">
-                                  <Flow node={branch} />
-                                  <p class="dridh-small dridh-jt__warn">Its origin, {branch.origin ?? "none"}, is not a success step of {uc.id}.</p>
-                                </li>
-                              )}
-                            </For>
-                          </ul>
-                        </Show>
-                      </li>
-                    )
-                  }}
-                </For>
-              </ul>
-            </Show>
+          <div class="dridh-jmap" role="group" aria-label={`${data().feature?.name ?? "Feature"} journey`}>
+            <For each={ordered()}>
+              {(uc: Json, i) => (
+                <>
+                  <Show when={i() > 0}>
+                    <div class="dridh-jjoin" aria-hidden={!uc.after.length && !uc.before.length}>
+                      <For each={[...uc.after, ...uc.before.map((b: Json) => ({ ...b, relation: "BEFORE" }))]}>
+                        {(link: Json) => (
+                          <button type="button" class={`dridh-jjoin__link dridh-jjoin__link--${link.relation.toLowerCase()}`} onClick={() => focusOn(link.flow, true)}
+                            title={`${link.condition} · show ${link.flow}`}>
+                            <span class="dridh-mono">{link.relation === "BEFORE" ? `${uc.id} before ${link.flow}` : `${link.flow} → ${uc.id}`}</span>
+                            <span>{link.condition}</span>
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                  <Stretch uc={uc} />
+                </>
+              )}
+            </For>
           </div>
+
+          <Show when={details()}>
+            {(open) => (
+              <div class={`dridh-jdetails dridh-k--${open().node.kind}`} role="region" aria-label={`${open().node.id} details`}>
+                <div class="dridh-jdetails__head">
+                  <span class="dridh-jnode__id dridh-mono">{open().node.id}</span>
+                  <b>{open().node.title}</b>
+                  <span class="dridh-muted dridh-small">{open().node.label} · {open().uc.id} {open().uc.title}</span>
+                  <ui.IconButton icon="close-small" label="Close the details" onClick={() => setSelected(undefined)} />
+                </div>
+                <dl class="dridh-jnode__facts">
+                  <dt>Actor</dt><dd>{open().node.actor_name || open().node.actor} <span class="dridh-mono dridh-muted">{open().node.actor}</span></dd>
+                  <dt>Action</dt><dd>{open().node.action}</dd>
+                  <dt>Result</dt><dd>{open().node.result}</dd>
+                  <dt>Priority</dt><dd>{open().node.priority}</dd>
+                  <Show when={open().node.origin}>
+                    <dt>Leaves</dt><dd><button type="button" class="dridh-link dridh-mono" onClick={() => focusOn(open().node.origin, true)}>{open().node.origin}</button></dd>
+                  </Show>
+                  <Show when={open().node.state}><dt>Progress</dt><dd>{open().node.state.label}</dd></Show>
+                  <For each={open().node.next ?? []}>
+                    {(link: Json) => <><dt>{link.relation === "ALWAYS_AFTER" ? "Always then" : "May then"}</dt>
+                      <dd><button type="button" class="dridh-link dridh-mono" onClick={() => focusOn(link.use_case)}>{link.use_case}</button> {link.title}: {link.condition}</dd></>}
+                  </For>
+                </dl>
+                <ui.Button variant="ghost" size="small" onClick={() => props.onDocument(open().uc.id)}>Open {open().uc.id} in the document</ui.Button>
+              </div>
+            )}
+          </Show>
           <Show when={data().orphans?.length}>
             <div class="dridh-callout dridh-callout--danger"><strong>Flows of a use case the document does not define</strong>
               <span class="dridh-mono">{data().orphans.map((n: Json) => n.id).join(", ")}</span></div>
