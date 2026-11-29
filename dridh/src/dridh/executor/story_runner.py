@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from dridh.common.errors import DridhError
 from dridh.config.dridh_yaml import ExecutionConfig
 from dridh.executor.flow_coverage import check_report, prove, unproven_claims
-from dridh.executor.policy import detect_test_command, new_mocks, run_test_command, skipped_tests
+from dridh.executor.policy import detect_test_command, new_mocks, run_test_command, skipped_tests, test_quality_warnings
 from dridh.integrations.opencode import AgentRunError
 from dridh.orchestration.plan import extract_json_object
 from dridh.orchestration.roster import parse_worker_result, paths_within
@@ -93,7 +93,8 @@ def implementation_prompt(story: dict[str, Any], allowed: list[str], feedback: l
         + ('{"status": "DONE" or "BLOCKED", "summary": "one sentence", "files_changed": ["relative/path"]'
            + (', "flows": [{"id": "<flow ID>", "status": "IMPLEMENTED" or "CHANGED" or "NOT_DONE", "note": "..."}]' if story.get("flows") else "")
            + "}\n")
-        + "Report BLOCKED with a reason if you cannot complete the story."
+        + "Report BLOCKED with a reason if you cannot complete the story. If it needs a file outside the paths above, do not "
+          "change it: report BLOCKED and add \"ownership_request\": {\"paths\": [\"relative/path\"], \"reason\": \"...\"}."
     )
     if story.get("ci_findings"):
         text += ("\nThis story's pull request failed its required checks on GitHub. Fix only what these failures require, "
@@ -185,6 +186,9 @@ class StoryRunner:
                 continue
             evidence["summary"] = report.summary
             if report.status != "DONE":
+                request = self._ownership_request(run, story_id, extract_json_object(result.text) or {})
+                if request:
+                    evidence["ownership_request"] = request
                 self._finish(attempt, "FAILED", None, {**evidence, "blocked": report.summary})
                 return StoryOutcome(story_id, False, None, branch, number, [f"The agent reported BLOCKED: {report.summary}"], report.summary)
             if report_findings:  # an invalid flow report is repaired like a failing check, before any test runs
@@ -215,8 +219,8 @@ class StoryRunner:
                 self._record_gate(story_id, commit, evidence)
                 return StoryOutcome(story_id, True, commit, branch, number, [], report.summary)
             self._finish(attempt, "FAILED", None, {**evidence, "findings": findings})
-            if any(item.startswith("No test command") for item in findings):
-                break  # nothing the agent can repair
+            if any(item.startswith(("No test command", "DEPENDENCY_REVIEW_REQUIRED")) for item in findings):
+                break  # nothing the agent can repair: a setting, or a person's review
             stop = await asyncio.to_thread(self._converging, run["id"], story_id, number, findings, info.path)
             if stop:
                 findings = [*findings, stop]
@@ -324,8 +328,14 @@ class StoryRunner:
         if mocks:
             findings.append(f"New mocks are not allowed (use real dependencies): {mocks[0]}")
         evidence["new_mocks"] = mocks[:5]
+        quality = test_quality_warnings(diff)
+        if quality:
+            evidence.setdefault("warnings", []).extend(quality[:10])
         if findings:
             return findings, None
+        held = await asyncio.to_thread(self._dependency_hold, path, run_id, story_id, changed)
+        if held:
+            return held, None
         command = self._test_command() or detect_test_command(path)
         if command is None:
             return ["No test command was recognised for this project; set execution.test_command."], None
@@ -354,6 +364,50 @@ class StoryRunner:
                     for item in risk.matched if item["outcome"] == "BLOCKED"], None
         commit = await asyncio.to_thread(self.worktrees.commit_changes, worktree_id, f"{story_id}: {story['title']}"[:200])
         return [], commit
+
+    def _ownership_request(self, run: dict[str, Any], story_id: str, reply: dict[str, Any]) -> dict[str, Any] | None:
+        """A BLOCKED report may ask for paths outside the story. Dridh records the request for a person (never grants it)."""
+        raw = reply.get("ownership_request")
+        if not isinstance(raw, dict):
+            return None
+        paths = [str(p)[:300] for p in raw.get("paths", []) if isinstance(p, str) and p.strip()][:20]
+        if not paths:
+            return None
+        import json as _json
+
+        from dridh.notifications.inbox import notify
+        from dridh.state.store import utc_now
+
+        request = {"run_id": run["id"], "story_id": story_id, "paths": paths, "reason": str(raw.get("reason", ""))[:1000]}
+        key = f"ownership:{run['id']}:{story_id}:{hashlib.sha256(_json.dumps(paths).encode()).hexdigest()[:16]}"
+        with self._store() as store, store.transaction() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO automation_event(event_id,workspace_id,feature_id,kind,idempotency_key,payload,created_at) "
+                "VALUES(?,?,?,'OWNERSHIP_REQUEST',?,?,?)",
+                (str(uuid.uuid4()), self.workspace.workspace_id, run["feature_id"], key, _json.dumps(request, sort_keys=True), utc_now()))
+        notify(self.workspace, feature_id=run["feature_id"], severity="ACTION_REQUIRED", kind="OWNERSHIP_REQUEST",
+               title=f"{story_id} asks to change files outside its ownership",
+               message=f"{story_id} needs {', '.join(paths[:3])}: {request['reason'][:200]}. Re-plan or rework the story.",
+               details=request, idempotency_key=key)
+        return request
+
+    def _dependency_hold(self, path: Path, run_id: str, story_id: str, changed: list[str]) -> list[str]:
+        """post_approval: a dependency change waits for a person before the tests install it (automation/dependencies.py)."""
+        from dridh.automation import dependencies
+        from dridh.automation.settings import post_approval
+        from dridh.risk.engine import is_dependency_change
+
+        paths = [item for item in changed if is_dependency_change(item)]
+        if not paths or not post_approval(self.workspace):
+            return []
+        diff = self.worktrees._git("diff", "--cached", "HEAD", "--", *paths, cwd=path)  # noqa: SLF001
+        if dependencies.approved(self.workspace, run_id, story_id, dependencies.diff_digest(diff)):
+            return []
+        with self._store() as store:
+            feature_id = RunRepository(store.read(), self.workspace.workspace_id).get_run(run_id)["feature_id"]
+        dependencies.request(self.workspace, feature_id=feature_id, run_id=run_id, story_id=story_id, paths=paths, diff=diff)
+        return [f"{dependencies.FINDING}: {', '.join(paths[:5])} changed. A person must review the dependency change "
+                f"(dridh automation dependency {run_id} {story_id}); then rework the story."]
 
     def _classify_risk(self, path: Path, run_id: str):  # type: ignore[no-untyped-def]
         """The fixed risk rules over the actual staged change and the approved design's risk flags."""

@@ -80,6 +80,13 @@ Reply with a short explanation of what blocked you. Do not produce partial outpu
 - The reply follows the output contract above.
 - Nothing outside the allowed paths was changed.
 
+
+## Approvals and automation
+
+- You propose; Dridh's scripts decide. You never approve, release, start a run or merge, and you cannot record a decision: Dridh's approval commands refuse agent sessions.
+- In `post_approval` mode, after a person approves the Use Cases and the Technical Design, Dridh itself (recorded as `DRIDH-AUTO`) may mark the plan ready, start the run and release lots, and only when its own checks pass. That is not your approval: never describe it as yours or as a person's.
+- When something needs a person (an automation hold, a dependency change, a change outside the approved contract), say so plainly and stop.
+
 ## Jev evaluation
 
 At the end of each turn, call `dridh.jev_decide` with a compact state summary and typed `noul` / `choice` questions for readiness and next action when the configured agent-access policy permits this agent. Omit `subject_id` so Dridh binds the evaluation to this OpenCode session. Do not include secrets or unnecessary personal data. If the tool reports access denied, do not retry or work around the policy; the Coordinator and Python task-level checkpoints remain responsible for mandatory evaluations. Treat Jev as advisory only: deterministic Python validation and human approval gates remain authoritative. If the result reports deterministic fallback, do not invent a score or claim Jev approved anything.

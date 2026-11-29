@@ -2964,6 +2964,30 @@ def automation_signoff(
     _emit(sign_off(workspace, qualification_id, reviewer=reviewer))
 
 
+@automation_app.command("dependency")
+def automation_dependency(
+    run_id: str,
+    story_id: str,
+    reviewer: str = typer.Option("", "--reviewer", help="Your name, recorded with the decision. Without it the diff is only shown."),
+    reject: bool = typer.Option(False, "--reject", help="Reject the dependency change instead of approving it."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """Show a story's pending dependency change, or decide it (DEPENDENCY_APPROVAL). Deciding needs your typed confirmation."""
+    from dridh.automation import dependencies
+
+    workspace = _workspace(project)
+    item = dependencies.pending(workspace, run_id, story_id)
+    if item is None:
+        raise DridhError(ErrorCode.INVALID_TRANSITION, f"No dependency change of {story_id} is waiting for review.")
+    if not reviewer:
+        _emit({k: item[k] for k in ("run_id", "story_id", "paths", "diff_sha256", "diff")})
+        return
+    verdict = "REJECTED" if reject else "APPROVED"
+    _confirm(f"{'REJECT' if reject else 'APPROVE'} {story_id} {item['diff_sha256'][:12]}",
+             f"{verdict.title()} the dependency change of {story_id} ({', '.join(item['paths'][:5])}, diff SHA-256 {item['diff_sha256']}).")
+    _emit(dependencies.approve(workspace, run_id, story_id, reviewer=reviewer, decision=verdict))
+
+
 @automation_app.command("pilot")
 def automation_pilot(
     corpus: Path = CORPUS_ARGUMENT,

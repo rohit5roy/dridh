@@ -283,3 +283,60 @@ def test_notifications_are_durable_idempotent_and_keep_their_delivery_status(wor
     assert len(items) == 1 and items[0]["os_delivery"] == "UNAVAILABLE"
     inbox.acknowledge(workspace, first["id"])
     assert inbox.inbox(workspace) == [] and len(inbox.inbox(workspace, include_acknowledged=True)) == 1
+
+
+# ---------------------------------------------------------------- dependency changes and ownership requests
+
+def test_a_dependency_change_waits_for_a_human_approval_of_that_exact_diff(workspace, monkeypatch):
+    from dridh.automation import dependencies
+
+    monkeypatch.setattr("dridh.notifications.inbox.deliver_to_os", lambda *a, **k: False, raising=False)
+    diff = "+requests==2.32.0\n"
+    dependencies.request(workspace, feature_id=None, run_id="run-1", story_id="ST-01", paths=["requirements.txt"], diff=diff)
+    dependencies.request(workspace, feature_id=None, run_id="run-1", story_id="ST-01", paths=["requirements.txt"], diff=diff)  # once
+    digest = dependencies.diff_digest(diff)
+    assert dependencies.pending(workspace, "run-1", "ST-01")["diff_sha256"] == digest
+    assert not dependencies.approved(workspace, "run-1", "ST-01", digest)
+    with pytest.raises(DridhError):
+        dependencies.approve(workspace, "run-1", "ST-02", reviewer="Rohit")  # nothing pending for that story
+    result = dependencies.approve(workspace, "run-1", "ST-01", reviewer="Rohit")
+    assert result["decision"] == "APPROVED"
+    assert dependencies.approved(workspace, "run-1", "ST-01", digest)
+    assert not dependencies.approved(workspace, "run-1", "ST-01", dependencies.diff_digest("+requests==3.0.0\n"))  # another diff
+    with StateStore(workspace.state_db, workspace.workspace_id) as store:
+        connection = store.read()
+        assert connection.execute("SELECT COUNT(*) FROM automation_event WHERE kind='DEPENDENCY_REVIEW_REQUIRED'").fetchone()[0] == 1
+        row = connection.execute("SELECT actor_type, decision_type FROM human_decision WHERE subject_kind='DEPENDENCY_CHANGE'").fetchone()
+        assert tuple(row) == ("HUMAN", "DEPENDENCY_APPROVAL")
+    with pytest.raises(DridhError):
+        dependencies.approve(workspace, "run-1", "ST-01", reviewer="DRIDH-AUTO")  # the reserved identity is never a person
+
+
+def test_agent_instructions_keep_decisions_with_people_and_the_executor_in_its_worktree():
+    import yaml
+
+    agents = ROOT / "opencode" / "agents" / "dridh"
+    for name in ("coordinator", "planner", "ideator", "designer", "technical-designer", "executor"):
+        assert "## Approvals and automation" in (agents / f"{name}.md").read_text(encoding="utf-8"), name
+    executor = (agents / "executor.md").read_text(encoding="utf-8")
+    permissions = yaml.safe_load(executor.split("---")[1])["permissions"]
+    assert {"action": "external_directory", "resource": "*", "effect": "deny"} in permissions
+    assert "ownership_request" in executor
+
+
+def test_token_and_cost_budgets_are_read_from_the_usage_log(tmp_path):
+    from dridh.automation.budget import exceeded, usage_since
+    from dridh.observability.usage import USAGE_LOG
+
+    log = tmp_path / USAGE_LOG
+    log.parent.mkdir(parents=True)
+    log.write_text("\n".join(json.dumps(e) for e in (
+        {"at": "2026-01-01T09:00:00+00:00", "input": 900, "output": 100, "cost": 5.0},          # before the run
+        {"at": "2026-01-01T10:05:00+00:00", "input": 400, "output": 50, "reasoning": 50, "cache_read": 99999, "cost": 0.4},
+        {"at": "2026-01-01T10:06:00+00:00", "input": 400, "output": 100, "cost": 0.2},
+    )) + "\n", encoding="utf-8")
+    used = usage_since(tmp_path, "2026-01-01T10:00:00+00:00")
+    assert used == {"invocations": 2, "tokens": 1000, "cost_usd": 0.6}
+    assert exceeded(tmp_path, "2026-01-01T10:00:00+00:00", max_tokens=5000, max_cost_usd=1.0) is None
+    assert "token budget" in exceeded(tmp_path, "2026-01-01T10:00:00+00:00", max_tokens=999, max_cost_usd=1.0)
+    assert "cost budget" in exceeded(tmp_path, "2026-01-01T10:00:00+00:00", max_tokens=5000, max_cost_usd=0.5)

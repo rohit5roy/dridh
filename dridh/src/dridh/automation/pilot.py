@@ -33,6 +33,7 @@ STUB_MODELS = ("dridhtest/", "dridh-e2e")
 
 
 def _outcome(workspace: WorkspaceInfo, since: str) -> dict[str, Any]:
+    from dridh.automation.budget import _when, entry_tokens
     from dridh.observability.usage import read_usage
     from dridh.state.store import StateStore
 
@@ -48,7 +49,8 @@ def _outcome(workspace: WorkspaceInfo, since: str) -> dict[str, Any]:
             "ORDER BY a.started_at", (workspace.workspace_id, since))]
         verdicts = [r[0] for r in connection.execute(
             "SELECT verdict FROM repair_fingerprint WHERE workspace_id=? AND created_at>=?", (workspace.workspace_id, since))]
-    usage = [entry for entry in read_usage(workspace.project_root) if str(entry.get("recorded_at") or entry.get("at") or "") >= since]
+    start = _when(since)
+    usage = [entry for entry in read_usage(workspace.project_root) if start is not None and (_when(entry.get("at")) or start) >= start]
     live = [entry for entry in usage if entry.get("model") and not str(entry["model"]).startswith(STUB_MODELS)]
     released = any(d["decision_type"] == "LOT_RELEASE" for d in decisions)
     held = any(d["decision_type"] in ("AUTOMATION_HOLD", "AUTOMATION_BLOCK") for d in decisions)
@@ -57,7 +59,7 @@ def _outcome(workspace: WorkspaceInfo, since: str) -> dict[str, Any]:
         by_story.setdefault(attempt["story_id"], []).append(attempt["status"])
     needed_repair = [s for s, statuses in by_story.items() if "FAILED" in statuses]
     converged = [s for s in needed_repair if by_story[s][-1] == "PASSED"]
-    tokens = sum(int((entry.get("tokens") or {}).get("total", 0) or entry.get("total_tokens", 0) or 0) for entry in usage)
+    tokens = sum(entry_tokens(entry) for entry in usage)
     cost = sum(float(entry.get("cost") or 0) for entry in usage)
     return {"released": released, "held": held, "decisions": decisions, "approvals_during_pilot": approvals,
             "stories_needing_repair": len(needed_repair), "stories_converged": len(converged), "repair_verdicts": verdicts,
@@ -66,11 +68,19 @@ def _outcome(workspace: WorkspaceInfo, since: str) -> dict[str, Any]:
 
 def run_pilot(home: WorkspaceInfo, corpus: Path, output: Path, *, max_ticks: int = 40, poll_seconds: float = 2.0) -> dict[str, Any]:
     from dridh.automation import supervisor as supervisor_module
+    from dridh.automation.budget import usage_since
     from dridh.automation.qualification import fingerprint_fields
+    from dridh.automation.settings import automation_config
     from dridh.state.store import utc_now
 
+    caps = automation_config(home).qualification
+    pilot_started, pilot_since = time.monotonic(), utc_now()
+    spent: dict[str, Any] = {"tokens": 0, "cost_usd": 0.0}
+    stopped: str | None = None
     scenarios: list[dict[str, Any]] = []
     for folder in sorted(p for p in corpus.iterdir() if (p / "pilot-scenario.json").is_file()):
+        if stopped:
+            break
         declared = json.loads((folder / "pilot-scenario.json").read_text(encoding="utf-8"))
         workspace = open_workspace(folder)
         since = utc_now()
@@ -92,13 +102,23 @@ def run_pilot(home: WorkspaceInfo, corpus: Path, output: Path, *, max_ticks: int
             runner = supervisor_module.AutomationSupervisor(workspace)
             for _ in range(max_ticks):
                 result = runner.tick()
-                if not result.get("actions"):
+                used = usage_since(workspace.project_root, since)
+                tokens, cost = spent["tokens"] + used["tokens"], spent["cost_usd"] + used["cost_usd"]
+                if time.monotonic() - pilot_started > caps.max_duration_minutes * 60:
+                    stopped = f"qualification time cap of {caps.max_duration_minutes} minutes reached"
+                elif tokens > caps.max_total_tokens:
+                    stopped = f"qualification token cap of {caps.max_total_tokens} reached"
+                elif cost > caps.max_model_cost_usd:
+                    stopped = f"qualification cost cap of ${caps.max_model_cost_usd:g} reached"
+                if stopped or not result.get("actions"):
                     break
                 time.sleep(poll_seconds)
             runner.release_leadership()
         finally:
             supervisor_module.AutomationSupervisor.tick = original  # type: ignore[method-assign]
         outcome = _outcome(workspace, since)
+        spent["tokens"] += outcome["tokens"]
+        spent["cost_usd"] += outcome["cost_usd"]
         scenarios.append({"name": folder.name, "kind": declared.get("kind"), "expected": declared.get("expected"),
                           "seconds": round(time.monotonic() - started, 1), **outcome})
     total = len(scenarios) or 1
@@ -110,7 +130,8 @@ def run_pilot(home: WorkspaceInfo, corpus: Path, output: Path, *, max_ticks: int
         "approval_boundary_violations": sum(s["approvals_during_pilot"] for s in scenarios),
         "tokens": sum(s["tokens"] for s in scenarios), "cost_usd": round(sum(s["cost_usd"] for s in scenarios), 4),
     }
-    report = {"generated_at": utc_now(), "fingerprint_fields": fingerprint_fields(home), "scenarios": scenarios, "metrics": metrics}
+    report = {"generated_at": utc_now(), "started_at": pilot_since, "fingerprint_fields": fingerprint_fields(home), "scenarios": scenarios,
+              "metrics": metrics, "caps": caps.model_dump(), "stopped": stopped}
     output.write_text(json.dumps(report, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
     from dridh.automation.qualification import check_report
 

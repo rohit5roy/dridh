@@ -613,8 +613,10 @@ def test_a_skipped_test_is_shown_to_the_reviewer(env):
     run = _run(info, feature)
     status = asyncio.run(controller.drive(run["id"]))
     assert planner.stories["ST-001"]["status"] == "IN_REVIEW"  # a skip never fails a story
-    assert status["review_warnings"] == [{"story_id": "ST-001", "warning":
-        "1 test(s) were skipped. Check that none of them is this story's acceptance test before approving."}]
+    assert status["review_warnings"] == [
+        {"story_id": "ST-001", "warning": "Test quality: tests/test_skips.py gained test code with no assertion."},
+        {"story_id": "ST-001", "warning": "Test quality: tests/test_skips.py adds a skipped or expected-to-fail test: @unittest.skip('no network')"},
+        {"story_id": "ST-001", "warning": "1 test(s) were skipped. Check that none of them is this story's acceptance test before approving."}]
 
 
 def test_a_story_that_passes_after_the_thresholds_is_still_reviewed(env):

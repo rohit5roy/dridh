@@ -127,3 +127,35 @@ def skipped_tests(output: str) -> int:
     acceptance test skipped itself where the container could not download a build tool, and "OK (skipped=1)" passed."""
     counts = [int(m.group(1)) for pattern in _SKIPPED for m in pattern.finditer(output)]
     return max(counts, default=0)
+
+
+# The test-quality auditor: warnings only (a person or, in post_approval, the lot-release check reads them; a warning
+# holds automatic release). It looks at what an attempt added to test files, not at the whole suite.
+_TEST_FILE = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]+\.py$|_test\.(py|go)$|\.(test|spec)\.[jt]sx?$|Test\.(java|kt)$")
+_ASSERTION = re.compile(r"\bassert\w*\b|\bexpect\s*\(|\bshould\b|\bverify\s*\(|\bassertThat\b|\bt\.(Error|Fatal)")
+_TEST_SKIP = re.compile(r"@pytest\.mark\.(skip|xfail)\b|@unittest\.(skip\w*|expectedFailure)\b|\bpytest\.skip\(|\b(it|test|describe)\.skip\(|\bx(it|describe)\(|@Disabled\b|@Ignore\b|\bt\.Skip\(")
+_TRIVIAL = re.compile(r"^\s*assert\s+(True|1|not\s+False)\s*(#.*)?$|expect\(\s*true\s*\)\.toBe\(\s*true\s*\)")
+
+
+def test_quality_warnings(diff_text: str) -> list[str]:
+    """Warnings about the tests an attempt added: no assertion, new skips, trivially true assertions."""
+    added: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in diff_text.splitlines():
+        if line.startswith("+++ "):
+            name = line[4:].strip()
+            current = name[2:] if name.startswith("b/") else None
+            continue
+        if current and _TEST_FILE.search(current) and line.startswith("+") and not line.startswith("+++"):
+            added.setdefault(current, []).append(line[1:])
+    warnings: list[str] = []
+    for path, lines in sorted(added.items()):
+        if not any(_ASSERTION.search(line) for line in lines):
+            warnings.append(f"Test quality: {path} gained test code with no assertion.")
+        skips = [line.strip()[:120] for line in lines if _TEST_SKIP.search(line)]
+        if skips:
+            warnings.append(f"Test quality: {path} adds a skipped or expected-to-fail test: {skips[0]}")
+        trivial = [line.strip()[:120] for line in lines if _TRIVIAL.search(line)]
+        if trivial:
+            warnings.append(f"Test quality: {path} asserts something always true: {trivial[0]}")
+    return warnings

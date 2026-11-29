@@ -78,6 +78,8 @@ def current_fingerprint(workspace: WorkspaceInfo) -> str:
 def check_report(report: dict[str, Any]) -> list[str]:
     """Problems that keep a pilot report from qualifying; empty when it passes the predeclared thresholds."""
     problems: list[str] = []
+    if report.get("stopped"):
+        problems.append(f"the pilot stopped early: {report['stopped']}")
     metrics = report.get("metrics") or {}
     scenarios = {s.get("kind") for s in report.get("scenarios") or [] if s.get("live_model_invoked")}
     missing = [kind for kind in REQUIRED_SCENARIOS if kind not in scenarios]

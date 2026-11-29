@@ -243,14 +243,24 @@ class AutomationSupervisor:
 
         actions: list[dict[str, Any]] = []
         run = controller.status(run_id)["run"]
-        budget = automation_config(self.workspace).budgets.max_run_duration_minutes
+        from dridh.automation.budget import exceeded
+
+        budgets = automation_config(self.workspace).budgets
+        budget = budgets.max_run_duration_minutes
         started = datetime.fromisoformat(run["created_at"])
-        if run["status"] == "RUNNING" and _now() - started > timedelta(minutes=budget):
-            controller._set_run(run_id, "PAUSED", f"Run time budget of {budget} minutes exhausted.", "system:DRIDH-AUTO")  # noqa: SLF001
+        reason = None
+        if run["status"] == "RUNNING":
+            if _now() - started > timedelta(minutes=budget):
+                reason = f"time budget of {budget} minutes exhausted"
+            else:
+                reason = exceeded(self.workspace.project_root, run["created_at"], max_tokens=budgets.max_total_tokens,
+                                  max_cost_usd=budgets.max_model_cost_usd)
+        if reason:
+            controller._set_run(run_id, "PAUSED", f"Run {reason}.", "system:DRIDH-AUTO")  # noqa: SLF001
             notify(self.workspace, feature_id=feature["id"], severity="ACTION_REQUIRED", kind="BUDGET_EXHAUSTED",
-                   title="A run hit its time budget", message=f"Run {run_id[:8]} was paused after {budget} minutes.",
+                   title="A run hit its budget", message=f"Run {run_id[:8]} was paused: {reason}.",
                    idempotency_key=f"notify:budget:{run_id}")
-            return [{"feature": feature["slug"], "action": "budget_pause", "run": run_id}]
+            return [{"feature": feature["slug"], "action": "budget_pause", "run": run_id, "reason": reason}]
         if run["status"] == "RUNNING":
             try:
                 asyncio.run(asyncio.wait_for(controller.drive(run_id), timeout=self._stage_seconds()))
