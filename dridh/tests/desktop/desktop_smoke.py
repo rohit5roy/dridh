@@ -65,9 +65,11 @@ CLONE_BUTTON = (1184, 745)     # "Clone…" beside the missing repository, once 
 ADD_REPOSITORY = (1172, 609)   # "Add a repository", once notifications is cloned (its row has no button then)
 MERGE_BUTTON = (591, 473)      # "Merge N in order…" on the Pull requests card, once scrolled to the end
 VISUALISE = (1076, 378)        # "Visualise" on the Use Cases item, overview at the top (with its Next step box)
-JOURNEY_BRANCH = (934, 488)    # EF-01.1, an exception branch hanging under SF-01.2 in the connected journey
-JOURNEY_IN_DOCUMENT = (681, 319)  # "In the document" in UC-01's stretch
-STEP_MARKER = (669, 361)       # the green "1" of SF-01.1, the first step of UC-01's stretch
+JOURNEY_BRANCH = (748, 398)    # EF-01.1, an exception branch hanging under SF-01.2 (the journey fitted to the panel)
+JOURNEY_IN_DOCUMENT = (601, 289)  # "In the document" in UC-01's stretch
+JOURNEY_FULL_SCREEN = (1170, 217)  # "Full screen" in the journey toolbar
+SEND_BUTTON = (429, 757)      # the dark send button of the message box; covered while the journey is full screen
+STEP_MARKER = (595, 317)       # the green "1" of SF-01.1, the first step of UC-01's stretch
 
 
 class Failed(Exception):
@@ -329,8 +331,12 @@ def main() -> int:
         hold("journey-node")
         click(JOURNEY_BRANCH, 3)
         step("20-journey-branch-details")
+        dark = sum(colour(SEND_BUTTON)) < 200
+        click(JOURNEY_FULL_SCREEN, 3)
+        step("21-journey-full-screen", dark and sum(colour(SEND_BUTTON)) > 600, "the journey covers the whole window")
+        keys("Escape", wait=2)
         click(JOURNEY_IN_DOCUMENT, 5)
-        step("21-journey-to-document")
+        step("22-journey-to-document")
         code = 0
     except Failed as failure:
         print(f"FAIL {failure}", file=sys.stderr)
