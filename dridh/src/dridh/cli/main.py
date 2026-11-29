@@ -146,8 +146,12 @@ def _operator() -> str:
 
 
 def _confirm(expected: str, summary: str) -> None:
-    """Require a human to type ``expected`` on a terminal. Scripts and agents cannot pass this."""
+    """Require a human to type ``expected`` on a terminal. A pipe or script cannot pass this; inside an agent session
+    (``DRIDH_AGENT_SESSION``) it is refused outright. Both are guards on the supported interfaces, not authentication."""
 
+    from dridh.approvals.human_approval import refuse_agent_session
+
+    refuse_agent_session()
     if not sys.stdin.isatty():
         raise DridhError(
             ErrorCode.AUTHORIZATION_DENIED,
@@ -1808,6 +1812,12 @@ def _ledger_decide(ledger_id: str, decision: str, reviewer: str, reason: str, le
         target.write_text(content, encoding="utf-8")
     with StateStore(workspace.state_db, workspace.workspace_id) as store:
         with store.transaction() as connection:
+            if decision == "approve":
+                from dridh.approvals.human_approval import record_human_decision
+
+                record_human_decision(connection, workspace.workspace_id, decision_type="EXCEPTION_APPROVAL", reviewer=reviewer,
+                                      subject_kind="LEDGER_ENTRY", subject_id=ledger_id, content_sha256=entry_sha or None,
+                                      reason=reason.strip() or "Human approved the ledger entry.")
             seq = record_ledger_decision(
                 connection,
                 ledger_id=ledger_id,
@@ -2695,7 +2705,11 @@ def deliver_run(
 
 
 @deliver_app.command("merge")
-def deliver_merge(run_id: str, project: str = PROJECT_OPTION) -> None:
+def deliver_merge(
+    run_id: str,
+    reviewer: str = typer.Option("", "--reviewer", help="Your name, recorded with the merge decision (default: your OS user)."),
+    project: str = PROJECT_OPTION,
+) -> None:
     """Merge the run's story PRs on GitHub in dependency order, then the feature's documents PR. Asks for a typed confirmation."""
     engine = _delivery(project)
     if not engine.config.merge:
@@ -2711,6 +2725,13 @@ def deliver_merge(run_id: str, project: str = PROJECT_OPTION) -> None:
              + "\n".join(lines)
              + f"\nThen a last PR with the feature's documents in '{engine.config.target_branch}' of the anchor. Each PR merges only when the PRs it depends on are merged and its "
              "required checks passed for the head Dridh checked. The first problem stops the run; nothing is reverted or force-pushed.")
+    from dridh.approvals.human_approval import record_human_decision
+
+    workspace = _workspace(project)
+    with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
+        record_human_decision(connection, workspace.workspace_id, decision_type="MERGE_APPROVAL",
+                              reviewer=reviewer.strip() or getpass.getuser(), subject_kind="RUN", subject_id=run_id,
+                              reason=f"Human confirmed merging {len(waiting)} PR(s) in order.")
     _emit(engine.merge_in_order(run_id))
 
 
@@ -2825,3 +2846,131 @@ def recovery_restore(
 
     path = WorktreeManager(_workspace(project).project_root).restore_snapshot(ref, Path(directory).resolve())
     _emit({"restored": ref, "directory": str(path)})
+
+
+automation_app = typer.Typer(
+    help="Post-approval automation: after you approve the Use Cases and the Technical Design, Dridh plans, runs and "
+         "releases routine work itself (workflow.automation.mode: post_approval). Off by default.",
+    no_args_is_help=True)
+app.add_typer(automation_app, name="automation")
+
+
+REPORT_ARGUMENT = typer.Argument(..., exists=True, dir_okay=False, help="A pilot report (JSON).")
+CORPUS_ARGUMENT = typer.Argument(..., exists=True, file_okay=False, help="A folder of prepared pilot scenario projects.")
+PILOT_OUTPUT_OPTION = typer.Option(Path("dridh-pilot-report.json"), "--output", help="Where to write the report.")
+
+
+def _supervisor(project: str):  # type: ignore[no-untyped-def]
+    from dridh.automation.supervisor import AutomationSupervisor
+
+    return AutomationSupervisor(_workspace(project))
+
+
+def _feature_id(project: str, feature: str) -> str:
+    from dridh.coordinator.lifecycle import FeatureLifecycle
+
+    return FeatureLifecycle(_workspace(project)).status(feature)["feature"]["id"]
+
+
+@automation_app.command("status")
+def automation_status(project: str = PROJECT_OPTION) -> None:
+    """Mode, qualification, the supervisor's jobs and the latest DRIDH-AUTO decisions."""
+    _emit(_supervisor(project).status())
+
+
+@automation_app.command("run")
+def automation_run(
+    once: bool = typer.Option(False, "--once", help="Do one pass and exit (for scripts and tests)."),
+    poll: float = typer.Option(30.0, "--poll", min=1.0, help="Seconds between passes."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """Run the supervisor in the foreground (Ctrl-C stops it). It acts only in post_approval mode with a valid qualification."""
+    supervisor = _supervisor(project)
+    if once:
+        result = supervisor.tick()
+        supervisor.release_leadership()
+        _emit(result)
+        return
+    supervisor.run_forever(poll_seconds=poll)
+
+
+@automation_app.command("pause")
+def automation_pause(feature: str, project: str = PROJECT_OPTION) -> None:
+    """Stop launching new automatic work for a feature; running work finishes its current step."""
+    _supervisor(project).control(_feature_id(project, feature), "FEATURE_PAUSED", actor=_operator())
+    _emit({"ok": True, "feature": feature, "automation": "PAUSED"})
+
+
+@automation_app.command("resume")
+def automation_resume(feature: str, project: str = PROJECT_OPTION) -> None:
+    """Resume automatic work for a paused feature (a stopped one stays stopped)."""
+    supervisor = _supervisor(project)
+    feature_id = _feature_id(project, feature)
+    if supervisor.feature_control(feature_id) == "STOPPED":
+        raise DridhError(ErrorCode.INVALID_TRANSITION, "Automation was stopped for this feature; continue it manually.")
+    supervisor.control(feature_id, "FEATURE_RESUMED", actor=_operator())
+    _emit({"ok": True, "feature": feature, "automation": "ACTIVE"})
+
+
+@automation_app.command("stop")
+def automation_stop(feature: str, project: str = PROJECT_OPTION) -> None:
+    """Stop automation for a feature for good, and stop its active run. Its history and approvals are kept."""
+    from dridh.executor.controller import ExecutionController
+
+    supervisor = _supervisor(project)
+    feature_id = _feature_id(project, feature)
+    supervisor.control(feature_id, "FEATURE_STOPPED", actor=_operator())
+    run = supervisor._latest_run(feature_id)  # noqa: SLF001
+    if run and run["status"] in ("RUNNING", "PAUSED"):
+        ExecutionController(_workspace(project)).stop(run["id"], actor=_operator())
+    _emit({"ok": True, "feature": feature, "automation": "STOPPED"})
+
+
+@automation_app.command("notifications")
+def automation_notifications(
+    all_: bool = typer.Option(False, "--all", help="Include acknowledged notifications."),
+    acknowledge: str = typer.Option("", "--ack", help="Acknowledge one notification by ID."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """The durable notification inbox (stops, holds and decisions automation needs from you)."""
+    from dridh.notifications import inbox
+
+    workspace = _workspace(project)
+    if acknowledge:
+        inbox.acknowledge(workspace, acknowledge)
+    _emit({"notifications": inbox.inbox(workspace, include_acknowledged=all_)})
+
+
+@automation_app.command("qualify")
+def automation_qualify(report: Path = REPORT_ARGUMENT, project: str = PROJECT_OPTION) -> None:
+    """Import a pilot report. A passing one waits for your sign-off (`dridh automation signoff`)."""
+    from dridh.automation.qualification import import_report
+
+    _emit(import_report(_workspace(project), json.loads(report.read_text(encoding="utf-8"))))
+
+
+@automation_app.command("signoff")
+def automation_signoff(
+    qualification_id: str,
+    reviewer: str = typer.Option(..., "--reviewer", help="Your name, recorded with the sign-off."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """Sign off a passing qualification report (QUALIFICATION_SIGNOFF). Needs your typed confirmation."""
+    from dridh.automation.qualification import sign_off, signoff_challenge
+
+    workspace = _workspace(project)
+    challenge = signoff_challenge(workspace, qualification_id)
+    _confirm(challenge["confirmation"], challenge["summary"])
+    _emit(sign_off(workspace, qualification_id, reviewer=reviewer))
+
+
+@automation_app.command("pilot")
+def automation_pilot(
+    corpus: Path = CORPUS_ARGUMENT,
+    output: Path = PILOT_OUTPUT_OPTION,
+    project: str = PROJECT_OPTION,
+) -> None:
+    """Run the real-model qualification pilot over prepared scenarios and write its report (live models; costs tokens)."""
+    from dridh.automation.pilot import run_pilot
+
+    _emit(run_pilot(_workspace(project), corpus, output))

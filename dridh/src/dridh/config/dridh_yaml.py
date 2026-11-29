@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from dridh.common.errors import DridhError, ErrorCode
 
@@ -173,6 +173,44 @@ class RepositoryConfig(BaseModel):
         return value
 
 
+class AutomationBudgetConfig(BaseModel):
+    """Hard limits for one unattended run. Time is enforced by the supervisor; tokens and cost by the credential proxy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_run_duration_minutes: int = Field(default=240, ge=1, le=24 * 60)
+    max_stage_duration_minutes: int = Field(default=90, ge=1, le=24 * 60)
+    max_model_cost_usd: float = Field(default=10.0, gt=0, le=1000)
+    max_total_tokens: int = Field(default=2_000_000, ge=1000)
+
+
+class QualificationBudgetConfig(BaseModel):
+    """Caps for a local model-variant qualification run (about 20-45 minutes and 60k-150k tokens expected)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_duration_minutes: int = Field(default=45, ge=1, le=600)
+    max_model_cost_usd: float = Field(default=5.0, gt=0, le=1000)
+    max_total_tokens: int = Field(default=225_000, ge=1000)  # 1.5x the upper estimate, so a normal run is not cut off
+
+
+class AutomationConfig(BaseModel):
+    """``manual`` (default) keeps every human step. ``post_approval`` keeps the two document approvals human and lets
+    Dridh's automation mark plans ready, start runs and release eligible lots as DRIDH-AUTO decisions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["manual", "post_approval"] = "manual"
+    budgets: AutomationBudgetConfig = Field(default_factory=AutomationBudgetConfig)
+    qualification: QualificationBudgetConfig = Field(default_factory=QualificationBudgetConfig)
+
+
+class WorkflowConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    automation: AutomationConfig = Field(default_factory=AutomationConfig)
+
+
 class DridhConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -184,7 +222,16 @@ class DridhConfig(BaseModel):
     execution: ExecutionConfig = Field(default_factory=ExecutionConfig)
     review: ReviewConfig = Field(default_factory=ReviewConfig)
     delivery: DeliveryConfig = Field(default_factory=DeliveryConfig)
+    workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
     repositories: list[RepositoryConfig] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _automation_requirements(self) -> DridhConfig:
+        """post_approval runs project code unattended, so it must never fall back to running it on the host."""
+        if self.workflow.automation.mode == "post_approval" and self.execution.containers.mode != "docker":
+            raise ValueError("workflow.automation.mode post_approval requires execution.containers.mode: docker "
+                             "(auto and off can run project code on the host)")
+        return self
 
     @field_validator("repositories")
     @classmethod

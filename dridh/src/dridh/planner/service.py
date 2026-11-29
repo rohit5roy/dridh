@@ -1883,6 +1883,9 @@ class PlannerService:
             payload = self._load(session_id)
             approval = payload.get("approval")
             if not isinstance(approval, dict):
+                system = self._system_readiness(session_id)
+                if system is not None:
+                    return system | {k: v for k, v in checked.items() if k not in system}
                 return {"unlocked": False, "stage": "dridh/executor", "human_review_required": True,
                         "plan_valid": True, "reason": "The generated plan has not received revision-bound human approval."}
             if approval.get("plan_digest") != self.plan_definition_digest(session_id):
@@ -1899,6 +1902,22 @@ class PlannerService:
             return {"unlocked": False, "stage": "dridh/executor", "reason": exc.message}
         return {**checked, "approval_id": approval["approval_id"], "approved_by": approval["reviewer"],
                 "plan_digest": approval["plan_digest"], "human_review_required": False}
+
+    def _system_readiness(self, session_id: str) -> dict[str, Any] | None:
+        """post_approval only: a current PLAN_EXECUTION_READY decision (DRIDH-AUTO) for exactly this plan digest opens the
+        gate in place of the human Planner approval. In manual mode, or without that decision, it never does."""
+        from dridh.automation.plan_readiness import ready_decision
+        from dridh.automation.settings import post_approval
+
+        if not post_approval(self.workspace):
+            return None
+        digest = self.plan_definition_digest(session_id)
+        decision = ready_decision(self.workspace, session_id, digest)
+        if decision is None:
+            return None
+        return {"unlocked": True, "stage": "dridh/executor", "approval_id": None, "approved_by": decision["actor_name"],
+                "system_decision_id": decision["id"], "plan_digest": digest, "human_review_required": False,
+                "approval_kind": "SYSTEM"}
 
     def _gate_checks(self, session_id: str) -> dict[str, Any]:
         try:

@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import os
 import subprocess
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from dridh.executor.story_runner import AGENT, StoryOutcome, StoryRunner
 from dridh.integrations.opencode import OpenCodeRunner
 from dridh.planner.service import PlannerService
 from dridh.state.runs import RunRepository
-from dridh.state.store import StateStore
+from dridh.state.store import StateStore, utc_now
 from dridh.workspace.layout import WorkspaceInfo
 
 try:
@@ -128,11 +129,60 @@ class ExecutionController:
         if not confirmed_by:
             raise DridhError(ErrorCode.VALIDATION_FAILED, "confirmed_by is required.")
         feature, session_id = self._context(feature_ref)
+        from dridh.approvals.human_approval import record_human_decision
+
         with self._store() as store, store.transaction() as connection:
+            record_human_decision(connection, self.workspace.workspace_id, decision_type="EXECUTION_START_APPROVAL",
+                                  reviewer=confirmed_by, feature_id=feature["id"], subject_kind="PLAN",
+                                  subject_id=challenge["plan_digest"], reason="Human started the execution run.")
             return RunRepository(connection, self.workspace.workspace_id).create_run(
                 feature_id=feature["id"], planner_session_id=session_id, plan_digest=challenge["plan_digest"],
                 max_parallel=self.settings.max_parallel_stories, max_repairs=self.settings.max_repair_attempts,
                 confirmed_by=confirmed_by, actor=f"human:{confirmed_by}")
+
+    def start_by_system(self, feature_ref: str, *, system_decision_id: str) -> dict[str, Any]:
+        """post_approval: start one run from a current PLAN_EXECUTION_READY decision. Replaying the same decision returns
+        the run it started. The start is an ``EXECUTION_STARTED`` run event, not a decision."""
+        import json as _json
+
+        from dridh.automation.settings import post_approval
+
+        if not post_approval(self.workspace):
+            raise DridhError(ErrorCode.APPROVAL_REQUIRED, "Automatic execution start needs workflow.automation.mode: post_approval.")
+        challenge = self.challenge(feature_ref)
+        feature, session_id = self._context(feature_ref)
+        key = f"run-start:{system_decision_id}"
+        with self._store() as store, store.transaction() as connection:
+            decision = connection.execute(
+                "SELECT * FROM system_decision WHERE id=? AND workspace_id=?", (system_decision_id, self.workspace.workspace_id)).fetchone()
+            if (decision is None or decision["decision_type"] != "PLAN_EXECUTION_READY" or decision["subject_id"] != session_id
+                    or _json.loads(decision["evidence_json"]).get("plan_digest") != challenge["plan_digest"]):
+                raise DridhError(ErrorCode.AUTHORIZATION_DENIED, "No current PLAN_EXECUTION_READY decision for this plan.")
+            started = connection.execute("SELECT payload FROM automation_event WHERE workspace_id=? AND idempotency_key=?",
+                                         (self.workspace.workspace_id, key)).fetchone()
+            if started is not None:
+                return RunRepository(connection, self.workspace.workspace_id).get_run(_json.loads(started["payload"])["run_id"])
+            run = RunRepository(connection, self.workspace.workspace_id).create_run(
+                feature_id=feature["id"], planner_session_id=session_id, plan_digest=challenge["plan_digest"],
+                max_parallel=self.settings.max_parallel_stories, max_repairs=self.settings.max_repair_attempts,
+                confirmed_by="DRIDH-AUTO", actor="system:DRIDH-AUTO")
+            connection.execute(
+                "INSERT INTO automation_event(event_id,workspace_id,feature_id,kind,idempotency_key,payload,created_at) VALUES(?,?,?,?,?,?,?)",
+                (str(uuid.uuid4()), self.workspace.workspace_id, feature["id"], "EXECUTION_STARTED", key,
+                 _json.dumps({"run_id": run["id"], "plan_digest": challenge["plan_digest"], "system_decision_id": system_decision_id,
+                              "source": "dridh.automation.supervisor"}), utc_now()))
+            return run
+
+    def release_lot_by_system(self, run_id: str, lot_id: str, *, system_decision_id: str) -> dict[str, Any]:
+        """Apply a LOT_RELEASE decision: release the lot and complete its stories (never recorded as a human review)."""
+        run = self._run(run_id)
+        with self._store() as store, store.transaction() as connection:
+            lot = RunRepository(connection, self.workspace.workspace_id).system_release_lot(lot_id, system_decision_id=system_decision_id)
+        session_id = run["planner_session_id"]
+        self.planner.update_story_statuses(session_id, {sid: "COMPLETED" for sid in lot["story_ids"]}, actor="system:DRIDH-AUTO")
+        if all(s["status"] == "COMPLETED" for s in self.planner.execution_stories(session_id)):
+            self._set_run(run_id, "COMPLETED", None, "system:DRIDH-AUTO")
+        return self.status(run_id)
 
     # ---------------------------------------------------------------- state
 
@@ -415,7 +465,12 @@ class ExecutionController:
         if verdict == "rework" and not notes.strip():
             raise DridhError(ErrorCode.VALIDATION_FAILED, "Say what must change (--notes) when sending a lot back for rework.")
         lot, run = challenge["lot"], self._run(run_id)
+        from dridh.approvals.human_approval import record_human_decision
+
         with self._store() as store, store.transaction() as connection:
+            record_human_decision(connection, self.workspace.workspace_id, decision_type="LOT_REVIEW_APPROVAL", reviewer=reviewer,
+                                  decision="APPROVED" if verdict == "approved" else "CHANGES_REQUESTED",
+                                  feature_id=run.get("feature_id"), subject_kind="LOT", subject_id=lot["id"], reason=notes)
             RunRepository(connection, self.workspace.workspace_id).review_lot(
                 lot["id"], verdict="APPROVED" if verdict == "approved" else "REWORK_REQUIRED", reviewer=reviewer, notes=notes, actor=f"human:{reviewer}")
         session_id = run["planner_session_id"]

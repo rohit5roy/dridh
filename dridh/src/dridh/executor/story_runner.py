@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -114,6 +115,8 @@ class StoryRunner:
         self.workspace, self.runner, self.settings, self.model = workspace, runner, settings, model
         self._managers: dict[str | None, WorktreeManager] = {None: WorktreeManager(workspace.project_root)}
         self._test_commands: dict[str | None, list[str] | None] = {None: settings.test_command}
+        self._flag_cache: dict[str, dict[str, bool] | None] = {}
+        self._last_failure: dict[tuple[str, str], dict[str, str]] = {}
 
     @property
     def worktrees(self) -> WorktreeManager:
@@ -208,11 +211,16 @@ class StoryRunner:
                     metadata={"source_revision_sha": commit})
                 evidence["ledger_drafts"] = self._draft_deviations(story_id, flow_report, evidence)
                 self._finish(attempt, "PASSED", commit, evidence)
+                self._record_risk(run, attempt, evidence)
                 self._record_gate(story_id, commit, evidence)
                 return StoryOutcome(story_id, True, commit, branch, number, [], report.summary)
             self._finish(attempt, "FAILED", None, {**evidence, "findings": findings})
             if any(item.startswith("No test command") for item in findings):
                 break  # nothing the agent can repair
+            stop = await asyncio.to_thread(self._converging, run["id"], story_id, number, findings, info.path)
+            if stop:
+                findings = [*findings, stop]
+                break
         return StoryOutcome(story_id, False, None, branch, number, findings)
 
     def _is_anchor(self, name: str | None) -> bool:
@@ -339,8 +347,48 @@ class StoryRunner:
             unproven = unproven_claims(evidence.get("flow_report") or {}, proof)
             if unproven:
                 return unproven, None
+        risk = await asyncio.to_thread(self._classify_risk, path, run_id)
+        evidence["risk"] = risk.to_dict()
+        if risk.outcome == "BLOCKED":  # e.g. a secret committed: the agent repairs it like any failing check
+            return [f"Blocked by risk rule {item['rule']}: {item['reason']} ({item['path'] or 'design'})."
+                    for item in risk.matched if item["outcome"] == "BLOCKED"], None
         commit = await asyncio.to_thread(self.worktrees.commit_changes, worktree_id, f"{story_id}: {story['title']}"[:200])
         return [], commit
+
+    def _classify_risk(self, path: Path, run_id: str):  # type: ignore[no-untyped-def]
+        """The fixed risk rules over the actual staged change and the approved design's risk flags."""
+        from dridh.risk.engine import classify, parse_name_status
+
+        git = self.worktrees._git  # noqa: SLF001
+        changes = parse_name_status(git("diff", "--cached", "--name-status", "-M", "HEAD", cwd=path),
+                                    git("diff", "--cached", "--raw", "-M", "HEAD", cwd=path))
+        return classify(changes, self._risk_flags(run_id))
+
+    def _risk_flags(self, run_id: str) -> dict[str, bool] | None:
+        """The approved design's risk flags for this run's plan; None (unknown, so human review) when unreadable."""
+        if run_id not in self._flag_cache:
+            try:
+                from dridh.contract.approved_contract import feature_contract
+
+                with self._store() as store:
+                    session = RunRepository(store.read(), self.workspace.workspace_id).get_run(run_id)["planner_session_id"]
+                self._flag_cache[run_id] = feature_contract(self.workspace, session)["risk_flags"]
+            except DridhError:
+                self._flag_cache[run_id] = None
+        return self._flag_cache[run_id]
+
+    def _record_risk(self, run: dict[str, Any], attempt_id: str, evidence: dict[str, Any]) -> None:
+        risk = evidence.get("risk")
+        if not risk:
+            return
+        import json as _json
+
+        with self._store() as store, store.transaction() as connection:
+            connection.execute(
+                "INSERT INTO risk_decision(id,workspace_id,feature_id,subject_kind,subject_id,policy_version,outcome,matched_rules,"
+                "evidence_json,created_at) VALUES(?,?,?,'STORY_ATTEMPT',?,?,?,?,?,datetime('now'))",
+                (str(uuid.uuid4()), self.workspace.workspace_id, run["feature_id"], attempt_id, risk["policy_version"], risk["outcome"],
+                 _json.dumps([item["rule"] for item in risk["matched"]]), _json.dumps(risk["matched"], sort_keys=True)))
 
     async def _run_tests(self, command: list[str], path: Path, *, run_id: str, story_id: str, worktree_id: str) -> dict[str, Any]:
         """Run the story's tests in a container when configured and possible, else on the host."""
@@ -394,6 +442,25 @@ class StoryRunner:
         with self._store() as store, store.transaction() as connection:
             return RunRepository(connection, self.workspace.workspace_id).start_attempt(
                 run_id=run_id, story_id=story_id, kind=kind, actor=ACTOR)["id"]
+
+    def _converging(self, run_id: str, story_id: str, number: int, findings: list[str], path: Path) -> str | None:
+        """In post_approval: stop a repair loop that repeats the same failure or makes no change (automation.repair)."""
+        from dridh.automation import repair
+        from dridh.automation.settings import post_approval
+
+        if not post_approval(self.workspace):
+            return None
+        diff_digest = hashlib.sha256(self.worktrees._git("diff", "HEAD", cwd=path).encode()).hexdigest()  # noqa: SLF001
+        key = (run_id, story_id)
+        decision = repair.verdict(findings, diff_digest, self._last_failure.get(key))
+        repair.record(self.workspace, run_id=run_id, story_id=story_id, attempt=number, findings=findings,
+                      diff_digest=diff_digest, decision=decision)
+        self._last_failure[key] = {"fingerprint": repair.fingerprint(findings), "diff_digest": diff_digest}
+        if decision == "NO_PROGRESS":
+            return "Stopped early: the repair changed nothing and the same checks still fail; a person needs to look."
+        if decision == "REPEATED_FAILURE":
+            return "Stopped early: the same failure repeated after a repair; a person needs to look."
+        return None
 
     def _finish(self, attempt_id: str, status: str, commit: str | None, evidence: dict[str, Any]) -> None:
         with self._store() as store, store.transaction() as connection:
