@@ -107,6 +107,10 @@ class DeliveryConfig(BaseModel):
     poll_seconds: float = Field(default=30.0, gt=0, le=600)
     checks_timeout_seconds: float = Field(default=1800.0, gt=0, le=86400)
     max_ci_repairs: int = Field(default=2, ge=0, le=3)
+    # Merging the PRs is a further step a person starts with `dridh deliver merge` and a typed confirmation. Off by
+    # default. "merge" keeps stacked PRs clean; "squash" or "rebase" rewrite commits a later story's PR still contains.
+    merge: bool = False
+    merge_method: Literal["merge", "squash", "rebase"] = "merge"
 
 
 class ReviewConfig(BaseModel):
@@ -146,6 +150,29 @@ class JevConfig(BaseModel):
         return {**DEFAULT_JEV_THRESHOLDS, **value}
 
 
+class RepositoryConfig(BaseModel):
+    """Another repository a feature of this project (the anchor) may change. Identified by ``name`` and ``url``; the
+    folder can live anywhere and move (update ``path``). The anchor keeps the documents and Dridh's records."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
+    url: str | None = None  # the remote it is cloned from, e.g. git@github.com:org/payments.git
+    path: str  # relative to the anchor's folder, or absolute
+    base_branch: str = "main"
+    remote: str = "origin"
+    test_command: list[str] | None = None  # default: detected in the repository
+
+    @field_validator("test_command")
+    @classmethod
+    def _test_command(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None:
+            from dridh.executor.policy import validate_command
+
+            validate_command(value)
+        return value
+
+
 class DridhConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -157,6 +184,15 @@ class DridhConfig(BaseModel):
     execution: ExecutionConfig = Field(default_factory=ExecutionConfig)
     review: ReviewConfig = Field(default_factory=ReviewConfig)
     delivery: DeliveryConfig = Field(default_factory=DeliveryConfig)
+    repositories: list[RepositoryConfig] = Field(default_factory=list)
+
+    @field_validator("repositories")
+    @classmethod
+    def _unique(cls, value: list[RepositoryConfig]) -> list[RepositoryConfig]:
+        names = [item.name for item in value]
+        if len(names) != len(set(names)):
+            raise ValueError("repository names must be unique")
+        return value
 
 
 class ConfigurationInvalid(DridhError, ValueError):

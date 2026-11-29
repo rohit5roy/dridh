@@ -149,7 +149,29 @@ def _deliver_status(doc: dict[str, Any]) -> list[str]:
     return lines
 
 
+_REPOSITORY_STATE = {"ready": "ready", "missing": "missing on this machine", "not_git": "not a Git repository",
+                     "different_remote": "a different remote"}
+
+
+def _repositories(doc: dict[str, Any]) -> list[str]:
+    lines = []
+    for item in doc.get("repositories") or []:
+        role = "anchor, keeps the documents" if item.get("anchor") else f"targets {item.get('base_branch')}"
+        lines.append(f"{item['name']:<20} {_REPOSITORY_STATE.get(item.get('state'), item.get('state'))}  ({role})")
+        lines.append(f"{'':<20} {item.get('path')}" + (f"  {item['url']}" if item.get("url") else ""))
+        if item.get("state") == "missing":
+            hint = (f"clone it with `dridh repo clone {item['name']}` (proposed folder: {item.get('proposed_location')})"
+                    if item.get("can_clone") else f"record its folder with `dridh repo move {item['name']} <folder>`")
+            lines.append(f"{'':<20} {hint}")
+        elif item.get("reason"):
+            lines.append(f"{'':<20} {item['reason']}")
+    if not doc.get("multi_repository"):
+        lines.append("Only this project is listed. Add another with `dridh repo add <name> <folder or URL>`.")
+    return lines
+
+
 VIEWS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
+    "repositories": _repositories,
     "feature-status": _feature_status,
     "feature-list": _feature_list,
     "execute-status": _execute_status,

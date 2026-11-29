@@ -27,11 +27,13 @@ def _workspace(tmp_path: Path) -> tuple[object, StateStore]:
 
 def test_packaged_contract_bundle_is_versioned_and_integrity_checked() -> None:
     bundle = load_contract_bundle()
-    assert bundle.version == "2.1.0"
-    assert supported_contract_versions() == ("2.1.0",)
+    assert bundle.version == "2.2.0"
+    assert supported_contract_versions() == ("2.1.0", "2.2.0")  # 2.1.0 documents are still read; new ones are 2.2.0
+    assert load_contract_bundle("2.1.0").version == "2.1.0"
+    assert "Table 1C — Journey Map" in bundle.standards_text and "Table 1C" not in load_contract_bundle("2.1.0").standards_text
     assert bundle.standards_sha256 == hashlib.sha256(bundle.standards_text.encode("utf-8")).hexdigest()
     assert bundle.template_sha256 == hashlib.sha256(bundle.template_text.encode("utf-8")).hexdigest()
-    assert "**Standards Version:** 2.1.0" in bundle.standards_text[:1000]
+    assert "**Standards Version:** 2.2.0" in bundle.standards_text[:1000]
     assert "Table 15" in bundle.standards_text
     assert "## Document Control" in bundle.template_text
     assert bundle.manifest["standards"]["sha256"] == bundle.standards_sha256
@@ -56,7 +58,7 @@ def test_unknown_contract_version_fails_closed() -> None:
 
 
 def test_tdd_validator_checks_pinned_contract_hashes() -> None:
-    bundle = load_contract_bundle()
+    bundle = load_contract_bundle("2.1.0")  # the fixture is a 2.1.0 document: its hashes are the 2.1.0 bundle's
     content = (FIXTURES / "feature_tdd.md").read_text(encoding="utf-8")
     hash_metadata = "\n".join(
         [
@@ -71,6 +73,9 @@ def test_tdd_validator_checks_pinned_contract_hashes() -> None:
     result = validate_document("feature_tdd.md", tampered)
     assert not result.ok
     assert "CONTRACT_HASH_MISMATCH" in result.codes
+    current = load_contract_bundle()  # the same document stamped with another version's hashes does not pass
+    mixed = content.replace(bundle.standards_sha256, current.standards_sha256, 1)
+    assert "CONTRACT_HASH_MISMATCH" in validate_document("feature_tdd.md", mixed).codes
 
 
 def test_allocator_requires_transaction_and_reserves_existing_ids(tmp_path: Path) -> None:

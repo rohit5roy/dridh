@@ -44,6 +44,7 @@ from pathlib import Path
 from tui_smoke_contract import (
     FIRST_RUN_REQUIRED_SCREENSHOTS,
     FULL_REQUIRED_SCREENSHOTS,
+    MULTI_ONLY_REQUIRED_SCREENSHOTS,
 )
 
 WIDTH, HEIGHT = 320, 87
@@ -210,6 +211,10 @@ class Smoke:
         (self.out / f"{name}.ansi").write_text(ansi, encoding="utf-8")
         render_png(ansi, self.out / f"{name}.png")
 
+    def save_plain(self, name: str) -> None:
+        """A screen without the side-by-side layout: Dridh's own prompt on the terminal, while OpenCode steps aside."""
+        self._write(name, screen(), screen(ansi=True))
+
     def save_failure(self, name: str, text: str) -> str | None:
         """Best-effort raw failure capture; never applies the successful screenshot layout guard."""
         errors = []
@@ -294,6 +299,9 @@ def main() -> int:
     parser.add_argument("--out", required=True, help="directory for the screenshots and screen text")
     parser.add_argument("--feature-project", help="optional deterministic, fully-populated project for lifecycle-view captures")
     parser.add_argument("--first-run-only", action="store_true", help="exercise the first-run home route without a model or session panel")
+    parser.add_argument("--multi-project", help="a delivered feature across two repositories (tests/e2e/multi_repo_fixture.py): merged from the panel")
+    parser.add_argument("--merge-phrase", help="the confirmation `dridh deliver merge` asks for in --multi-project")
+    parser.add_argument("--multi-only", action="store_true", help="only the --multi-project journey, from OpenCode's home screen (no model)")
     args = parser.parse_args()
 
     opencode, dridh = Path(args.opencode).resolve(), Path(args.dridh).resolve()
@@ -331,6 +339,11 @@ def main() -> int:
         if not args.first_run_only:
             opencode_config.update({
                 "model": "dridhtest/scripted",
+                "small_model": "dridhtest/scripted",
+                # Only the stub: with OpenCode's own providers enabled, a session could start on a hosted default model
+                # (seen as "Big Pickle" retrying opencode.ai in the network-less container) instead of the stub.
+                "enabled_providers": ["dridhtest"],
+                "agent": {"build": {"model": "dridhtest/scripted"}},  # the agent the first message goes to
                 "providers": {
                     "dridhtest": {
                         "name": "E2E local stub",
@@ -343,16 +356,29 @@ def main() -> int:
         config_path.write_text(json.dumps(opencode_config, indent=2) + "\n", encoding="utf-8")
 
         path = os.pathsep.join(p for p in ("/usr/local/bin", "/usr/bin", "/bin") if Path(p) != dridh.parent)
-        env = (f"env -i HOME={home} OPENCODE_CONFIG_DIR={config_dir} PATH={path} TERM=xterm-256color "
+        github = ""
+        if args.multi_project:  # the stand-in GitHub of the fixture: its `gh` first on PATH, and Git's URL rules
+            fixture_env = json.loads((Path(args.multi_project).parent / f"github-for-{Path(args.multi_project).name}" / "env.json").read_text())
+            path = fixture_env["PATH"].split(os.pathsep)[0] + os.pathsep + path
+            github = " ".join(f"{key}={value}" for key, value in fixture_env.items() if key != "PATH") + " "
+        env = (f"env -i HOME={home} OPENCODE_CONFIG_DIR={config_dir} PATH={path} {github}TERM=xterm-256color "
                "COLORTERM=truecolor LANG=C.UTF-8 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1")
         subprocess.run(["tmux", "kill-session", "-t", SESSION], capture_output=True, check=False)  # noqa: S603, S607
-        route = f"--session {OPENCODE_SESSION} {project}" if not args.first_run_only else str(project)
+        light = args.first_run_only or args.multi_only  # no model, no session: OpenCode's home screen
+        if args.multi_only:
+            project = Path(args.multi_project).resolve().parent  # start beside it; the journey moves there with /cd
+        route = f"--session {OPENCODE_SESSION} {project}" if not light else str(project)
         tmux("new-session", "-d", "-s", SESSION, "-x", str(WIDTH), "-y", str(HEIGHT),
              f"{env} {opencode} --standalone {route} 2>{Path(tmp) / 'opencode.err'}")
-        required = FIRST_RUN_REQUIRED_SCREENSHOTS if args.first_run_only else FULL_REQUIRED_SCREENSHOTS
-        smoke = Smoke(out, require_side_by_side=not args.first_run_only, required_screenshots=required)
+        required = (FIRST_RUN_REQUIRED_SCREENSHOTS if args.first_run_only else MULTI_ONLY_REQUIRED_SCREENSHOTS if args.multi_only
+                    else FULL_REQUIRED_SCREENSHOTS)
+        smoke = Smoke(out, require_side_by_side=not light, required_screenshots=required)
         raw_json = ('{"ok"', '"error":')
         try:
+            if args.multi_only:
+                smoke.wait("0-home", "dridh ·", timeout=120, capture=False)
+                capture_multi_repository_merge(smoke, Path(args.multi_project).resolve(), args.merge_phrase or "")
+                return 0
             if args.first_run_only:
                 smoke.wait("1-first-run", "dridh · type /dridh to set up", timeout=120)
                 keys("/dridh")
@@ -386,6 +412,9 @@ def main() -> int:
             # OpenCode is launched directly into a session, so the plugin's views live in its right panel, leaving the
             # conversation visible on the left. Setup-choice dialogs are asserted but intentionally not saved.
             smoke.wait("0-session-route", "Ask anything", timeout=120, capture=False)
+            # Type only once the stub is the selected model: a message sent while providers still load falls back to
+            # OpenCode's built-in default (opencode/big-pickle), which is unavailable offline.
+            smoke.wait("0-session-model", "Scripted", timeout=120, capture=False)
             keys("Start this TUI screenshot session.", "Enter")
             smoke.wait("0-session-active", "NO_SCRIPT_FOR_ROLE", timeout=120, capture=False)
 
@@ -475,6 +504,8 @@ def main() -> int:
             if args.feature_project:
                 keys("Escape")  # return focus to the OpenCode conversation before changing project roots
                 capture_feature_views(smoke, Path(args.feature_project).resolve())
+            if args.multi_project:
+                capture_multi_repository_merge(smoke, Path(args.multi_project).resolve(), args.merge_phrase or "")
         except StepFailed as failure:
             print(f"FAIL {failure}", file=sys.stderr)
             err = Path(tmp) / "opencode.err"
@@ -518,6 +549,44 @@ def capture_feature_views(smoke: Smoke, project: Path) -> None:
     smoke.wait("16-documents-tree", "same tree: dridh documents tree", forbid=('"ok"', '"error":'))
     keys("l")
     smoke.wait("15-execution-lot-review", "lot", forbid=('"ok"', '"error":'))
+
+
+def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str) -> None:
+    """A feature across two repositories with every PR open: the overview lists the repositories and the PRs, and
+    /dridh-merge merges them in order after the person types the confirmation on the terminal."""
+    raw_json = ('"ok"', '"error":')
+    keys("Escape")
+    keys(f"/cd {project}")
+    time.sleep(1)
+    keys("Enter", "Enter")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("17-repositories-and-pull-requests", "/dridh-merge merges them in order", forbid=raw_json)
+    if "notifications" not in screen():
+        raise StepFailed("17-repositories-and-pull-requests: the notifications repository is not listed")
+    keys("Escape")
+    keys("/dridh-merge")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("18a-merge-dialog", "OpenCode steps aside", capture=False)
+    keys("Enter")
+    smoke.wait("18-merge-confirmation", f"Type exactly: {phrase}", timeout=90, capture=False)
+    smoke.save_plain("18-merge-confirmation")
+    if "notifications #1" not in screen():
+        raise StepFailed("18-merge-confirmation: the merge order does not list the notifications PR first")
+    tmux("send-keys", "-t", SESSION, "-l", phrase)
+    keys("Enter")
+    smoke.wait("19-merged", "[dridh exited 0]", timeout=300, capture=False)
+    smoke.save_plain("19-merged")
+    keys("Enter")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    count = phrase.split()[-1]
+    smoke.wait("20-pull-requests-merged", f"of {count} merged", forbid=raw_json)
+    if f"{count} of {count} merged" not in screen():
+        raise StepFailed("20-pull-requests-merged: not every PR is merged")
 
 
 if __name__ == "__main__":

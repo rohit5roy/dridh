@@ -25,6 +25,9 @@ class GitHubAdapter(Protocol):
     def create_pr(self, *, title: str, body: str, head: str, base: str, draft: bool = False) -> dict[str, Any]: ...
     def pr_view(self, number: int) -> dict[str, Any]: ...
     def check_runs(self, sha: str) -> list[dict[str, Any]]: ...
+    def update_base(self, number: int, base: str) -> None: ...
+    def merge_pr(self, number: int, *, sha: str, method: str, title: str) -> dict[str, Any]: ...
+    def find_pr(self, head: str) -> dict[str, Any] | None: ...
 
 
 Runner = Callable[[list[str], str | None], str]
@@ -65,3 +68,21 @@ class GhCli:
                  "run_id": str(run["id"]), "started_at": run.get("started_at"), "completed_at": run.get("completed_at"),
                  "summary": " ".join(str((run.get("output") or {}).get(key) or "") for key in ("title", "summary")).strip()[:500]}
                 for run in data.get("check_runs", [])]
+
+    def update_base(self, number: int, base: str) -> None:
+        self._api(f"pulls/{number}", "--input", "-", method="PATCH", stdin=json.dumps({"base": base}))
+
+    def merge_pr(self, number: int, *, sha: str, method: str, title: str) -> dict[str, Any]:
+        """Merge through GitHub's own merge, so branch protection and required reviews still apply. ``sha`` makes GitHub
+        refuse the merge if the PR's head moved since its checks were read."""
+        payload = json.dumps({"sha": sha, "merge_method": method, "commit_title": title})
+        data = self._api(f"pulls/{number}/merge", "--input", "-", method="PUT", stdin=payload)
+        return {"merged": bool(data.get("merged")), "sha": data.get("sha")}
+
+    def find_pr(self, head: str) -> dict[str, Any] | None:
+        data = self._api(f"pulls?head={self.owner}:{head}&state=all&per_page=1")
+        if not data:
+            return None
+        item = data[0]
+        return {"number": item["number"], "url": item["html_url"], "head_sha": item["head"]["sha"],
+                "state": "MERGED" if item.get("merged_at") else item["state"].upper()}

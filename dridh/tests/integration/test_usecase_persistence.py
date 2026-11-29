@@ -95,7 +95,7 @@ def test_v3_workspace_upgrades_and_keeps_document_history_and_ledger(workspace) 
     assert refused.value.code is ErrorCode.SCHEMA_UNSUPPORTED
 
     result = migrate_to_current(workspace.state_db)
-    assert result["migrated"] is True and [s["to_version"] for s in result["steps"]] == [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    assert result["migrated"] is True and [s["to_version"] for s in result["steps"]] == [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     assert schema_version(workspace.state_db) == CURRENT_SCHEMA_VERSION
     with open_store(workspace) as store:
         assert DocumentRepository(store.connection, workspace.workspace_id).current_revision(PATH) is not None  # type: ignore[arg-type]
@@ -111,7 +111,7 @@ def test_v3_workspace_upgrades_and_keeps_document_history_and_ledger(workspace) 
 def test_valid_document_imports_actors_use_cases_and_flows(workspace) -> None:  # type: ignore[no-untyped-def]
     with open_store(workspace) as store:
         _, _, counts = import_document(store, workspace, VALID)
-        assert counts == {"actors": 2, "use_cases": 2, "flows": 8}
+        assert counts == {"actors": 2, "use_cases": 2, "flows": 8, "links": 0}
         assert count(store, "actor") == 2 and count(store, "use_case") == 2 and count(store, "use_case_flow") == 8
         flows = store.connection.execute(  # type: ignore[union-attr]
             "SELECT flow_id, flow_type, origin_step_flow_id FROM use_case_flow WHERE parent_use_case_id='UC-01' ORDER BY step_order"
@@ -363,7 +363,7 @@ def test_empty_valid_document_is_distinct_from_a_missing_projection(workspace) -
     assert _validated(EMPTY, "empty.md").use_cases == ()
     with open_store(workspace) as store:
         revision, document_id, counts = import_document(store, workspace, EMPTY, path="docs/empty.md")
-        assert counts == {"actors": 0, "use_cases": 0, "flows": 0}
+        assert counts == {"actors": 0, "use_cases": 0, "flows": 0, "links": 0}
         repository = UseCaseRepository(store.connection, workspace.workspace_id)  # type: ignore[arg-type]
         assert repository.import_marker(document_id)["use_case_count"] == 0  # type: ignore[index]
         assert repository.projection_findings(relative_path="docs/empty.md", document_id=document_id, current_revision_id=revision.id, current_content=EMPTY) == []

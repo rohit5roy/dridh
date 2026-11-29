@@ -48,5 +48,13 @@
         }
       ]
     }
+  ],
+  "journey": [
+    {
+      "use_case": 1,
+      "relation": "STARTED_BY",
+      "actor": "Customer",
+      "condition": "—"
+    }
   ]
 }

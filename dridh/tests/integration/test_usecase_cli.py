@@ -56,7 +56,7 @@ def test_import_stores_the_canonical_rows_and_show_returns_them(tmp_path: Path) 
     imported = run("usecases", "import", str(path), "--project", str(project), cwd=project)
     assert imported.returncode == 0, imported.stderr
     payload = json.loads(imported.stdout)
-    assert payload["counts"] == {"actors": 2, "use_cases": 2, "flows": 8}
+    assert payload["counts"] == {"actors": 2, "use_cases": 2, "flows": 8, "links": 0}
     shown = json.loads(run("usecases", "show", str(path), "--project", str(project), cwd=project).stdout)
     assert [a["actor_id"] for a in shown["actors"]] == ["ACT-01", "ACT-02"]
     assert [u["use_case_id"] for u in shown["use_cases"]] == ["UC-01", "UC-02"]
@@ -126,7 +126,7 @@ def test_v3_workspace_is_blocked_until_migrated_then_imports(tmp_path: Path) -> 
     assert json.loads(blocked.stdout)["status"] == "BLOCKED"
     migrated = run("migrate", "--project", str(project), cwd=project)
     assert migrated.returncode == 0, migrated.stderr
-    assert [s["to_version"] for s in json.loads(migrated.stdout)["steps"]] == [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    assert [s["to_version"] for s in json.loads(migrated.stdout)["steps"]] == [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     imported = run("usecases", "import", str(path), "--project", str(project), cwd=project)
     assert imported.returncode == 0, imported.stderr
 
@@ -169,7 +169,7 @@ def test_empty_valid_document_imports_and_verifies_clean(tmp_path: Path) -> None
     path = write(project, EMPTY)
     imported = run("usecases", "import", str(path), "--project", str(project), cwd=project)
     assert imported.returncode == 0, imported.stderr
-    assert json.loads(imported.stdout)["counts"] == {"actors": 0, "use_cases": 0, "flows": 0}
+    assert json.loads(imported.stdout)["counts"] == {"actors": 0, "use_cases": 0, "flows": 0, "links": 0}
     verified = run("usecases", "verify", str(path), "--project", str(project), cwd=project)
     assert verified.returncode == 0, verified.stdout
 

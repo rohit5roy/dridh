@@ -25,14 +25,14 @@ from typing import Any
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.common.redaction import redact
 
-STATE_SCHEMA_VERSION = 16
+STATE_SCHEMA_VERSION = 18
 GENESIS_HASH = "0" * 64
 
 # Phase 5 increments 6-8: execution/Git, Code Reacher and Jev canonical records.
 _EXECUTION_STATEMENTS: tuple[str, ...] = (
 """CREATE TABLE IF NOT EXISTS git_branch (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, story_id TEXT, branch_name TEXT NOT NULL, base_ref TEXT, head_sha TEXT, status TEXT NOT NULL CHECK(status IN ('ACTIVE','MERGED','CLOSED','DELETED')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(workspace_id,branch_name))""",
 """CREATE TABLE IF NOT EXISTS worktree (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, story_id TEXT, branch_id TEXT REFERENCES git_branch(id), path TEXT NOT NULL, base_sha TEXT, head_sha TEXT, status TEXT NOT NULL CHECK(status IN ('CREATING','ACTIVE','DIRTY','INTEGRATED','CLEANED','FAILED')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, cleaned_at TEXT, UNIQUE(workspace_id,path))""",
-"""CREATE TABLE IF NOT EXISTS pull_request (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, story_id TEXT, branch_id TEXT REFERENCES git_branch(id), number INTEGER, url TEXT, title TEXT NOT NULL, base_ref TEXT NOT NULL, head_ref TEXT NOT NULL, base_sha TEXT, head_sha TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('OPEN','CLOSED','MERGED')), draft INTEGER NOT NULL DEFAULT 0 CHECK(draft IN (0,1)), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, merged_at TEXT, UNIQUE(workspace_id,number))""",
+"""CREATE TABLE IF NOT EXISTS pull_request (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, story_id TEXT, branch_id TEXT REFERENCES git_branch(id), number INTEGER, url TEXT, title TEXT NOT NULL, base_ref TEXT NOT NULL, head_ref TEXT NOT NULL, base_sha TEXT, head_sha TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('OPEN','CLOSED','MERGED')), draft INTEGER NOT NULL DEFAULT 0 CHECK(draft IN (0,1)), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, merged_at TEXT, UNIQUE(workspace_id,url))""",
 """CREATE TABLE IF NOT EXISTS pull_request_check (id TEXT PRIMARY KEY, pull_request_id TEXT NOT NULL REFERENCES pull_request(id) ON DELETE CASCADE, run_id TEXT, check_name TEXT NOT NULL, status TEXT NOT NULL, conclusion TEXT, url TEXT, head_sha TEXT NOT NULL, started_at TEXT, completed_at TEXT, updated_at TEXT NOT NULL, UNIQUE(pull_request_id,run_id,check_name))""",
 """CREATE TABLE IF NOT EXISTS story_gate (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, story_id TEXT NOT NULL, gate TEXT NOT NULL CHECK(gate IN ('NOT_READY','TESTS_PASSED','PR_CREATED','GHA_PASSED','LOCALLY_INTEGRATED','INTEGRATION_PUSHED','INDEXED','DEPENDENTS_UNLOCKED','REMOTE_MERGED')), status TEXT NOT NULL CHECK(status IN ('PENDING','PASS','FAIL','BLOCKED')), evidence_json TEXT NOT NULL DEFAULT '{}', revision_sha TEXT, recorded_at TEXT NOT NULL, UNIQUE(workspace_id,story_id,gate))""",
 """CREATE TABLE IF NOT EXISTS integration_commit (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, feature_id TEXT, branch_name TEXT NOT NULL, commit_sha TEXT NOT NULL, remote_ref TEXT, source_pr_id TEXT REFERENCES pull_request(id), predecessor_story_ids TEXT NOT NULL DEFAULT '[]', verification_json TEXT NOT NULL DEFAULT '{}', index_revision TEXT, created_at TEXT NOT NULL, UNIQUE(workspace_id,commit_sha))""",
@@ -1022,7 +1022,8 @@ class StateStore:
             from dridh.state.invocations import INVOCATION_STATEMENTS
             from dridh.state.ledger_entries import LEDGER_ENTRY_STATEMENTS
             from dridh.state.runs import RUN_STATEMENTS, STORY_STATUS_STATEMENTS
-            for statement in (*RUN_STATEMENTS, *STORY_STATUS_STATEMENTS, *INVOCATION_STATEMENTS, *LEDGER_ENTRY_STATEMENTS):
+            from dridh.state.usecases import JOURNEY_LINK_STATEMENTS
+            for statement in (*RUN_STATEMENTS, *STORY_STATUS_STATEMENTS, *INVOCATION_STATEMENTS, *LEDGER_ENTRY_STATEMENTS, *JOURNEY_LINK_STATEMENTS):
                 connection.execute(statement)
             connection.execute("INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(STATE_SCHEMA_VERSION),))
             connection.execute("INSERT INTO meta(key, value) VALUES ('workspace_id', ?)", (self.workspace_id,))

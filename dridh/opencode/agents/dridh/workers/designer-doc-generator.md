@@ -27,6 +27,7 @@ The Coordinator supplies the approved Use Case baseline, immutable revision/hash
 Return exactly one JSON object with these top-level keys:
 - `sections`: object mapping section keys to Markdown section content.
 - `components`: array of objects with `key`, `name`, `status` (EXISTING or NEW), `responsibility`, `owner`, `inputs_outputs`, `dependencies`, `use_case_ids`, and `flow_ids`.
+  When the request lists REPOSITORIES, each component also has `repository` (one of those names: where its code lives) and `uses`: an array of `{component_key, contract}` for each API, event or schema it uses from a component in another repository (empty when none). Look up another repository's code with `dridh_code` `lookup` and its `repository` name.
 - `decisions`: array of objects with `key`, `title`, `context`, `decision`, `alternatives`, `rationale`, `consequences`, `reversibility`, `evidence`, `component_keys`, and `related_ids`.
 - `risks`: array of objects with `title`, `description`, and `mitigation`.
 - `traceability`: array of objects with `uc_id`, `flow_ids`, `component_keys`, `decision_keys`, and `api_event`.

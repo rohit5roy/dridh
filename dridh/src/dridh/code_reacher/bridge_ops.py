@@ -47,7 +47,11 @@ def dispatch_code_reacher(request: BridgeRequest) -> dict[str, Any]:
         semantic = payload.get("semantic", True)
         if not isinstance(semantic, bool):
             raise DridhError(ErrorCode.VALIDATION_FAILED, "code_reacher.lookup: `semantic` must be a boolean.")
-        return search.lookup(_text(payload, "query", operation), limit=_integer(payload, "limit", 10, 1, 50, operation), semantic=semantic)
+        repository = payload.get("repository", ".")
+        if not isinstance(repository, str) or not repository:
+            raise DridhError(ErrorCode.VALIDATION_FAILED, "code_reacher.lookup: `repository` must be a repository name (see `dridh repo list`).")
+        return search.lookup(_text(payload, "query", operation), limit=_integer(payload, "limit", 10, 1, 50, operation), semantic=semantic,
+                             repository=repository)
     if operation == "code_reacher.symbol":
         return search.symbol(_text(payload, "name", operation))
     if operation == "code_reacher.dependencies":

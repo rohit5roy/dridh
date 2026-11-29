@@ -28,10 +28,10 @@ type Json = any
 const bin = () => resolveDridhExecutable()
 
 /** Run a read-only or record-only Dridh command and parse its JSON. */
-function dridhJson(args: string[], cwd: string): Promise<Json> {
+function dridhJson(args: string[], cwd: string, timeout = 60_000): Promise<Json> {
   return new Promise((resolve, reject) => {
     const executable = bin()
-    execFile(executable, [...args, "--json", "--project", cwd], { cwd, timeout: 60_000, maxBuffer: 8 << 20, env: { ...process.env, DRIDH_OUTPUT: "json" } },
+    execFile(executable, [...args, "--json", "--project", cwd], { cwd, timeout, maxBuffer: 8 << 20, env: { ...process.env, DRIDH_OUTPUT: "json" } },
       (error, stdout, stderr) => {
         if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return reject(new Error(missingExecutableMessage(executable)))
         try {
@@ -124,6 +124,7 @@ function palette(mode: "dark" | "light") {
     : { accent: "#5ec4b6", muted: "#8b93a1", text: "#d6dae1", ok: "#7fc98a", warn: "#e0b25a", bad: "#ef8f8c", add: "#7fc98a", del: "#ef8f8c", dim: "#4a5160", border: "#2a303b", heading: "#8fe0d4" }
 }
 
+const REPO_STATE: Record<string, string> = { ready: "ready", missing: "not on this computer", not_git: "not a Git repository", different_remote: "different remote" }
 const MARK = { done: "✓", current: "●", todo: "○" } as const
 
 export default Plugin.define({
@@ -379,7 +380,8 @@ export default Plugin.define({
       try {
         process.stdout.write(`\n\x1b[1mDridh · ${title}\x1b[0m\n$ dridh ${args.join(" ")}\n\n`)
         code = await new Promise<number | null>((resolve) => {
-          const script = '"$0" "$@"; code=$?; printf "\\n[dridh exited %s] Press Enter to return to OpenCode " "$code"; read -r _; exit "$code"'
+          // Dridh asks on stderr; OpenCode's own stderr may go to a log file, so it is sent to the terminal the person sees.
+          const script = '"$0" "$@" 2>&1; code=$?; printf "\\n[dridh exited %s] Press Enter to return to OpenCode " "$code"; read -r _; exit "$code"'
           const child = spawn("sh", ["-c", script, bin(), ...argv], { cwd: root(), stdio: "inherit", env: { ...process.env, DRIDH_OUTPUT: "" } })
           child.on("error", () => resolve(null))
           child.on("exit", (exit) => resolve(exit))
@@ -391,6 +393,56 @@ export default Plugin.define({
       ctx.ui.toast.show(code === 0
         ? { title, message: "Recorded by Dridh.", variant: "success" }
         : { title, message: "Nothing was changed. Dridh reported a problem in the terminal.", variant: "error" })
+    }
+
+    /** Merge the latest run's pull requests in dependency order: Dridh shows the order and asks for the typed confirmation. */
+    async function mergeInOrder() {
+      const d = state()?.delivery
+      if (!d) return ctx.ui.toast.show({ message: "No delivered run to merge.", variant: "info" })
+      if (!d.merge_enabled) return ctx.ui.toast.show({ message: "Merging is off. Set delivery.merge: true in .opencode/dridh/dridh.yaml.", variant: "warning" })
+      if (!d.to_merge) return ctx.ui.toast.show({ message: "Every pull request of this run is merged.", variant: "info" })
+      await onTerminal(`Merge ${d.to_merge} pull request(s) in order · run ${String(d.run_id).slice(0, 8)}`, [
+        "Each one merges on GitHub after the ones it depends on, only with its checks green; the documents PR merges last.",
+        "The first problem stops it. Nothing merged is reverted, nothing is force-pushed; run it again to continue.",
+      ], ["deliver", "merge", d.run_id])
+    }
+
+    /** Clone a listed repository that is missing here, into the folder the person confirms (proposed: next to this project). */
+    async function cloneRepository(name?: string) {
+      quiet()
+      const listed = await dridhJson(["ui", "repositories"], root()).catch((e) => { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }); return undefined })
+      const missing = (listed?.repositories ?? []).filter((r: Json) => r.state === "missing" && r.can_clone && (!name || r.name === name))
+      if (!missing.length) return ctx.ui.toast.show({ message: "Every listed repository is on this computer.", variant: "info" })
+      const repo = missing.length === 1 ? missing[0] : await ctx.ui.dialog.select({ title: "Clone which repository?", options: missing.map((r: Json) => ({ title: r.name, value: r, description: r.url })) })
+      if (!repo) return
+      const folder = (await ctx.ui.dialog.prompt({ title: `Clone ${repo.name}`, description: `From ${repo.url}. Confirm the folder, or type another one.`, value: repo.proposed_location }))?.trim()
+      if (!folder) return
+      try {
+        await busyWith(`cloning ${repo.name}`, () => dridhJson(["repo", "clone", repo.name, "--into", folder], root(), 30 * 60_000))
+        await refresh()
+        ctx.ui.toast.show({ title: "Dridh", message: `${repo.name} cloned into ${folder}.`, variant: "success" })
+      } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+    }
+
+    /** Add a repository by its folder, or by its URL and a folder to clone it into. */
+    async function addRepository() {
+      quiet()
+      const name = (await ctx.ui.dialog.prompt({ title: "Add a repository", description: "Its short name, used in the design (lowercase letters, digits, hyphens).", placeholder: "payments" }))?.trim()
+      if (!name) return
+      const source = (await ctx.ui.dialog.prompt({ title: `Add ${name}`, description: "Its folder on this computer, or its URL to clone it.", placeholder: "/work/payments or git@github.com:acme/payments.git" }))?.trim()
+      if (!source) return
+      const url = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(source) || /^[\w.-]+@[\w.-]+:\S+$/.test(source)
+      let into = ""
+      if (url) {
+        const proposed = `${root().replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, "")}/${name}`
+        into = (await ctx.ui.dialog.prompt({ title: `Clone ${name}`, description: "Confirm the folder to clone into, or type another one.", value: proposed }))?.trim() ?? ""
+        if (!into) return
+      }
+      try {
+        await busyWith(url ? `cloning ${name}` : `adding ${name}`, () => dridhJson(["repo", "add", name, source, ...(into ? ["--into", into] : [])], root(), 30 * 60_000))
+        await refresh()
+        ctx.ui.toast.show({ title: "Dridh", message: `${name} added${into ? ` (cloned into ${into})` : ""}.`, variant: "success" })
+      } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
     }
 
     async function approveDocument(stageKey?: string) {
@@ -605,6 +657,24 @@ export default Plugin.define({
                       <text>{`run ${run.id.slice(0, 8)}  `}<span style={{ fg: run.status === "COMPLETED" ? c.ok : run.status === "PAUSED" ? c.warn : c.muted }}>{run.status.toLowerCase().padEnd(10)}</span>
                         <span style={{ fg: c.muted }}>{run.lots.map((l: Json) => `lot ${l.ordinal} ${l.status.toLowerCase().replace("_", " ")}`).join(" · ")}</span>
                       </text>
+                    )}
+                  </For>
+                </box>
+              </Show>
+              <Show when={state()?.delivery}>
+                <box flexDirection="column">
+                  <text fg={c.muted}>PULL REQUESTS</text>
+                  <text>{`${state().delivery.merged} of ${state().delivery.pull_requests} merged`}
+                    <span style={{ fg: c.muted }}>{state().delivery.merge_enabled ? (state().delivery.to_merge ? "   /dridh-merge merges them in order" : "") : "   merging is yours (delivery.merge: false)"}</span></text>
+                </box>
+              </Show>
+              <Show when={(state()?.repositories ?? []).length}>
+                <box flexDirection="column">
+                  <text fg={c.muted}>REPOSITORIES</text>
+                  <For each={state().repositories}>
+                    {(r: Json) => (
+                      <text>{r.name.padEnd(18)}<span style={{ fg: r.state === "ready" ? c.ok : r.state === "missing" ? c.warn : c.bad }}>{(REPO_STATE[r.state] ?? r.state).padEnd(22)}</span>
+                        <span style={{ fg: c.muted }}>{r.anchor ? "anchor, keeps the documents" : r.state === "missing" ? "/dridh-repo-clone" : `pull requests to ${r.base_branch}`}</span></text>
                     )}
                   </For>
                 </box>
@@ -853,7 +923,7 @@ export default Plugin.define({
             <box flexDirection={props.narrow ? "column" : "row"} flexGrow={1} gap={props.narrow ? 0 : 2}>
               <box flexDirection="column" width={props.narrow ? undefined : 44} flexShrink={0}>
                 <For each={view().stories}>
-                  {(s: Json, i) => <text fg={i() === index() ? c.accent : c.text}>{i() === index() ? "▸" : " "} {s.story_id} <span style={{ fg: s.status === "PASSED" ? c.ok : c.warn }}>{String(s.status ?? "–").toLowerCase()}</span></text>}
+                  {(s: Json, i) => <text fg={i() === index() ? c.accent : c.text}>{i() === index() ? "▸" : " "} {s.story_id} <Show when={s.repository}><span style={{ fg: c.muted }}>{`${s.repository} `}</span></Show><span style={{ fg: s.status === "PASSED" ? c.ok : c.warn }}>{String(s.status ?? "–").toLowerCase()}</span></text>}
                 </For>
                 <Evidence />
               </box>
@@ -1312,6 +1382,12 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-coverage" }, run: () => show({ name: "coverage" }) },
         { id: "dridh.files", title: "Dridh: all documents", description: "Every document Dridh wrote, as a tree per feature folder, with its status",
           group: "Dridh", palette: true, slash: { name: "dridh-files" }, run: () => show({ name: "files" }) },
+        { id: "dridh.merge", title: "Dridh: merge the pull requests in order", description: "Dependency order across repositories, documents last; you type the confirmation",
+          group: "Dridh", palette: true, slash: { name: "dridh-merge" }, run: () => void mergeInOrder() },
+        { id: "dridh.repo.add", title: "Dridh: add a repository", description: "Another repository a feature may change, by folder or URL",
+          group: "Dridh", palette: true, slash: { name: "dridh-repo-add" }, run: () => void addRepository() },
+        { id: "dridh.repo.clone", title: "Dridh: clone a missing repository", description: "Into a folder you confirm",
+          group: "Dridh", palette: true, slash: { name: "dridh-repo-clone" }, run: () => void cloneRepository() },
         { id: "dridh.metrics", title: "Dridh: metrics", description: "Stories, repairs, model usage and cost, reviews, deviations and the code index, as tables",
           group: "Dridh", palette: true, slash: { name: "dridh-metrics" }, run: () => show({ name: "metrics" }) },
       ],

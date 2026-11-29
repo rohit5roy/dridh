@@ -27,7 +27,7 @@ from dridh.common.redaction import redact
 from dridh.cli.render import force_json, render, render_error, to_json, wants_json
 from dridh.document_contracts.findings import Finding, ValidationResult
 from dridh.document_contracts.ledger_store import load_ledger_decisions, record_ledger_decision
-from dridh.document_contracts.registry import ContractBundleError, load_contract_bundle
+from dridh.document_contracts.registry import DEFAULT_CONTRACT_VERSION, ContractBundleError, load_contract_bundle
 from dridh.document_contracts.markdown import parse_tables, plain
 from dridh.document_contracts.validator import (
     H_LEDGER,
@@ -502,6 +502,7 @@ def index_command(
     no_embed: bool = typer.Option(False, "--no-embed", help="Skip semantic embeddings (full-text and call graph only)."),
     progress: bool = typer.Option(False, "--progress", help="Report progress on stderr as JSON lines (for the OpenCode TUI)."),
     if_changed: bool = typer.Option(False, "--if-changed", help="Only when files changed since the last index; updates the folder that index was built from."),
+    repository: str = typer.Option("", "--repository", help="Index another listed repository instead (see `dridh repo list`)."),
 ) -> None:
     """Build or incrementally update the Code Reacher index of this project (only changed files are re-parsed)."""
 
@@ -514,6 +515,14 @@ def index_command(
     if status:
         _emit(CodeSearch(workspace).status())
         return
+    if repository:
+        from dridh.workspace import repositories as repos
+
+        member = repos.get(workspace, repository)
+        if not member.anchor:
+            _emit(CodeIndexer(workspace).index(embed=not no_embed, root=member.root, repository=member.name,
+                                               progress=_progress_reporter() if progress else None))
+            return
     root = None
     if if_changed:
         freshness = index_freshness(workspace)
@@ -585,10 +594,11 @@ def code_search_command(
     project: str = PROJECT_OPTION,
     limit: int = typer.Option(10, "--limit", min=1, max=50),
     no_semantic: bool = typer.Option(False, "--no-semantic", help="Full-text only."),
+    repository: str = typer.Option(".", "--repository", help="Another listed repository (see `dridh repo list`); default this project."),
 ) -> None:
     """Find code by name, words in its name or meaning (full-text and, when available, semantic)."""
 
-    _emit(_code_search(project).lookup(query, limit=limit, semantic=not no_semantic))
+    _emit(_code_search(project).lookup(query, limit=limit, semantic=not no_semantic, repository=repository))
 
 
 @code_app.command("symbol")
@@ -949,7 +959,7 @@ app.add_typer(ledger_app, name="ledger")
 
 @contracts_app.command("verify")
 def contracts_verify(
-    version: str = typer.Option("2.1.0", "--version", help="Versioned standards/template bundle to verify."),
+    version: str = typer.Option(DEFAULT_CONTRACT_VERSION, "--version", help="Versioned standards/template bundle to verify."),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable contract metadata."),
 ) -> None:
     """Verify packaged standard and template hashes against their manifest."""
@@ -980,7 +990,7 @@ def contracts_verify(
 
 @contracts_app.command("show")
 def contracts_show(
-    version: str = typer.Option("2.1.0", "--version", help="Versioned standards/template bundle to display."),
+    version: str = typer.Option(DEFAULT_CONTRACT_VERSION, "--version", help="Versioned standards/template bundle to display."),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable contract metadata."),
 ) -> None:
     """Show verified versions, provenance and hashes for the packaged contract bundle."""
@@ -1100,7 +1110,7 @@ def validate_tdd_command(
     sanitize: bool = typer.Option(False, "--sanitize", help="Validate the sanitised text (comments and aside callouts removed). The file is never modified."),
     json_output: bool = JSON_OPTION,
 ) -> None:
-    """Validate a Technical Design Document against Tech-Design-Template 2.1.0."""
+    """Validate a Technical Design Document against the Tech-Design-Template of its Standards Version."""
 
     content = _read_input("tdd", path, json_output)
     details: dict[str, Any] | None = None
@@ -1420,6 +1430,15 @@ def usecases_import(path: str = PATH_ARGUMENT, project: str = PROJECT_OPTION) ->
             "counts": counts,
         }
     )
+
+
+@usecases_app.command("tree")
+def usecases_tree(feature: str | None = typer.Option(None, "--feature"), project: str = PROJECT_OPTION) -> None:
+    """The feature's use cases as journeys: each success path, and the branches that leave it at each step."""
+    from dridh.ui.journeys import feature_journeys, render
+
+    data = feature_journeys(_workspace(project), feature)
+    typer.echo(to_json(data) if wants_json() else render(data))
 
 
 @usecases_app.command("show")
@@ -2523,6 +2542,104 @@ def execute_discard(
     _emit(controller.discard_story(run_id, story_id, reviewer=reviewer))
 
 
+repo_app = typer.Typer(help="The repositories a feature may change: this project (the anchor) and the ones it lists.", no_args_is_help=True)
+app.add_typer(repo_app, name="repo")
+
+
+@repo_app.command("list")
+def repo_list(project: str = PROJECT_OPTION) -> None:
+    """Every repository, whether it is on this machine, and where Dridh proposes to clone a missing one."""
+    from dridh.workspace import repositories as repos
+
+    _emit(repos.describe(_workspace(project)), "repositories")
+
+
+def _confirm_folder(proposed: str) -> str:
+    """Ask the person where to clone: Enter accepts the proposed folder, or they type another one."""
+    if not sys.stdin.isatty():
+        raise DridhError(ErrorCode.APPROVAL_REQUIRED, "Confirm the folder to clone into.", details=(f"proposed: {proposed}",),
+                         recovery="Pass --into <folder> (the proposed folder or another).")
+    sys.stderr.write(f"Clone into {proposed}?\nPress Enter to confirm, or type another folder.\n> ")
+    sys.stderr.flush()
+    return sys.stdin.readline().strip() or proposed
+
+
+@repo_app.command("add")
+def repo_add(
+    name: str = typer.Argument(..., help="A short name, e.g. payments (lowercase letters, digits, hyphens)."),
+    source: str = typer.Argument(..., help="The repository's folder, or its URL to clone it."),
+    into: str = typer.Option("", "--into", help="For a URL: the folder to clone into (asked when not given)."),
+    base_branch: str = typer.Option("", "--base-branch", help="The branch its pull requests target (default: its default branch)."),
+    no_index: bool = typer.Option(False, "--no-index", help="Do not index it now."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """List another repository this project's features may change. A URL is cloned into a folder you confirm."""
+    from dridh.workspace import repositories as repos
+
+    workspace = _workspace(project)
+    if repos.is_url(source) and not into:
+        reachable, reason = repos.check_access(source)
+        if not reachable:
+            raise DridhError(ErrorCode.AUTHORIZATION_DENIED, f"This machine cannot read {source}.", details=(reason,),
+                             recovery="Check your Git access to it, or clone it yourself and add its folder.")
+        into = _confirm_folder(str(repos.proposed_location(workspace, name)))
+    result = repos.add(workspace, name, source, into=into or None, base_branch=base_branch or None)
+    if not no_index:
+        result["index"] = _index_member(workspace, name)
+    _emit(result)
+
+
+def _index_member(workspace: Any, name: str) -> dict[str, Any]:
+    """A first, full-text index of a listed repository; `dridh index --repository NAME` adds semantic search."""
+    from dridh.code_reacher.indexer import CodeIndexer
+    from dridh.workspace import repositories as repos
+
+    member = repos.get(workspace, name)
+    try:
+        done = CodeIndexer(workspace).index(embed=False, root=member.root, repository=name)
+        return {"status": done.get("status", "SUCCEEDED"), "files": done.get("files_seen")}
+    except DridhError as exc:
+        return {"status": "FAILED", "error": exc.message}
+
+
+@repo_app.command("clone")
+def repo_clone(
+    name: str,
+    into: str = typer.Option("", "--into", help="The folder to clone into (asked when not given)."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """Clone a listed repository that is missing on this machine, into a folder you confirm."""
+    from dridh.workspace import repositories as repos
+
+    workspace = _workspace(project)
+    entry = repos.get(workspace, name)
+    if entry.url and not into:
+        reachable, reason = repos.check_access(entry.url)
+        if not reachable:
+            raise DridhError(ErrorCode.AUTHORIZATION_DENIED, f"This machine cannot read {entry.url}.", details=(reason,),
+                             recovery="Check your Git access to it, or clone it yourself and run `dridh repo move`.")
+        into = _confirm_folder(str(repos.proposed_location(workspace, name)))
+    result = repos.clone(workspace, name, into)
+    result["index"] = _index_member(workspace, name)
+    _emit(result)
+
+
+@repo_app.command("move")
+def repo_move(name: str, path: str, project: str = PROJECT_OPTION) -> None:
+    """Record a listed repository's new folder (it was moved or cloned elsewhere)."""
+    from dridh.workspace import repositories as repos
+
+    _emit(repos.move(_workspace(project), name, path))
+
+
+@repo_app.command("remove")
+def repo_remove(name: str, project: str = PROJECT_OPTION) -> None:
+    """Take a repository off the list (its folder is left alone)."""
+    from dridh.workspace import repositories as repos
+
+    _emit(repos.remove(_workspace(project), name))
+
+
 deliver_app = typer.Typer(help="Push story branches, open PRs, evaluate checks and integrate (GitHub delivery).", no_args_is_help=True)
 app.add_typer(deliver_app, name="deliver")
 
@@ -2562,7 +2679,7 @@ def deliver_run(
     _confirm(f"DELIVER {run_id[:8]} {len(todo)}",
              f"Push {len(todo)} story branch(es) and the integration branch to '{remote}', open PRs against '{target}' or stacked bases. "
              f"A failing check may trigger up to {engine.config.max_ci_repairs} Executor repair round(s) per story, pushed as ordinary commits. "
-             "Nothing is force-pushed and nothing is merged.")
+             "Nothing is force-pushed and nothing is merged (merging is `dridh deliver merge`).")
     runner = _controller(project, model or None)._story_runner_instance() if engine.config.max_ci_repairs > 0 else None  # noqa: SLF001
     results: list[dict[str, Any]] = []
     for story in todo:
@@ -2575,6 +2692,26 @@ def deliver_run(
         if not (outcome["integration"] or {}).get("unlocked"):
             break
     _emit({"run_id": run["id"], "results": results})
+
+
+@deliver_app.command("merge")
+def deliver_merge(run_id: str, project: str = PROJECT_OPTION) -> None:
+    """Merge the run's story PRs on GitHub in dependency order, then the feature's documents PR. Asks for a typed confirmation."""
+    engine = _delivery(project)
+    if not engine.config.merge:
+        raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "Merging is off.", recovery="Set delivery.merge: true in .opencode/dridh/dridh.yaml.")
+    order = engine.merge_order(run_id)
+    waiting = [item for item in order if not item["merged"]]
+    if not waiting:
+        raise DridhError(ErrorCode.INVALID_TRANSITION, "Every story PR of this run is merged already.")
+    lines = [f"  {index}. {item['repository']} #{item['number'] or '?'} {item['story_id']}: {item['title']}"
+             f" -> {engine.for_repository(item['repository']).config.target_branch}" for index, item in enumerate(waiting, 1)]
+    _confirm(f"MERGE {run_id[:8]} {len(waiting)}",
+             f"Merge {len(waiting)} PR(s) on GitHub with '{engine.config.merge_method}', in this order (repository, PR, target branch):\n"
+             + "\n".join(lines)
+             + f"\nThen a last PR with the feature's documents in '{engine.config.target_branch}' of the anchor. Each PR merges only when the PRs it depends on are merged and its "
+             "required checks passed for the head Dridh checked. The first problem stops the run; nothing is reverted or force-pushed.")
+    _emit(engine.merge_in_order(run_id))
 
 
 @deliver_app.command("checks")
@@ -2591,6 +2728,24 @@ def deliver_status(run_id: str, project: str = PROJECT_OPTION) -> None:
 
 ui_app = typer.Typer(help="Read-only views for interfaces such as the OpenCode TUI plugin (JSON).", no_args_is_help=True)
 app.add_typer(ui_app, name="ui", hidden=True)
+
+
+@ui_app.command("journeys")
+def ui_journeys(feature: str | None = typer.Option(None, "--feature"), project: str = PROJECT_OPTION) -> None:
+    """The feature's use cases as journey trees (JSON), for the panels."""
+    from dridh.ui.journeys import feature_journeys
+    from dridh.ui.state import dump
+
+    typer.echo(dump(feature_journeys(_workspace(project), feature)))
+
+
+@ui_app.command("repositories")
+def ui_repositories(project: str = PROJECT_OPTION) -> None:
+    """The repositories, their state and the proposed clone folders (JSON), for the panels."""
+    from dridh.ui.state import dump
+    from dridh.workspace import repositories as repos
+
+    typer.echo(dump(repos.describe(_workspace(project))))
 
 
 @ui_app.command("state")

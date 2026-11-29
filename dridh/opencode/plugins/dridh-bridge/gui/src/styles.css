@@ -61,7 +61,7 @@
 .dridh-pill--neutral { color: var(--dridh-muted); }
 
 /* Document cards on the overview. */
-.dridh-doc-card { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border: 1px solid var(--dridh-line); border-radius: 10px; background: var(--dridh-surface); cursor: pointer; }
+.dridh-doc-card { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border: 1px solid var(--dridh-line); border-radius: 10px; background: var(--dridh-surface); }
 .dridh-doc-card:hover { background: var(--v2-overlay-simple-overlay-hover); }
 .dridh-doc-card:focus-visible { outline: 2px solid var(--dridh-focus); outline-offset: 2px; }
 .dridh-doc-card__icon { color: var(--dridh-muted); display: flex; }
@@ -169,3 +169,127 @@
 .dridh-tree__status--danger { color: var(--dridh-danger); }
 .dridh-tree__status--neutral { color: var(--dridh-muted); }
 .dridh-tree__empty { margin: 0; padding: 2px 8px 6px 32px; }
+
+/* Repositories: the anchor first, a missing one offers Clone. Wraps on a narrow panel. */
+.dridh-repos { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.dridh-repo { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border: 1px solid var(--dridh-line); border-radius: 10px; background: var(--dridh-surface); flex-wrap: wrap; }
+.dridh-repo__icon { color: var(--dridh-muted); display: flex; padding-top: 2px; }
+.dridh-repo__body { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dridh-repo__name { font-weight: 600; }
+.dridh-repo__path { overflow-wrap: anywhere; }
+.dridh-repo__reason { color: var(--dridh-danger); }
+.dridh-repo__side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-left: auto; }
+
+/* Use case journeys: one tree for the feature. Each level hangs off its parent by a connector; a flow's connector, edge
+   and ID take the colour of its kind (the app's state colours, so light and dark mode follow). */
+.dridh, .dridh-dialog {
+  --dridh-k-success: var(--v2-state-fg-success);
+  --dridh-k-alternative: var(--v2-state-fg-info);
+  --dridh-k-exception: var(--v2-state-fg-danger);
+  --dridh-k-boundary: var(--v2-state-fg-warning);
+  --dridh-k-rule: color-mix(in srgb, var(--v2-state-fg-info) 55%, var(--v2-state-fg-danger)); /* purple, apart from alternative blue */
+}
+.dridh-k--success { --k: var(--dridh-k-success); }
+.dridh-k--alternative { --k: var(--dridh-k-alternative); }
+.dridh-k--exception { --k: var(--dridh-k-exception); }
+.dridh-k--boundary { --k: var(--dridh-k-boundary); }
+.dridh-k--rule { --k: var(--dridh-k-rule); }
+
+.dridh-journeys { padding: 16px 20px 24px; display: flex; flex-direction: column; gap: 14px; }
+.dridh-journeys__tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.dridh-journeys__buttons { display: flex; gap: 4px; }
+.dridh-legend { display: flex; flex-wrap: wrap; gap: 6px; }
+.dridh-legend__item { all: unset; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--dridh-line); border-radius: 999px; font-size: 12px; cursor: pointer; }
+.dridh-legend__item[aria-pressed="false"] { opacity: .45; text-decoration: line-through; }
+.dridh-legend__item:disabled { cursor: default; }
+.dridh-legend__item:focus-visible { outline: 2px solid var(--dridh-focus); outline-offset: 2px; }
+.dridh-legend__dot { width: 9px; height: 9px; border-radius: 50%; background: var(--k); }
+.dridh-legend__count { color: var(--dridh-muted); font-variant-numeric: tabular-nums; }
+.dridh-count { min-width: 20px; padding: 0 6px; border-radius: 999px; font-size: 11px; text-align: center; color: var(--k); border: 1px solid color-mix(in srgb, var(--k) 45%, transparent); }
+.dridh-journey__counts { display: flex; gap: 4px; margin-left: auto; }
+.dridh-link { all: unset; color: var(--v2-text-text-accent); cursor: pointer; }
+.dridh-link:hover { text-decoration: underline; }
+
+/* connectors: the vertical runs down to the last child's elbow; each child joins it with an elbow in its own colour */
+.dridh-jt__uc-id { color: var(--dridh-muted); }
+.dridh-jt__uc-title { font-weight: 600; min-width: 0; }
+
+.dridh-jnode__marker { width: 20px; height: 20px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 600; color: var(--dridh-surface); background: var(--dridh-k-success); }
+.dridh-jnode__id { color: var(--k); font-weight: 600; }
+.dridh-jnode__state { font-size: 11px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--dridh-line); color: var(--dridh-muted); white-space: nowrap; }
+.dridh-jnode__state--ok { color: var(--dridh-success); border-color: color-mix(in srgb, var(--dridh-success) 45%, transparent); }
+.dridh-jnode__state--bad { color: var(--dridh-danger); border-color: color-mix(in srgb, var(--dridh-danger) 45%, transparent); }
+.dridh-jnode__state--warn { color: var(--dridh-attention); border-color: color-mix(in srgb, var(--dridh-attention) 45%, transparent); }
+/* the connected journey (option E): use cases left to right in journey order, each a lane of steps with branches below */
+.dridh-jmap-outer { flex: none; overflow-x: auto; padding-bottom: 8px; } /* flex: none, or the column shrinks it under the details */
+.dridh-jmap { display: flex; align-items: flex-start; gap: 0; width: max-content; padding: 4px 2px 4px; }
+.dridh-jmap--down { flex-direction: column; align-items: flex-start; }
+.dridh-jmap--down > .dridh-jjoin { align-self: flex-start; flex-direction: row; flex-wrap: wrap; min-width: 0; max-width: none; min-height: 40px; padding: 8px 0 8px 40px;
+  background: linear-gradient(var(--dridh-muted), var(--dridh-muted)) 24px 0 / 2px 100% no-repeat; }
+.dridh-seg { display: inline-flex; border: 1px solid var(--dridh-line); border-radius: 8px; overflow: hidden; }
+.dridh-seg__item { all: unset; padding: 2px 10px; font-size: 12px; cursor: pointer; }
+.dridh-seg__item + .dridh-seg__item { border-left: 1px solid var(--dridh-line); }
+.dridh-seg__item[aria-checked="true"] { background: var(--dridh-text); color: var(--dridh-surface); }
+.dridh-seg__item:focus-visible { outline: 2px solid var(--dridh-focus); outline-offset: -2px; }
+.dridh-jfull { position: fixed; inset: 0; z-index: 2147483000; height: auto; box-shadow: 0 0 0 100vmax rgb(0 0 0 / .35); }
+.dridh-journeys--full { flex: 1; min-height: 0; overflow: auto; }
+.dridh-jstretch { flex: none; border: 1px solid var(--dridh-line); border-radius: 12px; background: var(--dridh-surface); padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 10px; }
+.dridh-jstretch__head { display: flex; flex-direction: column; gap: 4px; }
+.dridh-jstretch__title { display: flex; align-items: center; gap: 8px; }
+.dridh-jstretch__meta { margin: 0; }
+.dridh-jstretch__links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.dridh-jstretch__lane { display: flex; align-items: flex-start; gap: 0; }
+.dridh-jcol { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.dridh-jcol__branches { display: flex; flex-direction: column; gap: 6px; }
+.dridh-jarrow { flex: none; width: 28px; height: 2px; margin-top: 31px; background: var(--dridh-muted); position: relative; }
+.dridh-jarrow::after { content: ""; position: absolute; right: -1px; top: -4px; border: 5px solid transparent; border-left-color: var(--dridh-muted); border-right: 0; }
+.dridh-jdecision { width: 14px; height: 14px; background: var(--dridh-muted); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.dridh-jcard { box-sizing: border-box; width: 172px; min-height: 64px; padding: 8px 10px; border: 1.5px solid var(--k); border-radius: 10px;
+  background: color-mix(in srgb, var(--k) 8%, var(--dridh-surface)); display: flex; flex-direction: column; gap: 3px; cursor: pointer; font-size: 13px; line-height: 17px; }
+.dridh-jcard--branch { width: 160px; font-size: 12px; line-height: 16px; border-width: 1px; }
+.dridh-jcard:hover { background: color-mix(in srgb, var(--k) 16%, var(--dridh-surface)); }
+.dridh-jcard:focus-visible { outline: 2px solid var(--dridh-focus); outline-offset: 2px; }
+.dridh-jcard--open { box-shadow: 0 0 0 2px var(--k); }
+.dridh-jcard__head { display: flex; align-items: center; gap: 6px; }
+.dridh-jcard__title { font-weight: 500; }
+.dridh-jcard__result { color: var(--dridh-muted); }
+.dridh-jcard__next { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.dridh-jpill { flex: none; box-sizing: border-box; min-width: 112px; max-width: 160px; min-height: 64px; padding: 8px 14px; border-radius: 32px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; font-size: 12px; line-height: 16px; }
+.dridh-jpill--start { background: var(--dridh-text); color: var(--dridh-surface); }
+.dridh-jpill--end { background: var(--dridh-k-success); color: var(--dridh-surface); }
+.dridh-jpill--continues { background: transparent; color: var(--dridh-k-success); border: 1.5px solid var(--dridh-k-success); }
+.dridh-jjoin { flex: none; align-self: center; min-width: 48px; max-width: 180px; display: flex; flex-direction: column; gap: 6px; padding: 0 8px;
+  background: linear-gradient(var(--dridh-muted), var(--dridh-muted)) center / 100% 2px no-repeat; }
+.dridh-jjoin__link { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; border: 1.5px dashed var(--dridh-text);
+  border-radius: 8px; background: var(--dridh-surface); font-size: 11px; line-height: 14px; cursor: pointer; }
+.dridh-jjoin__link--always_after { border-style: solid; }
+.dridh-jjoin__link--before { border-style: dotted; }
+.dridh-jjoin__link:hover, .dridh-jjoin__link:focus-visible { box-shadow: 0 0 0 2px var(--dridh-focus); }
+.dridh-jflash { animation: dridh-jflash 1.6s ease-out; }
+@keyframes dridh-jflash { 0%, 40% { box-shadow: 0 0 0 3px var(--dridh-focus); } 100% { box-shadow: 0 0 0 0 transparent; } }
+.dridh-jdetails { border: 1px solid var(--dridh-line); border-left: 4px solid var(--k); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.dridh-jdetails__head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dridh-jdetails__head > :last-child { margin-left: auto; }
+.dridh-jdetails .dridh-jnode__facts { padding: 0; }
+.dridh-jdetails > button { align-self: flex-start; }
+
+/* a Journey Map link (Table 1C): who starts a use case, and where the journey goes next */
+.dridh-jlink { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 11px;
+  line-height: 18px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--dridh-line); color: var(--dridh-muted); white-space: nowrap; }
+button.dridh-jlink { cursor: pointer; }
+button.dridh-jlink:hover, button.dridh-jlink:focus-visible { color: var(--dridh-text); border-color: var(--dridh-text); }
+.dridh-jlink--always_after { border-style: solid; border-width: 1.5px; color: var(--dridh-text); }
+.dridh-jlink--after { border-style: dashed; }
+.dridh-jlink--before { border-style: dotted; }
+.dridh-jnode__facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; padding: 0 12px 10px 34px; font-size: 12px; }
+.dridh-jnode__facts dt { color: var(--dridh-muted); }
+.dridh-jnode__facts dd { margin: 0; }
+
+/* a document card: the card opens the document; its other actions (Visualise) sit beside the status */
+.dridh-doc-card__main { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; cursor: pointer; }
+.dridh-doc-card__main:focus-visible { outline: 2px solid var(--dridh-focus); outline-offset: 4px; border-radius: 6px; }
+.dridh-doc-card--link { cursor: pointer; }
+.dridh-doc-card--link:focus-visible { outline: 2px solid var(--dridh-focus); outline-offset: 2px; }
+.dridh-doc-card__icon--journeys { color: var(--dridh-k-success); }

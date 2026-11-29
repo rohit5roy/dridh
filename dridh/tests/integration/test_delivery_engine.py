@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from dridh.common.errors import DridhError
+from dridh.common.errors import DridhError, ErrorCode
 from dridh.config.dridh_yaml import DeliveryConfig, ExecutionConfig
 from dridh.delivery.engine import DeliveryEngine
 from dridh.executor.controller import ExecutionController
@@ -41,13 +41,44 @@ class FakeGitHub:
         sha = git(self.root, "rev-parse", head)
         self.prs[number] = {"title": title, "body": body, "head": head, "base": base}
         self.heads[number] = sha
-        return {"number": number, "url": f"https://github.com/o/r/pull/{number}", "head_sha": sha, "base_sha": "b"}
+        return {"number": number, "url": f"https://github.com/o/{self.root.name}/pull/{number}", "head_sha": sha, "base_sha": "b"}
 
     def pr_view(self, number):
-        return {"state": "OPEN", "head_sha": self.heads[number], "base_ref": self.prs[number]["base"], "merged": False}
+        merged = self.prs[number].get("merged", False)
+        return {"state": "MERGED" if merged else "OPEN", "head_sha": self.heads[number], "base_ref": self.prs[number]["base"], "merged": merged}
 
     def check_runs(self, sha):
         return self.checks
+
+    # Merging, the way GitHub does it: into the PR's base on the remote, refused if the head is not the one given.
+    merged_order: list[int]
+    refuse: dict[int, str]
+
+    def update_base(self, number, base):
+        self.prs[number]["base"] = base
+
+    def merge_pr(self, number, *, sha, method, title):
+        if number in getattr(self, "refuse", {}):
+            raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, self.refuse[number])
+        pr = self.prs[number]
+        if sha != self.heads[number]:
+            raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "Head branch was modified.")
+        remote = Path(git(self.root, "remote", "get-url", "origin"))
+        clone = remote.parent / f"merge-{remote.stem}-{number}"
+        subprocess.run(["git", "clone", "-q", "-b", pr["base"], str(remote), str(clone)], check=True)
+        git(clone, "-c", "user.name=GitHub", "-c", "user.email=noreply@github.com", "fetch", "-q", "origin", pr["head"])
+        git(clone, "-c", "user.name=GitHub", "-c", "user.email=noreply@github.com", "merge", "--no-ff", "-q", "-m", title, "FETCH_HEAD")
+        git(clone, "push", "-q", "origin", pr["base"])
+        pr.update(merged=True, method=method)
+        self.merged_order = [*getattr(self, "merged_order", []), number]
+        return {"merged": True, "sha": git(clone, "rev-parse", "HEAD")}
+
+    def find_pr(self, head):
+        for number, pr in self.prs.items():
+            if pr["head"] == head:
+                return {"number": number, "url": f"https://github.com/o/{self.root.name}/pull/{number}", "head_sha": self.heads[number],
+                        "state": "MERGED" if pr.get("merged") else "OPEN"}
+        return None
 
 
 class StubIndexer:
@@ -442,3 +473,104 @@ def test_the_features_documents_reach_the_integration_branch_with_the_code(world
     evidence = json.loads(row[0])["documents"]
     assert evidence == {"folder": folder, "committed": [recorded], "skipped": [edited]}
     assert "Dridh documents for f" in git(remote, "log", "--format=%s", "dridh/integration/f")
+
+
+def _delivered(world):
+    """Every story delivered (PR open, checks green, integrated); merging turned on."""
+    info, root, remote, planner, github, engine, controller, run = world
+    rid = run["id"]
+    asyncio.run(controller.drive(rid))
+    _reviewed(controller, rid, planner, ["ST-001", "ST-002"])
+    for sid in ("ST-001", "ST-002"):
+        _deliver(engine, rid, sid)
+    _reviewed(controller, rid, planner, ["ST-003", "ST-004"])
+    for sid in ("ST-003", "ST-004"):
+        _deliver(engine, rid, sid)
+    engine.config = engine.config.model_copy(update={"merge": True})
+    return rid
+
+
+def test_merging_is_off_unless_the_project_turns_it_on_and_needs_every_pr(world):
+    info, root, remote, planner, github, engine, controller, run = world
+    asyncio.run(controller.drive(run["id"]))
+    _reviewed(controller, run["id"], planner, ["ST-001"])
+    _deliver(engine, run["id"], "ST-001")
+    engine.config = engine.config.model_copy(update={"merge": True})
+    with pytest.raises(DridhError, match="needs a delivered PR"):
+        engine.merge_in_order(run["id"])
+    rid = run["id"]
+    engine = world[5]
+    engine.config = engine.config.model_copy(update={"merge": False})
+    with pytest.raises(DridhError, match="Merging is off"):
+        engine.merge_in_order(rid)
+
+
+def test_story_prs_merge_in_dependency_order_then_the_documents_pr(world):
+    """Every PR merges after the PRs it depends on; stacked PRs are moved onto the target branch first; the feature's
+    documents arrive last in their own PR. Running it again changes nothing."""
+    info, root, remote, planner, github, engine, controller, run = world
+    with StateStore(info.state_db, info.workspace_id) as store:
+        folder = store.read().execute("SELECT folder FROM feature_folder WHERE feature_id=?", (run["feature_id"],)).fetchone()[0]
+    rid = _delivered(world)
+    assert [item["story_id"] for item in engine.merge_order(rid)] == ["ST-001", "ST-002", "ST-003", "ST-004"]
+    # the feature's documents are written after delivery, so the last PR has something to bring
+    from dridh.state.documents import DocumentRepository
+    (root / folder).mkdir(parents=True, exist_ok=True)
+    doc = f"{folder}/001-USE-CASES.md"
+    (root / doc).write_text("# Use cases\n", encoding="utf-8")
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        DocumentRepository(connection, info.workspace_id).record_revision(
+            relative_path=doc, document_type="artifact", content="# Use cases\n", standards_version="2.1.0", source_path=doc)
+    result = engine.merge_in_order(rid, sleep=lambda s: None)
+    assert result["complete"], result
+    numbers = {pr["head"]: number for number, pr in github.prs.items()}
+    story_numbers = [numbers[story_branch(rid, sid)] for sid in ("ST-001", "ST-002", "ST-003", "ST-004")]
+    assert github.merged_order[:4] == story_numbers
+    assert github.prs[github.merged_order[-1]]["head"] == "dridh/documents/f"   # documents last
+    assert all(github.prs[n]["base"] == "main" for n in github.merged_order)     # stacked PRs were moved onto main
+    tree = set(git(remote, "ls-tree", "-r", "--name-only", "main").split())
+    assert {"src/st-001.py", "src/st-002.py", "src/st-003.py", "src/st-004.py", doc} <= tree
+    assert all(engine.gates(sid)["REMOTE_MERGED"]["status"] == "PASS" for sid in ("ST-001", "ST-002", "ST-003", "ST-004"))
+    with StateStore(info.state_db, info.workspace_id) as store:
+        states = {row[0] for row in store.read().execute("SELECT state FROM pull_request WHERE story_id IS NOT NULL")}
+    assert states == {"MERGED"}
+    again = engine.merge_in_order(rid, sleep=lambda s: None)
+    assert again["complete"] and again["merged"] == [] and len(github.merged_order) == 5
+
+
+def test_a_refused_merge_stops_the_run_and_a_rerun_continues(world):
+    info, root, remote, planner, github, engine, controller, run = world
+    rid = _delivered(world)
+    second = {pr["head"]: number for number, pr in github.prs.items()}[story_branch(rid, "ST-002")]
+    github.refuse = {second: "At least 1 approving review is required."}
+    result = engine.merge_in_order(rid, sleep=lambda s: None)
+    assert not result["complete"] and result["stopped_at"] == "ST-002" and "approving review" in result["reason"]
+    assert [item["story_id"] for item in result["merged"]] == ["ST-001"]
+    assert "REMOTE_MERGED" not in engine.gates("ST-003")    # nothing after the stop was touched
+    github.refuse = {}
+    result = engine.merge_in_order(rid, sleep=lambda s: None)
+    assert result["complete"] and [item["story_id"] for item in result["merged"]] == ["ST-002", "ST-003", "ST-004"]
+
+
+def test_a_moved_head_or_failing_checks_stop_before_merging(world):
+    info, root, remote, planner, github, engine, controller, run = world
+    rid = _delivered(world)
+    first = {pr["head"]: number for number, pr in github.prs.items()}[story_branch(rid, "ST-001")]
+    github.checks = [{"name": "ci", "status": "completed", "conclusion": "failure"}]
+    result = engine.merge_in_order(rid, sleep=lambda s: None)
+    assert result["stopped_at"] == "ST-001" and "FAIL" in result["reason"] and not getattr(github, "merged_order", [])
+    github.checks = [{"name": "ci", "status": "completed", "conclusion": "success"}]
+    original, github.heads[first] = github.heads[first], "0" * 40
+    result = engine.merge_in_order(rid, sleep=lambda s: None)
+    assert result["stopped_at"] == "ST-001" and "head moved" in result["reason"]
+    github.heads[first] = original
+
+
+def test_a_pr_merged_on_github_by_hand_is_recorded_and_skipped(world):
+    info, root, remote, planner, github, engine, controller, run = world
+    rid = _delivered(world)
+    first = {pr["head"]: number for number, pr in github.prs.items()}[story_branch(rid, "ST-001")]
+    github.merge_pr(first, sha=github.heads[first], method="merge", title="by hand")
+    result = engine.merge_in_order(rid, sleep=lambda s: None)
+    assert engine.gates("ST-001")["REMOTE_MERGED"]["status"] == "PASS"
+    assert "ST-001" not in [item["story_id"] for item in result["merged"]]

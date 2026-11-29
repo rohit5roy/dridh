@@ -26,7 +26,10 @@ from dridh.document_contracts.markdown import (
 from dridh.document_contracts.records import record_findings
 from dridh.document_contracts.registry import ContractBundleError, load_contract_bundle
 
-STANDARDS_VERSION = "2.1.0"
+STANDARDS_VERSION = "2.2.0"  # what new documents are generated with
+# Documents of these versions are read and validated. 2.2.0 added Table 1C (the Journey Map), required from 2.2.0 on.
+SUPPORTED_STANDARDS_VERSIONS = ("2.1.0", "2.2.0")
+JOURNEY_MAP_SINCE = "2.2.0"
 
 UC_ID = re.compile(r"UC-\d{2}")
 ACT_ID = re.compile(r"ACT-\d{2}")
@@ -59,6 +62,9 @@ WIREMOCK_REQUIRED_FIELDS = ("dependency:", "contract:", "owner:", "expires:")
 H_ACTORS = ("Actor ID", "Actor Name", "Type", "Status", "Description")
 H_UC_SUMMARY = ("ID", "Use Case", "Primary Actor", "Trigger", "Category")
 H_FLOWS = ("Flow ID", "Type", "Origin Step", "Subject", "Actor ID", "Action", "Result", "Priority")
+H_JOURNEY = ("Use Case", "Relation", "Reference", "Condition")
+# Table 1C relations, from the use case's side: what its Reference must be.
+JOURNEY_RELATIONS = {"STARTED_BY": "actor", "AFTER": "flow", "ALWAYS_AFTER": "flow", "BEFORE": "flow"}
 H_CENTRAL = (
     "Order",
     "Story ID",
@@ -427,7 +433,114 @@ def validate_use_cases(content: str, file: str = "001-USE-CASES.md") -> Validati
             report.error("FLOW_TABLE_DUPLICATE", "Use case has more than one Table 1B flow table", entity=uc, line=tables_for_uc[1].line)
         _validate_flow_table(report, uc, tables_for_uc[0], actors, seen_flows)
 
+    _validate_journey_map(report, content, tables, summary, actors, seen_flows)
     return report.result()
+
+
+def document_standards_version(content: str) -> str:
+    """The Standards Version a document declares (the current one when it declares none)."""
+    match = _STANDARDS_VERSION.search(content)
+    return match.group(1) if match else STANDARDS_VERSION
+
+
+def _validate_journey_map(report: _Report, content: str, tables: list[Table], summary: list[str],
+                          actors: Mapping[str, int], flows: Mapping[str, int]) -> None:
+    """Table 1C (TABLE-STANDARDS 4.6): every use case placed in the feature's journey, by explicit rows only."""
+    found = [table for table in tables if table.header and table.header[0] == H_JOURNEY[0] and len(table.header) == len(H_JOURNEY)]
+    if not found:
+        # A document written before Table 1C existed stays valid as it is (no finding, so an approved 2.1.0 revision
+        # still passes its gates); the journeys view says its map is missing.
+        version = document_standards_version(content)
+        if tuple(int(p) for p in version.split(".")) >= tuple(int(p) for p in JOURNEY_MAP_SINCE.split(".")):
+            report.error("JOURNEY_MAP_MISSING", "Table 1C Journey Map is missing", expected="## Journey Map with Table 1C",
+                         hint="Say who starts each use case and which flows it comes after or before")
+        return
+    if len(found) > 1:
+        report.error("JOURNEY_MAP_DUPLICATE", "More than one Table 1C Journey Map", line=found[1].line)
+    table = found[0]
+    if table.header != H_JOURNEY:
+        report.error("TABLE_HEADER_MISMATCH", "Table 1C does not match the canonical header", line=table.line,
+                     expected=" | ".join(H_JOURNEY), actual=" | ".join(table.header))
+        return
+    owner = {flow: f"UC-{FLOW_ID.fullmatch(flow).group(2)}" for flow in flows if FLOW_ID.fullmatch(flow)}  # type: ignore[union-attr]
+    placed: set[str] = set()
+    seen: set[tuple[str, str, str]] = set()
+    always: dict[str, str] = {}
+    waits: dict[str, set[str]] = {}  # use case -> use cases it must wait for (ALWAYS_AFTER and BEFORE only)
+    starts = 0
+    for row in table.rows:
+        if not _check_width(report, row.line, row.cells, len(H_JOURNEY)):
+            continue
+        use_case, relation, reference, condition = (plain(c) for c in row.cells)
+        if use_case not in summary:
+            report.error("JOURNEY_USE_CASE_UNKNOWN", "Use Case is not a UC-NN of Table 1", line=row.line, entity=use_case)
+            continue
+        if relation not in JOURNEY_RELATIONS:
+            report.error("ENUM_INVALID", "Relation must be STARTED_BY, AFTER, ALWAYS_AFTER or BEFORE", line=row.line,
+                         entity=use_case, expected=", ".join(JOURNEY_RELATIONS), actual=relation)
+            continue
+        if (use_case, relation, reference) in seen:
+            report.error("DUPLICATE_DEFINITION", "Journey link appears more than once", line=row.line, entity=f"{use_case} {relation} {reference}")
+            continue
+        seen.add((use_case, relation, reference))
+        if JOURNEY_RELATIONS[relation] == "actor":
+            if reference not in actors:
+                report.error("ACTOR_UNRESOLVED", "STARTED_BY must reference an actor of Table 1A", line=row.line, entity=use_case,
+                             expected="ACT-NN from Table 1A", actual=reference)
+                continue
+            starts += 1
+        else:
+            if reference not in owner:
+                report.error("JOURNEY_REFERENCE_INVALID", f"{relation} must reference a flow ID defined in a Table 1B", line=row.line,
+                             entity=use_case, expected="SF/AF/EF/BE/BR-NN.N", actual=reference)
+                continue
+            if owner[reference] == use_case:
+                report.error("JOURNEY_SELF_LINK", "A use case's own flows are ordered by its Table 1B, not by Table 1C",
+                             line=row.line, entity=use_case, actual=reference)
+                continue
+            if relation == "ALWAYS_AFTER":
+                if reference in always and always[reference] != use_case:
+                    report.error("JOURNEY_ALWAYS_AMBIGUOUS", "A flow can always lead to only one use case", line=row.line,
+                                 entity=reference, expected=always[reference], actual=use_case)
+                always[reference] = use_case
+                waits.setdefault(use_case, set()).add(owner[reference])
+            elif relation == "BEFORE":
+                waits.setdefault(owner[reference], set()).add(use_case)
+        if not condition:
+            report.error("REQUIRED_FIELD_MISSING", "Condition says when the link applies (— only for STARTED_BY)", line=row.line, entity=use_case)
+        elif condition in ("—", "-") and relation != "STARTED_BY":
+            report.error("REQUIRED_FIELD_MISSING", "Condition must say when the link applies", line=row.line, entity=use_case)
+        placed.add(use_case)
+    for use_case in summary:
+        if use_case not in placed:
+            report.error("JOURNEY_UNREACHED", "Use case has no row in Table 1C: nothing starts it or leads to it", entity=use_case)
+    if summary and not starts:
+        report.error("JOURNEY_NO_START", "No STARTED_BY row: the journey has no start", line=table.line)
+    cyclic = cyclic_nodes(waits)
+    if cyclic:
+        report.error("JOURNEY_CYCLE", "ALWAYS_AFTER and BEFORE rows make these use cases wait for each other", entity=", ".join(cyclic),
+                     hint="Use AFTER where the journey may return to an earlier use case")
+
+
+def cyclic_nodes(prerequisites: Mapping[str, Iterable[str]]) -> list[str]:
+    """The nodes on or behind a cycle of ``node -> the nodes it waits for`` (Kahn's algorithm); empty when acyclic."""
+    nodes = set(prerequisites) | {p for waits in prerequisites.values() for p in waits}
+    indegree = dict.fromkeys(nodes, 0)
+    children: dict[str, list[str]] = {node: [] for node in nodes}
+    for node, waits in prerequisites.items():
+        for prerequisite in set(waits):
+            if prerequisite != node:
+                indegree[node] += 1
+                children[prerequisite].append(node)
+            else:
+                indegree[node] += 1  # waits for itself: never ready
+    ready = [node for node, count in indegree.items() if count == 0]
+    while ready:
+        for child in children[ready.pop()]:
+            indegree[child] -= 1
+            if indegree[child] == 0:
+                ready.append(child)
+    return sorted(node for node, count in indegree.items() if count > 0)
 
 
 def _validate_flow_table(
@@ -582,24 +695,8 @@ def _check_graph(
                     actual=f"{dep} at {order[dep]}, {story} at {order[story]}",
                 )
 
-    indegree = {story: 0 for story in deps}
-    children: dict[str, list[str]] = {story: [] for story in deps}
-    for story, dependencies in deps.items():
-        for dep in dependencies:
-            if dep in deps and dep != story:
-                indegree[story] += 1
-                children[dep].append(story)
-    ready = [story for story, count in indegree.items() if count == 0]
-    resolved = 0
-    while ready:
-        node = ready.pop()
-        resolved += 1
-        for child in children[node]:
-            indegree[child] -= 1
-            if indegree[child] == 0:
-                ready.append(child)
-    if resolved != len(deps):
-        cyclic = sorted(story for story, count in indegree.items() if count > 0)
+    cyclic = cyclic_nodes({story: [d for d in dependencies if d in deps and d != story] for story, dependencies in deps.items()})
+    if cyclic:
         report.error("DEPENDENCY_CYCLE", "Dependency graph contains a cycle", entity=", ".join(cyclic), hint="Break the cycle; the dependency graph must be acyclic")
 
     if unlocks is not None:
@@ -1204,15 +1301,16 @@ def _check_metadata(report: _Report, content: str) -> None:
     match = _STANDARDS_VERSION.search(content)
     if match is None:
         report.error("METADATA_MISSING", "Missing Standards Version metadata", expected=f"**Standards Version:** {STANDARDS_VERSION}")
-    elif match.group(1) != STANDARDS_VERSION:
+    elif match.group(1) not in SUPPORTED_STANDARDS_VERSIONS:
         report.error(
             "UNSUPPORTED_STANDARDS_VERSION",
             "Document was generated with an unsupported standards version",
-            expected=STANDARDS_VERSION,
+            expected=" or ".join(SUPPORTED_STANDARDS_VERSIONS),
             actual=match.group(1),
             hint="Migrate the document or add an explicit compatibility path",
         )
         return
+    version = match.group(1) if match is not None else STANDARDS_VERSION
 
     # Hash metadata is optional for backwards compatibility with existing 2.1.0
     # documents. When supplied by a generator, it is verified against the runtime bundle.
@@ -1223,7 +1321,7 @@ def _check_metadata(report: _Report, content: str) -> None:
     if not any(re.search(rf"\*\*{re.escape(label)}:\*\*\s*\S+", content) for label in hash_fields):
         return
     try:
-        bundle = load_contract_bundle(STANDARDS_VERSION)
+        bundle = load_contract_bundle(version)  # the hashes are those of the bundle the document names
     except ContractBundleError as exc:
         report.error("CONTRACT_BUNDLE_UNAVAILABLE", str(exc), hint="Reinstall Dridh with the matching contract package")
         return

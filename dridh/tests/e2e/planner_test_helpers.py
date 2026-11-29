@@ -6,6 +6,7 @@ workspace or user approval record is touched.
 """
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -39,7 +40,8 @@ DIAGRAMS = {
 
 
 def seed_approved_baseline(project: Path, *, feature: str | None = None, design_approved: bool = True,
-                           design_ticked: int = 0, diagrams: bool = False) -> tuple[WorkspaceInfo, str]:
+                           design_ticked: int = 0, diagrams: bool = False,
+                           component_lines: dict[str, list[str]] | None = None) -> tuple[WorkspaceInfo, str]:
     """Create a new-codebase workspace with approved Use Case and TDD revisions.
 
     ``feature``: create that feature first and keep the documents in its folder (``docs/dridh/001-.../``), with the
@@ -47,12 +49,19 @@ def seed_approved_baseline(project: Path, *, feature: str | None = None, design_
     the legacy names in the project root.
     ``design_approved=False`` leaves the TDD waiting for review with ``design_ticked`` checklist items ticked.
     ``diagrams=True`` adds two Mermaid diagrams to the TDD (a flowchart and a sequence diagram).
+    ``component_lines`` adds lines under a component, e.g. {"CMP-02": ["- Repository: notifications"]}, as a design for
+    several repositories has them.
     """
     project = Path(project).resolve()
     project.mkdir(parents=True, exist_ok=True)
     fixture_dir = Path(__file__).parent / "fixtures"
     use_case_text = (fixture_dir / "planner-use-cases.md").read_text(encoding="utf-8")
     tdd_text = (fixture_dir / "planner-feature-tdd.md").read_text(encoding="utf-8")
+    for component, lines in (component_lines or {}).items():
+        heading = re.search(rf"(?m)^### {component}: .*\n\n(?:- .*\n)*", tdd_text)
+        if heading is None:
+            raise AssertionError(f"the fixture TDD has no {component}")
+        tdd_text = tdd_text[:heading.end()] + "".join(f"{line}\n" for line in lines) + tdd_text[heading.end():]
     if diagrams:
         for heading, block in DIAGRAMS.items():
             tdd_text = tdd_text.replace(heading, heading + "\n" + block, 1)

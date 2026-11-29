@@ -3,7 +3,7 @@
 **Path:** `dridh/opencode/plugins/dridh-bridge/`  
 **Plugin ID:** `dridh.bridge`  
 **Tools:** `dridh_bridge` (Code Mode: `tools.dridh.bridge`) and `dridh_code`, the read-only code search  
-**SDK:** `@opencode/plugin` 2.3.2 (lock-pinned for the build); runs on OpenCode 2.2.5 or later. Node 24 is required to build and test it.
+**SDK:** `@opencode/plugin` 2.4.2 (lock-pinned for the build, the newest release); runs on OpenCode 2.2.5 or later, and CI tests 2.4.2, 2.2.6 and 2.2.5. Node 24 is required to build and test it.
 
 The plugin is the OpenCode side of Dridh. It registers a tool that forwards calls to the Python runtime through the [bridge protocol](BRIDGE-PROTOCOL.md), a read-only code search tool, a terminal UI (TUI) that shows the state of a Dridh feature inside OpenCode, and the same for the OpenCode desktop app.
 

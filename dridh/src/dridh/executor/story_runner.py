@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -103,15 +104,44 @@ def implementation_prompt(story: dict[str, Any], allowed: list[str], feedback: l
     return text
 
 
+# The repository of the story the current task runs. Each story runs as its own asyncio task, so parallel stories in
+# different repositories each see their own; ``None`` is the project itself (the anchor).
+_REPOSITORY: contextvars.ContextVar[str | None] = contextvars.ContextVar("dridh_story_repository", default=None)
+
+
 class StoryRunner:
     def __init__(self, workspace: WorkspaceInfo, runner: AgentRunner, settings: ExecutionConfig, *, model: str | None = None) -> None:
         self.workspace, self.runner, self.settings, self.model = workspace, runner, settings, model
-        self.worktrees = WorktreeManager(workspace.project_root)
+        self._managers: dict[str | None, WorktreeManager] = {None: WorktreeManager(workspace.project_root)}
+        self._test_commands: dict[str | None, list[str] | None] = {None: settings.test_command}
+
+    @property
+    def worktrees(self) -> WorktreeManager:
+        """The worktree manager of the current story's repository (its worktrees live under the anchor)."""
+        name = _REPOSITORY.get()
+        if name not in self._managers:
+            from dridh.workspace.repositories import get, worktree_root
+
+            repository = get(self.workspace, name)
+            self._managers[name] = WorktreeManager(repository.root, worktree_root(self.workspace, repository)) if not repository.anchor else self._managers[None]
+            self._test_commands[name] = list(repository.test_command) if repository.test_command else (None if not repository.anchor else self.settings.test_command)
+        return self._managers[name]
+
+    def _test_command(self) -> list[str] | None:
+        self.worktrees  # noqa: B018 - loads the repository's settings
+        return self._test_commands.get(_REPOSITORY.get())
 
     def _store(self) -> StateStore:
         return StateStore(self.workspace.state_db, self.workspace.workspace_id)
 
     async def execute(self, run: dict[str, Any], story: dict[str, Any], prerequisite_commits: list[str], baseline: str | None = None) -> StoryOutcome:
+        token = _REPOSITORY.set(None if self._is_anchor(story.get("repository")) else story["repository"])
+        try:
+            return await self._execute(run, story, prerequisite_commits, baseline)
+        finally:
+            _REPOSITORY.reset(token)
+
+    async def _execute(self, run: dict[str, Any], story: dict[str, Any], prerequisite_commits: list[str], baseline: str | None) -> StoryOutcome:
         story_id = story["story_id"]
         branch = story_branch(run["id"], story_id)
         worktree_id = f"exec-{run['id'][:8]}-{story_id.lower()}"
@@ -185,7 +215,21 @@ class StoryRunner:
                 break  # nothing the agent can repair
         return StoryOutcome(story_id, False, None, branch, number, findings)
 
-    def discard(self, run: dict[str, Any], story_id: str) -> dict[str, Any]:
+    def _is_anchor(self, name: str | None) -> bool:
+        if name is None:
+            return True
+        from dridh.workspace.repositories import anchor_name
+
+        return name == anchor_name(self.workspace)
+
+    def discard(self, run: dict[str, Any], story_id: str, repository: str | None = None) -> dict[str, Any]:
+        token = _REPOSITORY.set(None if self._is_anchor(repository) else repository)
+        try:
+            return self._discard(run, story_id)
+        finally:
+            _REPOSITORY.reset(token)
+
+    def _discard(self, run: dict[str, Any], story_id: str) -> dict[str, Any]:
         """Remove the story's worktree and branch (a human decision) without losing work.
 
         Uncommitted changes are saved on a recovery ref first, and the branch tip is pinned on another before the branch is deleted.
@@ -274,7 +318,7 @@ class StoryRunner:
         evidence["new_mocks"] = mocks[:5]
         if findings:
             return findings, None
-        command = self.settings.test_command or detect_test_command(path)
+        command = self._test_command() or detect_test_command(path)
         if command is None:
             return ["No test command was recognised for this project; set execution.test_command."], None
         test = await self._run_tests(command, path, run_id=run_id, story_id=story_id, worktree_id=worktree_id)

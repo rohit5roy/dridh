@@ -5,7 +5,7 @@
  */
 import type { IpcClient, MountedSession, Persisted, SessionScreen, SetupContext } from "@opencode/plugin/gui"
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js"
-import { type Challenge, type Failure, failure, readReply } from "./commands.ts"
+import { besideAnchor, type Challenge, type Failure, failure, isRepositoryUrl, readReply } from "./commands.ts"
 import type { DridhDesktop } from "./contract.ts"
 
 type Json = any // eslint-disable-line @typescript-eslint/no-explicit-any -- `dridh ui` JSON, documented in the CLI
@@ -82,8 +82,10 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
   const ui = props.env.ctx.ui
   const project = () => props.session.directory
   const live = useDridhState(props.env, project)
-  const [open, setOpen] = createSignal<string>() // the document being read, by stage key
+  const [open, setOpen] = createSignal<string>() // the document being read, by stage key, or "journeys"
+  const [focus, setFocus] = createSignal<string>() // a heading to scroll to when the document opens (a UC ID)
   createEffect(on(project, () => setOpen(undefined)))
+  const openDocument = (stage: string, heading?: string) => { setFocus(heading); setOpen(stage) }
   return (
     <div class="dridh">
       <Switch>
@@ -100,19 +102,23 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
         <Match when={!live.state() && live.error()}>
           <div class="dridh-pad"><Problem error={live.error()!} /></div>
         </Match>
+        <Match when={open() === "journeys" && live.state()?.documents?.use_cases}>
+          <JourneysView env={props.env} project={project()} state={live.state()} onBack={() => setOpen(undefined)}
+            onDocument={(useCase) => openDocument("use_cases", useCase)} />
+        </Match>
         <Match when={open() && live.state()?.documents?.[open()!]}>
-          <DocumentView env={props.env} project={project()} stage={open()!} state={live.state()} screen={props.screen}
-            onBack={() => setOpen(undefined)} refresh={live.refresh} />
+          <DocumentView env={props.env} project={project()} stage={open()!} state={live.state()} screen={props.screen} focus={focus()}
+            onBack={() => setOpen(undefined)} refresh={live.refresh} onJourneys={() => setOpen("journeys")} />
         </Match>
         <Match when={live.state()}>
-          <Overview env={props.env} project={project()} state={live.state()} onOpen={setOpen} />
+          <Overview env={props.env} project={project()} state={live.state()} onOpen={(stage) => openDocument(stage)} onJourneys={() => setOpen("journeys")} />
         </Match>
       </Switch>
     </div>
   )
 }
 
-function Overview(props: { env: Env; project: string; state: Json; onOpen: (stage: string) => void }) {
+function Overview(props: { env: Env; project: string; state: Json; onOpen: (stage: string) => void; onJourneys: () => void }) {
   const ui = props.env.ctx.ui
   const feature = () => props.state.feature
   const timeline = (): Json[] => props.state.timeline ?? []
@@ -154,24 +160,283 @@ function Overview(props: { env: Env; project: string; state: Json; onOpen: (stag
         <Show when={docs().length} fallback={<p class="dridh-muted">No documents yet. They appear here as the agents write them.</p>}>
           <For each={docs()}>
             {(item) => (
-              <button type="button" class="dridh-doc-card" onClick={() => props.onOpen(item.key)}>
-                <span class="dridh-doc-card__icon"><ui.Icon name="file-document" /></span>
-                <span class="dridh-doc-card__body">
-                  <span class="dridh-doc-card__title">{item.doc.label}</span>
-                  <span class="dridh-mono dridh-muted">{String(item.doc.document ?? "").split("/").at(-1)}</span>
-                  <Show when={item.doc.review?.status === "OPEN" && item.doc.review.total}>
-                    <Meter done={item.doc.review.ticked} total={item.doc.review.total} />
-                  </Show>
-                </span>
+              <div class="dridh-doc-card">
+                <button type="button" class="dridh-doc-card__main" onClick={() => props.onOpen(item.key)} title={`Read the ${item.noun}`}>
+                  <span class="dridh-doc-card__icon"><ui.Icon name="file-document" /></span>
+                  <span class="dridh-doc-card__body">
+                    <span class="dridh-doc-card__title">{item.doc.label}</span>
+                    <span class="dridh-mono dridh-muted">{String(item.doc.document ?? "").split("/").at(-1)}</span>
+                    <Show when={item.doc.review?.status === "OPEN" && item.doc.review.total}>
+                      <Meter done={item.doc.review.ticked} total={item.doc.review.total} />
+                    </Show>
+                  </span>
+                </button>
+                <Show when={item.key === "use_cases"}>
+                  <ui.Tooltip value="Every use case as one tree of user journeys">
+                    <ui.Button variant="neutral" size="small" icon="eye" onClick={props.onJourneys}>Visualise</ui.Button>
+                  </ui.Tooltip>
+                </Show>
                 <Pill status={documentStatus(item.doc)} env={props.env} />
-              </button>
+              </div>
             )}
           </For>
+          <Show when={props.state.documents?.use_cases?.document}>
+            <button type="button" class="dridh-doc-card dridh-doc-card--link" onClick={props.onJourneys}>
+              <span class="dridh-doc-card__icon dridh-doc-card__icon--journeys"><ui.Icon name="file-tree" /></span>
+              <span class="dridh-doc-card__body">
+                <span class="dridh-doc-card__title">Use case journeys</span>
+                <span class="dridh-muted dridh-small">Every use case as one tree: success steps and the branches off each step</span>
+              </span>
+              <ui.Icon name="chevron-right" size="small" />
+            </button>
+          </Show>
         </Show>
       </section>
 
       <DocumentTree env={props.env} project={props.project} state={props.state} onOpen={props.onOpen} />
+
+      <Show when={props.state.delivery}>
+        <Delivery env={props.env} project={props.project} delivery={props.state.delivery} />
+      </Show>
+
+      <Repositories env={props.env} project={props.project} />
     </div>
+  )
+}
+
+const REPOSITORY_STATE: Record<string, Status> = {
+  ready: { label: "Ready", tone: "success" },
+  missing: { label: "Not on this computer", tone: "attention" },
+  not_git: { label: "Not a Git repository", tone: "danger" },
+  different_remote: { label: "Different remote", tone: "danger" },
+}
+
+/** The repositories a feature may change (`dridh ui repositories`): the anchor keeps the documents; a missing one is
+ *  cloned into a folder the person confirms; another can be added by its folder or URL. */
+function Repositories(props: { env: Env; project: string }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [data, setData] = createSignal<Json>()
+  const [error, setError] = createSignal<Failure>()
+  const load = async () => {
+    const reply = readReply<Json>(await desk.read({ project: props.project, args: ["ui", "repositories"] }).catch((e: unknown) => failure(e)))
+    if (reply.ok) { setData(reply.data); setError(undefined) } else setError(reply.error)
+  }
+  createEffect(on(() => props.project, () => void load()))
+  const anchorPath = () => String((data()?.repositories ?? [])[0]?.path ?? props.project)
+  const add = () => ctx.dialogs.open((dialog) => (
+    <AddRepositoryDialog env={props.env} project={props.project} anchorPath={anchorPath()} close={() => dialog.close()} done={load} />
+  ))
+  const clone = (item: Json) => ctx.dialogs.open((dialog) => (
+    <CloneDialog env={props.env} project={props.project} repository={item} close={() => dialog.close()} done={load} />
+  ))
+  return (
+    <section class="dridh-stack dridh-stack--tight" aria-labelledby="dridh-repositories">
+      <div class="dridh-card__head">
+        <h2 class="dridh-h2" id="dridh-repositories">Repositories</h2>
+        <ui.Button variant="ghost" size="small" icon="plus" onClick={add}>Add a repository</ui.Button>
+      </div>
+      <Show when={error()}><Problem error={error()!} /></Show>
+      <Show when={data()} fallback={<Show when={!error()}><div class="dridh-muted"><ui.Loader size="small" /></div></Show>}>
+        <ul class="dridh-repos">
+          <For each={data().repositories}>
+            {(item: Json) => (
+              <li class="dridh-repo">
+                <span class="dridh-repo__icon"><ui.Icon name={item.anchor ? "pin" : "folder"} /></span>
+                <span class="dridh-repo__body">
+                  <span class="dridh-repo__name">{item.name}
+                    <span class="dridh-muted dridh-small">{item.anchor ? " · anchor, keeps the documents" : ` · pull requests to ${item.base_branch}`}</span>
+                  </span>
+                  <span class="dridh-mono dridh-muted dridh-repo__path" title={item.url ?? ""}>{item.path}</span>
+                  <Show when={item.reason && item.state !== "missing"}><span class={`dridh-small ${item.state === "ready" ? "dridh-muted" : "dridh-repo__reason"}`}>{item.reason}</span></Show>
+                </span>
+                <span class="dridh-repo__side">
+                  <Pill status={REPOSITORY_STATE[item.state] ?? { label: item.state, tone: "neutral" }} env={props.env} />
+                  <Show when={item.state === "missing" && item.can_clone}>
+                    <ui.Button variant="neutral" size="small" icon="download" onClick={() => clone(item)}>Clone…</ui.Button>
+                  </Show>
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+        <Show when={!data().multi_repository}>
+          <p class="dridh-muted dridh-small">Only this project. Add another repository when a feature also changes code there; the design then assigns each component to a repository.</p>
+        </Show>
+      </Show>
+    </section>
+  )
+}
+
+/** Add a repository: its folder on this computer, or its URL and the folder to clone it into (proposed, editable). */
+function AddRepositoryDialog(props: { env: Env; project: string; anchorPath: string; close: () => void; done: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [name, setName] = createSignal("")
+  const [source, setSource] = createSignal("")
+  const [into, setInto] = createSignal("")
+  const [edited, setEdited] = createSignal(false)
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal<Failure>()
+  const url = () => isRepositoryUrl(source())
+  const slug = () => name().trim()
+  createEffect(() => { if (!edited()) setInto(slug() ? besideAnchor(props.anchorPath, slug()) : "") })
+  const ready = () => Boolean(slug() && source().trim() && (!url() || into().trim()))
+  const submit = async () => {
+    if (!ready() || busy()) return
+    setBusy(true)
+    setError(undefined)
+    const args = ["repo", "add", slug(), source().trim(), ...(url() ? ["--into", into().trim()] : [])]
+    const reply = readReply<Json>(await desk.record({ project: props.project, args }).catch((e: unknown) => failure(e)))
+    setBusy(false)
+    if (!reply.ok) return setError(reply.error)
+    ctx.toast.show({ title: `${slug()} added`, description: reply.data?.cloned ? `Cloned into ${into().trim()} and indexed.` : "Its code is indexed for the agents.", variant: "success" })
+    await props.done()
+    props.close()
+  }
+  return (
+    <ui.Dialog title="Add a repository" description="A repository this project's features may change. Dridh opens its pull requests there; the documents stay in this project." size="fit"
+      footer={<><ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
+        <ui.Button variant="contrast" icon={url() ? "download" : "plus"} busy={busy()} disabled={!ready()} onClick={() => void submit()}>{url() ? "Clone and add" : "Add"}</ui.Button></>}>
+      <div class="dridh-dialog">
+        <Show when={error()}><Problem error={error()!} /></Show>
+        <label class="dridh-field">
+          <span class="dridh-field__label">Name</span>
+          <ui.TextInput value={name()} onInput={(v: string) => setName(v.toLowerCase().replace(/[^a-z0-9-]/g, "-"))} label="Name" placeholder="payments" size="large" class="dridh-wide" autofocus />
+          <span class="dridh-field__hint">Lowercase letters, digits and hyphens. The design names components by it.</span>
+        </label>
+        <label class="dridh-field">
+          <span class="dridh-field__label">Folder or URL</span>
+          <ui.TextInput value={source()} onInput={setSource} onSubmit={() => void submit()} label="Folder or URL" placeholder="/work/payments or git@github.com:acme/payments.git" size="large" class="dridh-wide" />
+        </label>
+        <Show when={url()}>
+          <label class="dridh-field">
+            <span class="dridh-field__label">Clone into</span>
+            <ui.TextInput value={into()} onInput={(v: string) => { setEdited(true); setInto(v) }} onSubmit={() => void submit()} label="Clone into" size="large" class="dridh-wide dridh-mono" />
+            <span class="dridh-field__hint">Proposed: next to this project. Change it if you keep repositories elsewhere; the folders need no common parent.</span>
+          </label>
+        </Show>
+      </div>
+    </ui.Dialog>
+  )
+}
+
+/** Clone a listed repository that is missing on this computer, into the folder the person confirms. */
+function CloneDialog(props: { env: Env; project: string; repository: Json; close: () => void; done: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [into, setInto] = createSignal(String(props.repository.proposed_location ?? ""))
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal<Failure>()
+  const submit = async () => {
+    if (!into().trim() || busy()) return
+    setBusy(true)
+    setError(undefined)
+    const reply = readReply(await desk.record({ project: props.project, args: ["repo", "clone", props.repository.name, "--into", into().trim()] }).catch((e: unknown) => failure(e)))
+    setBusy(false)
+    if (!reply.ok) return setError(reply.error)
+    ctx.toast.show({ title: `${props.repository.name} cloned`, description: into().trim(), variant: "success" })
+    await props.done()
+    props.close()
+  }
+  return (
+    <ui.Dialog title={`Clone ${props.repository.name}`} description="This project lists it, but it is not on this computer." size="fit"
+      footer={<><ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
+        <ui.Button variant="contrast" icon="download" busy={busy()} disabled={!into().trim()} onClick={() => void submit()}>Clone here</ui.Button></>}>
+      <div class="dridh-dialog">
+        <Show when={error()}><Problem error={error()!} /></Show>
+        <dl class="dridh-facts"><dt>From</dt><dd class="dridh-mono">{props.repository.url}</dd></dl>
+        <label class="dridh-field">
+          <span class="dridh-field__label">Clone into</span>
+          <ui.TextInput value={into()} onInput={setInto} onSubmit={() => void submit()} label="Clone into" size="large" class="dridh-wide dridh-mono" autofocus />
+          <span class="dridh-field__hint">Proposed: next to this project. Dridh uses your own Git access and clones only after you confirm.</span>
+        </label>
+      </div>
+    </ui.Dialog>
+  )
+}
+
+/** The latest run's pull requests and, when merging is on, Merge in order with a typed confirmation. */
+function Delivery(props: { env: Env; project: string; delivery: Json }) {
+  const { ctx } = props.env
+  const ui = ctx.ui
+  const d = () => props.delivery
+  const merge = () => ctx.dialogs.open((dialog) => (
+    <TypedDecisionDialog env={props.env} project={props.project} args={["deliver", "merge", d().run_id]} title="Merge the pull requests in order"
+      description="Dridh merges each pull request on GitHub after the ones it depends on, only with its checks green, then the documents last. The first problem stops it; nothing is reverted."
+      action="Merge" done={`Merged in order`} close={() => dialog.close()} />
+  ))
+  return (
+    <section class="dridh-card dridh-stack dridh-stack--tight" aria-labelledby="dridh-delivery">
+      <div class="dridh-card__head">
+        <h2 class="dridh-h2" id="dridh-delivery">Pull requests</h2>
+        <span class="dridh-muted dridh-small">{d().merged} of {d().pull_requests} merged</span>
+      </div>
+      <Show when={d().merge_enabled} fallback={
+        <p class="dridh-muted dridh-small">Merging is yours on GitHub. To let Dridh merge them in order, set <code>delivery.merge: true</code> in <code>.opencode/dridh/dridh.yaml</code>.</p>}>
+        <Show when={d().to_merge > 0} fallback={<p class="dridh-muted dridh-small">Every pull request of this run is merged.</p>}>
+          <div><ui.Button variant="contrast" icon="branch" onClick={merge}>Merge {d().to_merge} in order…</ui.Button></div>
+        </Show>
+      </Show>
+    </section>
+  )
+}
+
+/** A decision with no reviewer name: Dridh shows what it will do and the phrase; the person types it. */
+function TypedDecisionDialog(props: { env: Env; project: string; args: string[]; title: string; description: string; action: string; done: string; close: () => void }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [challenge, setChallenge] = createSignal<Challenge>()
+  const [typed, setTyped] = createSignal("")
+  const [busy, setBusy] = createSignal(true)
+  const [error, setError] = createSignal<Failure>()
+  const [outcome, setOutcome] = createSignal<Json>()
+  let finished = false
+  onCleanup(() => { const c = challenge(); if (c && !finished) void desk.cancel(c.id) })
+  void (async () => {
+    const reply = readReply<Json>(await desk.begin({ project: props.project, args: props.args }).catch((e: unknown) => failure(e)))
+    setBusy(false)
+    if (!reply.ok) return setError(reply.error)
+    if (reply.data.done) { finished = true; return setOutcome(reply.data.result) }
+    setChallenge(reply.data as Challenge)
+  })()
+  const confirm = async () => {
+    const c = challenge()
+    if (!c || !typed().trim()) return
+    setBusy(true)
+    finished = true
+    const reply = readReply<Json>(await desk.finish({ id: c.id, typed: typed() }).catch((e: unknown) => failure(e)))
+    setBusy(false)
+    setChallenge(undefined)
+    if (!reply.ok) return setError(reply.error)
+    setOutcome(reply.data)
+    ctx.toast.show({ title: reply.data?.complete ? props.done : "Stopped", description: reply.data?.reason ?? "", variant: reply.data?.complete ? "success" : "default" })
+  }
+  return (
+    <ui.Dialog title={props.title} description={props.description} size="fit"
+      footer={<><ui.Button variant="ghost" onClick={props.close}>{outcome() ? "Close" : "Cancel"}</ui.Button>
+        <Show when={challenge()}><ui.Button variant="contrast" busy={busy()} disabled={!typed().trim()} onClick={() => void confirm()}>{props.action}</ui.Button></Show></>}>
+      <div class="dridh-dialog">
+        <Show when={error()}><Problem error={error()!} /></Show>
+        <Show when={busy() && !challenge()}><div class="dridh-center"><ui.Loader size="large" /></div></Show>
+        <Show when={challenge()}>
+          <Show when={challenge()!.summary}><pre class="dridh-summary">{challenge()!.summary}</pre></Show>
+          <div class="dridh-field" ref={(el) => setTimeout(() => el.querySelector("input")?.focus(), 50)}>
+            <span class="dridh-field__label">To continue, type exactly</span>
+            <code class="dridh-phrase">{challenge()!.expected}</code>
+            <ui.TextInput value={typed()} onInput={setTyped} onSubmit={() => void confirm()} label="Confirmation" placeholder="Type the text above" size="large" class="dridh-wide" autofocus invalid={Boolean(typed()) && !challenge()!.expected.startsWith(typed())} />
+          </div>
+        </Show>
+        <Show when={outcome()}>
+          <div class={`dridh-callout ${outcome().complete ? "dridh-callout--success" : "dridh-callout--attention"}`}>
+            <strong>{outcome().complete ? `Merged ${outcome().merged?.length ?? 0} pull request(s), then the documents.` : `Stopped at ${outcome().stopped_at}.`}</strong>
+            <Show when={outcome().reason}><span>{outcome().reason}</span></Show>
+            <Show when={outcome().recovery}><span>{outcome().recovery}</span></Show>
+          </div>
+          <ul class="dridh-small"><For each={outcome().merged ?? []}>{(m: Json) => <li class="dridh-mono">{m.repository} #{m.number} {m.story_id}</li>}</For></ul>
+        </Show>
+      </div>
+    </ui.Dialog>
   )
 }
 
@@ -231,7 +496,7 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
     <section class="dridh-stack dridh-stack--tight" aria-labelledby="dridh-all-documents">
       <div class="dridh-card__head">
         <h2 class="dridh-h2" id="dridh-all-documents">All documents</h2>
-        <span class="dridh-mono dridh-muted">{tree()?.root ?? "docs/dridh"}/</span>
+        <span class="dridh-mono dridh-muted">{(props.state?.repositories ?? []).length ? `${props.state.repositories[0].name}: ` : ""}{tree()?.root ?? "docs/dridh"}/</span>
       </div>
       <Show when={error()}><Problem error={error()!} /></Show>
       <Show when={tree()} fallback={<Show when={!error()}><div class="dridh-muted"><ui.Loader size="small" /></div></Show>}>
@@ -280,6 +545,7 @@ function Meter(props: { done: number; total: number }) {
 
 function DocumentView(props: {
   env: Env; project: string; stage: string; state: Json; screen: SessionScreen; onBack: () => void; refresh: () => Promise<void>
+  focus?: string; onJourneys?: () => void
 }) {
   const { ctx, desk } = props.env
   const ui = ctx.ui
@@ -316,6 +582,9 @@ function DocumentView(props: {
     target?.scrollIntoView({ behavior: "smooth", block: "start" })
     setTocOpen(false)
   }
+
+  // Opened from a journey: scroll to that use case once its text is drawn.
+  createEffect(on(text, (drawn) => { if (drawn !== undefined && props.focus) setTimeout(() => jump(props.focus!), 150) }))
 
   const tick = async (item: Json) => {
     if (busyItem() || !reviewOpen()) return
@@ -374,6 +643,9 @@ function DocumentView(props: {
           <span class="dridh-doc__title">{summary()?.label}</span>
           <span class="dridh-mono dridh-muted">{doc()?.path ?? summary()?.document}</span>
         </div>
+        <Show when={props.stage === "use_cases" && props.onJourneys}>
+          <ui.Button variant="ghost" size="small" icon="eye" onClick={() => props.onJourneys!()}>Visualise</ui.Button>
+        </Show>
         <Pill status={status()} env={props.env} />
       </div>
 
@@ -568,5 +840,364 @@ function ChangesDialog(props: { env: Env; noun: string; file: string; screen: Se
         </label>
       </div>
     </ui.Dialog>
+  )
+}
+
+/** The feature's use cases as one connected journey (`dridh ui journeys`). Each use case is a stretch of it, laid out
+ *  left to right in journey order: who starts it, its success steps in order with a decision (◆) wherever branches
+ *  leave a step, and the outcome it ends in. Branches hang under the step they leave, colour-coded by kind. Arrows join
+ *  the stretches exactly where the document's Journey Map (Table 1C) says (AFTER, ALWAYS_AFTER, BEFORE); nothing is
+ *  placed by the panel itself. A click on a flow opens its details; a click on a link goes to the other end of it. */
+export function JourneysView(props: { env: Env; project: string; state: Json; onBack: () => void; onDocument: (useCase: string) => void }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [data, setData] = createSignal<Json>()
+  const [error, setError] = createSignal<Failure>()
+  const [folded, setFolded] = createSignal<Record<string, boolean>>({}) // use cases whose branches are hidden
+  const [hidden, setHidden] = createSignal<Record<string, boolean>>({}) // branch kinds filtered out
+  const [selected, setSelected] = createSignal<string>() // the flow whose details are open
+  const [flash, setFlash] = createSignal<string>() // the use case or flow just jumped to
+  const summary = () => props.state.documents?.use_cases
+  const load = async () => {
+    const reply = readReply<Json>(await desk.read({ project: props.project, args: ["ui", "journeys"] }).catch((e: unknown) => failure(e)))
+    if (reply.ok) { setData(reply.data); setError(undefined) } else setError(reply.error)
+  }
+  // Reload when the document or anything about its flows changes (a new revision, an approval, a story's progress).
+  createEffect(on(() => JSON.stringify([props.project, summary()?.sha256, summary()?.status, props.state.coverage]), () => void load()))
+
+  const byId = createMemo(() => Object.fromEntries((data()?.use_cases ?? []).map((uc: Json) => [uc.id, uc])))
+  const ordered = createMemo(() => {
+    const order: string[] = data()?.journey?.order ?? (data()?.use_cases ?? []).map((uc: Json) => uc.id)
+    return order.map((id) => byId()[id]).filter(Boolean)
+  })
+  const nodes = createMemo(() => {
+    const all: Record<string, { node: Json; uc: Json }> = {}
+    for (const uc of data()?.use_cases ?? []) for (const step of uc.path) for (const node of [step, ...step.branches]) all[node.id] = { node, uc }
+    return all
+  })
+  const visible = (node: Json) => !hidden()[node.kind]
+  const total = () => Object.values(data()?.counts ?? {}).reduce((sum: number, n) => sum + Number(n), 0)
+  const THEN: Record<string, string> = { AFTER: "then may", ALWAYS_AFTER: "then always" }
+  const focusOn = (id: string, select = false) => {
+    const owner = nodes()[id]?.uc
+    if (owner) setFolded((all) => ({ ...all, [owner.id]: false }))
+    if (select) setSelected(id)
+    setFlash(id)
+    queueMicrotask(() => document.getElementById(`dridh-j-${id}`)?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" }))
+    setTimeout(() => setFlash((now) => (now === id ? undefined : now)), 1600)
+  }
+  const details = () => (selected() ? nodes()[selected()!] : undefined)
+
+  const Next = (p: { node: Json }): JSX.Element => (
+    <For each={p.node.next ?? []}>
+      {(link: Json) => (
+        <button type="button" class={`dridh-jlink dridh-jlink--${link.relation.toLowerCase()}`}
+          onClick={(e) => { e.stopPropagation(); focusOn(link.use_case) }} title={`${link.condition} · go to ${link.use_case} ${link.title}`}>
+          <ui.Icon name="arrow-right" size="small" />{THEN[link.relation] ?? link.relation} <span class="dridh-mono">{link.use_case}</span>
+        </button>
+      )}
+    </For>
+  )
+
+  const Card = (p: { node: Json; marker?: number }): JSX.Element => (
+    <div id={`dridh-j-${p.node.id}`} role="button" tabIndex={0}
+      class={`dridh-jcard dridh-k--${p.node.kind} ${p.marker ? "" : "dridh-jcard--branch"} ${selected() === p.node.id ? "dridh-jcard--open" : ""} ${flash() === p.node.id ? "dridh-jflash" : ""}`}
+      aria-pressed={selected() === p.node.id} title={`${p.node.label} · ${p.node.id}: show the details`}
+      onClick={() => setSelected(selected() === p.node.id ? undefined : p.node.id)}
+      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(selected() === p.node.id ? undefined : p.node.id) } }}>
+      <div class="dridh-jcard__head">
+        <Show when={p.marker}><span class="dridh-jnode__marker">{p.marker}</span></Show>
+        <span class="dridh-jnode__id dridh-mono">{p.node.id}</span>
+        <Show when={p.node.state}><span class={`dridh-jnode__state dridh-jnode__state--${p.node.state.tone}`}>{p.node.state.label}</span></Show>
+      </div>
+      <span class="dridh-jcard__title">{p.node.title}</span>
+      <Show when={!p.marker}><span class="dridh-jcard__result">→ {p.node.result}</span></Show>
+      <Show when={p.node.next?.length}><div class="dridh-jcard__next"><Next node={p.node} /></div></Show>
+    </div>
+  )
+
+  const Stretch = (p: { uc: Json }): JSX.Element => {
+    const uc = p.uc
+    const flows = () => [...uc.path, ...uc.path.flatMap((s: Json) => s.branches)]
+    const tracked = () => flows().filter((n: Json) => n.state)
+    const last = () => uc.path[uc.path.length - 1]
+    const ends = () => !last()?.next?.length // the main path ends the journey unless the map continues it
+    const onward = () => {
+      const next: Json[] = last()?.next ?? []
+      const always = next.find((n) => n.relation === "ALWAYS_AFTER")
+      if (always) return `always continues to ${always.use_case}`
+      return next.length ? `may continue to ${next.map((n) => n.use_case).join(", ")}` : "journey ends"
+    }
+    return (
+      <section id={`dridh-j-${uc.id}`} class={`dridh-jstretch ${flash() === uc.id ? "dridh-jflash" : ""}`} aria-label={`${uc.id} ${uc.title}`}>
+        <header class="dridh-jstretch__head">
+          <div class="dridh-jstretch__title">
+            <span class="dridh-jt__uc-id dridh-mono">{uc.id}</span>
+            <span class="dridh-jt__uc-title">{uc.title}</span>
+            <span class="dridh-journey__counts">
+              <For each={data().kinds}>
+                {(kind: Json) => <Show when={uc.counts[kind.type]}><span class={`dridh-count dridh-k--${kind.kind}`} title={kind.label}>{uc.counts[kind.type]}</span></Show>}
+              </For>
+            </span>
+          </div>
+          <p class="dridh-muted dridh-small dridh-jstretch__meta">
+            {uc.actor_name || uc.actor} · {uc.trigger}
+            <Show when={tracked().length}> · {tracked().filter((n: Json) => n.state.tone === "ok").length} of {tracked().length} done</Show>
+          </p>
+          <div class="dridh-jstretch__links">
+            <Show when={!uc.starts.length && !uc.after.length && !uc.before.length && data().journey?.mapped}>
+              <span class="dridh-jlink">Not linked in the Journey Map</span>
+            </Show>
+            <For each={uc.after}>
+              {(link: Json) => (
+                <button type="button" class={`dridh-jlink dridh-jlink--${link.relation.toLowerCase()}`} onClick={() => focusOn(link.flow, true)}
+                  title={`${link.condition} · show ${link.flow}`}>
+                  {link.relation === "ALWAYS_AFTER" ? "Always after" : "After"} <span class="dridh-mono">{link.flow}</span>
+                </button>
+              )}
+            </For>
+            <For each={uc.before}>
+              {(link: Json) => (
+                <button type="button" class="dridh-jlink dridh-jlink--before" onClick={() => focusOn(link.flow, true)} title={`${link.condition} · show ${link.flow}`}>
+                  Before <span class="dridh-mono">{link.flow}</span>
+                </button>
+              )}
+            </For>
+            <ui.Button variant="ghost" size="small" disabled={flows().length === uc.path.length}
+              onClick={() => setFolded((all) => ({ ...all, [uc.id]: !all[uc.id] }))}>{folded()[uc.id] ? "Show branches" : "Hide branches"}</ui.Button>
+            <ui.Button variant="ghost" size="small" onClick={() => props.onDocument(uc.id)}>In the document</ui.Button>
+          </div>
+        </header>
+        <div class="dridh-jstretch__lane">
+          <For each={uc.starts}>
+            {(start: Json) => <div class="dridh-jpill dridh-jpill--start" title={start.condition}><b>{start.actor_name}</b><span>starts here</span></div>}
+          </For>
+          <For each={uc.path}>
+            {(step: Json, i) => {
+              const branches = () => (folded()[uc.id] ? [] : step.branches.filter(visible))
+              return (
+                <>
+                  <Show when={i() > 0 || uc.starts.length}><span class="dridh-jarrow" aria-hidden="true" /></Show>
+                  <div class="dridh-jcol">
+                    <Card node={step} marker={step.step} />
+                    <Show when={branches().length}>
+                      <span class="dridh-jdecision" title={`${step.branches.length} branch${step.branches.length === 1 ? "" : "es"} leave ${step.id}`} />
+                      <div class="dridh-jcol__branches"><For each={branches()}>{(branch: Json) => <Card node={branch} />}</For></div>
+                    </Show>
+                  </div>
+                </>
+              )
+            }}
+          </For>
+          <Show when={last()}>
+            <span class="dridh-jarrow" aria-hidden="true" />
+            <div class={`dridh-jpill dridh-jpill--end ${ends() ? "" : "dridh-jpill--continues"}`}>
+              <b>✓ {last().result}</b><span>{onward()}</span>
+            </div>
+          </Show>
+        </div>
+        <Show when={uc.unattached.length}>
+          <div class="dridh-callout dridh-callout--danger">
+            <strong>Branches whose origin is not a success step of {uc.id}</strong>
+            <span class="dridh-mono">{uc.unattached.map((n: Json) => `${n.id} (${n.origin ?? "none"})`).join(", ")}</span>
+          </div>
+        </Show>
+      </section>
+    )
+  }
+
+  type Layout = "fit" | "across" | "down"
+  const LAYOUTS: { id: Layout; label: string; hint: string }[] = [
+    { id: "fit", label: "Fit", hint: "Every use case side by side, scaled to the width" },
+    { id: "across", label: "Across", hint: "Side by side at full size; scroll sideways" },
+    { id: "down", label: "Down", hint: "One use case under the other" },
+  ]
+  const stored = (() => { try { return localStorage.getItem("dridh.journey.layout") as Layout | null } catch { return null } })()
+  const [layout, setLayoutRaw] = createSignal<Layout>(stored && LAYOUTS.some((l) => l.id === stored) ? stored : "fit")
+  const setLayout = (next: Layout) => { setLayoutRaw(next); try { localStorage.setItem("dridh.journey.layout", next) } catch { /* not kept */ } }
+  const [full, setFull] = createSignal(false) // the journey in a modal over the whole window
+  const [scale, setScale] = createSignal(1) // how far Fit or Down scaled the map down
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && full()) { e.stopPropagation(); setFull(false) } }
+  // Full screen opens in the app's own dialog layer, the one place a plugin draws above the whole window (a panel's
+  // own fixed overlay stays inside the panel). The content fills the window; closing it any way returns here.
+  let fullDialog: { close(): void } | undefined
+  createEffect(on(full, (open) => {
+    if (!open) { fullDialog?.close(); fullDialog = undefined; return }
+    fullDialog = ctx.dialogs.open((dialog) => {
+      onCleanup(() => { fullDialog = undefined; setFull(false) })
+      return (
+        <div class="dridh dridh-jfull" role="dialog" aria-modal="true" aria-label="Use case journey, full screen">
+          <div class="dridh-doc__bar">
+            <div class="dridh-doc__heading">
+              <span class="dridh-doc__title">Use case journey · {data()?.feature?.name ?? ""}</span>
+              <span class="dridh-mono dridh-muted">{data()?.path}</span>
+            </div>
+            <Pill status={documentStatus(summary())} env={props.env} />
+            <ui.IconButton icon="close" label="Close full screen (Esc)" onClick={() => dialog.close()} />
+          </div>
+          <Show when={data()}><Body full={true} /></Show>
+        </div>
+      )
+    })
+  }, { defer: true }))
+  onCleanup(() => fullDialog?.close())
+  window.addEventListener("keydown", onKey, true)
+  onCleanup(() => window.removeEventListener("keydown", onKey, true))
+
+  /** The stretches and their joins. Fit and Down scale the map down (to half at most) so its width fits; past that, or
+   *  in Across, it scrolls sideways. CSS zoom keeps clicks and focus exactly where things are drawn. */
+  const JourneyMap = (): JSX.Element => {
+    let outer: HTMLDivElement | undefined
+    let inner: HTMLDivElement | undefined
+    const fit = () => {
+      if (!outer || !inner) return
+      inner.style.setProperty("zoom", "1")
+      const natural = inner.scrollWidth
+      const s = layout() === "across" ? 1 : Math.max(0.5, Math.min(1, (outer.clientWidth - 4) / Math.max(1, natural)))
+      inner.style.setProperty("zoom", String(s))
+      setScale(s)
+    }
+    const watch = new ResizeObserver(() => fit())
+    queueMicrotask(() => { if (outer) watch.observe(outer); fit() })
+    void document.fonts?.ready.then(() => fit()) // text widths change once the app's fonts are in
+    onCleanup(() => watch.disconnect())
+    createEffect(on(() => [layout(), JSON.stringify(folded()), JSON.stringify(hidden()), data(), selected()], () => queueMicrotask(fit)))
+    return (
+      <div ref={outer} class="dridh-jmap-outer">
+        <div ref={inner} class={`dridh-jmap dridh-jmap--${layout() === "down" ? "down" : "across"}`} role="group" aria-label={`${data().feature?.name ?? "Feature"} journey`}>
+          <For each={ordered()}>
+            {(uc: Json, i) => (
+              <>
+                <Show when={i() > 0}>
+                  <div class="dridh-jjoin" aria-hidden={!uc.after.length && !uc.before.length}>
+                    <For each={[...uc.after, ...uc.before.map((b: Json) => ({ ...b, relation: "BEFORE" }))]}>
+                      {(link: Json) => (
+                        <button type="button" class={`dridh-jjoin__link dridh-jjoin__link--${link.relation.toLowerCase()}`} onClick={() => focusOn(link.flow, true)}
+                          title={`${link.condition} · show ${link.flow}`}>
+                          <span class="dridh-mono">{link.relation === "BEFORE" ? `${uc.id} before ${link.flow}` : `${link.flow} → ${uc.id}`}</span>
+                          <span>{link.condition}</span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+                <Stretch uc={uc} />
+              </>
+            )}
+          </For>
+        </div>
+      </div>
+    )
+  }
+
+  const Body = (p: { full: boolean }): JSX.Element => (
+    <div class={`dridh-journeys ${p.full ? "dridh-journeys--full" : "dridh-doc__scroll"}`}>
+      <div class="dridh-journeys__tools">
+        <div class="dridh-legend" role="group" aria-label="Show or hide a kind of flow">
+          <For each={data().kinds}>
+            {(kind: Json) => (
+              <button type="button" class={`dridh-legend__item dridh-k--${kind.kind}`} aria-pressed={!hidden()[kind.kind]}
+                disabled={kind.kind === "success"} title={kind.kind === "success" ? "The main path is always shown" : `Show or hide ${kind.label.toLowerCase()} flows`}
+                onClick={() => setHidden((all) => ({ ...all, [kind.kind]: !all[kind.kind] }))}>
+                <span class="dridh-legend__dot" />{kind.label}<span class="dridh-legend__count">{data().counts[kind.type] ?? 0}</span>
+              </button>
+            )}
+          </For>
+        </div>
+        <div class="dridh-journeys__buttons">
+          <span class="dridh-muted dridh-small">{data().use_cases.length} use case{data().use_cases.length === 1 ? "" : "s"} · {total()} flows<Show when={scale() < 1}>{` · shown at ${Math.round(scale() * 100)}%`}</Show></span>
+          <div class="dridh-seg" role="radiogroup" aria-label="Layout">
+            <For each={LAYOUTS}>
+              {(item) => (
+                <button type="button" role="radio" aria-checked={layout() === item.id} class="dridh-seg__item" title={item.hint}
+                  onClick={() => setLayout(item.id)}>{item.label}</button>
+              )}
+            </For>
+          </div>
+          <ui.Button variant="ghost" size="small" onClick={() => setFolded({})}>Show all branches</ui.Button>
+          <ui.Button variant="ghost" size="small" onClick={() => setFolded(Object.fromEntries(data().use_cases.map((uc: Json) => [uc.id, true])))}>Main paths only</ui.Button>
+          <Show when={!p.full}>
+            <ui.Button variant="ghost" size="small" onClick={() => setFull(true)}><ui.Icon name="expand" size="small" />Full screen</ui.Button>
+          </Show>
+        </div>
+      </div>
+
+      <Show when={!data().validation?.ok}>
+        <div class="dridh-callout dridh-callout--danger" role="alert">
+          <strong>The use cases do not validate ({data().validation.errors.length} problem{data().validation.errors.length === 1 ? "" : "s"}).</strong>
+          <span>The journey shows the document as written; fix it before approving.</span>
+          <ul><For each={data().validation.errors.slice(0, 5)}>{(e: Json) => <li>{typeof e === "string" ? e : e.message ?? JSON.stringify(e)}</li>}</For></ul>
+        </div>
+      </Show>
+      <Show when={data().journey && !data().journey.mapped}>
+        <div class="dridh-callout" role="note">
+          <strong>This document has no Journey Map.</strong>
+          <span>It was written under Standards 2.1.0, so nothing says how its use cases connect; they are shown side by side, unconnected.</span>
+        </div>
+      </Show>
+      <Show when={data().journey?.unresolved?.length}>
+        <div class="dridh-callout dridh-callout--danger" role="alert">
+          <strong>Journey links that could not be placed</strong>
+          <ul><For each={data().journey.unresolved}>{(row: Json) => <li><span class="dridh-mono">{row.use_case} {row.relation} {row.reference}</span>: {row.reason}</li>}</For></ul>
+        </div>
+      </Show>
+
+      <JourneyMap />
+
+      <Show when={details()}>
+        {(open) => (
+          <div class={`dridh-jdetails dridh-k--${open().node.kind}`} role="region" aria-label={`${open().node.id} details`}>
+            <div class="dridh-jdetails__head">
+              <span class="dridh-jnode__id dridh-mono">{open().node.id}</span>
+              <b>{open().node.title}</b>
+              <span class="dridh-muted dridh-small">{open().node.label} · {open().uc.id} {open().uc.title}</span>
+              <ui.IconButton icon="close-small" label="Close the details" onClick={() => setSelected(undefined)} />
+            </div>
+            <dl class="dridh-jnode__facts">
+              <dt>Actor</dt><dd>{open().node.actor_name || open().node.actor} <span class="dridh-mono dridh-muted">{open().node.actor}</span></dd>
+              <dt>Action</dt><dd>{open().node.action}</dd>
+              <dt>Result</dt><dd>{open().node.result}</dd>
+              <dt>Priority</dt><dd>{open().node.priority}</dd>
+              <Show when={open().node.origin}>
+                <dt>Leaves</dt><dd><button type="button" class="dridh-link dridh-mono" onClick={() => focusOn(open().node.origin, true)}>{open().node.origin}</button></dd>
+              </Show>
+              <Show when={open().node.state}><dt>Progress</dt><dd>{open().node.state.label}</dd></Show>
+              <For each={open().node.next ?? []}>
+                {(link: Json) => <><dt>{link.relation === "ALWAYS_AFTER" ? "Always then" : "May then"}</dt>
+                  <dd><button type="button" class="dridh-link dridh-mono" onClick={() => focusOn(link.use_case)}>{link.use_case}</button> {link.title}: {link.condition}</dd></>}
+              </For>
+            </dl>
+            <ui.Button variant="ghost" size="small" onClick={() => { setFull(false); props.onDocument(open().uc.id) }}>Open {open().uc.id} in the document</ui.Button>
+          </div>
+        )}
+      </Show>
+      <Show when={data().orphans?.length}>
+        <div class="dridh-callout dridh-callout--danger"><strong>Flows of a use case the document does not define</strong>
+          <span class="dridh-mono">{data().orphans.map((n: Json) => n.id).join(", ")}</span></div>
+      </Show>
+    </div>
+  )
+
+  return (
+    <div class="dridh-doc">
+      <div class="dridh-doc__bar">
+        <ui.IconButton icon="arrow-left" label="Back to the overview" onClick={props.onBack} />
+        <div class="dridh-doc__heading">
+          <span class="dridh-doc__title">Use case journey</span>
+          <span class="dridh-mono dridh-muted">{data()?.path ?? summary()?.document}</span>
+        </div>
+        <Pill status={documentStatus(summary())} env={props.env} />
+      </div>
+      <Show when={error()}><div class="dridh-pad"><Problem error={error()!} /></div></Show>
+      <Show when={!data() && !error()}><div class="dridh-center"><ui.Loader size="large" /><span>Reading the use cases…</span></div></Show>
+      <Show when={data()}>
+        <Show when={!full()} fallback={
+          <div class="dridh-center"><span>The journey is open full screen.</span>
+            <ui.Button variant="ghost" size="small" onClick={() => setFull(false)}>Show it here</ui.Button></div>
+        }>
+          <Body full={false} />
+        </Show>
+      </Show>
+    </div>
   )
 }

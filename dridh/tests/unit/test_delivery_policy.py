@@ -134,3 +134,24 @@ def test_a_failing_duplicate_is_never_masked_by_a_passing_one(order):
 def test_a_pending_duplicate_keeps_the_gate_pending():
     checks = [{"name": "ci", "status": "completed", "conclusion": "success"}, {"name": "ci", "status": "in_progress", "conclusion": None}]
     assert evaluate_checks(checks, required=[], optional=[])["state"] == "PENDING"
+
+
+def test_merging_through_gh_moves_the_base_merges_with_the_checked_head_and_finds_prs():
+    calls: list[tuple[list[str], str | None]] = []
+
+    def runner(argv, stdin):
+        calls.append((argv, stdin))
+        if argv[2] == "PUT":
+            return json.dumps({"merged": True, "sha": "m1"})
+        if "pulls?head=" in argv[3]:
+            return json.dumps([{"number": 9, "html_url": "u", "head": {"sha": "h9"}, "state": "closed", "merged_at": "2026-01-01"}])
+        return "{}"
+
+    gh = GhCli("o", "r", runner)
+    gh.update_base(4, "main")
+    assert calls[0][0][2:4] == ["PATCH", "repos/o/r/pulls/4"] and json.loads(calls[0][1]) == {"base": "main"}
+    assert gh.merge_pr(4, sha="abc", method="squash", title="ST-001: x") == {"merged": True, "sha": "m1"}
+    assert calls[1][0][2:4] == ["PUT", "repos/o/r/pulls/4/merge"]
+    assert json.loads(calls[1][1]) == {"sha": "abc", "merge_method": "squash", "commit_title": "ST-001: x"}
+    assert gh.find_pr("dridh/documents/f") == {"number": 9, "url": "u", "head_sha": "h9", "state": "MERGED"}
+    assert "head=o:dridh/documents/f" in calls[2][0][3]

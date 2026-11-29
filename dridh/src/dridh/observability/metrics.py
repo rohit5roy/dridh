@@ -64,7 +64,7 @@ def _jev(c: sqlite3.Connection, w: str, now: datetime) -> dict[str, Any]:
 
 
 def _code_reacher(c: sqlite3.Connection, w: str, now: datetime) -> dict[str, Any]:
-    run = c.execute("SELECT * FROM code_index_run WHERE workspace_id=? AND status='SUCCEEDED' ORDER BY started_at DESC, rowid DESC LIMIT 1", (w,)).fetchone()
+    run = c.execute("SELECT * FROM code_index_run WHERE workspace_id=? AND repository_path='.' AND status='SUCCEEDED' ORDER BY started_at DESC, rowid DESC LIMIT 1", (w,)).fetchone()
     if run is None:
         return {"indexed": False}
     started, completed = run["started_at"], run["completed_at"]

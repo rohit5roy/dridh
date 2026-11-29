@@ -336,12 +336,17 @@ class ExecutionController:
         return self.delivery is None or self.delivery.gates(story_id).get("DEPENDENTS_UNLOCKED", {}).get("status") == "PASS"
 
     def _baseline(self, run: dict[str, Any], story: dict[str, Any]) -> str | None:
-        return self.delivery.baseline(run["feature_id"]) if self.delivery is not None and story["dependencies"] else None
+        if self.delivery is None or not story["dependencies"]:
+            return None
+        return self.delivery.baseline(run["feature_id"], repository=story.get("repository"))
 
     def _prerequisites(self, run_id: str, story: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> list[str]:
+        """The passing commits of the story's dependencies in its own repository. A dependency in another repository
+        (a contract it uses) has to be completed first, but its commits belong to that repository."""
         with self._store() as store:
             repo = RunRepository(store.read(), self.workspace.workspace_id)
-            return [c for c in (repo.passing_commit(run_id, dep) for dep in story["dependencies"]) if c]
+            same = [dep for dep in story["dependencies"] if by_id.get(dep, {}).get("repository") == story.get("repository")]
+            return [c for c in (repo.passing_commit(run_id, dep) for dep in same) if c]
 
     async def _clean_stale_containers(self, run_id: str) -> None:
         """Remove test containers, networks, volumes and Compose projects a crashed drive of this run left (scenario 11)."""
@@ -430,7 +435,7 @@ class ExecutionController:
         stories = {s["story_id"]: s for s in self.planner.execution_stories(run["planner_session_id"])}
         if story_id not in stories or stories[story_id]["status"] in ("COMPLETED", "IN_PROGRESS"):
             raise DridhError(ErrorCode.INVALID_TRANSITION, "Only a story that is not COMPLETED or IN_PROGRESS can be discarded.")
-        kept = self._story_runner_instance().discard(run, story_id)
+        kept = self._story_runner_instance().discard(run, story_id, stories[story_id].get("repository"))
         from dridh.state.reviews import _audit
 
         with self._store() as store, store.transaction() as connection:  # state is recorded before the story is reset

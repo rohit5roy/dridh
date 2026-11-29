@@ -64,14 +64,15 @@ class CodeSearch:
 
     # ------------------------------------------------------------------ lookup
 
-    def lookup(self, query: str, *, limit: int = 10, semantic: bool = True) -> dict[str, Any]:
+    def lookup(self, query: str, *, limit: int = 10, semantic: bool = True, repository: str = ".") -> dict[str, Any]:
+        """Search one repository's current index: ``.`` is the project, another name a listed repository."""
         if not isinstance(query, str) or not query.strip():
             raise DridhError(ErrorCode.VALIDATION_FAILED, "A non-empty query is required.")
         limit = max(1, min(int(limit), MAX_RESULTS))
         expression = _fts_expression(query)
         with self._store() as store:
             connection = store.read()
-            run = require_index(connection, self.workspace.workspace_id)
+            run = require_index(connection, self.workspace.workspace_id, repository)
             fts: list[str] = []
             if expression:
                 rows = connection.execute(
@@ -105,7 +106,8 @@ class CodeSearch:
             for entity_id in ordered:
                 row = connection.execute(_ENTITY_SELECT + "WHERE e.id=? AND f.index_run_id=? AND e.entity_type!='module'", (entity_id, run["id"])).fetchone()
                 if row is not None:
-                    results.append({**_entity_dict(row), "matched_by": matched[entity_id], "score": round(scores[entity_id], 6)})
+                    results.append({**_entity_dict(row), "matched_by": matched[entity_id], "score": round(scores[entity_id], 6),
+                                    **({"repository": repository} if repository != "." else {})})
                 if len(results) >= limit:
                     break
             from dridh.code_reacher.summaries import summaries_for
@@ -114,8 +116,8 @@ class CodeSearch:
             for item in results:
                 if item["entity_id"] in written:
                     item["summary"] = written[item["entity_id"]]  # model-written (dridh code summarize), not a doc comment
-        index: dict[str, Any] = {"run_id": run["id"], "source_sha": run["source_sha"]}
-        if index_freshness(self.workspace)["changed"]:
+        index: dict[str, Any] = {"run_id": run["id"], "source_sha": run["source_sha"], "repository": repository}
+        if repository == "." and index_freshness(self.workspace)["changed"]:
             index["code_changed"] = True
             index["note"] = CHANGED_NOTE
         return {"query": query, "index": index, "vector": vector_info, "results": results}
@@ -211,7 +213,7 @@ class CodeSearch:
         with self._store() as store:
             connection = store.read()
             run = connection.execute(
-                "SELECT * FROM code_index_run WHERE workspace_id=? AND status='SUCCEEDED' ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                "SELECT * FROM code_index_run WHERE workspace_id=? AND repository_path='.' AND status='SUCCEEDED' ORDER BY started_at DESC, rowid DESC LIMIT 1",
                 (self.workspace.workspace_id,)).fetchone()
             if run is None:
                 return ""
@@ -238,7 +240,7 @@ class CodeSearch:
         with self._store() as store:
             connection = store.read()
             run = connection.execute(
-                "SELECT * FROM code_index_run WHERE workspace_id=? AND status='SUCCEEDED' ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                "SELECT * FROM code_index_run WHERE workspace_id=? AND repository_path='.' AND status='SUCCEEDED' ORDER BY started_at DESC, rowid DESC LIMIT 1",
                 (self.workspace.workspace_id,)).fetchone()
             if run is None:
                 return {"indexed": False, "message": "No successful index yet. The Dridh Coordinator builds it with code_reacher.index; from a terminal, run `dridh index`."}

@@ -26,6 +26,17 @@ FULL_REQUIRED_SCREENSHOTS = (
     "14-completion-matrix-deviation",
     "15-execution-lot-review",
     "16-documents-tree",
+    "17-repositories-and-pull-requests",
+    "18-merge-confirmation",
+    "19-merged",
+    "20-pull-requests-merged",
+)
+
+MULTI_ONLY_REQUIRED_SCREENSHOTS = (
+    "17-repositories-and-pull-requests",
+    "18-merge-confirmation",
+    "19-merged",
+    "20-pull-requests-merged",
 )
 
 FIRST_RUN_REQUIRED_SCREENSHOTS = (
@@ -111,7 +122,7 @@ def validate_tui_evidence(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``tui_smoke_contract.py <evidence dir> [--first-run-only] [--summary FILE]``: validate a finished smoke run's
+    """``tui_smoke_contract.py <evidence dir> [--first-run-only | --multi-only] [--summary FILE]``: validate a finished smoke run's
     screenshots against the contract (not just the driver's exit code). Prints the result as JSON; exit 1 on failure."""
     import argparse
     import json
@@ -119,9 +130,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=main.__doc__)
     parser.add_argument("evidence", type=Path)
     parser.add_argument("--first-run-only", action="store_true")
+    parser.add_argument("--multi-only", action="store_true")
     parser.add_argument("--summary", type=Path, help="append a Markdown summary here (GITHUB_STEP_SUMMARY)")
     args = parser.parse_args(argv)
-    required = FIRST_RUN_REQUIRED_SCREENSHOTS if args.first_run_only else FULL_REQUIRED_SCREENSHOTS
+    required = (FIRST_RUN_REQUIRED_SCREENSHOTS if args.first_run_only else MULTI_ONLY_REQUIRED_SCREENSHOTS if args.multi_only
+                else FULL_REQUIRED_SCREENSHOTS)
     try:
         manifest = json.loads((args.evidence / "steps.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:

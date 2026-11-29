@@ -79,7 +79,7 @@ flowchart LR
 | Technical design | A validated technical design document (`002-TECHNICAL-DESIGN.md`) | Tick the checklist, then `dridh designer approve <session>` |
 | Plan | Central plan, component plans, story cards, test plan (`003-` to `006-`, and `components/`) | Tick the checklist, then `dridh planner approve <session>` |
 | Execution | One Git worktree and branch per story; each story's tests run in their own Docker container (on the host when Docker is missing). Every use-case flow must be proven by a passing test named for it, or recorded in the ledger (`007-LEDGER.md`) as a deviation | `dridh execute start <feature>`, then a verdict per checkpoint lot (`dridh execute review`), and a decision on each deviation (`dridh ledger approve`) |
-| Delivery | Optional stacked pull requests on GitHub (off by default; Dridh never merges). The feature's documents are committed with its code | `dridh feature complete` |
+| Delivery | Optional stacked pull requests on GitHub (off by default). With `delivery.merge: true`, `dridh deliver merge` merges them in dependency order after you type a confirmation, then a last PR with the feature's documents | `dridh feature complete` |
 
 ### Where the documents are
 
@@ -102,11 +102,58 @@ docs/dridh/
 └── 002-REFUNDS/
 ```
 
+**Use case journeys.** A use case is a set of journeys: its success path (SF-NN.N, in step order) and the branches that
+leave it at a step (AF alternative, EF exception, BE boundary, BR business rule, each naming its Origin Step). In the
+desktop panel, *Visualise* on the Use Cases document draws every use case of the feature as one tree: the feature, its
+use cases, each one's numbered success steps, and each branch under its step in its own colour. Every level folds open
+and closed, a kind of branch can be hidden, and a node shows its actor, action, result and, once stories run, its proof.
+`dridh usecases tree` prints the same tree. It is read from the document by the same parser and rules the validator applies; a branch whose origin is not a
+success step is listed as such, never placed by guesswork.
+
 `dridh documents tree` prints this tree with each document's status (approved, waiting for review, changed since
 approval, edited outside Dridh). The same tree is `/dridh-files` (or `t`) in the OpenCode terminal panel and *All
 documents* in the desktop panel. With delivery on, Dridh commits the feature's folder to its integration branch, so the
 documents arrive in the same pull request as the code; a document edited since Dridh recorded it is left out and listed.
 Features created before this layout keep their earlier file names.
+
+### Features across several repositories
+
+The repository you start in is the **anchor**: it keeps the feature's documents and Dridh's records. List the other
+repositories a feature may change; they can live anywhere on disk, with no common parent folder.
+
+```bash
+dridh repo add payments ../payments                      # a folder that is already a Git repository
+dridh repo add billing git@github.com:acme/billing.git   # a URL: Dridh proposes a folder and you confirm it
+dridh repo list                                          # each repository, and whether it is on this computer
+```
+
+On a computer without one of them, `dridh repo list` says so and `dridh repo clone <name>` clones it, with your own Git
+access, into a folder you confirm. Then:
+
+- **Design:** each component names its repository, and the contracts it uses from other repositories.
+- **Plan:** each story belongs to its component's repository; a story that uses another repository's contract waits
+  for the stories that provide it.
+- **Execution:** each story runs in a worktree of its own repository, with that repository's tests
+  (`test_command` per repository in `dridh.yaml`). The other repositories get only Dridh's branches.
+- **Delivery:** each repository gets its own pull requests and integration branch; each pull request links to the
+  anchor's documents. `dridh deliver merge` merges across repositories in dependency order, with the anchor's
+  documents last.
+
+Adding a repository later does not change approved work: the design is revised to use it and reviewed again. The
+terminal panel shows the repositories on the overview (`/dridh-repo-add`, `/dridh-repo-clone`), and the desktop panel
+has a *Repositories* section with *Add a repository* and *Clone…*.
+
+### Merging in order
+
+Dridh opens stacked pull requests and never merges them unless you turn it on (`delivery.merge: true` and, optionally,
+`delivery.merge_method: merge | squash | rebase` in `.opencode/dridh/dridh.yaml`). Then `dridh deliver merge <run_id>`
+lists the pull requests in the order they will merge and asks you to type a confirmation. Each one merges only after the
+pull requests it depends on, with its required checks green for the exact commit Dridh checked; a stacked pull request
+is moved onto the target branch first. Last, one pull request brings the feature's documents folder to the target
+branch. The first problem (a failing check, a moved branch, a required review, a conflict) stops the run and says why.
+In OpenCode it is `/dridh-merge` in the terminal panel, and *Merge in order…* in the desktop panel.
+Nothing merged is reverted, nothing is force-pushed, branch protection applies as usual, and running the command again
+continues where it stopped.
 
 Each approval shows what you are approving and asks you to type a confirmation. If a document changes afterwards, the
 approval goes stale and Dridh sends the feature back for review.
@@ -150,6 +197,8 @@ follows the app's light and dark themes. OpenCode's browser version does not loa
 | How is it going? | `/dridh-metrics` in OpenCode (or `m` in the Dridh panel), `dridh observe` in a terminal: stories, repairs, which model each agent uses and why, model tokens and cost by stage, model and story, reviews, deviations, code index |
 | Search your code | `dridh index`, `dridh code search "<query>"`, `dridh code for <story>` (in OpenCode the index is updated on its own when files change); `dridh code summarize` adds one-sentence summaries for code with few doc comments, so search finds it by what it does |
 | Deviations | `dridh ledger approve LDG-NN --reviewer <name>`, `dridh ledger reject`, `dridh ledger draft --story <blocked story>` |
+| Other repositories | `dridh repo list`, `dridh repo add <name> <folder or URL>`, `dridh repo clone <name>`, `dridh repo move <name> <folder>`, `dridh code search "<query>" --repository <name>` |
+| Merge | `dridh deliver merge <run_id>` (with `delivery.merge: true`): dependency order across repositories, documents last |
 | Check the setup | `dridh doctor` |
 | Safety | `dridh backup`, `dridh restore`, `dridh integrity`, `dridh recovery` |
 | Upgrade | run the install command again (or `dridh upgrade` after installing a newer wheel) |

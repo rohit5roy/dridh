@@ -101,7 +101,7 @@ def test_valid_use_cases_exit_zero_with_json(tmp_path: Path) -> None:
     document = json.loads(result.stdout)
     assert document["status"] == "PASS"
     assert document["command"] == "validate use-cases"
-    assert document["findings"] == []
+    assert document["findings"] == []  # a 2.1.0 document has no Journey Map and stays valid as it is
 
 
 def test_invalid_document_exit_one_with_line_and_expected_actual(tmp_path: Path) -> None:
@@ -309,7 +309,7 @@ def test_contract_bundle_cli_reports_integrity_verified(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     payload = json.loads(result.stdout)
     assert payload["ok"] is True
-    assert payload["contracts"]["standards_version"] == "2.1.0"
+    assert payload["contracts"]["standards_version"] == "2.2.0"
     assert len(payload["contracts"]["standards_sha256"]) == 64
     assert len(payload["contracts"]["template_sha256"]) == 64
 
@@ -319,4 +319,4 @@ def test_contract_bundle_cli_show_exposes_manifest_metadata(tmp_path: Path) -> N
     assert result.returncode == 0, result.stdout + result.stderr
     payload = json.loads(result.stdout)
     assert payload["contracts"]["manifest"]["schema"] == "dridh.document-contracts/1"
-    assert payload["contracts"]["template_version"] == "2.1.0"
+    assert payload["contracts"]["template_version"] == "2.2.0"

@@ -10,6 +10,7 @@ is only observed.
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import time
 import uuid
@@ -28,9 +29,11 @@ from dridh.planner.service import PlannerService
 from dridh.state.documents import DocumentRepository, content_hash
 from dridh.state.execution import ExecutionRepository
 from dridh.state.runs import RunRepository
-from dridh.state.store import StateStore
+from dridh.state.store import StateStore, utc_now
 from dridh.workspace.documents_layout import feature_layout
 from dridh.workspace.layout import WorkspaceInfo
+from dridh.workspace.repositories import Repository, anchor_name, worktree_root
+from dridh.workspace.repositories import get as get_repository
 from dridh.workspace.worktree import WorktreeManager
 
 ACTOR = "delivery"
@@ -38,14 +41,64 @@ ELIGIBLE_STATUSES = ("IN_REVIEW", "COMPLETED")
 
 
 class DeliveryEngine:
+    """Delivery for one repository. The engine for the project (the anchor) also routes each story to the engine of
+    the repository it belongs to, so callers use one engine whatever the number of repositories."""
+
     def __init__(self, workspace: WorkspaceInfo, *, config: DeliveryConfig, execution: ExecutionConfig | None = None,
-                 planner: PlannerService | None = None, adapter: GitHubAdapter | None = None, indexer: Any = None) -> None:
-        self.workspace, self.config = workspace, config
+                 planner: PlannerService | None = None, adapter: GitHubAdapter | None = None, indexer: Any = None,
+                 repository: Repository | None = None, adapters: dict[str, GitHubAdapter] | None = None,
+                 anchor: DeliveryEngine | None = None) -> None:
+        self.workspace = workspace
         self.execution = execution or ExecutionConfig()
         self.planner = planner or PlannerService(workspace)
-        self._adapter, self._indexer = adapter, indexer
-        self.root = workspace.project_root
-        self.worktrees = WorktreeManager(self.root)
+        self._adapter, self._indexer, self._adapters = adapter, indexer, adapters or {}
+        self.repository = repository  # None: the anchor
+        self._anchor, self._engines = anchor or self, {}
+        if repository is None:
+            self.config, self.root, self.index_key = config, workspace.project_root, "."
+            self.worktrees = WorktreeManager(self.root)
+        else:  # another listed repository: its own remote, target branch, folder and index
+            self.config = config.model_copy(update={"remote": repository.remote, "target_branch": repository.base_branch})
+            self.root, self.index_key = repository.root, repository.name
+            self.worktrees = WorktreeManager(self.root, worktree_root(workspace, repository))
+            if repository.test_command:
+                self.execution = self.execution.model_copy(update={"test_command": list(repository.test_command)})
+
+    # ------------------------------------------------------- repositories
+
+    def _is_mine(self, name: str | None) -> bool:
+        if self.repository is None:
+            return name is None or name == anchor_name(self.workspace)
+        return name == self.repository.name
+
+    def for_repository(self, name: str | None) -> DeliveryEngine:
+        """The engine of the named repository (``None`` or the anchor's name: the anchor's engine)."""
+        anchor = self._anchor
+        if anchor._is_mine(name):
+            return anchor
+        assert name is not None
+        if name not in anchor._engines:
+            anchor._engines[name] = DeliveryEngine(
+                self.workspace, config=anchor.config, execution=anchor.execution, planner=anchor.planner,
+                adapter=anchor._adapters.get(name), indexer=anchor._indexer, repository=get_repository(self.workspace, name),
+                anchor=anchor)
+        return anchor._engines[name]
+
+    def _story_repository(self, story_id: str, run_id: str | None = None) -> str | None:
+        """The repository a story belongs to: from the plan when the run is known, else from its PR record."""
+        if run_id is not None:
+            with self._store() as store:
+                run = RunRepository(store.read(), self.workspace.workspace_id).get_run(run_id)
+            for story in self.planner.execution_stories(run["planner_session_id"]):
+                if story["story_id"] == story_id:
+                    return story.get("repository")
+        with self._store() as store:
+            row = store.read().execute("SELECT evidence_json FROM story_gate WHERE workspace_id=? AND story_id=? AND gate='PR_CREATED'",
+                                       (self.workspace.workspace_id, story_id)).fetchone()
+        return json.loads(row["evidence_json"]).get("repository") if row else None
+
+    def _route(self, story_id: str, run_id: str | None = None) -> DeliveryEngine:
+        return self.for_repository(self._story_repository(story_id, run_id))
 
     # ------------------------------------------------------------ plumbing
 
@@ -60,7 +113,10 @@ class DeliveryEngine:
 
     def adapter(self) -> GitHubAdapter:
         if self._adapter is None:
-            owner, repo = parse_remote(self._git("remote", "get-url", self.config.remote).stdout)
+            # The URL as configured, not as `insteadOf` rewrites it for transport (a mirror, ssh for https): it names
+            # the GitHub repository.
+            configured = self._git("config", "--get", f"remote.{self.config.remote}.url", check=False).stdout
+            owner, repo = parse_remote(configured or self._git("remote", "get-url", self.config.remote).stdout)
             self._adapter = GhCli(owner, repo)
         return self._adapter
 
@@ -81,9 +137,13 @@ class DeliveryEngine:
             run = repo.get_run(run_id)
             commit = repo.passing_commit(run_id, story_id)
             feature = store.read().execute("SELECT slug FROM feature WHERE id=?", (run["feature_id"],)).fetchone()["slug"]
-        stories = {s["story_id"]: s for s in self.planner.execution_stories(run["planner_session_id"])}
+        everything = {s["story_id"]: s for s in self.planner.execution_stories(run["planner_session_id"])}
+        # This repository's stories, each with only its dependencies in this repository: a dependency in another
+        # repository (a contract it uses) is ordered by the plan but is never part of this repository's branches.
+        stories = {sid: {**s, "dependencies": [d for d in s["dependencies"] if self._is_mine(everything[d].get("repository"))]}
+                   for sid, s in everything.items() if self._is_mine(s.get("repository"))}
         if story_id not in stories:
-            raise DridhError(ErrorCode.VALIDATION_FAILED, f"Unknown story '{story_id}'.")
+            raise DridhError(ErrorCode.VALIDATION_FAILED, f"Unknown story '{story_id}'" + (" in this repository." if story_id in everything else "."))
         if stories[story_id]["status"] not in ELIGIBLE_STATUSES or not commit:
             raise DridhError(ErrorCode.INVALID_TRANSITION, f"{story_id} has not passed its tests and review yet.")
         return run, stories[story_id], stories, feature
@@ -107,6 +167,8 @@ class DeliveryEngine:
         return bool(self._git("ls-remote", "--heads", self.config.remote, branch, check=False).stdout.strip())
 
     def create_pr(self, run_id: str, story_id: str) -> dict[str, Any]:
+        if (engine := self._route(story_id, run_id)) is not self:
+            return engine.create_pr(run_id, story_id)
         run, story, stories, feature = self._run_and_story(run_id, story_id)
         branch = story_branch(run_id, story_id)
         head = self._git("rev-parse", branch).stdout.strip()
@@ -140,15 +202,27 @@ class DeliveryEngine:
             raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, f"The PR base '{base}' shares no history with the story branch.")
         self._git("push", self.config.remote, f"{branch}:{branch}")  # never forced
         title = f"{story_id}: {story['title']}"[:200]
-        created = self.adapter().create_pr(title=title, body=self._body(story, stories, branch), head=branch, base=base)
+        created = self.adapter().create_pr(title=title, body=self._body(story, stories, branch, run["feature_id"]), head=branch, base=base)
         with self._store() as store, store.transaction() as connection:
             ExecutionRepository(connection, self.workspace.workspace_id).record_pull_request(
                 pr_id=f"pr-{run_id[:8]}-{story_id.lower()}", title=title, head_ref=branch, head_sha=head, base_ref=base, story_id=story_id,
                 number=created["number"], url=created["url"], base_sha=created.get("base_sha"))
-        self._gate(story_id, "PR_CREATED", "PASS", {"number": created["number"], "url": created["url"], "base": base, "rule": chosen["rule"]}, head)
+        self._gate(story_id, "PR_CREATED", "PASS", {"number": created["number"], "url": created["url"], "base": base, "rule": chosen["rule"],
+                                                    **({"repository": self.index_key} if self.repository else {})}, head)
         return {"created": True, "story_id": story_id, "number": created["number"], "url": created["url"], "base": base, "rule": chosen["rule"]}
 
-    def _body(self, story: dict[str, Any], stories: dict[str, dict[str, Any]], branch: str) -> str:
+    def _documents_link(self, feature_id: str) -> str:
+        """For a PR in another repository: where the feature's design documents are, in the anchor."""
+        if self.repository is None:
+            return ""
+        with self._store() as store:
+            folder = feature_layout(store.read(), self.workspace.workspace_id, feature_id).folder
+        anchor = get_repository(self.workspace, None)
+        where = f"`{folder}/`" if folder else "the feature's documents"
+        return (f"\n\n### Design documents\nIn the anchor repository `{anchor.name}`" + (f" ({anchor.url})" if anchor.url else "")
+                + f", {where} on `{anchor.base_branch}`; they arrive there in Dridh's documents pull request, merged last.")
+
+    def _body(self, story: dict[str, Any], stories: dict[str, dict[str, Any]], branch: str, feature_id: str | None = None) -> str:
         def lines(items: list[str]) -> str:
             return "\n".join(f"- {item}" for item in items) or "- (none)"
 
@@ -157,12 +231,15 @@ class DeliveryEngine:
                 f"Use cases: {', '.join(story['use_case_ids']) or 'none'}\n\n### Depends on\n{lines(deps)}\n\n"
                 f"### Acceptance criteria\n{lines(story['acceptance_criteria'])}\n\n### Definition of done\n{lines(story['definition_of_done'])}\n\n"
                 f"### Test evidence\nThe story's tests passed locally before this PR was opened (gate `TESTS_PASSED`).\n\n"
-                f"Branch: `{branch}`. Opened by Dridh; merging is a human decision.")
+                f"Branch: `{branch}`. Opened by Dridh; merging is a human decision."
+                + (self._documents_link(feature_id) if feature_id else ""))
 
     # ---------------------------------------------------------- check step
 
     def refresh_checks(self, story_id: str) -> dict[str, Any]:
         """Evaluate the required checks for the PR's recorded head SHA, and invalidate if the head moved."""
+        if (engine := self._route(story_id)) is not self:
+            return engine.refresh_checks(story_id)
         with self._store() as store:
             pr = store.read().execute("SELECT * FROM pull_request WHERE workspace_id=? AND story_id=? ORDER BY created_at DESC LIMIT 1",
                                       (self.workspace.workspace_id, story_id)).fetchone()
@@ -202,6 +279,8 @@ class DeliveryEngine:
         return done.returncode == 0
 
     def wait_for_checks(self, story_id: str, *, sleep=time.sleep) -> dict[str, Any]:  # type: ignore[no-untyped-def]
+        if (engine := self._route(story_id)) is not self:
+            return engine.wait_for_checks(story_id, sleep=sleep)
         deadline = time.monotonic() + self.config.checks_timeout_seconds
         while True:
             result = self.refresh_checks(story_id)
@@ -222,6 +301,8 @@ class DeliveryEngine:
         ``runner`` is a StoryRunner. The repair reuses the story's worktree and branch, must produce a new commit, and still
         passes the ownership, no-new-mock and test checks. The push is an ordinary fast-forward, never forced.
         """
+        if (engine := self._route(story_id, run_id)) is not self:
+            return engine.repair_failed_checks(run_id, story_id, runner=runner)
         before = self.refresh_checks(story_id)
         if before["state"] != "FAIL":
             return {**before, "repaired": False, "rounds": self._ci_rounds(run_id, story_id)}
@@ -250,6 +331,8 @@ class DeliveryEngine:
 
     def repair_until_green(self, run_id: str, story_id: str, *, runner: Any, sleep=time.sleep) -> dict[str, Any]:  # type: ignore[no-untyped-def]
         """Wait for checks; while they fail and budget remains, repair, push and wait again."""
+        if (engine := self._route(story_id, run_id)) is not self:
+            return engine.repair_until_green(run_id, story_id, runner=runner, sleep=sleep)
         result = self.wait_for_checks(story_id, sleep=sleep)
         while result["state"] == "FAIL":
             step = self.repair_failed_checks(run_id, story_id, runner=runner)
@@ -260,6 +343,8 @@ class DeliveryEngine:
 
     def deliver_story(self, run_id: str, story_id: str, *, runner: Any = None, sleep=time.sleep) -> dict[str, Any]:  # type: ignore[no-untyped-def]
         """PR, checks (with bounded CI repair when ``runner`` is given), then local integration and unlock."""
+        if (engine := self._route(story_id, run_id)) is not self:
+            return engine.deliver_story(run_id, story_id, runner=runner, sleep=sleep)
         pr = self.create_pr(run_id, story_id)
         if runner is not None and self.config.max_ci_repairs > 0:
             checks = self.repair_until_green(run_id, story_id, runner=runner, sleep=sleep)
@@ -272,6 +357,8 @@ class DeliveryEngine:
     # ---------------------------------------------------- integration step
 
     def integrate(self, run_id: str, story_id: str) -> dict[str, Any]:
+        if (engine := self._route(story_id, run_id)) is not self:
+            return engine.integrate(run_id, story_id)
         run, story, stories, feature = self._run_and_story(run_id, story_id)
         if story["status"] != "COMPLETED":
             raise DridhError(ErrorCode.INVALID_TRANSITION, f"{story_id} has not been approved in a reviewed lot (status {story['status']}).")
@@ -295,7 +382,8 @@ class DeliveryEngine:
             self._git("merge", "--abort", cwd=worktree, check=False)
             self._gate(story_id, "LOCALLY_INTEGRATED", "BLOCKED", {"reason": "merge conflict", "detail": str(redact(merge.stdout + merge.stderr))[:400]}, head)
             return {"story_id": story_id, "integrated": False, "blocked": "The story conflicts with the integration branch; the PR and worktree are preserved."}
-        documents = self._commit_documents(worktree, run["feature_id"], feature)
+        # The documents live in the anchor: only its integration branch carries them.
+        documents = self._commit_documents(worktree, run["feature_id"], feature) if self.repository is None else {"folder": None, "committed": [], "skipped": []}
         merged = self._git("rev-parse", "HEAD", cwd=worktree).stdout.strip()
         command = self.execution.test_command or detect_test_command(worktree)
         if command is None:
@@ -319,7 +407,7 @@ class DeliveryEngine:
                                     remote_ref=f"{self.config.remote}/{name}", source_pr_id=pr["id"], predecessor_story_ids=predecessors,
                                     verification={"tests": test["command"]})
         try:
-            indexed = (self._indexer or CodeIndexer(self.workspace)).index(root=worktree)
+            indexed = (self._indexer or CodeIndexer(self.workspace)).index(root=worktree, **({"repository": self.index_key} if self.repository else {}))
         except Exception as exc:  # noqa: BLE001 - a failed index must be recorded, never left as a crash after the push
             self._gate(story_id, "INDEXED", "FAIL", {"error": f"{type(exc).__name__}: {str(redact(str(exc)))[:200]}", "integration_commit": merged}, merged)
             return {"story_id": story_id, "integrated": True, "blocked": "Code Reacher failed to index the integrated revision; dependents stay locked. "
@@ -330,7 +418,8 @@ class DeliveryEngine:
             return {"story_id": story_id, "integrated": True, "blocked": "The code index does not match the integration commit."}
         from dridh.code_reacher.mapping import refresh_mapping
 
-        self._gate(story_id, "INDEXED", "PASS", {"index_revision": index_sha, "story_mapping": refresh_mapping(self.workspace)}, merged)
+        mapping = refresh_mapping(self.workspace) if self.repository is None else {"skipped": "the story map covers the anchor's code"}
+        self._gate(story_id, "INDEXED", "PASS", {"index_revision": index_sha, "story_mapping": mapping}, merged)
         with self._store() as store, store.transaction() as connection:  # all evidence is present: unlock in one transaction
             present = {r["gate"]: (r["status"], r["revision_sha"]) for r in connection.execute(
                 "SELECT gate,status,revision_sha FROM story_gate WHERE workspace_id=? AND story_id=?", (self.workspace.workspace_id, story_id))}
@@ -375,7 +464,7 @@ class DeliveryEngine:
         return {"folder": layout.folder, "committed": committed, "skipped": skipped}
 
     def _integration_worktree(self, feature: str, name: str) -> Path:
-        worktree_id = f"integration-{feature}"
+        worktree_id = f"integration-{feature}" if self.repository is None else f"integration-{self.repository.name}-{feature}"
         self._git("fetch", self.config.remote, check=False)
         remote_ref = f"{self.config.remote}/{name}"
         if self._git("rev-parse", "--verify", "--quiet", remote_ref, check=False).returncode == 0:
@@ -393,21 +482,156 @@ class DeliveryEngine:
                     raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "The local integration branch diverged from the remote; reconcile it (no force-push).")
         return info.path
 
+    # ---------------------------------------------------- merging, in order (a person starts it)
+
+    def merge_order(self, run_id: str) -> list[dict[str, Any]]:
+        """The story PRs in the order they merge: every story after the stories it depends on, otherwise plan order."""
+        with self._store() as store:
+            run = RunRepository(store.read(), self.workspace.workspace_id).get_run(run_id)
+            prs = {row["story_id"]: dict(row) for row in store.read().execute(
+                "SELECT * FROM pull_request WHERE workspace_id=? AND story_id IS NOT NULL ORDER BY created_at", (self.workspace.workspace_id,))}
+        stories = self.planner.execution_stories(run["planner_session_id"])
+        by_id = {story["story_id"]: story for story in stories}
+        ordered: list[dict[str, Any]] = []
+        placed: set[str] = set()
+
+        def place(story_id: str, trail: tuple[str, ...] = ()) -> None:
+            if story_id in placed or story_id not in by_id:
+                return
+            if story_id in trail:
+                raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "The stories depend on each other in a circle; there is no merge order.",
+                                 details=(" -> ".join((*trail, story_id)),))
+            for dependency in by_id[story_id]["dependencies"]:
+                place(dependency, (*trail, story_id))
+            placed.add(story_id)
+            pr = prs.get(story_id)
+            ordered.append({"story_id": story_id, "title": by_id[story_id]["title"], "dependencies": list(by_id[story_id]["dependencies"]),
+                            "repository": by_id[story_id].get("repository") or anchor_name(self.workspace),
+                            "number": pr and pr["number"], "url": pr and pr["url"], "head_sha": pr and pr["head_sha"],
+                            "merged": self.gates(story_id).get("REMOTE_MERGED", {}).get("status") == "PASS"})
+
+        for story in stories:
+            place(story["story_id"])
+        return ordered
+
+    def documents_branch(self, feature: str) -> str:
+        return f"dridh/documents/{feature}"
+
+    def merge_in_order(self, run_id: str, *, sleep=time.sleep) -> dict[str, Any]:  # type: ignore[no-untyped-def]
+        """Merge every story PR in dependency order, then the feature's documents PR, through GitHub's own merge.
+
+        Before each merge: the PRs it depends on are merged, its base is the target branch, and its required checks
+        passed for the exact head Dridh recorded (GitHub refuses the merge if the head moved). The first problem stops
+        the run and says why; nothing already merged is reverted; running it again continues where it stopped.
+        """
+        if not self.config.merge:
+            raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "Merging is off.", recovery="Set delivery.merge: true in .opencode/dridh/dridh.yaml.")
+        with self._store() as store:
+            run = RunRepository(store.read(), self.workspace.workspace_id).get_run(run_id)
+            feature = store.read().execute("SELECT slug FROM feature WHERE id=?", (run["feature_id"],)).fetchone()["slug"]
+        order = self.merge_order(run_id)
+        missing = [item["story_id"] for item in order if not item["number"]]
+        if missing:
+            raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "Every story needs a delivered PR before merging starts.",
+                             details=tuple(missing), recovery="Run `dridh deliver run` first.")
+        merged: list[dict[str, Any]] = []
+
+        def stop(story_id: str, reason: str) -> dict[str, Any]:
+            return {"run_id": run_id, "merged": merged, "stopped_at": story_id, "reason": reason, "complete": False,
+                    "recovery": "Fix the cause on GitHub, then run `dridh deliver merge` again: it continues from here."}
+
+        for item in order:  # each PR on its own repository's GitHub, against that repository's target branch
+            story_id, number, head = item["story_id"], int(item["number"]), item["head_sha"]
+            engine = self.for_repository(item["repository"])
+            adapter, target = engine.adapter(), engine.config.target_branch
+            view = adapter.pr_view(number)
+            if view.get("merged"):
+                if not item["merged"]:
+                    self._gate(story_id, "REMOTE_MERGED", "PASS", {"number": number, "merged_by": "GitHub (before this run)"}, head)
+                continue
+            if view["head_sha"] != head:
+                return stop(story_id, f"PR #{number}'s head moved from {head[:10]} to {view['head_sha'][:10]} after it was checked.")
+            waiting = [dep for dep in item["dependencies"] if self.gates(dep).get("REMOTE_MERGED", {}).get("status") != "PASS"]
+            if waiting:
+                return stop(story_id, f"PR #{number} depends on {', '.join(waiting)}, which is not merged.")
+            if view["base_ref"] != target:  # a stacked PR: its predecessors are in the target branch now
+                adapter.update_base(number, target)
+            checks = self.wait_for_checks(story_id, sleep=sleep)
+            if checks["state"] != "PASS":
+                return stop(story_id, f"PR #{number}'s required checks are {checks['state']}: " + "; ".join(checks.get("reasons", [])[:3]))
+            try:
+                result = adapter.merge_pr(number, sha=head, method=self.config.merge_method, title=f"{story_id}: {item['title']}"[:200])
+            except DridhError as exc:  # not mergeable: a conflict, a required review, a protection rule
+                return stop(story_id, f"GitHub refused to merge PR #{number}: {exc.message} {' '.join(exc.details)}".strip())
+            if not result.get("merged"):
+                return stop(story_id, f"GitHub did not merge PR #{number}.")
+            self._gate(story_id, "REMOTE_MERGED", "PASS", {"number": number, "method": self.config.merge_method, "merge_sha": result.get("sha")}, head)
+            with self._store() as store, store.transaction() as connection:  # PR numbers repeat across repositories: match the story
+                connection.execute("UPDATE pull_request SET state='MERGED', merged_at=?, updated_at=? WHERE workspace_id=? AND story_id=? AND number=?",
+                                   (utc_now(), utc_now(), self.workspace.workspace_id, story_id, number))
+            merged.append({"story_id": story_id, "number": number, "sha": result.get("sha"), "repository": item["repository"]})
+        documents = self._merge_documents(run, feature, sleep=sleep)
+        if documents.get("stopped"):
+            return {**stop("documents", documents["stopped"]), "documents": documents}
+        return {"run_id": run_id, "merged": merged, "documents": documents, "complete": True}
+
+    def _merge_documents(self, run: dict[str, Any], feature: str, *, sleep=time.sleep) -> dict[str, Any]:  # type: ignore[no-untyped-def]
+        """Last: one PR that brings the feature's documents folder to the target branch, then its merge."""
+        adapter, target, branch = self.adapter(), self.config.target_branch, self.documents_branch(feature)
+        existing = adapter.find_pr(branch)
+        if existing and existing["state"] == "MERGED":
+            return {"number": existing["number"], "merged": True}
+        if existing is None or existing["state"] != "OPEN":
+            self._git("fetch", self.config.remote, check=False)
+            base = self._git("rev-parse", f"{self.config.remote}/{target}").stdout.strip()
+            worktree = self.worktrees.allocate_from_commit(f"documents-{feature}", feature, base, branch).path
+            committed = self._commit_documents(worktree, run["feature_id"], feature)
+            if self._git("rev-parse", "HEAD", cwd=worktree).stdout.strip() == base:
+                return {"merged": False, "skipped": "the target branch already has the feature's documents" if committed["folder"] else
+                        "the feature has no documents folder", "left_out": committed["skipped"]}
+            self._git("push", self.config.remote, f"{branch}:{branch}", cwd=worktree)  # never forced
+            body = (f"The documents of feature `{feature}` ({committed['folder']}), as Dridh recorded them.\n\n"
+                    + "\n".join(f"- `{path}`" for path in committed["committed"])
+                    + ("\n\nLeft out (edited outside Dridh since it was recorded):\n" + "\n".join(f"- `{path}`" for path in committed["skipped"])
+                       if committed["skipped"] else ""))
+            existing = adapter.create_pr(title=f"Dridh documents for {feature}", body=body, head=branch, base=target)
+            existing = {**existing, "state": "OPEN"}
+        number, head = int(existing["number"]), existing["head_sha"]
+        deadline = time.monotonic() + self.config.checks_timeout_seconds
+        while True:
+            result = evaluate_checks(adapter.check_runs(head), required=self.config.required_checks, optional=self.config.optional_checks)
+            if result["state"] != "PENDING" or time.monotonic() >= deadline:
+                break
+            sleep(self.config.poll_seconds)
+        if result["state"] != "PASS":
+            return {"number": number, "merged": False, "stopped": f"The documents PR #{number}'s checks are {result['state']}."}
+        try:
+            merged = adapter.merge_pr(number, sha=head, method=self.config.merge_method, title=f"Dridh documents for {feature}")
+        except DridhError as exc:
+            return {"number": number, "merged": False, "stopped": f"GitHub refused to merge the documents PR #{number}: {exc.message}"}
+        return {"number": number, "merged": bool(merged.get("merged")), "sha": merged.get("sha")}
+
     def _index_revision(self) -> str | None:
         with self._store() as store:
-            row = store.read().execute("SELECT source_sha FROM code_index_run WHERE workspace_id=? AND status='SUCCEEDED' ORDER BY started_at DESC, rowid DESC LIMIT 1",
-                                       (self.workspace.workspace_id,)).fetchone()
+            row = store.read().execute("SELECT source_sha FROM code_index_run WHERE workspace_id=? AND repository_path=? AND status='SUCCEEDED' "
+                                       "ORDER BY started_at DESC, rowid DESC LIMIT 1", (self.workspace.workspace_id, self.index_key)).fetchone()
         return row["source_sha"] if row else None
 
-    def baseline(self, feature_id: str) -> str | None:
-        """The latest pushed integration commit for a feature (the base for dependent story worktrees)."""
+    def baseline(self, feature_id: str, repository: str | None = None) -> str | None:
+        """The latest pushed integration commit for a feature in a repository (the base for dependent story worktrees)."""
+        if not self._is_mine(repository):
+            return self.for_repository(repository).baseline(feature_id, repository)
         with self._store() as store:
-            row = store.read().execute("SELECT commit_sha FROM integration_commit WHERE workspace_id=? AND feature_id=? AND remote_ref IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                                       (self.workspace.workspace_id, feature_id)).fetchone()
-        return row["commit_sha"] if row else None
+            rows = store.read().execute("SELECT commit_sha FROM integration_commit WHERE workspace_id=? AND feature_id=? AND remote_ref IS NOT NULL "
+                                        "ORDER BY created_at DESC, rowid DESC", (self.workspace.workspace_id, feature_id)).fetchall()
+        for row in rows:  # every repository records its integrations in the one table: take this repository's own
+            if self._git("cat-file", "-e", f"{row['commit_sha']}^{{commit}}", check=False).returncode == 0:
+                return row["commit_sha"]
+        return None
 
     def status(self, run_id: str) -> list[dict[str, Any]]:
         with self._store() as store:
             run = RunRepository(store.read(), self.workspace.workspace_id).get_run(run_id)
-        return [{"story_id": s["story_id"], "status": s["status"], "gates": {k: v["status"] for k, v in self.gates(s["story_id"]).items()}}
+        return [{"story_id": s["story_id"], "status": s["status"], "repository": s.get("repository") or anchor_name(self.workspace),
+                 "gates": {k: v["status"] for k, v in self.gates(s["story_id"]).items()}}
                 for s in self.planner.execution_stories(run["planner_session_id"])]
