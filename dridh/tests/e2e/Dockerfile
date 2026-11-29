@@ -59,7 +59,7 @@ FROM runtime-base AS opencode
 COPY .github/scripts/opencode-cli/package.json .github/scripts/opencode-cli/package-lock.json /opt/opencode-cli/
 RUN cd /opt/opencode-cli \
  && npm ci --no-audit --no-fund \
- && test "$(./node_modules/.bin/opencode --version)" = "opencode v2.3.2"
+ && test "$(./node_modules/.bin/opencode --version)" = "opencode v2.4.2"
 
 # ---- runtime image for the scenario
 FROM runtime-base AS e2e
