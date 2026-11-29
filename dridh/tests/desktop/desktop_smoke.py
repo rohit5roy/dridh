@@ -329,9 +329,11 @@ def main() -> int:
             if green > red + 40 and green > blue + 20:
                 break
             time.sleep(1)
-        step("19-use-case-journeys", journeys["validation"]["ok"] and flows == sum(journeys["counts"].values()) and states == {"proven"}
-             and green > red + 40 and green > blue + 20,
-             f"{len(journeys['use_cases'])} use cases, {flows} flows, all proven")
+        checks = {"valid": journeys["validation"]["ok"], "every flow once": flows == sum(journeys["counts"].values()),
+                  "all proven": states == {"proven"}, "marker green": green > red + 40 and green > blue + 20}
+        step("19-use-case-journeys", all(checks.values()),
+             f"{len(journeys['use_cases'])} use cases, {flows} flows; {checks}; states {sorted(states)}; marker rgb {(red, green, blue)}"
+             + ("" if journeys["validation"]["ok"] else f"; errors {journeys['validation']['errors'][:3]}"))
         hold("journey-node")
         click(JOURNEY_BRANCH, 3)
         step("20-journey-branch-details")
