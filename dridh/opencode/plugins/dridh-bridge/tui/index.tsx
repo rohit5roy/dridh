@@ -382,7 +382,7 @@ export default Plugin.define({
         code = await new Promise<number | null>((resolve) => {
           // Dridh asks on stderr; OpenCode's own stderr may go to a log file, so it is sent to the terminal the person sees.
           const script = '"$0" "$@" 2>&1; code=$?; printf "\\n[dridh exited %s] Press Enter to return to OpenCode " "$code"; read -r _; exit "$code"'
-          const child = spawn("sh", ["-c", script, bin(), ...argv], { cwd: root(), stdio: "inherit", env: { ...process.env, DRIDH_OUTPUT: "" } })
+          const child = spawn("sh", ["-c", script, bin(), ...argv], { cwd: root(), stdio: "inherit", env: { ...process.env, DRIDH_OUTPUT: "", DRIDH_DECISION_SOURCE: "TUI" } })
           child.on("error", () => resolve(null))
           child.on("exit", (exit) => resolve(exit))
         })
@@ -666,6 +666,15 @@ export default Plugin.define({
                   <text fg={c.muted}>PULL REQUESTS</text>
                   <text>{`${state().delivery.merged} of ${state().delivery.pull_requests} merged`}
                     <span style={{ fg: c.muted }}>{state().delivery.merge_enabled ? (state().delivery.to_merge ? "   /dridh-merge merges them in order" : "") : "   merging is yours (delivery.merge: false)"}</span></text>
+                </box>
+              </Show>
+              <Show when={state()?.automation && (state().automation.mode !== "manual" || state().automation.open > 0)}>
+                <box flexDirection="column">
+                  <text fg={c.muted}>AUTOMATION</text>
+                  <text fg={state().automation.qualified ? c.ok : c.warn}>{state().automation.summary}</text>
+                  <For each={state().automation.notifications ?? []}>
+                    {(n: Json) => <text>{`• ${n.title}`}<span style={{ fg: c.muted }}>{`  ${n.message}`.slice(0, 160)}</span></text>}
+                  </For>
                 </box>
               </Show>
               <Show when={(state()?.repositories ?? []).length}>

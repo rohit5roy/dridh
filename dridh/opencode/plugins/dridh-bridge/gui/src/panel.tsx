@@ -199,6 +199,10 @@ function Overview(props: { env: Env; project: string; state: Json; onOpen: (stag
         <Delivery env={props.env} project={props.project} delivery={props.state.delivery} />
       </Show>
 
+      <Show when={props.state.automation && (props.state.automation.mode !== "manual" || props.state.automation.open > 0)}>
+        <Automation automation={props.state.automation} />
+      </Show>
+
       <Repositories env={props.env} project={props.project} />
     </div>
   )
@@ -357,6 +361,24 @@ function CloneDialog(props: { env: Env; project: string; repository: Json; close
 }
 
 /** The latest run's pull requests and, when merging is on, Merge in order with a typed confirmation. */
+/** Post-approval automation (`ui state` .automation): whether Dridh may act, and what it is waiting on you for.
+ * Read-only: the decisions it asks for are typed in a terminal (`dridh automation notifications`). */
+function Automation(props: { automation: Json }) {
+  const a = () => props.automation
+  return (
+    <section class="dridh-card dridh-stack dridh-stack--tight" aria-labelledby="dridh-automation">
+      <div class="dridh-card__head">
+        <h2 class="dridh-h2" id="dridh-automation">Automation</h2>
+        <span class="dridh-muted dridh-small">{a().open ? `${a().open} waiting for you` : a().mode === "manual" ? "manual" : "post-approval"}</span>
+      </div>
+      <p class="dridh-muted dridh-small">{a().summary}</p>
+      <For each={a().notifications ?? []}>
+        {(n: Json) => <p class="dridh-small"><strong>{n.title}</strong> <span class="dridh-muted">{n.message}</span></p>}
+      </For>
+    </section>
+  )
+}
+
 function Delivery(props: { env: Env; project: string; delivery: Json }) {
   const { ctx } = props.env
   const ui = ctx.ui

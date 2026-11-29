@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import subprocess
 from typing import Any
 
@@ -267,7 +268,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
                   else {"kind": "create", "text": "Select Dridh/Coordinator (Shift+Tab) and describe a feature."})
         return {"workspace": str(info.project_root), "mode": info.mode, "feature": None, "features": [],
                 "setup": setup, "human_action": action, "code_index": _code_index(info), "metrics": _metrics_summary(info), "models": _models_headline(info),
-                "repositories": _repositories_summary(info)}
+                "repositories": _repositories_summary(info), "automation": _automation_summary(info)}
     active = [f for f in features if f["stage"] != "COMPLETED"]
     chosen = next((f for f in features if f["slug"] == feature_ref), None) if feature_ref else (active or features)[-1]
     if chosen is None:
@@ -294,7 +295,27 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
         "coverage": _coverage_summary(info),
         "repositories": _repositories_summary(info),
         "delivery": _delivery_summary(info, runs),
+        "automation": _automation_summary(info),
     }
+
+
+def _automation_summary(info: WorkspaceInfo) -> dict[str, Any]:
+    """The automation mode, whether it may act, and the open notifications (``dridh automation notifications``)."""
+    try:
+        from dridh.automation.qualification import usable
+        from dridh.automation.settings import automation_config
+        from dridh.notifications.inbox import inbox
+
+        mode = automation_config(info).mode
+        qualified, why = usable(info) if mode == "post_approval" else (False, "Manual mode: every step waits for you.")
+        notes = inbox(info, limit=20)
+    except (DridhError, sqlite3.Error, OSError):
+        return {"mode": "manual", "qualified": False, "summary": "Automation status is unavailable.", "notifications": [], "open": 0}
+    summary = ("Manual mode: every step waits for you." if mode == "manual" else
+               "Post-approval automation is active." if qualified else f"Post-approval automation is waiting: {why}")
+    return {"mode": mode, "qualified": qualified, "summary": summary, "open": len(notes),
+            "notifications": [{"id": n["id"], "severity": n["severity"], "kind": n["kind"], "title": n["title"], "message": n["message"],
+                               "created_at": n["created_at"]} for n in notes[:5]]}
 
 
 def _delivery_summary(info: WorkspaceInfo, runs: list[dict[str, Any]]) -> dict[str, Any] | None:

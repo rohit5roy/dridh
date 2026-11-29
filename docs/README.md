@@ -11,6 +11,7 @@ Design notes and reference for the parts of Dridh that are not obvious from the 
 - [Flow coverage and the deviation ledger](architecture/DELIVERY-COVERAGE.md): how every approved use-case flow is proven by a passing test or explained by an approved ledger entry before a feature leaves execution.
 - [Story cards](architecture/STORY-CARDS.md): the approved contract Python attaches to each story, the check that cards do not contradict it, and what a file ownership entry may be.
 - [Code summaries](architecture/CODE-SUMMARIES.md): `dridh code summarize`, model-written one-sentence summaries that make code with few doc comments findable by what it does.
+- [Post-approval automation](architecture/POST-APPROVAL-AUTOMATION.md): the `manual` and `post_approval` modes, the human and `DRIDH-AUTO` decision paths, the risk rules, dependency and ownership pauses, budgets and qualification.
 - [Recovery scenarios](architecture/RECOVERY-SCENARIOS.md): seventeen failure scenarios, how Dridh recovers from each, and the tests that cover them.
 
 ## Benchmarks
