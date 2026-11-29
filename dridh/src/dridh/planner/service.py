@@ -34,6 +34,7 @@ from dridh.document_contracts.validator import (
 )
 from dridh.integrations.opencode import AgentRunError, OpenCodeRunner
 from dridh.orchestration.repair import RepairOutcome, call_with_repair
+from dridh.planner import journey
 from dridh.planner.contract import approved_signatures, contract_conflicts, ownership_problem, reference_text, story_contract
 from dridh.state.design import DesignRepository, parse_tdd_model, validated_master_model, validated_tdd_model
 from dridh.state.documents import DocumentRepository, content_hash
@@ -499,6 +500,8 @@ class PlannerService:
             "api_contract": [{"use_case_id": a.use_case_id, "flow_id": a.flow_id, "component_id": a.component_id,
                               "reference_kind": a.reference_kind, "reference_name": a.reference_name, "position": a.position}
                              for a in tdd.api_events],
+            # Table 1C, the Journey Map: Python orders stories by it and checks that test phases cover its hand-offs.
+            "journey": journey.links(use_cases),
             "code_index": code_index,
         }
 
@@ -615,6 +618,7 @@ class PlannerService:
             if unknown:
                 raise DridhError(ErrorCode.WORKER_FAILED, "Story references an unknown dependency key.", details=(key, *unknown))
         _assign_repositories(normalised, baseline["components"])
+        journey.order_stories(normalised, baseline.get("journey", []))
         order, depths = _topological(normalised)
         return {
             "summary": str(result.get("summary", "Central story map validated."))[:2000],
@@ -947,6 +951,14 @@ class PlannerService:
         missing = sorted(set(known_flow) - covered)
         if missing:
             raise DridhError(ErrorCode.WORKER_FAILED, "Table 15 does not cover every approved Use Case flow.", details=tuple(missing))
+        hand_offs = journey.uncovered_hand_offs(output, baseline.get("journey", []), known_flow)
+        if hand_offs:
+            raise DridhError(
+                ErrorCode.WORKER_FAILED,
+                "Table 15 does not test every Journey Map hand-off end to end. For each listed link, one test phase must include "
+                "the referenced flow and at least one flow of the linked use case.",
+                details=tuple(hand_offs),
+            )
         mock_policy = result.get("mock_policy", "Do not mock application external dependencies as the normal strategy.")
         if not _states_no_mock_policy(mock_policy):
             raise DridhError(
@@ -1495,6 +1507,8 @@ class PlannerService:
                 "You are the Phase 13 Testing Planner. Return JSON only with phases, summary, blockers and mock_policy. "
                 "Create Table 15 test phases with key (unique lowercase slug: letters, digits and hyphens only, e.g. \"order-happy-path\"), test_scope, use_case_ids, flow_ids, component_ids, dependency_mode, environment, "
                 "execution_command, evidence, service_inventory, parallel_isolation, fallback_rationale. Cover every supplied approved flow. "
+                "Test the journey end to end: for every baseline journey link (AFTER, ALWAYS_AFTER, BEFORE), one phase must include the "
+                "link's reference flow and at least one flow of its use_case_id. "
                 "use_case_ids, flow_ids and component_ids are arrays of IDs; every other phase field is a single plain-text string "
                 "(execution_command is one line). "
                 "dependency_mode is an enum: exactly one of TESTCONTAINERS, DOCKER_COMPOSE, REAL_QA_ENDPOINT or WIREMOCK_EXCEPTION, "
