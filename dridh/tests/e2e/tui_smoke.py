@@ -377,7 +377,7 @@ def main() -> int:
         try:
             if args.multi_only:
                 smoke.wait("0-home", "dridh ·", timeout=120, capture=False)
-                capture_multi_repository_merge(smoke, Path(args.multi_project).resolve(), args.merge_phrase or "")
+                capture_multi_repository_merge(smoke, Path(args.multi_project).resolve(), args.merge_phrase or "", dridh)
                 return 0
             if args.first_run_only:
                 smoke.wait("1-first-run", "dridh · type /dridh to set up", timeout=120)
@@ -505,7 +505,7 @@ def main() -> int:
                 keys("Escape")  # return focus to the OpenCode conversation before changing project roots
                 capture_feature_views(smoke, Path(args.feature_project).resolve())
             if args.multi_project:
-                capture_multi_repository_merge(smoke, Path(args.multi_project).resolve(), args.merge_phrase or "")
+                capture_multi_repository_merge(smoke, Path(args.multi_project).resolve(), args.merge_phrase or "", dridh)
         except StepFailed as failure:
             print(f"FAIL {failure}", file=sys.stderr)
             err = Path(tmp) / "opencode.err"
@@ -551,7 +551,7 @@ def capture_feature_views(smoke: Smoke, project: Path) -> None:
     smoke.wait("15-execution-lot-review", "lot", forbid=('"ok"', '"error":'))
 
 
-def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str) -> None:
+def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dridh: Path) -> None:
     """A feature across two repositories with every PR open: the overview lists the repositories and the PRs, and
     /dridh-merge merges them in order after the person types the confirmation on the terminal."""
     raw_json = ('"ok"', '"error":')
@@ -590,7 +590,8 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str) -> 
 
     # Post-approval automation, switched on by the person after delivery: Dridh held a lot, a story asks for a file
     # outside its ownership and a dependency change waits. The overview lists them, and the next action points there.
-    seeded = subprocess.run([sys.executable, str(Path(__file__).with_name("multi_repo_fixture.py")), "automation", str(project)],  # noqa: S603
+    # Dridh's own Python (beside the dridh executable): this driver may run under another interpreter.
+    seeded = subprocess.run([str(dridh.with_name("python")), str(Path(__file__).with_name("multi_repo_fixture.py")), "automation", str(project)],  # noqa: S603
                             capture_output=True, text=True, timeout=120, check=False)
     if seeded.returncode != 0:
         raise StepFailed(f"21-automation-waiting: seeding failed: {seeded.stderr[-800:]}")
