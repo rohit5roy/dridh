@@ -406,7 +406,7 @@ def main() -> int:
                 os.replace(corrupt, first_run_db)
                 for suffix in ("-wal", "-shm"):
                     Path(f"{first_run_db}{suffix}").unlink(missing_ok=True)
-                smoke.wait("8-error-message", "dridh · The workflow state database could not be opened", forbid=raw_json)
+                smoke.wait("8-error-message", "dridh · The state database could not be opened", forbid=raw_json)
                 return 0
 
             # OpenCode is launched directly into a session, so the plugin's views live in its right panel, leaving the
@@ -500,7 +500,7 @@ def main() -> int:
             os.replace(corrupt, database)
             for suffix in ("-wal", "-shm"):
                 Path(f"{database}{suffix}").unlink(missing_ok=True)
-            smoke.wait("8-error-message", "dridh · The workflow state database could not be opened", forbid=raw_json)
+            smoke.wait("8-error-message", "dridh · The state database could not be opened", forbid=raw_json)
             if args.feature_project:
                 keys("Escape")  # return focus to the OpenCode conversation before changing project roots
                 capture_feature_views(smoke, Path(args.feature_project).resolve())

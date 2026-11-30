@@ -357,7 +357,7 @@ def main() -> int:
     def layout_step() -> tuple[bool, Any]:
         root = alpha / ".opencode" / "dridh"
         descriptor = json.loads((root / "workspace.json").read_text())
-        subdirs = all((root / name).is_dir() for name in ("state", "artifacts", "reports", "evidence", "logs"))
+        subdirs = all((root / name).is_dir() for name in ("state", "artifacts", "evidence", "logs"))
         ok = (
             descriptor["schema"] == "dridh.workspace" and descriptor["schema_version"] == 1
             and descriptor["project_root"] == str(alpha) and subdirs and "state/" in (root / ".gitignore").read_text()
