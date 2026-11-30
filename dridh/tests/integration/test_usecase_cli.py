@@ -110,27 +110,6 @@ def test_verify_detects_a_tampered_projection(tmp_path: Path) -> None:
     assert "PROJECTION_MISMATCH" in {f["code"] for f in json.loads(result.stdout)["findings"]}
 
 
-def test_v3_workspace_is_blocked_until_migrated_then_imports(tmp_path: Path) -> None:
-    project = make_workspace(tmp_path)
-    info = open_workspace(project)
-    raw = sqlite3.connect(info.state_db, isolation_level=None)
-    for name in [r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND (name LIKE 'actor%' OR name LIKE 'use_case%')").fetchall()]:
-        raw.execute(f"DROP TRIGGER IF EXISTS {name}")
-    for name in ("use_case_flow", "use_case", "actor"):
-        raw.execute(f"DROP TABLE IF EXISTS {name}")
-    raw.execute("UPDATE meta SET value='3' WHERE key='schema_version'")
-    raw.close()
-    path = write(project, VALID)
-    blocked = run("validate", "document-sync", str(path), "--json", "--project", str(project), cwd=project)
-    assert blocked.returncode == 2
-    assert json.loads(blocked.stdout)["status"] == "BLOCKED"
-    migrated = run("migrate", "--project", str(project), cwd=project)
-    assert migrated.returncode == 0, migrated.stderr
-    assert [s["to_version"] for s in json.loads(migrated.stdout)["steps"]] == [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
-    imported = run("usecases", "import", str(path), "--project", str(project), cwd=project)
-    assert imported.returncode == 0, imported.stderr
-
-
 def _rows(project: Path, table: str, column: str) -> list[str]:
     info = open_workspace(project)
     connection = sqlite3.connect(info.state_db)

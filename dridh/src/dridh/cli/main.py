@@ -276,7 +276,7 @@ def start_command(
             raise typer.Exit(EXIT_USAGE)
         resolved, _ = _resolve_init_mode(root, mode)
         init_workspace(root, mode=resolved)
-    info, store = _open_state(str(root))  # refuses an unmigrated or unreadable state
+    info, store = _open_state(str(root))  # refuses a workspace from another Dridh version or an unreadable state
     store.close()
 
     env = dict(os.environ)
@@ -347,17 +347,6 @@ def _workspace_models(info: Any) -> dict[str, Any]:
         return load_config(info.root / CONFIG_FILENAME).models.model_dump()
     except (OSError, ValueError):
         return {}
-
-
-@app.command("migrate")
-def migrate_command(project: str = PROJECT_OPTION) -> None:
-    """Migrate the project workspace state to the current schema version."""
-
-    from dridh.state.migration import migrate_to_current
-    from dridh.workspace.layout import open_workspace
-
-    workspace = open_workspace(_project(project))
-    _emit(migrate_to_current(workspace.state_db))
 
 
 @app.command("install")
@@ -1068,7 +1057,7 @@ def _document_key(project: str, path: str) -> tuple[Path, str]:
 
 
 def _open_state(project: str) -> tuple[Any, StateStore]:
-    """Open the workspace state. A missing workspace or an unmigrated schema is a BLOCKED prerequisite."""
+    """Open the workspace state. A missing workspace or one from another Dridh version is a BLOCKED prerequisite."""
 
     workspace = _workspace(project)
     if not workspace.state_db.exists():
@@ -1087,7 +1076,7 @@ def validate_document_sync_command(
 
     PASS: the file matches the current persisted revision and the history is intact.
     FAIL: an inconsistency was found (changed file, corrupt record, missing record, stale standards).
-    BLOCKED: a prerequisite genuinely does not exist (no workspace, or a schema that needs migration).
+    BLOCKED: a prerequisite genuinely does not exist (no workspace, or one created by another Dridh version).
     """
 
     target = Path(path)
@@ -1096,8 +1085,7 @@ def validate_document_sync_command(
         workspace, store = _open_state(project)
         store.open()
     except DridhError as exc:
-        needs_migration = exc.code is ErrorCode.SCHEMA_UNSUPPORTED and any(re.search(r"found [23],", str(detail)) for detail in exc.details)
-        if exc.code is ErrorCode.WORKSPACE_NOT_FOUND or needs_migration:
+        if exc.code in (ErrorCode.WORKSPACE_NOT_FOUND, ErrorCode.SCHEMA_UNSUPPORTED):
             finding = Finding(
                 f"PREREQUISITE_{exc.code.value}",
                 exc.message,
@@ -2692,7 +2680,8 @@ app.add_typer(automation_app, name="automation")
 
 
 REPORT_ARGUMENT = typer.Argument(..., exists=True, dir_okay=False, help="A pilot report (JSON).")
-CORPUS_ARGUMENT = typer.Argument(..., exists=True, file_okay=False, help="A folder of prepared pilot scenario projects.")
+CORPUS_OPTION = typer.Option(None, "--corpus", exists=True, file_okay=False,
+                             help="Prepared scenario workspaces to run instead of the shipped corpus (each with pilot-scenario.json).")
 PILOT_OUTPUT_OPTION = typer.Option(Path("dridh-pilot-report.json"), "--output", help="Where to write the report.")
 
 
@@ -2826,11 +2815,14 @@ def automation_dependency(
 
 @automation_app.command("pilot")
 def automation_pilot(
-    corpus: Path = CORPUS_ARGUMENT,
+    corpus: Path | None = CORPUS_OPTION,
     output: Path = PILOT_OUTPUT_OPTION,
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Run the real-model qualification pilot over prepared scenarios and write its report (live models; costs tokens)."""
+    """Run the live-model qualification pilot over the shipped scenario corpus and write its report.
+
+    Uses your configured models and Docker, and costs tokens (about 20-45 minutes and 60k-150k tokens; capped by
+    workflow.automation.qualification). Import the report with `dridh automation qualify`, then sign it off yourself."""
     from dridh.automation.pilot import run_pilot
 
     _emit(run_pilot(_workspace(project), corpus, output))

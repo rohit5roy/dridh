@@ -86,7 +86,7 @@ def test_store_creates_schema_and_reopens(tmp_path: Path) -> None:
     with StateStore(info.state_db, info.workspace_id) as store:
         assert store.read().execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(STATE_SCHEMA_VERSION)
     with StateStore(info.state_db, info.workspace_id) as reopened:
-        assert reopened.read().execute("SELECT COUNT(*) FROM workflows").fetchone()[0] == 0
+        assert reopened.read().execute("SELECT COUNT(*) FROM ledger").fetchone()[0] == 0
 
 
 def test_corrupt_or_foreign_database_is_refused(tmp_path: Path) -> None:
@@ -132,7 +132,7 @@ def test_ledger_is_hash_chained_and_detects_tampering(tmp_path: Path) -> None:
     with StateStore(info.state_db, info.workspace_id) as store:
         with store.transaction() as conn:
             for index in range(3):
-                append_ledger(conn, "wf-1", "EVENT", "tester", {"index": index})
+                append_ledger(conn, "EVENT", "tester", {"index": index})
         assert verify_ledger(store.read())["ok"] is True
         with store.transaction() as conn:
             conn.execute("UPDATE ledger SET payload='{\"index\":99}' WHERE seq=2")
@@ -152,7 +152,7 @@ def test_ledger_payloads_are_redacted_before_storage(tmp_path: Path) -> None:
     secret = "synthetic-secret-value-4242"
     with StateStore(info.state_db, info.workspace_id) as store:
         with store.transaction() as conn:
-            append_ledger(conn, None, "CONFIG", "tester", {"api_key": secret, "note": "kept"})
+            append_ledger(conn, "CONFIG", "tester", {"api_key": secret, "note": "kept"})
         stored = store.read().execute("SELECT payload FROM ledger").fetchone()[0]
     assert secret not in stored
     assert "kept" in stored
@@ -165,6 +165,6 @@ def test_failed_transaction_leaves_no_partial_writes(tmp_path: Path) -> None:
     with StateStore(info.state_db, info.workspace_id) as store:
         with pytest.raises(RuntimeError):
             with store.transaction() as conn:
-                append_ledger(conn, None, "PARTIAL", "tester", {"step": 1})
+                append_ledger(conn, "PARTIAL", "tester", {"step": 1})
                 raise RuntimeError("boom")
         assert store.read().execute("SELECT COUNT(*) FROM ledger").fetchone()[0] == 0

@@ -87,20 +87,20 @@ class SessionService:
             row = store.read().execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
         return dict(row) if row is not None else None
 
-    def _record(self, conn: Any, session_id: str, event: str, payload: dict[str, Any], workflow_id: str | None = None) -> None:
+    def _record(self, conn: Any, session_id: str, event: str, payload: dict[str, Any]) -> None:
         now = utc_now()
         conn.execute(
-            """INSERT INTO sessions(session_id, agent, workflow_id, purpose, status, created_at, last_used_at)
-               VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?)
+            """INSERT INTO sessions(session_id, agent, purpose, status, created_at, last_used_at)
+               VALUES (?, ?, ?, 'ACTIVE', ?, ?)
                ON CONFLICT(session_id) DO UPDATE SET last_used_at = excluded.last_used_at""",
-            (session_id, COORDINATOR, workflow_id, event, now, now),
+            (session_id, COORDINATOR, event, now, now),
         )
-        append_ledger(conn, workflow_id, event, self.actor, {"session_id": session_id, **payload})
+        append_ledger(conn, event, self.actor, {"session_id": session_id, **payload})
 
     def _refuse(self, session_id: str, reason: str) -> None:
         with self._store() as store:
             with store.transaction() as conn:
-                append_ledger(conn, None, "SESSION_REFUSED", self.actor, {"session_id": session_id, "reason": reason})
+                append_ledger(conn, "SESSION_REFUSED", self.actor, {"session_id": session_id, "reason": reason})
         raise DridhError(
             ErrorCode.SESSION_UNSAFE,
             "The session cannot safely be resumed in this workspace.",

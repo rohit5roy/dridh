@@ -14,7 +14,6 @@ import pytest
 from dridh.common.errors import DridhError
 from dridh.state.design import DesignRepository, validated_master_model, validated_tdd_model
 from dridh.state.documents import DocumentRepository
-from dridh.state.migration import CURRENT_SCHEMA_VERSION, migrate_to_current, schema_version
 from dridh.state.planning import (
     CentralModel,
     MilestoneRow,
@@ -25,6 +24,7 @@ from dridh.state.planning import (
     validated_test_plan,
 )
 from dridh.state.store import STATE_SCHEMA_VERSION, StateStore, append_ledger, verify_ledger
+from dridh.state.store import STATE_SCHEMA_VERSION as CURRENT_SCHEMA_VERSION
 from dridh.state.usecases import UseCaseRepository, validated_model
 from dridh.workspace.layout import init_workspace
 
@@ -376,7 +376,7 @@ def test_workspace_isolation_for_planning_rows(planned, tmp_path: Path) -> None:
 def test_planning_rows_survive_reopen_with_ledger_intact(planned) -> None:  # type: ignore[no-untyped-def]
     store, info, _ = planned
     with store.transaction() as c:
-        append_ledger(c, None, "test.event", "tester", {"n": 1})
+        append_ledger(c, "test.event", "tester", {"n": 1})
     head = verify_ledger(store.connection)["head"]  # type: ignore[arg-type]
     store.close()
     with open_store(info) as reopened:
@@ -388,70 +388,6 @@ def test_planning_rows_survive_reopen_with_ledger_intact(planned) -> None:  # ty
 # ---------------------------------------------------------------------------
 # Migration from schema v6 with existing data
 # ---------------------------------------------------------------------------
-
-
-def test_v6_database_migrates_to_v7_preserving_all_prior_rows(workspace) -> None:  # type: ignore[no-untyped-def]
-
-    store = open_store(workspace)
-    store.open()
-    try:
-        import_chain(store, workspace)
-        with store.transaction() as c:
-            append_ledger(c, None, "test.event", "tester", {"n": 1})
-        before = {
-            "use_case": rows(store, "SELECT use_case_id, title FROM use_case ORDER BY use_case_id"),
-            "flow": rows(store, "SELECT flow_id FROM use_case_flow ORDER BY flow_id"),
-            "decision": rows(store, "SELECT decision_id, scope FROM design_decision ORDER BY decision_id, scope"),
-            "mapping": rows(store, "SELECT COUNT(*) FROM use_case_component_mapping"),
-            "revisions": rows(store, "SELECT COUNT(*) FROM document_revision"),
-        }
-        head = verify_ledger(store.connection)["head"]  # type: ignore[arg-type]
-    finally:
-        store.close()
-    raw = sqlite3.connect(workspace.state_db, isolation_level=None)
-    for name in [r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall()]:
-        if name.startswith(("story", "component_phase", "milestone", "risk", "test_phase", "planning")):
-            raw.execute(f"DROP TRIGGER IF EXISTS {name}")
-    for name in ("test_phase_component", "test_phase_flow", "test_phase_use_case", "test_phase", "risk", "milestone_story", "milestone", "story_test_evidence", "story_parallel_member", "story_parallel_group", "story_parallel_pair", "story_dependency", "story_use_case", "story", "component_phase", "planning_import"):
-        raw.execute(f"DROP TABLE IF EXISTS {name}")
-    raw.execute("UPDATE meta SET value='6' WHERE key='schema_version'")
-    raw.close()
-    assert schema_version(workspace.state_db) == 6
-
-    result = migrate_to_current(workspace.state_db)
-    assert [s["to_version"] for s in result["steps"]][-1] == CURRENT_SCHEMA_VERSION
-    step = result["steps"][-1]
-    assert step["migrated"] is True and step["backup_path"] and Path(step["backup_path"]).exists()
-    assert schema_version(workspace.state_db) == CURRENT_SCHEMA_VERSION
-
-    with open_store(workspace) as after:
-        assert rows(after, "SELECT use_case_id, title FROM use_case ORDER BY use_case_id") == before["use_case"]
-        assert rows(after, "SELECT flow_id FROM use_case_flow ORDER BY flow_id") == before["flow"]
-        assert rows(after, "SELECT decision_id, scope FROM design_decision ORDER BY decision_id, scope") == before["decision"]
-        assert rows(after, "SELECT COUNT(*) FROM use_case_component_mapping") == before["mapping"]
-        assert rows(after, "SELECT COUNT(*) FROM document_revision") == before["revisions"]
-        assert after.connection.execute("PRAGMA foreign_key_check").fetchall() == []  # type: ignore[union-attr]
-        assert verify_ledger(after.connection)["head"] == head  # type: ignore[arg-type]
-        assert rows(after, "SELECT COUNT(*) FROM story") == [(0,)]
-    again = migrate_to_current(workspace.state_db)
-    assert again["migrated"] is False
-
-
-def test_migrated_database_enforces_the_new_planning_rules(workspace) -> None:  # type: ignore[no-untyped-def]
-    store = open_store(workspace)
-    store.open()
-    try:
-        import_chain(store, workspace)
-    finally:
-        store.close()
-    raw = sqlite3.connect(workspace.state_db, isolation_level=None)
-    raw.execute("PRAGMA foreign_keys = ON")
-    raw.execute("UPDATE meta SET value='7' WHERE key='schema_version'")
-    raw.close()
-    migrate_to_current(workspace.state_db)
-    with open_store(workspace) as after:
-        expect_integrity(after, "INSERT INTO story_dependency(id, workspace_id, document_id, source_revision_id, story_id, depends_on_story_id) SELECT 'cyc2', workspace_id, document_id, source_revision_id, 'ST-1.1', 'ST-1.2' FROM story WHERE story_id='ST-1.2'", match="cycle")
-
 
 
 def _add_story(store, info, story_id, phase, title="x"):  # type: ignore[no-untyped-def]
@@ -553,8 +489,6 @@ def test_scenario_e_existing_invariants_still_hold(planned) -> None:  # type: ig
             PlanningRepository(c, info.workspace_id).create_parallel_group("rollback", ["ST-1.1", "ST-1.2"])
     assert rows(store, "SELECT COUNT(*) FROM story_dependency") == before
     assert rows(store, "SELECT COUNT(*) FROM story_parallel_group WHERE group_name='rollback'") == [(0,)]
-
-
 
 
 def test_planning_verify_compares_unlocks_with_persisted_reverse_edges(planned) -> None:  # type: ignore[no-untyped-def]

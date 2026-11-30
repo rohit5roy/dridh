@@ -157,11 +157,9 @@ def check_workspace(project: Path | None) -> Check | None:
     version = row[0] if row else None
     if quick and quick[0] != "ok":
         return Check("workspace", "Project workspace", FAIL, "SQLite quick_check reported a problem.", "Run `dridh integrity`; restore from a backup.")
-    if version is None or int(version) > STATE_SCHEMA_VERSION:
-        return Check("workspace", "Project workspace", FAIL, f"State schema version is {version}; this runtime supports up to {STATE_SCHEMA_VERSION}.",
-                     "Upgrade Dridh (`dridh upgrade`) so it can read this workspace.")
-    if int(version) < STATE_SCHEMA_VERSION:
-        return Check("workspace", "Project workspace", WARN, f"State schema version is {version}; current is {STATE_SCHEMA_VERSION}.", "Run `dridh migrate`.")
+    if version is None or int(version) != STATE_SCHEMA_VERSION:
+        return Check("workspace", "Project workspace", FAIL, f"State schema version is {version}; this Dridh supports {STATE_SCHEMA_VERSION} only.",
+                     "Back up the project and re-create the workspace with `dridh init` (older state is not migrated).")
     return Check("workspace", "Project workspace", PASS, f"state schema version {version}, integrity ok")
 
 

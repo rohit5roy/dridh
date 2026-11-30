@@ -94,7 +94,7 @@ RECOVERY_GUIDANCE.update(
             "Keep the damaged files for diagnosis. Restore them from a backup or reinitialise the workspace, then retry."
         ),
         ErrorCode.SCHEMA_UNSUPPORTED: (
-            "Use a Dridh version that supports this schema, or run the documented migration, then retry."
+            "Re-create the workspace with this Dridh version (older workspace state is not migrated), then retry."
         ),
         ErrorCode.WORKFLOW_NOT_FOUND: (
             "Check the workflow ID and the workspace root, then retry."

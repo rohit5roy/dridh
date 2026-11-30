@@ -17,7 +17,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,7 +25,9 @@ from typing import Any
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.common.redaction import redact
 
-STATE_SCHEMA_VERSION = 19
+# Dridh supports workspaces created by this version only: a database at any other version is refused before
+# anything writes to it (no migration from earlier releases).
+STATE_SCHEMA_VERSION = 20
 GENESIS_HASH = "0" * 64
 
 # Phase 5 increments 6-8: execution/Git, Code Reacher and Jev canonical records.
@@ -709,90 +711,9 @@ _PLANNING_STATEMENTS: tuple[str, ...] = (
 
 _SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE workflows (
-  id TEXT PRIMARY KEY,
-  objective TEXT NOT NULL,
-  state TEXT NOT NULL,
-  plan_sha256 TEXT,
-  plan_revision INTEGER NOT NULL DEFAULT 0,
-  plan_acceptance TEXT NOT NULL DEFAULT '[]',
-  cancel_requested INTEGER NOT NULL DEFAULT 0,
-  failure_code TEXT,
-  failure_message TEXT,
-  report_path TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE stages (
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  id TEXT NOT NULL,
-  ordinal INTEGER NOT NULL,
-  title TEXT NOT NULL,
-  state TEXT NOT NULL,
-  PRIMARY KEY (workflow_id, id)
-);
-CREATE TABLE tasks (
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  id TEXT NOT NULL,
-  stage_id TEXT NOT NULL,
-  ordinal INTEGER NOT NULL,
-  title TEXT NOT NULL,
-  agent TEXT NOT NULL,
-  instructions TEXT NOT NULL,
-  allowed_paths TEXT NOT NULL,
-  depends_on TEXT NOT NULL,
-  acceptance TEXT NOT NULL,
-  state TEXT NOT NULL,
-  attempts INTEGER NOT NULL DEFAULT 0,
-  max_attempts INTEGER NOT NULL,
-  lease_token TEXT,
-  lease_expires_at TEXT,
-  result TEXT,
-  failure_code TEXT,
-  failure_message TEXT,
-  parent_task_id TEXT,
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (workflow_id, id)
-);
-CREATE INDEX tasks_by_order ON tasks(workflow_id, ordinal);
-CREATE TABLE approvals (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  decision TEXT NOT NULL,
-  actor TEXT NOT NULL,
-  method TEXT NOT NULL,
-  plan_sha256 TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE TABLE worker_runs (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  task_id TEXT,
-  purpose TEXT NOT NULL,
-  agent TEXT NOT NULL,
-  session_id TEXT,
-  status TEXT NOT NULL,
-  exit_code INTEGER,
-  duration_seconds REAL,
-  output_sha256 TEXT,
-  error_code TEXT,
-  started_at TEXT NOT NULL,
-  finished_at TEXT
-);
-CREATE TABLE acceptance_results (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  task_id TEXT,
-  check_index INTEGER NOT NULL,
-  check_type TEXT NOT NULL,
-  passed INTEGER NOT NULL,
-  detail TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
 CREATE TABLE sessions (
   session_id TEXT PRIMARY KEY,
   agent TEXT NOT NULL,
-  workflow_id TEXT,
   purpose TEXT NOT NULL,
   status TEXT NOT NULL,
   created_at TEXT NOT NULL,
@@ -800,97 +721,12 @@ CREATE TABLE sessions (
 );
 CREATE TABLE ledger (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  workflow_id TEXT,
   event_type TEXT NOT NULL,
   actor TEXT NOT NULL,
   payload TEXT NOT NULL,
   created_at TEXT NOT NULL,
   prev_hash TEXT NOT NULL,
   hash TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS task_dependencies (
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  task_id TEXT NOT NULL,
-  depends_on TEXT NOT NULL,
-  PRIMARY KEY (workflow_id, task_id, depends_on)
-);
-CREATE TABLE IF NOT EXISTS subtasks (
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  parent_task_id TEXT NOT NULL,
-  task_id TEXT NOT NULL,
-  PRIMARY KEY (workflow_id, parent_task_id, task_id)
-);
-CREATE TABLE IF NOT EXISTS worker_attempts (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  task_id TEXT NOT NULL,
-  attempt_number INTEGER NOT NULL,
-  worker_id TEXT NOT NULL,
-  session_id TEXT,
-  status TEXT NOT NULL,
-  started_at TEXT NOT NULL,
-  finished_at TEXT,
-  exit_code INTEGER,
-  error_code TEXT,
-  lease_token TEXT,
-  worktree_id TEXT
-);
-CREATE TABLE IF NOT EXISTS worktrees (
-  id TEXT PRIMARY KEY,
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  task_id TEXT NOT NULL,
-  path TEXT NOT NULL,
-  branch TEXT,
-  commit_sha TEXT,
-  status TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  cleaned_at TEXT
-);
-CREATE TABLE IF NOT EXISTS scheduling_decisions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  decision_type TEXT NOT NULL,
-  task_id TEXT,
-  worker_id TEXT,
-  reason TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS checkpoints (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  task_id TEXT,
-  checkpoint_type TEXT NOT NULL,
-  payload TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS qa_results (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  task_id TEXT NOT NULL,
-  reviewer TEXT NOT NULL,
-  verdict TEXT NOT NULL,
-  detail TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS clarifications (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  question TEXT NOT NULL,
-  answer TEXT,
-  source TEXT NOT NULL DEFAULT 'user',
-  created_at TEXT NOT NULL,
-  answered_at TEXT
-);
-CREATE TABLE IF NOT EXISTS integration_status (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-  branch TEXT NOT NULL,
-  status TEXT NOT NULL,
-  commit_sha TEXT,
-  conflict_detail TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
 );
 """
 
@@ -933,6 +769,42 @@ def busy_error(waited_ms: int) -> DridhError:
     )
 
 
+def unsupported_version(found: str | None) -> DridhError:
+    return DridhError(
+        ErrorCode.SCHEMA_UNSUPPORTED,
+        "This workspace was created by an unsupported Dridh version. Dridh supports workspaces created by this version "
+        "only; older workspace state is not migrated and cannot be resumed.",
+        details=(f"found schema {found or 'none'}, supported {STATE_SCHEMA_VERSION}",),
+        recovery="Back up the project, then re-create the workspace: move .opencode/dridh aside and run `dridh init`. "
+                 "Your code and the feature documents under docs/dridh/ are not part of the workspace and are kept.",
+    )
+
+
+def schema_version(path: Path) -> int | None:
+    """The schema version recorded in a state database, read without modifying it (None when unreadable)."""
+    try:
+        with closing(sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)) as connection:
+            row = connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    except sqlite3.DatabaseError:
+        return None
+    return int(row[0]) if row and str(row[0]).isdigit() else None
+
+
+def _refuse_other_versions(path: Path) -> None:
+    """Read the schema version through a read-only connection, so an unsupported database is never modified."""
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as connection:
+            row = connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    except sqlite3.OperationalError as exc:
+        if _is_busy(exc):
+            raise busy_error(busy_timeout_ms()) from None
+        return  # not a readable Dridh database: open() reports it as corrupt
+    except sqlite3.DatabaseError:
+        return
+    if row is None or row[0] != str(STATE_SCHEMA_VERSION):
+        raise unsupported_version(row[0] if row else None)
+
+
 class StateStore:
     """One connection to one workspace database. Use as a context manager."""
 
@@ -951,6 +823,8 @@ class StateStore:
     def open(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         is_new = not self.path.exists() or self.path.stat().st_size == 0
+        if not is_new:
+            _refuse_other_versions(self.path)
         wait_ms = busy_timeout_ms()
         connection: sqlite3.Connection | None = None
         try:
@@ -967,7 +841,7 @@ class StateStore:
                 raise busy_error(wait_ms) from None
             raise DridhError(
                 ErrorCode.STATE_CORRUPT,
-                "The workflow state database could not be opened.",
+                "The state database could not be opened.",
                 details=(str(self.path),),
                 recovery="Keep the file for diagnosis. Restore it from a backup or reinitialise the workspace.",
             ) from None
@@ -976,7 +850,7 @@ class StateStore:
                 connection.close()
             raise DridhError(
                 ErrorCode.STATE_CORRUPT,
-                "The workflow state database could not be opened.",
+                "The state database could not be opened.",
                 details=(str(self.path),),
                 recovery="Keep the file for diagnosis. Restore it from a backup or reinitialise the workspace.",
             ) from None
@@ -1033,7 +907,7 @@ class StateStore:
         except sqlite3.DatabaseError:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
-            raise DridhError(ErrorCode.STATE_CORRUPT, "The workflow state database could not be created.") from None
+            raise DridhError(ErrorCode.STATE_CORRUPT, "The state database could not be created.") from None
 
     def _check(self, connection: sqlite3.Connection) -> None:
         try:
@@ -1042,26 +916,14 @@ class StateStore:
         except sqlite3.DatabaseError:
             raise DridhError(
                 ErrorCode.STATE_CORRUPT,
-                "The workflow state database failed its integrity check.",
+                "The state database failed its integrity check.",
                 details=(str(self.path),),
                 recovery="Keep the file for diagnosis. Restore it from a backup or reinitialise the workspace.",
             ) from None
         if verdict != "ok":
-            raise DridhError(ErrorCode.STATE_CORRUPT, "The workflow state database failed its integrity check.", details=(str(verdict),))
-        version = meta.get("schema_version")
-        if version in ("2", "3", "4", "5", "6", "7", "8", "9", "10"):
-            raise DridhError(
-                ErrorCode.SCHEMA_UNSUPPORTED,
-                f"The workflow state schema is version {version}. This runtime needs version {STATE_SCHEMA_VERSION}.",
-                details=(f"found {version}, supported {STATE_SCHEMA_VERSION}",),
-                recovery="Run `dridh migrate --project <path>` to upgrade the state with a backup first.",
-            )
-        if version not in ("1", str(STATE_SCHEMA_VERSION)):
-            raise DridhError(
-                ErrorCode.SCHEMA_UNSUPPORTED,
-                "The workflow state schema version is not supported by this Dridh runtime.",
-                details=(f"found {version}, supported 1 or {STATE_SCHEMA_VERSION}",),
-            )
+            raise DridhError(ErrorCode.STATE_CORRUPT, "The state database failed its integrity check.", details=(str(verdict),))
+        if meta.get("schema_version") != str(STATE_SCHEMA_VERSION):
+            raise unsupported_version(meta.get("schema_version"))
         if meta.get("workspace_id") != self.workspace_id:
             raise DridhError(
                 ErrorCode.STATE_CORRUPT,
@@ -1093,7 +955,7 @@ class StateStore:
         return self.connection
 
 
-def append_ledger(connection: sqlite3.Connection, workflow_id: str | None, event_type: str, actor: str, payload: dict[str, Any]) -> int:
+def append_ledger(connection: sqlite3.Connection, event_type: str, actor: str, payload: dict[str, Any]) -> int:
     """Append one event to the hash-chained ledger. Call inside a transaction."""
 
     safe_payload = redact(payload)
@@ -1101,10 +963,10 @@ def append_ledger(connection: sqlite3.Connection, workflow_id: str | None, event
     created = utc_now()
     row = connection.execute("SELECT hash FROM ledger ORDER BY seq DESC LIMIT 1").fetchone()
     previous = row["hash"] if row is not None else GENESIS_HASH
-    digest = _digest(previous, workflow_id or "", event_type, actor, body, created)
+    digest = _digest(previous, event_type, actor, body, created)
     cursor = connection.execute(
-        "INSERT INTO ledger(workflow_id, event_type, actor, payload, created_at, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (workflow_id, event_type, actor, body, created, previous, digest),
+        "INSERT INTO ledger(event_type, actor, payload, created_at, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?)",
+        (event_type, actor, body, created, previous, digest),
     )
     return int(cursor.lastrowid)
 
@@ -1116,7 +978,7 @@ def verify_ledger(connection: sqlite3.Connection) -> dict[str, Any]:
     count = 0
     for row in connection.execute("SELECT * FROM ledger ORDER BY seq ASC"):
         count += 1
-        expected = _digest(previous, row["workflow_id"] or "", row["event_type"], row["actor"], row["payload"], row["created_at"])
+        expected = _digest(previous, row["event_type"], row["actor"], row["payload"], row["created_at"])
         if row["prev_hash"] != previous or row["hash"] != expected:
             return {"ok": False, "events": count, "first_bad_seq": row["seq"], "head": None}
         previous = row["hash"]

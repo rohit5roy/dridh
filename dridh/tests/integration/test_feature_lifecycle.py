@@ -92,23 +92,6 @@ def test_fresh_database_has_lifecycle_tables_and_they_are_append_only(workspace)
     assert feature["stage"] == "INITIALISED" and feature["slug"] == "order-intake"
 
 
-def test_a_v10_database_migrates_to_v11_keeping_its_data(workspace):
-    from dridh.state.migration import migrate_to_current, schema_version
-
-    connection = sqlite3.connect(workspace.state_db)
-    for statement in ("DROP TABLE ledger_import", "DROP TABLE ledger_entry", "DROP TABLE tool_invocation", "DROP TABLE story_attempt", "DROP TABLE execution_lot_review", "DROP TABLE execution_lot_story", "DROP TABLE execution_lot",
-                      "DROP TABLE execution_run", "DROP TABLE workflow_transition", "DROP TABLE feature"):
-        connection.execute(statement)
-    connection.execute("UPDATE meta SET value='10' WHERE key='schema_version'")
-    connection.commit()
-    connection.close()
-    result = migrate_to_current(workspace.state_db)
-    assert result["to_version"] == 19 and [step["to_version"] for step in result["steps"]] == [11, 12, 13, 14, 15, 16, 17, 18, 19]
-    assert result["steps"][0]["backup_path"] and Path(result["steps"][0]["backup_path"]).exists()
-    assert schema_version(workspace.state_db) == 19
-    assert _lifecycle(workspace).create_feature("After migration", actor=ACTOR)["stage"] == "INITIALISED"
-
-
 # ---------------------------------------------------------------- creation
 
 

@@ -47,7 +47,7 @@ def register(workspace, session_id: str, agent: str = "dridh/coordinator", statu
     with StateStore(workspace.state_db, workspace.workspace_id) as store:
         with store.transaction() as conn:
             conn.execute(
-                "INSERT INTO sessions(session_id, agent, workflow_id, purpose, status, created_at, last_used_at) VALUES (?, ?, NULL, 'test', ?, '2026-01-01', '2026-01-01')",
+                "INSERT INTO sessions(session_id, agent, purpose, status, created_at, last_used_at) VALUES (?, ?, 'test', ?, '2026-01-01', '2026-01-01')",
                 (session_id, agent, status),
             )
 
