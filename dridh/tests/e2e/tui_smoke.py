@@ -605,6 +605,26 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
         if needle not in shown:
             raise StepFailed(f"21-automation-waiting: {needle!r} is not shown")
 
+    # Dridh's supervisor releases a lot on its own (tests/e2e/automation_fixture.py: model, container and Jev doubles;
+    # a test-only qualification). The overview lists who decided what: the person's approvals and DRIDH-AUTO's.
+    auto = project.parent / f"{project.name}-auto-release"
+    released = subprocess.run([str(dridh.with_name("python")), str(Path(__file__).with_name("automation_fixture.py")), "auto-release", str(auto)],  # noqa: S603
+                              capture_output=True, text=True, timeout=300, check=False)
+    if released.returncode != 0:
+        raise StepFailed(f"22-automation-auto-release: the supervisor did not release a lot: {(released.stdout + released.stderr)[-800:]}")
+    keys("Escape")
+    keys(f"/cd {auto}")
+    time.sleep(1)
+    keys("Enter", "Enter")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("22-automation-auto-release", "Lot released", forbid=raw_json)
+    shown = screen()
+    for needle in ("recent decisions", "DRIDH-AUTO", "HUMAN", "Plan ready for execution"):
+        if needle not in shown:
+            raise StepFailed(f"22-automation-auto-release: {needle!r} is not shown")
+
 
 if __name__ == "__main__":
     sys.exit(main())

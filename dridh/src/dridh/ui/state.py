@@ -310,20 +310,25 @@ def _automation_action(automation: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _automation_summary(info: WorkspaceInfo) -> dict[str, Any]:
-    """The automation mode, whether it may act, and the open notifications (``dridh automation notifications``)."""
+    """The automation mode, whether it may act, the open notifications and the recent HUMAN / DRIDH-AUTO decisions."""
     try:
+        from dridh.approvals.history import recent_decisions
         from dridh.automation.qualification import usable
         from dridh.automation.settings import automation_config
         from dridh.notifications.inbox import inbox
+        from dridh.state.store import StateStore
 
         mode = automation_config(info).mode
         qualified, why = usable(info) if mode == "post_approval" else (False, "Manual mode: every step waits for you.")
         notes = inbox(info, limit=20)
+        with StateStore(info.state_db, info.workspace_id) as store:
+            decisions = recent_decisions(store.read(), info.workspace_id)
     except (DridhError, sqlite3.Error, OSError):
-        return {"mode": "manual", "qualified": False, "summary": "Automation status is unavailable.", "notifications": [], "open": 0}
+        return {"mode": "manual", "qualified": False, "summary": "Automation status is unavailable.", "notifications": [], "open": 0,
+                "decisions": []}
     summary = ("Manual mode: every step waits for you." if mode == "manual" else
                "Post-approval automation is active." if qualified else f"Post-approval automation is waiting: {why}")
-    return {"mode": mode, "qualified": qualified, "summary": summary, "open": len(notes),
+    return {"mode": mode, "qualified": qualified, "summary": summary, "open": len(notes), "decisions": decisions,
             "notifications": [{"id": n["id"], "severity": n["severity"], "kind": n["kind"], "title": n["title"], "message": n["message"],
                                "created_at": n["created_at"]} for n in notes[:5]]}
 

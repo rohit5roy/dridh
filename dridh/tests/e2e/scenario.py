@@ -441,6 +441,7 @@ def main() -> int:
     multi = multi_repository_step()
     tui_smoke_step(multi)
     multi_repository_merge_check(multi)
+    supervisor_auto_release_check()
 
     # Results
     passed = sum(1 for r in RESULTS if r["status"] == "PASS")
@@ -487,6 +488,21 @@ def multi_repository_step() -> dict[str, Any] | None:
     record("E2E-48", "A feature across two repositories is planned, executed and delivered to each repository", ok,
            {"order": result["order"], "stories": result["stories"], "repositories": listed})
     return {"project": project, **result} if ok else None
+
+
+def supervisor_auto_release_check() -> None:
+    """E2E-50: from the packaged install, Dridh's supervisor takes an approved design to a released lot on its own, as
+    DRIDH-AUTO decisions. Model, container and Jev boundaries are doubles (automation_fixture.py); not qualification."""
+    project = PROJECTS / "auto-release"
+    completed = subprocess.run([str(Path(DRIDH).with_name("python")), "/opt/e2e/automation_fixture.py", "auto-release", str(project)],
+                               env=base_env(), capture_output=True, text=True, timeout=600, check=False)
+    try:
+        result = json.loads(completed.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        result = {"error": (completed.stdout + completed.stderr)[-600:]}
+    types = [d.get("decision_type") for d in result.get("decisions", [])]
+    ok = completed.returncode == 0 and types == ["PLAN_EXECUTION_READY", "LOT_RELEASE"] and result.get("run_started") == 1
+    record("E2E-50", "The supervisor marks the plan ready, starts the run and releases an eligible lot as DRIDH-AUTO", ok, result)
 
 
 def multi_repository_merge_check(multi: dict[str, Any] | None) -> None:

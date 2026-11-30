@@ -375,6 +375,20 @@ function Automation(props: { automation: Json }) {
       <For each={a().notifications ?? []}>
         {(n: Json) => <p class="dridh-small"><strong>{n.title}</strong> <span class="dridh-muted">{n.message}</span></p>}
       </For>
+      <Show when={(a().decisions ?? []).length}>
+        <h3 class="dridh-eyebrow">Recent decisions</h3>
+        <ul class="dridh-decisions">
+          <For each={a().decisions}>
+            {(d: Json) => (
+              <li class="dridh-decision">
+                <span class={`dridh-actor dridh-actor--${d.actor === "HUMAN" ? "human" : "auto"}`}>{d.actor === "HUMAN" ? "HUMAN" : "DRIDH-AUTO"}</span>
+                <span class="dridh-small"><strong>{d.label}</strong> <span class="dridh-muted">{d.subject}{d.actor === "HUMAN" ? ` · ${d.by}` : ""}</span>
+                  <Show when={d.detail}><br /><span class="dridh-muted">{d.detail}</span></Show></span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
     </section>
   )
 }
