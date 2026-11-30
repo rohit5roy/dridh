@@ -47,8 +47,10 @@ def _copy_tree(source: Path, target: Path) -> None:
     for path in sorted(source.rglob("*")):
         if path.is_dir() or "__pycache__" in path.parts:
             continue
-        relative = path.relative_to(source)
-        name = ".gitignore" if relative.as_posix() == "gitignore" else relative.as_posix()  # dotfiles are not packaged
+        relative = path.relative_to(source).as_posix()
+        # Stored under neutral names so the wheel ships them: a dotfile is not packaged, and the wheel check refuses
+        # any `tests/` path (the repository's own tests must never ship).
+        name = ".gitignore" if relative == "gitignore" else ("tests" + relative[len("test-suite"):] if relative.startswith("test-suite") else relative)
         destination = target / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination)

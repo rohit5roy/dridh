@@ -32,6 +32,8 @@ def test_the_manifest_covers_every_required_scenario_with_its_expected_outcome()
 def test_the_corpus_ships_inside_the_package():
     assert corpus.CORPUS_ROOT.is_dir() and corpus.CORPUS_ROOT.parent.name == "automation"
     assert (corpus.CORPUS_ROOT / "projects" / "base" / "gitignore").is_file()  # dotfiles are renamed so the wheel keeps them
+    shipped = [p.relative_to(corpus.CORPUS_ROOT).as_posix() for p in corpus.CORPUS_ROOT.rglob("*") if p.is_file()]
+    assert not [p for p in shipped if "/tests/" in f"/{p}" or "__pycache__" in p]  # the wheel check refuses tests/ paths
 
 
 @pytest.mark.parametrize("scenario", corpus.scenarios(), ids=lambda s: s["name"])
@@ -43,6 +45,7 @@ def test_each_scenario_builds_a_fresh_workspace_ready_for_planning(tmp_path, sce
     status = FeatureLifecycle(info).status(corpus.manifest()["feature"])
     assert status["feature"]["stage"] == "PLANNING"
     assert automation_config(info).mode == "post_approval"
+    assert (info.project_root / "tests" / "__init__.py").is_file() and not (info.project_root / "test-suite").exists()
     declared = json.loads((info.project_root / "pilot-scenario.json").read_text())
     assert (declared["kind"], declared["expected"]) == (scenario["kind"], scenario["expected"])
     with StateStore(info.state_db, info.workspace_id) as store:
