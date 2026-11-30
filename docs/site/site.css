@@ -187,8 +187,8 @@ button:active { transform: scale(.97); }
 .decide-mark.is-yes { color: var(--pass); }
 .decide-mark.is-no { color: #e07a6e; }
 .decide-mark.is-none { color: var(--line-strong); }
-.decide-mark.is-optin { color: var(--amber); border-color: var(--amber); }
 .decide-mark.is-checks, .decide-mark.is-optin { font: 500 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); border: 1px solid var(--line-strong); padding: 1px 4px; justify-self: center; }
+.decide-mark.is-optin { color: var(--amber); border-color: var(--amber); }
 .decide.is-ready .decide-row:not(.is-head) { opacity: 0; transform: translateX(-8px); transition: opacity 400ms var(--ease-out), transform 400ms var(--ease-out); transition-delay: calc(var(--i) * 110ms); }
 .decide.is-in .decide-row:not(.is-head) { opacity: 1; transform: none; }
 
