@@ -621,7 +621,7 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
     keys("Enter")
     smoke.wait("22-automation-auto-release", "Lot released", forbid=raw_json)
     shown = screen()
-    for needle in ("recent decisions", "DRIDH-AUTO", "HUMAN", "Plan ready for execution"):
+    for needle in ("recent decisions", "⚙ Dridh", "● Dridh pilot corpus", "Plan ready for execution"):  # Dridh's checks, and a person by name
         if needle not in shown:
             raise StepFailed(f"22-automation-auto-release: {needle!r} is not shown")
 

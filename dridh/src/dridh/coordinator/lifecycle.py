@@ -423,7 +423,7 @@ class FeatureLifecycle:
         with self._store() as store, store.transaction() as connection:
             record_human_decision(connection, self.workspace.workspace_id, decision_type="FEATURE_COMPLETION", reviewer=reviewer,
                                   feature_id=feature["id"], subject_kind="FEATURE", subject_id=feature["id"],
-                                  reason="Human confirmed the feature is complete.")
+                                  reason="Confirmed the feature is complete.")
             updated = LifecycleRepository(connection, self.workspace.workspace_id).record_transition(
                 feature, to_stage="COMPLETED", kind="ADVANCE", reason=f"Completed by human reviewer {reviewer.strip()}.",
                 evidence={"reviewer": reviewer.strip(), "human_confirmed": True}, actor=f"human:{reviewer.strip()}",

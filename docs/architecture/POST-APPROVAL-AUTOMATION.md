@@ -141,7 +141,7 @@ or a cron line that runs one pass every five minutes (the leader lease keeps two
 Jobs are at least once: a pass that dies is recovered by the next, and each job's Dridh-side effect is idempotent (the
 same decision, the same run). A model call that was in flight when a process died can run again, so it can cost twice.
 
-Both panels show the automation state, open notifications and the recent `HUMAN` and `DRIDH-AUTO` decisions. Design
+Both panels show the automation state, open notifications and the recent decisions, each with who made it: a person by name, or Dridh (recorded as `DRIDH-AUTO`). Design
 discovery stays interactive: the supervisor only notifies.
 
 ## System boundaries

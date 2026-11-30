@@ -679,7 +679,10 @@ export default Plugin.define({
                   <Show when={(state().automation.decisions ?? []).length}>
                     <text fg={c.muted}>recent decisions</text>
                     <For each={state().automation.decisions}>
-                      {(d: Json) => <text><span style={{ fg: d.actor === "HUMAN" ? c.ok : c.accent }}>{(d.actor === "HUMAN" ? "HUMAN" : "DRIDH-AUTO").padEnd(11)}</span>{d.label}<span style={{ fg: c.muted }}>{`  ${d.subject}${d.actor === "HUMAN" ? ` · ${d.by}` : ""}`.slice(0, 120)}</span></text>}
+                      {(d: Json) => {
+                        const who = d.actor === "HUMAN" ? `● ${String(d.by)}` : "⚙ Dridh"  // a person by name, or Dridh's own checks
+                        return <text><span style={{ fg: d.actor === "HUMAN" ? c.ok : c.accent }}>{(who.length > 22 ? who.slice(0, 21) + "…" : who).padEnd(23)}</span>{d.label}<span style={{ fg: c.muted }}>{`  ${d.subject}`.slice(0, 100)}</span></text>
+                      }}
                     </For>
                   </Show>
                 </box>

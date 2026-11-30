@@ -1876,7 +1876,7 @@ class PlannerService:
                                      recovery=f"Run `dridh planner review {session_id}` again.")
                 approval_id = ReviewRepository(connection, self.workspace.workspace_id).decide(
                     challenge["review_id"], decision="APPROVED", reviewer=reviewer,
-                    reason=f"Human approved the generated plan (definition digest {challenge['plan_digest'][:12]}).",
+                    reason=f"Approved the generated plan (definition digest {challenge['plan_digest'][:12]}).",
                     actor=f"human:{reviewer}", revision_id=revision.id,
                 )
         payload["approval"] = {

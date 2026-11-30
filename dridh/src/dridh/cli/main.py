@@ -1641,7 +1641,7 @@ def _ledger_decide(ledger_id: str, decision: str, reviewer: str, reason: str, le
 
                 record_human_decision(connection, workspace.workspace_id, decision_type="EXCEPTION_APPROVAL", reviewer=reviewer,
                                       subject_kind="LEDGER_ENTRY", subject_id=ledger_id, content_sha256=entry_sha or None,
-                                      reason=reason.strip() or "Human approved the ledger entry.")
+                                      reason=reason.strip() or "Approved the ledger entry.")
             seq = record_ledger_decision(
                 connection,
                 ledger_id=ledger_id,
@@ -2555,7 +2555,7 @@ def deliver_merge(
     with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
         record_human_decision(connection, workspace.workspace_id, decision_type="MERGE_APPROVAL",
                               reviewer=reviewer.strip() or getpass.getuser(), subject_kind="RUN", subject_id=run_id,
-                              reason=f"Human confirmed merging {len(waiting)} PR(s) in order.")
+                              reason=f"Confirmed merging {len(waiting)} PR(s) in order.")
     _emit(engine.merge_in_order(run_id))
 
 

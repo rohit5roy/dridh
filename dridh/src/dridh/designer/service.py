@@ -1164,7 +1164,7 @@ class DesignerService:
                     payload["review_id"],
                     decision="APPROVED",
                     reviewer=reviewer,
-                    reason="Human approved the exact Technical Design Document revision.",
+                    reason="Approved the exact Technical Design Document revision.",
                     actor=f"human:{reviewer}",
                     revision_id=revision.id,
                 )

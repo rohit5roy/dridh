@@ -180,7 +180,7 @@ and notifies you. Agents never approve anything. Three things must be true first
 
 3. **The supervisor running:** `dridh automation run` (or `--once` from a scheduler). `dridh automation status` and
    `dridh automation notifications` show what it is doing and what waits for you; both panels show it too, with the
-   recent `HUMAN` and `DRIDH-AUTO` decisions.
+   recent decisions, each with who made it: a person by name, or Dridh.
 
 Story tests run in containers, but the agents run as ordinary processes of your user; token and cost limits are
 observed from Dridh's usage log, not enforced by the provider; unattended runs across several repositories are not
@@ -223,7 +223,7 @@ follows the app's light and dark themes. OpenCode's browser version does not loa
 
 ![The Metrics view: stories and runs, and the Models by agent table showing which model each agent uses and why](docs/site/assets/img/opencode-metrics-models.png)
 
-![The Dridh panel in post_approval mode: the recent decisions, marked DRIDH-AUTO for Dridh's own plan-ready, run-start and lot-release decisions and HUMAN for approvals](docs/site/assets/img/panel-automation.png)
+![The Dridh panel in post_approval mode: the recent decisions, each with who made it: Dridh (a gear) for its own plan-ready, run-start and lot-release decisions, and a person by name for approvals](docs/site/assets/img/panel-automation.png)
 
 ## Everyday commands
 

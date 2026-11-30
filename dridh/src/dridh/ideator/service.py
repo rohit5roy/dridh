@@ -1067,7 +1067,7 @@ class IdeatorService:
                     payload["review_id"],
                     decision="APPROVED",
                     reviewer=reviewer,
-                    reason="Human approved the revision-bound Use Case document.",
+                    reason="Approved the revision-bound Use Case document.",
                     actor=f"human:{reviewer}",
                     revision_id=revision.id,
                 )
