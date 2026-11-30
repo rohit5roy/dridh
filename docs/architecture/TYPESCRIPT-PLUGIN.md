@@ -96,8 +96,9 @@ Exit code `0` is not success by itself. `ok: false` with exit `0` is mapped to `
 - **Folder changes.** The TUI reads OpenCode's current folder on every refresh, so after `/cd` the status line, `/dridh` and every command act on the new folder; what was shown for the previous one is cleared.
 - **Indexing.** Choosing *Existing codebase* starts `dridh index --progress` in the background, beside OpenCode. Its progress (JSON lines on stderr) shows in the status line, such as `dridh · setup 2/3 · indexing 37/116 files`, and a notification says when it is done. `/dridh-index` starts it by hand; the Dridh Coordinator can also run it (`code_reacher.index`).
 - **Status line.** A one-line status shows in the home screen footer, and in the prompt footer while a session is open: the feature and its stage; before the first feature, the setup step and the next action (`dridh · setup 3/3 · Shift+Tab: Dridh/Coordinator, describe a feature`, or `describe a feature to start` in a Dridh Coordinator session); or an error as its message (never raw JSON).
-- **Slash commands.** `/dridh` opens the overview (or the first-run setup); `/dridh-index` indexes the code in the background; `/dridh-next` does the next human step; `/dridh-review` opens a document (`use cases`, `design` or `plan`); `/dridh-checklist` opens the review checklist; `/dridh-approve` approves the document under review; `/dridh-lot` opens the execution lot review; `/dridh-files` (or `t` in the panel) shows every document as a tree per feature folder, with its status (`dridh ui documents`). The same actions are in the command palette.
-- **Human confirmations.** Approvals, lot verdicts, starting a run and completing a feature are typed confirmations. For those, the plugin suspends OpenCode's screen, as OpenCode does for `$EDITOR`, and hands the real terminal to the Dridh command. The person types the confirmation into Dridh's own prompt. The plugin never sees or types it. Agents have no tool that reaches any of this.
+- **Slash commands.** `/dridh` opens the overview (or the first-run setup); `/dridh-index` indexes the code in the background; `/dridh-next` does the next human step; `/dridh-review` opens a document (`use cases`, `design` or `plan`); `/dridh-checklist` opens the review checklist; `/dridh-approve` approves the document under review; `/dridh-lot` opens the execution lot review; `/dridh-files` (or `t` in the panel) shows every document as a tree per feature folder, with its status (`dridh ui documents`); `/dridh-coverage` and `/dridh-metrics` open the flow coverage and the metrics; `/dridh-merge` merges a run's pull requests in order; `/dridh-repo-add` and `/dridh-repo-clone` manage the feature's repositories. The same actions are in the command palette.
+- **Automation.** In `post_approval` mode, or when a notification is open, the overview has an *AUTOMATION* section: whether Dridh may act (the qualification state), what is waiting for the person (`dridh automation notifications`), and the recent decisions marked `HUMAN` or `DRIDH-AUTO` (`dridh/approvals/history.py`). It is read-only; when the lifecycle asks nothing of the person, the next-step line points to the first open notification.
+- **Human confirmations.** Approvals, lot verdicts, starting a run and completing a feature are typed confirmations when a person makes them (all of them in `manual` mode; in a qualified `post_approval` mode Dridh's supervisor may find the plan ready, start the run and release lots instead, as `DRIDH-AUTO`). Decisions typed here are recorded with the source `TUI`. For those, the plugin suspends OpenCode's screen, as OpenCode does for `$EDITOR`, and hands the real terminal to the Dridh command. The person types the confirmation into Dridh's own prompt. The plugin never sees or types it. Agents have no tool that reaches any of this.
 - **Checklist ticks** run `dridh reviews checklist`, the same record the CLI keeps.
 
 The TUI finds `dridh` with the same resolver as the server bridge. It imports `dist/executable.js` and `dist/cli-result.js`, which the installer places beside `tui/`. The CLI writes a failure as a JSON envelope on stderr; `cli-result.ts` turns it into its message and code, so `WORKSPACE_NOT_FOUND` is recognised as a first run. `tests/tui-plugin.test.mjs` checks that every `dridh` command the TUI starts goes through that resolver, and that the TUI only shells out to the `dridh` CLI (and `glow`).
@@ -127,9 +128,12 @@ modified, and the terminal UI is unchanged: the server, terminal and desktop par
   is passed to Dridh unchanged and Dridh compares it. A wrong phrase is refused by Dridh; Cancel or Escape stops the
   command and nothing is recorded. Decisions from the panel need macOS or Linux.
 - **What it may run.** Windows cannot start programs, so the app's main process runs `dridh` for them, and only the
-  commands listed in `gui/src/commands.ts`: `ui state`, `ui document` and `ui documents` (read), `reviews checklist` (record), and the
-  three approvals (typed confirmation). It sets `--project` and `--json` itself. Agents have no tool that reaches the
+  commands listed in `gui/src/commands.ts`: `ui state`, `ui document`, `ui documents`, `ui repositories` and `ui journeys` (read),
+  `reviews checklist` and `repo add|clone|move` (record), and the three approvals and `deliver merge` (typed confirmation,
+  recorded with the source `DESKTOP`). It sets `--project` and `--json` itself. Agents have no tool that reaches the
   main process.
+- **Automation.** The *Automation* card shows the same status, notifications and `HUMAN` / `DRIDH-AUTO` decisions as
+  the terminal panel, read-only.
 - **Look.** Colours and fonts come from the app's theme variables, so the panel follows light and dark mode; status is
   shown with an icon as well as colour.
 - **The web version.** OpenCode's browser version does not load plugin screens, so the panel appears only in the
@@ -143,7 +147,7 @@ npm ci
 npm test
 ```
 
-`npm test` builds with `tsc` and runs the Node test suite: 46 tests in four files. `bridge-client.test.mjs` uses the real `dridh bridge` for PL-01, PL-02 and PL-04, and a fake bridge for the rest. The real bridge path can be set with `DRIDH_BIN`. `npm test` also builds and tests the desktop part (`gui/`, 8 tests): the command allowlist, the reply format and `confirm.py` against a stand-in for Dridh's typed confirmation.
+`npm test` builds with `tsc` and runs the Node test suite: `bridge-client.test.mjs` (the real `dridh bridge` for PL-01, PL-02 and PL-04, a fake bridge for the rest; `DRIDH_BIN` sets the real path), `executable.test.mjs`, `cli-result.test.mjs`, `code-search.test.mjs` (Code Reacher first, profiles, and decision commands refused in agent shells) and `tui-plugin.test.mjs`. It also builds and tests the desktop part (`gui/tests/`): the command allowlist, the reply format and `confirm.py` against a stand-in for Dridh's typed confirmation. CI's *Plugin tests* job reports the counts.
 
 ## Hooks
 
@@ -201,7 +205,7 @@ same time. Lookups made while files have changed say so (`index.code_changed`).
 features and time in stage; stories and repairs; which model each agent uses and why (Models by agent); model usage by stage, model and story (runs, failures, tokens, cost and
 time); reviews, deviations and delivery; the code index and the bridge. The rows come from `dridh ui metrics`, laid out
 by Python, so they are the same tables `dridh observe` prints in a terminal. The overview shows a one-line summary
-(stories done, repairs, agent runs, tokens and cost) and a `MODELS` line, for example `opencode/big-pickle (all 18 agents)`. The Coordinator's own conversation runs in OpenCode, not through
+(stories done, repairs, agent runs, tokens and cost) and a `MODELS` line, for example `opencode/big-pickle (all 15 agents)`. The Coordinator's own conversation runs in OpenCode, not through
 Dridh, so it is not counted; the table says so and points to `opencode stats --project .`.
 
 ## Coverage

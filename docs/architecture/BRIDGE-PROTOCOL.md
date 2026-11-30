@@ -84,7 +84,7 @@ Every operation name is listed in `protocol.py`. The bridge dispatches a request
 |---|---|
 | runtime | `runtime.ping`, `runtime.info` |
 | jev | `jev.decide` |
-| workflow | `workspace.init`, `workspace.status`, `workflow.create`, `workflow.plan`, `workflow.next`, `workflow.execute`, `workflow.status`, `workflow.report`, `workflow.cancel`, `workflow.verify_ledger` |
+| workspace | `workspace.init`, `workspace.status` (the workspace and the verdict of its hash-chained event ledger) |
 | ideator | `ideator.start`, `ideator.answer`, `ideator.status`, `ideator.generate`, `ideator.parity`, `ideator.gate` |
 | designer | `designer.start`, `designer.answer`, `designer.status`, `designer.generate`, `designer.parity`, `designer.gate` |
 | planner | `planner.start`, `planner.clarify`, `planner.status`, `planner.generate`, `planner.sync`, `planner.gate` |
@@ -98,7 +98,8 @@ Every operation name is listed in `protocol.py`. The bridge dispatches a request
 
 Rules that the code states:
 
-- No bridge operation approves a plan, a document or an execution lot, and none completes a feature. Those are human-only CLI commands, typed by the person in the terminal. The Coordinator operations either read state or record lifecycle changes. `coordinator.review_checklist` is read-only.
+- No bridge operation records a decision. A person's approvals (documents, and in `manual` mode the plan, run start and lots) are typed in the terminal or a panel. In a qualified `post_approval` mode, Dridh's supervisor records its own `DRIDH-AUTO` decisions through `automation/system_approval.py`, a host-side module that no bridge operation, CLI command or agent tool reaches (a static test enforces it). The Coordinator operations either read state or record lifecycle changes. `coordinator.review_checklist` is read-only.
+- There is no generic workflow API: the feature lifecycle is the only workflow, and a `workflow.*` operation is rejected as unknown.
 - Code Reacher queries are open to Dridh agents. Indexing (`code_reacher.index`) is Coordinator-only, enforced in the dispatcher.
 - The hook operations are called only by the plugin's own OpenCode hooks. They are not in the plugin tool's allow-list, so agents cannot call or forge them.
 
@@ -118,7 +119,6 @@ Every error has a stable `code`, safe `message`, redacted `details`, a `retryabl
 | `CONFIGURATION_CONFLICT` | false | Configuration files or settings conflict |
 | `STATE_CORRUPT` | false | Stored workspace state is damaged |
 | `SCHEMA_UNSUPPORTED` | false | The stored schema needs a different Dridh version or a migration |
-| `WORKFLOW_NOT_FOUND` | false | No workflow with that ID in this workspace |
 | `INVALID_TRANSITION` | false | The change is not allowed from the current state |
 | `PLAN_INVALID` | false | A plan field is invalid |
 | `APPROVAL_REQUIRED` | false | A human approval is needed before execution continues |

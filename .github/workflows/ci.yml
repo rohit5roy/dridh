@@ -1,6 +1,7 @@
 # Dridh CI: every change to main and every pull request, in stages that stop early.
 #
 #   0  changes        what changed (a docs-only change skips stages 1-3; the gate still reports)
+#      docs           links, anchors, site assets and the shared image folder: every pull request, docs-only too
 #   1  security       secret scan, install.sh shellcheck, workflow lint, version guard   } in parallel
 #      build          ruff, lock check, plugin build, packaged assets, wheel              }
 #   2  python-tests   the whole Category A suite, incl. real Docker container tests       } in parallel
@@ -62,6 +63,20 @@ jobs:
           printf '%s\n' "$changed"
           if printf '%s\n' "$changed" | grep -qvE '^docs/|^$'; then echo "code=true" >> "$GITHUB_OUTPUT"
           else echo "code=false" >> "$GITHUB_OUTPUT"; echo "Documentation only: stages 1-3 are skipped." >> "$GITHUB_STEP_SUMMARY"; fi
+
+  docs:
+    name: "1 · Documentation and site"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Links, anchors, site assets, the shared image folder and the documentation index
+        shell: bash
+        run: python3 .github/scripts/check_docs.py | tee -a "$GITHUB_STEP_SUMMARY"
 
   security:
     name: "1 · Security and repository checks"
@@ -501,7 +516,7 @@ jobs:
 
   gate:
     name: CI gate
-    needs: [changes, security, build, python-tests, plugin-tests, packaging, docker-e2e, desktop-e2e, opencode-compat]
+    needs: [changes, docs, security, build, python-tests, plugin-tests, packaging, docker-e2e, desktop-e2e, opencode-compat]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -511,7 +526,7 @@ jobs:
         env:
           CODE: ${{ needs.changes.outputs.code }}
           RESULTS: >-
-            changes=${{ needs.changes.result }} security=${{ needs.security.result }} build=${{ needs.build.result }}
+            changes=${{ needs.changes.result }} docs=${{ needs.docs.result }} security=${{ needs.security.result }} build=${{ needs.build.result }}
             python-tests=${{ needs.python-tests.result }} plugin-tests=${{ needs.plugin-tests.result }}
             packaging=${{ needs.packaging.result }} docker-e2e=${{ needs.docker-e2e.result }}
             desktop-e2e=${{ needs.desktop-e2e.result }} opencode-compat=${{ needs.opencode-compat.result }}

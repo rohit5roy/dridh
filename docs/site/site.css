@@ -180,14 +180,15 @@ button:active { transform: scale(.97); }
 .nojs { font-size: 14px; color: var(--dim); }
 .is-ready > .nojs { display: none; }
 
-.decide-row { display: grid; grid-template-columns: minmax(0, 1fr) 64px 64px; align-items: center; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.decide-row { display: grid; grid-template-columns: minmax(0, 1fr) 64px 64px 64px; align-items: center; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
 .decide-row.is-head { padding-top: 0; font: 500 11px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
 .decide-row.is-head span, .decide-mark { text-align: center; }
 .decide-mark { font: 600 14px var(--mono); }
 .decide-mark.is-yes { color: var(--pass); }
 .decide-mark.is-no { color: #e07a6e; }
 .decide-mark.is-none { color: var(--line-strong); }
-.decide-mark.is-script { font: 500 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); border: 1px solid var(--line-strong); padding: 1px 4px; justify-self: center; }
+.decide-mark.is-optin { color: var(--amber); border-color: var(--amber); }
+.decide-mark.is-checks, .decide-mark.is-optin { font: 500 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); border: 1px solid var(--line-strong); padding: 1px 4px; justify-self: center; }
 .decide.is-ready .decide-row:not(.is-head) { opacity: 0; transform: translateX(-8px); transition: opacity 400ms var(--ease-out), transform 400ms var(--ease-out); transition-delay: calc(var(--i) * 110ms); }
 .decide.is-in .decide-row:not(.is-head) { opacity: 1; transform: none; }
 
@@ -241,7 +242,7 @@ button:active { transform: scale(.97); }
   .bar-row .bar-name { grid-row: 1; } .bar-row .bar-value { grid-row: 1; }
   .run-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .panel { padding: 16px; }
-  .decide-row { grid-template-columns: minmax(0, 1fr) 44px 44px; font-size: 13px; }
+  .decide-row { grid-template-columns: minmax(0, 1fr) 44px 52px 44px; font-size: 13px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .bar-fill, .run-seg, .decide.is-ready .decide-row:not(.is-head) { transition: none; }

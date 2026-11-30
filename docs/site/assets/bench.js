@@ -40,15 +40,15 @@ const RUN_STATS = [ // one feature, every stage, opencode/big-pickle
 const RUN_STAGES = [ // agent minutes per stage
   { name: "use cases", minutes: 2 }, { name: "design", minutes: 8 }, { name: "plan", minutes: 16 }, { name: "build", minutes: 7 },
 ];
-const DECIDES = [ // who may do what: [action, agent, you]; true yes, false never, null not needed, "scripts" no one: checked by scripts
-  ["Ask questions, write the use cases, design and plan", true, null],
-  ["Write the code and its tests in a worktree", true, null],
-  ["Check documents, tests and flow coverage", "scripts", "scripts"],
-  ["Tick a review checklist", false, true],
-  ["Approve a stage, typing the confirmation", false, true],
-  ["Start a run, judge a checkpoint lot", false, true],
-  ["Accept a deviation from the use cases", false, true],
-  ["Complete the feature", false, true],
+const DECIDES = [ // who may do what: [action, agent, Dridh, you]; true yes, false never, null not needed,
+  // "checks" done by Dridh's scripts, "opt-in" Dridh only in a qualified post_approval mode (you, in manual mode)
+  ["Ask questions, write the use cases, design and plan", true, null, null],
+  ["Write the code and its tests in a worktree", true, null, null],
+  ["Check documents, tests, flow coverage and risk", false, "checks", null],
+  ["Approve the use cases and the technical design", false, false, true],
+  ["Approve the plan, start a run, release a checkpoint lot", false, "opt-in", true],
+  ["Accept a deviation or a new dependency", false, false, true],
+  ["Merge and complete the feature", false, false, true],
 ];
 
 const WINS = [ // the four claims, one number each
@@ -79,7 +79,7 @@ const TOKENS = [ // the free-model run's 2.38 M tokens, from its usage log
   { name: "output", share: 5.0, tokens: "120k", tone: "output" },
 ];
 const SCRIPTED = ["documents validated", "contracts matched", "file ownership checked", "flows proven", "delivery checked"];
-const GATES = ["document valid", "contract matches", "tests pass", "flow proven", "you approve"];
+const GATES = ["document valid", "contract matches", "tests pass", "flow proven", "approved, never by an agent"];
 const SMALL_VS_BIG = [ // [measure, gte-small share, gte-modernbert-base share, labels, note]
   ["search quality", 0.895, 0.912, "gte-small 0.895", "4.5× larger 0.912", "within 0.017"],
   ["speed", 1, 0.336, "gte-small 1.13×", "0.38×", "3× faster"],
@@ -87,8 +87,8 @@ const SMALL_VS_BIG = [ // [measure, gte-small share, gte-modernbert-base share, 
 ];
 const ACCURACY_STATS = [
   { value: 87.5, decimals: 1, suffix: "%", label: "right function first in code search (Python)" },
-  { value: 17, label: "failure recoveries, each with a test" },
-  { value: 1228, label: "tests run on every change" },
+  { value: 26, label: "failure recoveries, each with a test" },
+  { value: 6, label: "pilot scenarios before Dridh may approve anything itself" },
 ];
 const VALUE_STATS = [
   { value: 4, of: 4, label: "stories on the first try" },
@@ -243,16 +243,18 @@ function runPanel(host) {
 
 function decidesMatrix(host) {
   const head = el("div", "decide-row is-head");
-  head.append(el("span", "", ""), el("span", "", "agent"), el("span", "", "you"));
+  head.append(el("span", "", ""), el("span", "", "agent"), el("span", "", "Dridh"), el("span", "", "you"));
   host.append(head);
-  DECIDES.forEach(([action, agent, you], i) => {
+  const marks = { checks: "checks", optin: "opt-in", none: "·", yes: "✓", no: "✕" };
+  const labels = { checks: "done by Dridh's scripts", optin: "only in a qualified post_approval mode", none: "not needed", yes: "yes", no: "never" };
+  DECIDES.forEach(([action, agent, dridh, you], i) => {
     const row = el("div", "decide-row");
     row.style.setProperty("--i", i);
     row.append(el("span", "decide-action", action));
-    for (const who of [agent, you]) {
-      const kind = who === "scripts" ? "script" : who === null ? "none" : who ? "yes" : "no";
-      const mark = el("span", `decide-mark is-${kind}`, { script: "script", none: "·", yes: "✓", no: "✕" }[kind]);
-      mark.setAttribute("aria-label", { script: "done by scripts", none: "not needed", yes: "yes", no: "never" }[kind]);
+    for (const who of [agent, dridh, you]) {
+      const kind = who === "checks" ? "checks" : who === "opt-in" ? "optin" : who === null ? "none" : who ? "yes" : "no";
+      const mark = el("span", `decide-mark is-${kind}`, marks[kind]);
+      mark.setAttribute("aria-label", labels[kind]);
       row.append(mark);
     }
     host.append(row);

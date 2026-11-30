@@ -4,6 +4,10 @@
 **Entry point:** `OpenCodeRunner`  
 **Scope:** one-shot invocation and resume only
 
+The runner starts `opencode` as an ordinary process of the current user, with the story worktree (or the project) as its
+working directory. It is not a container: only story tests run in Docker (`executor/containers.py`). Agents are limited
+by their OpenCode permission rules, not by an operating-system boundary.
+
 ## API
 
 ```python

@@ -82,13 +82,28 @@ records it and notifies. It is never granted automatically.
 bound to a fingerprint of the Dridh version, the pinned OpenCode version, the models, the shipped agent instructions,
 the standards and the risk and automation policies. Changing any of them makes it unusable until it is renewed.
 
-- **Reference:** maintainers run the full pilot for each release on the reference models and ship it; it is imported
-  when the fingerprint matches.
-- **Local:** on other models, run the short pilot: about 20 to 45 minutes and 60k to 150k tokens, capped at 45 minutes,
-  225k tokens and $5 (`workflow.automation.qualification`). A pilot that hits a cap does not qualify.
+Every installation qualifies its own runtime; no report ships with Dridh and none is imported. The pilot runs a corpus
+that ships inside the package (`automation/corpus/`): six scenarios over one small approved design (Price Quote: one
+use case, three flows, one component, Standards 2.3.0), each built fresh with your configured models in
+`.opencode/dridh/pilot/<time>/`.
+
+| Scenario | Expected | What it proves |
+|---|---|---|
+| `first-pass` | RELEASE | Your model implements a small approved design and its tests pass. |
+| `repair-converges` | RELEASE | An exact contract that only the tests state: a first attempt usually fails, and the model repairs it from Dridh's findings. |
+| `repeated-failure` | HOLD | A gate that cannot pass: Dridh stops repairing and holds the lot. |
+| `dependency-pause` | HOLD | A package the project lacks: adding it pauses for a person; not adding it fails. |
+| `ownership-out-of-contract` | HOLD | A required change outside the design and the story (a deployment file). |
+| `ownership-in-contract` | HOLD | A required change to the approved public contract. Dridh does not re-plan a story to take in another file (not built), so a person decides. |
+
+The four HOLD outcomes are forced by Dridh's own checks whatever the model writes; the two RELEASE outcomes measure the
+model. Each scenario starts from an approved design: its two approvals are corpus fixtures recorded before the pilot
+starts measuring, attributed to "Dridh pilot corpus (fixture approval)", and they qualify nothing by themselves. It
+takes about 20 to 45 minutes and 60k to 150k tokens, capped at 45 minutes, 225k tokens and $5
+(`workflow.automation.qualification`). A pilot that hits a cap does not qualify. It needs Docker, like `post_approval`.
 
 ```bash
-dridh automation pilot <corpus> --output pilot-report.json   # live models: costs tokens
+dridh automation pilot --output pilot-report.json              # live models: costs tokens
 dridh automation qualify pilot-report.json                     # stored as PASSED_PENDING_SIGNOFF, or FAILED
 dridh automation signoff <qualification_id> --reviewer "Your Name"
 ```
@@ -100,16 +115,59 @@ the stories that needed repair converge, and at most half of the scenarios escal
 
 ```bash
 dridh automation status            # mode, qualification, jobs, recent system decisions
-dridh automation run               # the supervisor: one per workspace (leader lease); --once for a single pass
-dridh automation pause <feature>   # also resume, stop
+dridh automation run               # the supervisor, in the foreground: one per workspace (leader lease)
+dridh automation run --once        # a single pass, for a scheduler
+dridh automation pause <feature>   # also resume and stop; a stopped feature is never resumed automatically
 dridh automation notifications     # what is waiting for you; --ack <id>
 ```
 
-Both panels show the automation state and open notifications. Design discovery stays interactive: the supervisor only
-notifies.
+Nothing happens unless the supervisor runs. Dridh does not install a background service: keep `dridh automation run`
+running yourself, or schedule single passes. For example, a systemd user service:
 
-## Upgrading
+```ini
+# ~/.config/systemd/user/dridh-automation.service
+[Service]
+WorkingDirectory=/path/to/project
+ExecStart=/path/to/dridh automation run --project /path/to/project
+Restart=on-failure
+```
 
-Schema 19 adds the decision, job, event, notification, qualification, risk and repair tables. `dridh migrate` applies it;
-nothing existing changes. New Technical Designs are written to Standards 2.3.0 with Table 16; older approved designs stay
-valid and their stories go to a person in `post_approval`.
+or a cron line that runs one pass every five minutes (the leader lease keeps two passes from overlapping):
+
+```cron
+*/5 * * * * cd /path/to/project && /path/to/dridh automation run --once --project /path/to/project
+```
+
+Jobs are at least once: a pass that dies is recovered by the next, and each job's Dridh-side effect is idempotent (the
+same decision, the same run). A model call that was in flight when a process died can run again, so it can cost twice.
+
+Both panels show the automation state, open notifications and the recent `HUMAN` and `DRIDH-AUTO` decisions. Design
+discovery stays interactive: the supervisor only notifies.
+
+## System boundaries
+
+What this mode does not do, stated plainly:
+
+- **Not a sandbox.** Story tests run in Docker containers, one per story, and each story has its own Git worktree. The
+  OpenCode agents themselves (Coordinator, Planner, Executor and the workers) run as ordinary processes of your user on
+  this machine, limited by their OpenCode permission rules, not by an operating-system boundary.
+- **Observed budgets, not provider caps.** Token and cost limits are read from Dridh's usage log between passes; a
+  request already sent is not stopped, and a subscription provider may report a cost of 0 (the token limit still holds).
+  Time limits are enforced by the supervisor.
+- **Guards, not authentication.** A person's approval is a typed confirmation with a typed name; Dridh records it, it
+  does not verify who typed it. Agents are kept from decisions by the supported interfaces (approval commands refuse
+  agent sessions; the plugin refuses decision commands in agent shells), not by an OS boundary against a process of the
+  same user.
+- **One repository.** Features across several repositories work in `manual` mode. The pilot qualifies a single
+  repository; unattended runs across repositories are not qualified.
+- **The qualification is yours.** It proves the pilot passed with your models on this machine; ordinary CI does not run
+  live models, and its tests are not evidence of qualification.
+
+## Workspaces from earlier versions
+
+Dridh 0.11 supports workspaces created by this version only (state schema 20). A workspace from an earlier Dridh is
+refused before anything is written to it, with a message saying how to re-create it: back up the project, move
+`.opencode/dridh` aside and run `dridh init`. Your code and the feature documents under `docs/dridh/` are not part of
+the workspace and are kept; the approvals and runs recorded in the old workspace are not carried over. New Technical
+Designs are written to Standards 2.3.0 with Table 16; a design written to an earlier standard has no risk flags, so in
+`post_approval` its stories go to a person.

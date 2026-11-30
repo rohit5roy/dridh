@@ -174,7 +174,9 @@ class RepositoryConfig(BaseModel):
 
 
 class AutomationBudgetConfig(BaseModel):
-    """Hard limits for one unattended run. Time is enforced by the supervisor; tokens and cost by the credential proxy."""
+    """Limits for one unattended run, enforced by the supervisor between passes: wall time, and tokens and cost as
+    recorded in Dridh's usage log (automation/budget.py). These are observed limits, not provider-side caps: a request
+    already sent is not stopped, and a subscription provider may report a cost of 0."""
 
     model_config = ConfigDict(extra="forbid")
 

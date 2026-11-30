@@ -27,7 +27,6 @@ def test_all_stable_error_categories_exist() -> None:
         "CONFIGURATION_CONFLICT",
         "STATE_CORRUPT",
         "SCHEMA_UNSUPPORTED",
-        "WORKFLOW_NOT_FOUND",
         "INVALID_TRANSITION",
         "PLAN_INVALID",
         "APPROVAL_REQUIRED",
