@@ -43,7 +43,7 @@ def record_ledger_decision(
         "document_sha256": document_sha256,
         "decided_at": utc_now(),
     }
-    return append_ledger(connection, None, LEDGER_DECISION_EVENT, actor, payload)
+    return append_ledger(connection, LEDGER_DECISION_EVENT, actor, payload)
 
 
 def load_ledger_decisions(connection: sqlite3.Connection) -> Mapping[str, LedgerDecision]:

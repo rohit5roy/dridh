@@ -65,7 +65,7 @@ RUN cd /opt/opencode-cli \
 FROM runtime-base AS e2e
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends tmux fonts-dejavu-core \
+ && apt-get install -y --no-install-recommends tmux fonts-dejavu-core fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 10001 e2e \
  && useradd --uid 10001 --gid 10001 --create-home --shell /bin/bash e2e \

@@ -1,4 +1,4 @@
-"""Design domain persistence against real SQLite (Phase 5 increment 2). No mocks."""
+"""Design domain persistence against real SQLite. No mocks."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ import pytest
 from dridh.common.errors import DridhError
 from dridh.state.design import ComponentRecord, DesignRepository, TddModel, parse_tdd_model, validated_master_model, validated_tdd_model
 from dridh.state.documents import DocumentRepository
-from dridh.state.migration import CURRENT_SCHEMA_VERSION, migrate_to_current, schema_version
-from dridh.state.store import STATE_SCHEMA_VERSION, StateStore, append_ledger, verify_ledger
+from dridh.state.store import STATE_SCHEMA_VERSION, StateStore, verify_ledger
+from dridh.state.store import STATE_SCHEMA_VERSION as CURRENT_SCHEMA_VERSION
 from dridh.state.usecases import UseCaseRepository, validated_model
 from dridh.workspace.layout import init_workspace
 
@@ -276,27 +276,6 @@ def test_reopen_preserves_design_rows(design) -> None:  # type: ignore[no-untype
         assert verify_ledger(reopened.connection)["ok"] is True  # type: ignore[arg-type]
 
 
-def test_v4_workspace_upgrades_keeping_use_cases_and_ledger(workspace) -> None:  # type: ignore[no-untyped-def]
-    with open_store(workspace) as store:
-        import_uc(store, workspace)
-        append_ledger(store.connection, None, "test.event", "tester", {"n": 1})  # type: ignore[arg-type]
-        head = verify_ledger(store.connection)["head"]  # type: ignore[arg-type]
-    raw = sqlite3.connect(workspace.state_db, isolation_level=None)
-    for name in [r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND (name LIKE 'component%' OR name LIKE 'design%' OR name LIKE 'mapping%' OR name LIKE 'api_event%')").fetchall()]:
-        raw.execute(f"DROP TRIGGER IF EXISTS {name}")
-    for name in ("api_event_mapping", "use_case_component_mapping", "design_import", "design_decision", "component"):
-        raw.execute(f"DROP TABLE IF EXISTS {name}")
-    raw.execute("UPDATE meta SET value='4' WHERE key='schema_version'")
-    raw.close()
-    result = migrate_to_current(workspace.state_db)
-    assert [s["to_version"] for s in result["steps"]] == [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
-    assert schema_version(workspace.state_db) == CURRENT_SCHEMA_VERSION
-    with open_store(workspace) as store:
-        assert count(store, "use_case_flow") == 8
-        verdict = verify_ledger(store.connection)  # type: ignore[arg-type]
-        assert verdict["ok"] is True and verdict["head"] == head
-
-
 # ---------------------------------------------------------------------------
 # CDD-N uniqueness is per component; DD-N is feature-wide (TABLE-STANDARDS 2, 13.1)
 # ---------------------------------------------------------------------------
@@ -381,56 +360,6 @@ def _snapshot(connection: sqlite3.Connection) -> dict[str, list[tuple]]:
         "design_decision": [tuple(r) for r in connection.execute("SELECT id, document_id, source_revision_id, decision_id, scope, component_id, title, definition_text, position FROM design_decision ORDER BY id")],
         "use_case_component_mapping": [tuple(r) for r in connection.execute("SELECT id, document_id, use_case_id, flow_id, component_id, design_decision_id, position FROM use_case_component_mapping ORDER BY id")],
     }
-
-
-def test_v5_database_refuses_cdd_1_for_a_second_component_then_migrates_without_loss(workspace) -> None:  # type: ignore[no-untyped-def]
-    from dridh.state.migration import _DESIGN_V5_STATEMENTS
-
-    with open_store(workspace) as store:
-        import_uc(store, workspace)
-    # Rebuild the design objects in their shipped v5 shape, then write real rows through the repositories.
-    raw = _raw(workspace)
-    for name in [r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND (name LIKE 'component%' OR name LIKE 'design%' OR name LIKE 'mapping%' OR name LIKE 'api_event%' OR name LIKE 'use_case_component%')").fetchall()]:
-        raw.execute(f"DROP TRIGGER IF EXISTS {name}")
-    for name in ("api_event_mapping", "use_case_component_mapping", "design_import", "design_decision", "component"):
-        raw.execute(f"DROP TABLE IF EXISTS {name}")
-    for statement in _DESIGN_V5_STATEMENTS:
-        raw.execute(statement)
-    raw.execute("UPDATE meta SET value='5' WHERE key='schema_version'")
-    raw.execute("BEGIN IMMEDIATE")
-    tdd_id, tdd_rev = _import_tdd_raw(raw, workspace)
-    _import_master_raw(raw, workspace, MASTER_TEXT, MASTER_PATH)
-    raw.execute("COMMIT")
-    raw.execute("BEGIN IMMEDIATE")
-    with pytest.raises(DridhError):
-        _import_master_raw(raw, workspace, MASTER_CMP2, MASTER_CMP2_PATH)
-    raw.execute("ROLLBACK")
-    before = _snapshot(raw)
-    raw.close()
-    assert len(before["design_decision"]) == 2 and len(before["use_case_component_mapping"]) == 7
-
-    from dridh.state.migration import migrate_to_current
-    result = migrate_to_current(workspace.state_db)
-    assert [s["to_version"] for s in result["steps"]] == [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
-    step = result["steps"][0]
-    assert step["rows_preserved"] == {"design_decision": 2, "use_case_component_mapping": 7}
-    assert Path(step["backup_path"]).exists()
-
-    raw = _raw(workspace)
-    assert _snapshot(raw) == before, "migration must not change any persisted decision or mapping"
-    assert raw.execute("PRAGMA foreign_key_check").fetchall() == []
-    raw.execute("BEGIN IMMEDIATE")
-    _import_master_raw(raw, workspace, MASTER_CMP2, MASTER_CMP2_PATH)
-    raw.execute("COMMIT")
-    assert [tuple(r) for r in raw.execute("SELECT component_id, decision_id FROM design_decision WHERE decision_id='CDD-1' ORDER BY component_id")] == [("CMP-01", "CDD-1"), ("CMP-02", "CDD-1")]
-    raw.execute("BEGIN IMMEDIATE")
-    with pytest.raises(sqlite3.IntegrityError):
-        raw.execute("INSERT INTO design_decision(id, workspace_id, document_id, source_revision_id, decision_id, scope, component_id, title, definition_text, position) VALUES ('f2', ?, ?, ?, 'DD-1', 'FEATURE', NULL, 't', 'd', 99)", (workspace.workspace_id, tdd_id, tdd_rev))
-    raw.execute("ROLLBACK")
-    raw.close()
-    with open_store(workspace) as store:
-        assert verify_ledger(store.connection)["ok"] is True  # type: ignore[arg-type]
-    assert schema_version(workspace.state_db) == CURRENT_SCHEMA_VERSION
 
 
 def _import_tdd_raw(raw: sqlite3.Connection, info) -> tuple[str, str]:  # type: ignore[no-untyped-def]

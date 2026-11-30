@@ -41,14 +41,14 @@ REOPEN_TARGET = {
 
 NEXT_ACTIONS: dict[str, tuple[str, ...]] = {
     "INITIALISED": ("coordinator.sync",),
-    "CODEBASE_INDEXING": ("code_reacher.index (Phase 14)", "coordinator.sync"),
+    "CODEBASE_INDEXING": ("code_reacher.index", "coordinator.sync"),
     "IDEATION": ("ideator.start", "ideator.answer", "ideator.generate", "coordinator.sync"),
     "USE_CASE_REVIEW": ("human: `dridh ideator approve` or reject", "coordinator.sync"),
     "TECHNICAL_DISCOVERY": ("designer.start", "designer.answer", "designer.generate", "coordinator.sync"),
     "TDD_REVIEW": ("human: `dridh designer approve` or reject", "coordinator.sync"),
     "PLANNING": ("planner.start", "planner.clarify", "planner.generate", "coordinator.sync"),
     "PLAN_VALIDATION": ("planner.gate", "coordinator.sync", "human: dridh planner approve"),
-    "EXECUTION": ("Executor (Phase 15)", "coordinator.sync"),
+    "EXECUTION": ("Executor", "coordinator.sync"),
     "DELIVERY_REVIEW": ("human: `dridh feature complete`",),
     "COMPLETED": (),
 }
@@ -423,7 +423,7 @@ class FeatureLifecycle:
         with self._store() as store, store.transaction() as connection:
             record_human_decision(connection, self.workspace.workspace_id, decision_type="FEATURE_COMPLETION", reviewer=reviewer,
                                   feature_id=feature["id"], subject_kind="FEATURE", subject_id=feature["id"],
-                                  reason="Human confirmed the feature is complete.")
+                                  reason="Confirmed the feature is complete.")
             updated = LifecycleRepository(connection, self.workspace.workspace_id).record_transition(
                 feature, to_stage="COMPLETED", kind="ADVANCE", reason=f"Completed by human reviewer {reviewer.strip()}.",
                 evidence={"reviewer": reviewer.strip(), "human_confirmed": True}, actor=f"human:{reviewer.strip()}",

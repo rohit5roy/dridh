@@ -19,11 +19,11 @@
  */
 import { Plugin } from "@opencode/plugin"
 import { createHash } from "node:crypto"
-import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKFLOW_OPERATIONS } from "./bridge-client.js"
+import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
 const DEFAULT_RUNTIME_TIMEOUT_MS = 30_000
 const DEFAULT_WORKFLOW_TIMEOUT_MS = 1_200_000
-const ALL_OPERATIONS = [...RUNTIME_OPERATIONS, ...JEV_OPERATIONS, ...WORKFLOW_OPERATIONS, ...IDEATOR_OPERATIONS, ...DESIGNER_OPERATIONS, ...PLANNER_OPERATIONS, ...COORDINATOR_OPERATIONS, ...CODE_REACHER_OPERATIONS]
+const ALL_OPERATIONS = [...RUNTIME_OPERATIONS, ...JEV_OPERATIONS, ...WORKSPACE_OPERATIONS, ...IDEATOR_OPERATIONS, ...DESIGNER_OPERATIONS, ...PLANNER_OPERATIONS, ...COORDINATOR_OPERATIONS, ...CODE_REACHER_OPERATIONS]
 const MAX_TIMEOUT_MS = 1_800_000
 
 type ToolContext = {
@@ -89,12 +89,13 @@ export default Plugin.define({
         description:
           "Invoke the Dridh Python bridge using protocol v1. Runtime operations: runtime.ping, runtime.info. " +
           "Workspace operations (Dridh Coordinator only): workspace.init, workspace.status. " +
-          "The generic workflow.* operations are retired: do not create or plan workflows; features go through the lifecycle below and execution is started by a human with `dridh execute start`. " +
+          "Features go through the lifecycle below. No operation records a decision: Use Case and Technical Design approval are always a person's, typed in their terminal or panel. " +
+          "Plan approval, starting a run and lot release are a person's in manual mode (the default); in a qualified post_approval mode Dridh's own supervisor may take them as DRIDH-AUTO decisions when its checks pass. Never perform or claim either kind of decision. " +
           "Ideator operations: ideator.start {objective, existing_context, feature} (binds the session to the feature; one per feature), ideator.answer, ideator.status, ideator.generate, ideator.parity and ideator.gate. " +
           "Discovery is resumable and human approval remains terminal-only. " +
           "Technical Designer operations: designer.start, designer.answer, designer.status, designer.generate, designer.parity and designer.gate. " +
           "TDD generation, validation and reconciliation are deterministic; TDD approval is terminal-only. " +
-          "Planner operations: planner.start, planner.clarify, planner.status, planner.generate, planner.sync and planner.gate. Planner requires the current human-approved TDD and Code Reacher index for existing repositories; planning handoff remains subject to human review. "
+          "Planner operations: planner.start, planner.clarify, planner.status, planner.generate, planner.sync and planner.gate. Planner requires the current human-approved TDD and Code Reacher index for existing repositories; the plan is then approved by a person (manual) or found ready by Dridh's supervisor (post_approval); the Planner never approves it. "
           + "Lifecycle operations: coordinator.create_feature, coordinator.status, coordinator.sync and coordinator.transition; read-only coordinator.get_context, coordinator.query, coordinator.validate, coordinator.list_reviews {status} and coordinator.review_checklist {review_id} (what a human still has to tick; agents cannot tick or approve). Code Reacher (query the codebase index BEFORE searching files by hand): code_reacher.lookup {query,limit,semantic,repository}, code_reacher.symbol {name}, code_reacher.dependencies {symbol,direction,depth}, code_reacher.index_status, code_reacher.code_for {target} (code implementing a story, component, use case or flow) and code_reacher.owners {path} (which stories/use cases a file implements); only the Coordinator may call code_reacher.index. Unresolved call edges are reported as unresolved, never guessed. A feature advances only when the current stage's own evidence is satisfied; completing a feature and every approval are terminal-only. Returns the bridge data object.",
         input: {
           type: "object",
@@ -126,7 +127,7 @@ export default Plugin.define({
             timeout_ms?: number
           }
           const operation = args.operation ?? "runtime.ping"
-          const isWorkflow = ([...WORKFLOW_OPERATIONS, ...IDEATOR_OPERATIONS, ...DESIGNER_OPERATIONS, ...PLANNER_OPERATIONS, ...COORDINATOR_OPERATIONS, ...CODE_REACHER_OPERATIONS] as readonly string[]).includes(operation)
+          const isWorkflow = ([...WORKSPACE_OPERATIONS, ...IDEATOR_OPERATIONS, ...DESIGNER_OPERATIONS, ...PLANNER_OPERATIONS, ...COORDINATOR_OPERATIONS, ...CODE_REACHER_OPERATIONS] as readonly string[]).includes(operation)
           try {
             const data = await client.call(operation, args.payload ?? {}, {
               signal: context.signal,

@@ -1,4 +1,4 @@
-"""Seed a fully reconciled, fixture-approved baseline for Phase 13 tests.
+"""Seed a fully reconciled, fixture-approved baseline for tests.
 
 The use-case and TDD documents are deterministic contract fixtures. Their review
 approvals are inserted only into isolated temporary workspaces; no production
@@ -20,7 +20,7 @@ from dridh.state.documents import DocumentRepository, content_hash
 from dridh.state.reviews import ReviewRepository
 from dridh.state.store import StateStore
 from dridh.state.usecases import UseCaseRepository, validated_model
-from dridh.workspace.documents_layout import LEGACY, DocumentLayout
+from dridh.workspace.documents_layout import DocumentLayout
 from dridh.workspace.layout import WorkspaceInfo, init_workspace
 
 IDEATOR_SESSION = "inquiry-000000000013"
@@ -45,8 +45,8 @@ def seed_approved_baseline(project: Path, *, feature: str | None = None, design_
     """Create a new-codebase workspace with approved Use Case and TDD revisions.
 
     ``feature``: create that feature first and keep the documents in its folder (``docs/dridh/001-.../``), with the
-    Ideator and Designer sessions bound to it, as a project with feature folders has them. Without it the documents use
-    the legacy names in the project root.
+    Ideator and Designer sessions bound to it, as the lifecycle does. Without it the fixture documents sit at fixed
+    paths in the project root (approved documents may live at any path; only generated ones follow the layout).
     ``design_approved=False`` leaves the TDD waiting for review with ``design_ticked`` checklist items ticked.
     ``diagrams=True`` adds two Mermaid diagrams to the TDD (a flowchart and a sequence diagram).
     ``component_lines`` adds lines under a component, e.g. {"CMP-02": ["- Repository: notifications"]}, as a design for
@@ -68,13 +68,13 @@ def seed_approved_baseline(project: Path, *, feature: str | None = None, design_
 
     use_case_validation = validate_use_cases(use_case_text, file="001-USE-CASES.md")
     if not use_case_validation.ok:
-        raise AssertionError(f"Phase 13 fixture Use Cases are invalid: {use_case_validation.errors[:5]}")
+        raise AssertionError(f"fixture Use Cases are invalid: {use_case_validation.errors[:5]}")
     tdd_validation = validate_tdd(tdd_text, file="feature_tdd.md")
     if not tdd_validation.ok:
-        raise AssertionError(f"Phase 13 fixture TDD is invalid: {tdd_validation.errors[:5]}")
+        raise AssertionError(f"fixture TDD is invalid: {tdd_validation.errors[:5]}")
 
     info, _created = init_workspace(project, mode="new")
-    layout, feature_row = LEGACY, None
+    layout, feature_row = None, None  # without a feature, the fixture keeps its documents at fixed paths (any path may hold them)
     if feature:
         from dridh.coordinator.lifecycle import FeatureLifecycle
 
@@ -82,8 +82,8 @@ def seed_approved_baseline(project: Path, *, feature: str | None = None, design_
             pass
         feature_row = FeatureLifecycle(info).create_feature(feature, actor="test:fixture")
         layout = DocumentLayout(feature_row["documents_folder"])
-    use_case_rel = layout.use_cases()
-    tdd_rel = layout.design("feature") if feature else "feature_tdd.md"
+    use_case_rel = layout.use_cases() if layout else "001-USE-CASES.md"
+    tdd_rel = layout.design() if layout else "feature_tdd.md"
     use_case_path = project / use_case_rel
     tdd_path = project / tdd_rel
     use_case_path.parent.mkdir(parents=True, exist_ok=True)
@@ -118,15 +118,15 @@ def seed_approved_baseline(project: Path, *, feature: str | None = None, design_
             use_case_review_id = reviews.create_review(
                 document_id=str(use_case_meta["id"]),
                 revision_id=use_case_revision.id,
-                reviewer="Phase 13 isolated fixture",
-                actor="test:phase13-fixture",
+                reviewer="isolated fixture",
+                actor="test:fixture",
             )
             use_case_approval_id = reviews.decide(
                 use_case_review_id,
                 decision="APPROVED",
-                reviewer="Phase 13 isolated fixture",
+                reviewer="isolated fixture",
                 reason="Fixture baseline for isolated Planner acceptance testing.",
-                actor="test:phase13-fixture",
+                actor="test:fixture",
                 revision_id=use_case_revision.id,
             )
 
@@ -154,17 +154,17 @@ def seed_approved_baseline(project: Path, *, feature: str | None = None, design_
             tdd_review_id = reviews.create_review(
                 document_id=str(tdd_meta["id"]),
                 revision_id=tdd_revision.id,
-                reviewer="Phase 13 isolated fixture",
-                actor="test:phase13-fixture",
+                reviewer="isolated fixture",
+                actor="test:fixture",
             )
             tdd_approval_id = None
             if design_approved:
                 tdd_approval_id = reviews.decide(
                     tdd_review_id,
                     decision="APPROVED",
-                    reviewer="Phase 13 isolated fixture",
+                    reviewer="isolated fixture",
                     reason="Fixture TDD baseline for isolated Planner acceptance testing.",
-                    actor="test:phase13-fixture",
+                    actor="test:fixture",
                     revision_id=tdd_revision.id,
                 )
             else:
@@ -195,7 +195,7 @@ def seed_approved_baseline(project: Path, *, feature: str | None = None, design_
         "jev": None,
         "review_id": use_case_review_id,
         "approval_id": use_case_approval_id,
-        "approved_by": "Phase 13 isolated fixture",
+        "approved_by": "isolated fixture",
         "approved_at": now,
     })
 
@@ -230,7 +230,7 @@ def seed_approved_baseline(project: Path, *, feature: str | None = None, design_
         "handoff": {"summary": "Fixture TDD baseline.", "concerns": []},
         "review_id": tdd_review_id,
         "approval_id": tdd_approval_id,
-        "approved_by": "Phase 13 isolated fixture" if design_approved else None,
+        "approved_by": "isolated fixture" if design_approved else None,
         "approved_at": now if design_approved else None,
     })
     if feature_row is not None:

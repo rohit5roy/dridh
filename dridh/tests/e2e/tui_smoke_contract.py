@@ -31,6 +31,7 @@ FULL_REQUIRED_SCREENSHOTS = (
     "19-merged",
     "20-pull-requests-merged",
     "21-automation-waiting",
+    "22-automation-auto-release",
 )
 
 MULTI_ONLY_REQUIRED_SCREENSHOTS = (
@@ -39,6 +40,7 @@ MULTI_ONLY_REQUIRED_SCREENSHOTS = (
     "19-merged",
     "20-pull-requests-merged",
     "21-automation-waiting",
+    "22-automation-auto-release",
 )
 
 FIRST_RUN_REQUIRED_SCREENSHOTS = (

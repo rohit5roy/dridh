@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pty_confirm import run_with_typed_confirmation  # noqa: E402
 from tui_smoke_contract import FULL_REQUIRED_SCREENSHOTS, validate_tui_evidence  # noqa: E402
 
 WORK = Path("/work")
@@ -41,9 +40,7 @@ STUB_PORT = 18090
 DRIDH = os.environ["DRIDH_BIN"]
 OPENCODE = os.environ["DRIDH_OPENCODE_BIN"]
 OPENCODE_VERSION = "opencode v2.4.2"  # the lock-pinned CI version (.github/scripts/opencode-cli); Dridh supports >= 2.2.5
-OBJECTIVE = "Create a greeting function with tests"
 DRIDH_BRIDGE_PATTERN = "/opt/dridh/venv/bin/dridh bridge"
-WORKER_PATTERN = "dridh/code-reacher"
 
 RESULTS: list[dict[str, Any]] = []
 COMMANDS: list[dict[str, Any]] = []
@@ -89,8 +86,6 @@ def base_env(**extra: str) -> dict[str, str]:
         "DRIDH_BIN": DRIDH,
         "DRIDH_OPENCODE_BIN": OPENCODE,
         "PYTHONDONTWRITEBYTECODE": "1",
-        # The retired generic workflow engine still drives E2E-14..30 (bridge, worker process and lease mechanics).
-        "DRIDH_LEGACY_WORKFLOW": "1",
     }
     env.update(extra)
     return env
@@ -215,46 +210,6 @@ def db(project: Path) -> sqlite3.Connection:
     return connection
 
 
-def workflow_status(project: Path, workflow: str) -> dict[str, Any]:
-    code, document, error = dridh_json(["workflow", "status", workflow, "--project", str(project)], project=project)
-    if code != 0 or document is None:
-        raise RuntimeError(f"workflow status failed: {error[:200]}")
-    return document
-
-
-def wait_for_worker(timeout: float = 90) -> bool:
-    return wait_until(lambda: bool(processes(WORKER_PATTERN)), timeout)
-
-
-def pty_approve(project: Path, workflow: str, answer: str | None = None) -> Any:
-    return run_with_typed_confirmation(
-        [DRIDH, "workflow", "approve", workflow, "--project", str(project)],
-        timeout=60,
-        answer=answer,
-    )
-
-
-def start_objective(project: Path, objective: str) -> tuple[str, str]:
-    code, document, error = dridh_json(["session", "start", f"Objective: {objective}", "--project", str(project)], project=project, timeout=900)
-    if code != 0 or document is None:
-        raise RuntimeError(f"session start failed: {error[:300]}")
-    match = re.search(r"wf-[0-9a-f]{12}", document["text"])
-    if not match:
-        raise RuntimeError(f"no workflow in coordinator reply: {document['text'][:200]}")
-    return document["session_id"], match.group(0)
-
-
-def approve_typed(project: Path, workflow: str) -> None:
-    status = workflow_status(project, workflow)
-    sha = status["plan"]["sha256"]
-    result = pty_approve(project, workflow)
-    if result.exit_code != 0 or not result.prompted:
-        raise RuntimeError(f"typed approval failed: exit {result.exit_code}")
-    if workflow_status(project, workflow)["state"] != "APPROVED":
-        raise RuntimeError("workflow not approved after typed confirmation")
-    FACTS.setdefault("approved_sha", {})[workflow] = sha
-
-
 def init_project(name: str) -> Path:
     project = PROJECTS / name
     project.mkdir(parents=True, exist_ok=True)
@@ -310,10 +265,7 @@ def main() -> int:
         agent_root = CONFIG / "agents" / "dridh"
         agents = sorted(p.relative_to(agent_root).as_posix() for p in agent_root.rglob("*.md"))
         expected_agents = {
-            "code-reacher.md",
             "coordinator.md",
-            "designer.md",
-            "documents.md",
             "executor.md",
             "ideator.md",
             "planner.md",
@@ -364,7 +316,7 @@ def main() -> int:
         code, status, error = dridh_json(["status", "--config-dir", str(CONFIG)], env=env)
         ok = (
             all(word in help_text for word in ("init", "install", "uninstall", "status", "session", "feature", "planner", "execute", "bridge"))
-            and " workflow " not in help_text  # the retired generic workflow group is hidden
+            and " workflow " not in help_text  # the generic workflow engine is gone, not hidden
             and code == 0 and status["runtime"]["installed"] is True and status["runtime"]["plugin_entry_present"] is True
             and status["runtime"]["default_agent"] is None
         )
@@ -390,77 +342,13 @@ def main() -> int:
     ))
 
     # Jev advisory integration check (disabled by default, fallback tested)
-    def jev_fallback_step() -> tuple[bool, Any]:
-        proj = init_project("jev")
-        code, created, _ = dridh_json(["workflow", "create", "Jev test", "--project", str(proj)], project=proj)
-        if code != 0:
-            return False, "create failed"
-        wf = created["workflow_id"]
-        # Plan without Jev (default: disabled, fallback used)
-        code, planned, _ = dridh_json(["workflow", "plan", wf, "--project", str(proj)], project=proj, timeout=900)
-        if code != 0:
-            return False, f"plan failed: {code}"
-        # Check ledger for JEV_PLAN_ANALYSIS event (should not be present when disabled)
-        events = [r["event_type"] for r in db(proj).execute("SELECT event_type FROM ledger WHERE workflow_id = ?", (wf,))]
-        return True, {"events": events, "jev_event_present": "JEV_PLAN_ANALYSIS" in events}
-
-    check("E2E-JEV", "Jev advisory integration: disabled by default, fallback used", jev_fallback_step)
-
     # Specialist agent E2E checks (each role through real OpenCode)
-    for specialist in ("ideator", "designer", "documents"):
+    for specialist in ("ideator", "technical-designer"):
         agent_id = f"dridh/{specialist}"
         probe = opencode_events(["--agent", agent_id, f"PROBE_SPECIALIST:{specialist}"], cwd=probe_project, env=env)
         calls = tool_outputs(probe)
         text = " ".join(e.get("part", {}).get("text", "") for e in probe if e.get("part", {}).get("type") == "text")
         check(f"E2E-SPEC-{specialist}", f"Specialist agent {agent_id} responds through OpenCode", lambda t=text: (bool(t) and len(t) > 10, t[:120]))
-
-    # Requirement clarification E2E check
-    def clarification_step() -> tuple[bool, Any]:
-        proj = init_project("clarify")
-        code, created, _ = dridh_json(["workflow", "create", "Clarify test", "--project", str(proj)], project=proj)
-        if code != 0:
-            return False, "create failed"
-        wf = created["workflow_id"]
-        code, _, _ = dridh_json(["workflow", "clarify", wf, "--question", "What format?", "--answer", "JSON", "--project", str(proj)], project=proj)
-        return code == 0, {"exit": code}
-
-    check("E2E-CLARIFY", "Requirement clarification is recorded", clarification_step)
-
-    # Integration QA E2E check
-    def qa_step() -> tuple[bool, Any]:
-        proj = init_project("qa")
-        code, created, _ = dridh_json(["workflow", "create", "QA test", "--project", str(proj)], project=proj)
-        if code != 0:
-            return False, "create failed"
-        wf = created["workflow_id"]
-        code, _, _ = dridh_json(["workflow", "qa", wf, "--task", "T-001", "--reviewer", "reviewer:alice", "--verdict", "PASS", "--detail", "Looks good", "--project", str(proj)], project=proj)
-        if code != 0:
-            return False, f"qa failed: {code}"
-        code, summary, _ = dridh_json(["workflow", "qa-summary", wf, "--project", str(proj)], project=proj)
-        return code == 0 and summary and len(summary.get("results", [])) == 1, {"exit": code, "count": len(summary.get("results", [])) if summary else 0}
-
-    check("E2E-QA", "Integration QA result is recorded", qa_step)
-
-    # QA integration gate E2E check
-    def qa_gate_step() -> tuple[bool, Any]:
-        proj = init_project("qagate")
-        code, created, _ = dridh_json(["workflow", "create", "QA gate test", "--project", str(proj)], project=proj)
-        if code != 0:
-            return False, "create failed"
-        wf = created["workflow_id"]
-        code, _, _ = dridh_json(["workflow", "plan", wf, "--project", str(proj)], project=proj, timeout=900)
-        if code != 0:
-            return False, f"plan failed: {code}"
-        # No QA -> not eligible
-        code, result, _ = dridh_json(["workflow", "check-integration", wf, "--task", "T-001", "--project", str(proj)], project=proj)
-        no_qa_blocked = (code == 0 and result and result.get("eligible") is False)
-        # Record passing QA
-        code, _, _ = dridh_json(["workflow", "qa", wf, "--task", "T-001", "--reviewer", "reviewer:bob", "--verdict", "PASS", "--detail", "OK", "--project", str(proj)], project=proj)
-        code, result2, _ = dridh_json(["workflow", "check-integration", wf, "--task", "T-001", "--project", str(proj)], project=proj)
-        qa_passes = (code == 0 and result2 and result2.get("eligible") is True)
-        return no_qa_blocked and qa_passes, {"no_qa_blocked": no_qa_blocked, "qa_passes": qa_passes}
-
-    check("E2E-QA-GATE", "QA integration gate blocks without QA and allows with passing QA", qa_gate_step)
 
     # Workspace initialisation and isolation (steps 11-13)
     alpha = init_project("alpha")
@@ -469,7 +357,7 @@ def main() -> int:
     def layout_step() -> tuple[bool, Any]:
         root = alpha / ".opencode" / "dridh"
         descriptor = json.loads((root / "workspace.json").read_text())
-        subdirs = all((root / name).is_dir() for name in ("state", "artifacts", "reports", "evidence", "logs"))
+        subdirs = all((root / name).is_dir() for name in ("state", "artifacts", "evidence", "logs"))
         ok = (
             descriptor["schema"] == "dridh.workspace" and descriptor["schema_version"] == 1
             and descriptor["project_root"] == str(alpha) and subdirs and "state/" in (root / ".gitignore").read_text()
@@ -486,25 +374,25 @@ def main() -> int:
         beta_id = json.loads((beta / ".opencode" / "dridh" / "workspace.json").read_text())["workspace_id"]
         gamma = PROJECTS / "gamma"
         shutil.copytree(alpha / ".opencode", gamma / ".opencode")
-        code, _, error = dridh_json(["workflow", "verify-ledger", "--project", str(gamma)], project=gamma, env=env)
-        ledger_beta = dridh_json(["workflow", "verify-ledger", "--project", str(beta)], project=beta, env=env)[1]
-        ok = alpha_id != beta_id and code == 8 and "STATE_CORRUPT" in error and ledger_beta and ledger_beta["events"] == 0
-        return ok, {"distinct_ids": alpha_id != beta_id, "copied_state_refused": "STATE_CORRUPT" in error, "beta_events": ledger_beta and ledger_beta["events"]}
+        code, _, error = dridh_json(["feature", "list", "--project", str(gamma)], project=gamma, env=env)
+        ledger_beta = (dridh_json(["integrity", "--project", str(beta)], project=beta, env=env)[1] or {}).get("ledger") or {}
+        ok = alpha_id != beta_id and code == 8 and "STATE_CORRUPT" in error and ledger_beta.get("events") == 0
+        return ok, {"distinct_ids": alpha_id != beta_id, "copied_state_refused": "STATE_CORRUPT" in error, "beta_events": ledger_beta.get("events")}
 
     check("E2E-13", "Two workspaces are isolated; a copied workspace state is refused", isolation_step)
 
-    # Coordinator session and objective (steps 14-18)
+    # Coordinator session (steps 14-16): started and resumed through OpenCode, recorded in the event ledger
     session_id = ""
-    workflow = ""
 
     def session_step() -> tuple[bool, Any]:
-        nonlocal session_id, workflow
-        session_id, workflow = start_objective(alpha, OBJECTIVE)
-        FACTS["alpha"] = {"session_id": session_id, "workflow": workflow}
-        coordinator_roles = [e for e in stub_entries() if e.get("role") == "dridh/coordinator"]
-        return bool(session_id and workflow), {"session_id": session_id, "workflow": workflow, "coordinator_requests": len(coordinator_roles)}
+        nonlocal session_id
+        code, document, error = dridh_json(["session", "start", "PROBE_RUNTIME", "--project", str(alpha)], project=alpha, timeout=900)
+        session_id = (document or {}).get("session_id", "")
+        FACTS["alpha"] = {"session_id": session_id}
+        ok = code == 0 and bool(session_id) and "RUNTIME_PROBE_DONE" in (document or {}).get("text", "")
+        return ok, {"session_id": session_id, "text": (document or {}).get("text", "")[:80], "error": error[:160]}
 
-    check("E2E-14", "Dridh session started and the objective submitted", session_step)
+    check("E2E-14", "Dridh session started through OpenCode and the Coordinator reached the bridge", session_step)
     check("E2E-15", "The Coordinator is explicitly selected for the Dridh session", lambda: (
         any(e.get("role") == "dridh/coordinator" for e in stub_entries()) and bool(session_id),
         {"coordinator_roles_seen": sorted({e.get("role") for e in stub_entries()})},
@@ -513,40 +401,11 @@ def main() -> int:
         "default_agent" not in json.loads((CONFIG / "opencode.json").read_text()), "no default_agent key",
     ))
 
-    def planning_step() -> tuple[bool, Any]:
-        status = workflow_status(alpha, workflow)
-        ledger = {row["event_type"] for row in db(alpha).execute("SELECT event_type FROM ledger WHERE workflow_id = ?", (workflow,))}
-        planners = [r for r in db(alpha).execute("SELECT agent, status FROM worker_runs WHERE workflow_id = ? AND purpose = 'plan'", (workflow,))]
-        ok = status["state"] == "AWAITING_APPROVAL" and {"WORKFLOW_CREATED", "PLAN_REQUESTED", "PLAN_VALIDATED"} <= ledger and planners and planners[0]["agent"] == "dridh/planner"
-        return bool(ok), {"state": status["state"], "planner_runs": [dict(r) for r in planners]}
-
-    check("E2E-17", "The objective is recorded as the workflow objective", lambda: (
-        workflow_status(alpha, workflow)["objective"].startswith("Create a greeting function"), workflow_status(alpha, workflow)["objective"],
-    ))
-    check("E2E-18", "Requirement intake and planning run through the dridh/planner worker", planning_step)
-
-    def task_structure() -> tuple[bool, Any]:
-        status = workflow_status(alpha, workflow)
-        tasks = {task["id"]: task for task in status["plan"]["tasks"]}
-        rows = {r["id"]: json.loads(r["acceptance"]) for r in db(alpha).execute("SELECT id, acceptance FROM tasks WHERE workflow_id = ?", (workflow,))}
-        ok = (
-            set(tasks) == {"T-001", "T-002"} and tasks["T-002"]["depends_on"] == ["T-001"]
-            and all(rows[key] for key in rows) and tasks["T-001"]["agent"] == "dridh/code-reacher"
-        )
-        return ok, {"tasks": list(tasks), "T-002_depends_on": tasks.get("T-002", {}).get("depends_on"), "acceptance_checks": {k: len(v) for k, v in rows.items()}}
-
-    check("E2E-19", "Tasks have IDs, dependencies and deterministic acceptance criteria", task_structure)
-
-    # Approval gates (step 26a-d) before the approval itself
-    check("E2E-26", "Approval gates fail closed: unapproved execution, scripted and wrong-typed approval are refused", lambda: approval_gates(alpha, workflow))
-
-    # Approved execution by the Coordinator and the workers (steps 20-25, 27-28)
     def resume_step() -> tuple[bool, Any]:
         set_control()
-        code, document, error = dridh_json(["session", "resume", session_id, f"Continue workflow {workflow}", "--project", str(alpha)], project=alpha, timeout=900)
+        code, document, error = dridh_json(["session", "resume", session_id, "PROBE_RUNTIME", "--project", str(alpha)], project=alpha, timeout=900)
         FACTS["alpha_resume"] = document
         return code == 0 and document is not None and document["mode"] == "resumed" and document["resumed"] is True, {"mode": document and document["mode"], "text": document and document["text"][:80], "error": error[:120]}
-
 
     def unknown_session_step() -> tuple[bool, Any]:
         code, document, error = dridh_json(["session", "resume", "ses_000000000000000000000001", "Continue", "--project", str(alpha)], project=alpha)
@@ -563,99 +422,26 @@ def main() -> int:
 
     check("E2E-28", "Session resume continues the registered session; unknown sessions are refused; fallback is recorded", session_step_28)
 
-    def execution_step() -> tuple[bool, Any]:
-        status = workflow_status(alpha, workflow)
-        states = {t["id"]: t["state"] for t in status["plan"]["tasks"]}
-        return status["state"] == "COMPLETED" and states == {"T-001": "DONE", "T-002": "DONE"}, {"state": status["state"], "tasks": states}
-
-    check("E2E-20", "The dridh/code-reacher worker is selected and invoked for each task", lambda: (
-        (lambda rows: {r["task_id"] for r in rows} == {"T-001", "T-002"} and all(r["agent"] == "dridh/code-reacher" for r in rows))(
-            list(db(alpha).execute("SELECT task_id, agent FROM worker_runs WHERE workflow_id = ? AND purpose = 'task'", (workflow,)))
-        ),
-        [dict(r) for r in db(alpha).execute("SELECT task_id, agent, status FROM worker_runs WHERE workflow_id = ? AND purpose = 'task'", (workflow,))],
-    ))
-    check("E2E-21", "Each worker runs in its own OpenCode session, not inside the Coordinator", lambda: (
-        (lambda rows: len(rows) == 2 and all(r["session_id"] and r["session_id"].startswith("ses_") for r in rows) and len({r["session_id"] for r in rows} | {session_id}) == 3)(
-            list(db(alpha).execute("SELECT session_id FROM worker_runs WHERE workflow_id = ? AND purpose = 'task'", (workflow,)))
-        ),
-        {"coordinator": session_id, "workers": [r["session_id"] for r in db(alpha).execute("SELECT session_id FROM worker_runs WHERE workflow_id = ? AND purpose = 'task'", (workflow,))]},
-    ))
-    check("E2E-22", "Approved workflow completes; worker results return to the Coordinator through the bridge", lambda: (
-        execution_step()[0] and any(e.get("role") == "dridh/coordinator" and '"outcome":"DONE"' in e.get("last_result_head", "") for e in stub_entries()),
-        "workflow COMPLETED and coordinator observed a DONE outcome",
-    ))
-
-    # Parallel execution check: create a workflow with independent tasks and run with --parallel
-    def parallel_step() -> tuple[bool, Any]:
-        proj = init_project("parallel")
-        # Create workflow with two independent tasks
-        code, created, error = dridh_json(["workflow", "create", "Parallel task test", "--project", str(proj)], project=proj)
-        if code != 0 or created is None:
-            return False, f"create failed: {error[:120]}"
-        wf = created["workflow_id"]
-        # Plan manually via CLI (planner stub returns plan with T-001, T-002)
-        code, planned, error = dridh_json(["workflow", "plan", wf, "--project", str(proj)], project=proj, timeout=900)
-        if code != 0:
-            return False, f"plan failed: {error[:120]}"
-        approve_typed(proj, wf)
-        code, run_result, error = dridh_json(["workflow", "run", wf, "--project", str(proj), "--parallel", "--concurrency", "2"], project=proj, timeout=900)
-        if code != 0 or run_result is None:
-            return False, f"run failed: {error[:120]}"
-        status = workflow_status(proj, wf)
-        tasks = {t["id"]: t["state"] for t in status["plan"]["tasks"]}
-        return status["state"] == "COMPLETED" and all(s == "DONE" for s in tasks.values()), {"state": status["state"], "tasks": tasks, "outcome": run_result.get("outcome")}
-
-    # Note: parallel_step requires a plan with independent tasks. The stub returns the standard plan
-    # with T-002 depending on T-001, so this tests the parallel runner with a dependency chain.
-    # A true parallel test would need a plan with independent tasks.
-    check("E2E-22P", "Parallel execution runner completes a workflow", parallel_step)
-    check("E2E-23", "Deterministic acceptance checks run on the worker results", lambda: (
-        (lambda rows: sorted((r["task_id"], r["check_type"].split(":")[0]) for r in rows) == [("T-001", "file_contains"), ("T-001", "file_exists"), ("T-002", "command")] and all(r["passed"] == 1 for r in rows))(
-            list(db(alpha).execute("SELECT task_id, check_type, passed FROM acceptance_results WHERE workflow_id = ?", (workflow,)))
-        ),
-        [dict(r) for r in db(alpha).execute("SELECT task_id, check_type, passed, detail FROM acceptance_results WHERE workflow_id = ?", (workflow,))][:6],
-    ))
-
-    def transitions_step() -> tuple[bool, Any]:
-        events = [r["event_type"] for r in db(alpha).execute("SELECT event_type FROM ledger WHERE workflow_id = ? ORDER BY seq", (workflow,))]
-        ok = events.count("TASK_STARTED") == 2 and events.count("TASK_COMPLETED") == 2 and "WORKFLOW_VERIFYING" in events and "WORKFLOW_COMPLETED" in events
-        return ok, {"task_started": events.count("TASK_STARTED"), "task_completed": events.count("TASK_COMPLETED")}
-
-    check("E2E-24", "Task and workflow transitions are recorded in order", transitions_step)
-
     def ledger_step() -> tuple[bool, Any]:
-        verdict = dridh_json(["workflow", "verify-ledger", "--project", str(alpha)], project=alpha)[1]
+        code, verdict, error = dridh_json(["integrity", "--project", str(alpha)], project=alpha)
         types = {r["event_type"] for r in db(alpha).execute("SELECT event_type FROM ledger")}
-        ok = verdict["ok"] is True and {"SESSION_STARTED", "APPROVAL_GRANTED", "WORKER_STARTED", "WORKFLOW_COMPLETED", "SESSION_RESUMED"} <= types
-        return ok, {"events": verdict["events"], "head": verdict["head"][:16]}
+        ledger = (verdict or {}).get("ledger") or {}
+        ok = code == 0 and ledger.get("ok") is True and {"SESSION_STARTED", "SESSION_RESUMED", "SESSION_REFUSED"} <= types
+        return ok, {"events": ledger.get("events"), "head": (ledger.get("head") or "")[:16], "types": sorted(types), "error": error[:120]}
 
-    check("E2E-25", "The ledger is persistent, hash-chained and verifies", ledger_step)
-
-    def report_step() -> tuple[bool, Any]:
-        report = alpha / ".opencode" / "dridh" / "reports" / f"{workflow}.md"
-        as_json = alpha / ".opencode" / "dridh" / "artifacts" / workflow / "report.json"
-        text = report.read_text() if report.exists() else ""
-        ok = "COMPLETED" in text and "| PASS |" in text and "human:" in text and as_json.exists()
-        shutil.copy(report, EVIDENCE / "report.md") if report.exists() else None
-        shutil.copy(as_json, EVIDENCE / "report.json") if as_json.exists() else None
-        return ok, {"report_bytes": len(text), "json_exists": as_json.exists()}
-
-    check("E2E-27", "Completion report and machine-readable report are generated from persisted state", report_step)
-
-    # Cancellation, timeout and recovery (steps 29-30)
-    check("E2E-29", "Timeout is classified, retried and exhausted; cancellation and recovery propagate", lambda: timeout_and_cancellation())
-    check("E2E-30", "Recovery after a killed bridge uses the expired lease and completes the workflow", lambda: recovery_after_kill())
+    check("E2E-25", "The event ledger is persistent, hash-chained and verifies through dridh integrity", ledger_step)
 
     # Isolation (step 31)
     check("E2E-31", "Ordinary sessions, workers and workspaces stay isolated from Dridh state", lambda: isolation_checks(beta, alpha))
 
-    # Phase 13 Planner lifecycle is separate from the generic legacy Planner scenario above.
-    phase13_planner_checks()
+    # Planner lifecycle is separate from the generic legacy Planner scenario above.
+    planner_checks()
     code_reacher_checks()
     worktree_permission_checks()
     multi = multi_repository_step()
     tui_smoke_step(multi)
     multi_repository_merge_check(multi)
+    supervisor_auto_release_check()
 
     # Results
     passed = sum(1 for r in RESULTS if r["status"] == "PASS")
@@ -704,6 +490,21 @@ def multi_repository_step() -> dict[str, Any] | None:
     return {"project": project, **result} if ok else None
 
 
+def supervisor_auto_release_check() -> None:
+    """E2E-50: from the packaged install, Dridh's supervisor takes an approved design to a released lot on its own, as
+    DRIDH-AUTO decisions. Model, container and Jev boundaries are doubles (automation_fixture.py); not qualification."""
+    project = PROJECTS / "auto-release"
+    completed = subprocess.run([str(Path(DRIDH).with_name("python")), "/opt/e2e/automation_fixture.py", "auto-release", str(project)],
+                               env=base_env(), capture_output=True, text=True, timeout=600, check=False)
+    try:
+        result = json.loads(completed.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        result = {"error": (completed.stdout + completed.stderr)[-600:]}
+    types = [d.get("decision_type") for d in result.get("decisions", [])]
+    ok = completed.returncode == 0 and types == ["PLAN_EXECUTION_READY", "LOT_RELEASE"] and result.get("run_started") == 1
+    record("E2E-50", "The supervisor marks the plan ready, starts the run and releases an eligible lot as DRIDH-AUTO", ok, result)
+
+
 def multi_repository_merge_check(multi: dict[str, Any] | None) -> None:
     """E2E-49: the merge started from the terminal panel went through every PR in dependency order, documents last."""
     import multi_repo_fixture as fixture
@@ -723,7 +524,7 @@ def multi_repository_merge_check(multi: dict[str, Any] | None) -> None:
 def tui_smoke_step(multi: dict[str, Any] | None = None) -> None:
     """Drive the packaged install through the real terminal UI and retain its screen evidence."""
     output = EVIDENCE / "tui-screens"
-    project = PROJECTS / "phase13-planner"
+    project = PROJECTS / "planner-project"
     try:
         review = prepare_tui_review(project)
     except Exception as exc:  # noqa: BLE001 - report fixture failures as a mandatory E2E check
@@ -773,7 +574,7 @@ def prepare_tui_review(project: Path) -> dict[str, Any]:
         metadata = documents.document_metadata(use_cases)
         revision = documents.current_revision(use_cases)
         if metadata is None or revision is None:
-            raise RuntimeError("the Phase 13 fixture has no current Use Cases revision")
+            raise RuntimeError("the fixture has no current Use Cases revision")
         repository = ReviewRepository(connection, info.workspace_id)
         review_id = repository.create_review(document_id=str(metadata["id"]), revision_id=revision.id,
                                              reviewer="TUI smoke fixture", actor="test:tui-smoke")
@@ -791,7 +592,7 @@ def prepare_tui_review(project: Path) -> dict[str, Any]:
     flow = next(iter(flows), None)
     story = next((story_id for story_id, owned in ownership.items() if flow in owned), None)
     if flow is None or story is None:
-        raise RuntimeError("the Phase 13 fixture has no story linked to an approved flow")
+        raise RuntimeError("the fixture has no story linked to an approved flow")
     # E2E-46 imports a legacy-format ledger from the project root. Carry that row into the workspace ledger so this
     # additional screenshot-only draft gets the next deterministic ID rather than colliding with the existing LDG-01.
     canonical_ledger = project / ledger_path(info)
@@ -805,8 +606,8 @@ def prepare_tui_review(project: Path) -> dict[str, Any]:
 
 
 
-def phase13_planner_checks() -> None:
-    """Exercise the real Phase 13 PlannerService against the deterministic model boundary."""
+def planner_checks() -> None:
+    """Exercise the real PlannerService against the deterministic model boundary."""
     from planner_test_helpers import seed_approved_baseline
 
     from dridh.integrations.opencode import OpenCodeRunner
@@ -816,7 +617,7 @@ def phase13_planner_checks() -> None:
     from dridh.state.planning import PlanningRepository
     from dridh.state.store import StateStore
 
-    project = PROJECTS / "phase13-planner"
+    project = PROJECTS / "planner-project"
     session_id = ""
     service = None
     started: dict[str, Any] | None = None
@@ -841,7 +642,7 @@ def phase13_planner_checks() -> None:
         setup_error = f"{type(exc).__name__}: {exc}"
 
     start_ok = bool(started and session_id and started.get("status") == "INQUIRY" and started.get("stories", 0) > 0)
-    record("E2E-35", "Phase 13 planner.start runs the real OpenCode Indexer and persists its proposal",
+    record("E2E-35", "planner.start runs the real OpenCode Indexer and persists its proposal",
            start_ok, started or setup_error)
 
     if service is not None and session_id:
@@ -852,7 +653,7 @@ def phase13_planner_checks() -> None:
     status_ok = bool(discovered and discovered.get("session_id") == session_id
                      and discovered.get("status") == "INQUIRY" and discovered.get("stories", 0) > 0
                      and discovered.get("resumable") is True)
-    record("E2E-36", "Phase 13 planner.status returns the resumable persisted discovery session",
+    record("E2E-36", "planner.status returns the resumable persisted discovery session",
            status_ok, discovered or setup_error)
 
     if service is not None and session_id:
@@ -865,7 +666,7 @@ def phase13_planner_checks() -> None:
                          and generated.get("generated", {}).get("component_count", 0) > 0
                          and generated.get("generated", {}).get("test_phase_count", 0) > 0
                          and (generated.get("jev_checkpoint") or {}).get("advisory") is True)
-    record("E2E-37", "Phase 13 planner.generate creates central, component, phase and Table 15 plans",
+    record("E2E-37", "planner.generate creates central, component, phase and Table 15 plans",
            generation_ok, generated or setup_error)
 
     pre_approval: dict[str, Any] = {}
@@ -890,7 +691,7 @@ def phase13_planner_checks() -> None:
     gate_ok = bool(gate and gate.get("unlocked") is True and gate.get("session_id") == session_id
                    and pre_approval.get("unlocked") is False and pre_approval.get("plan_valid") is True
                    and pre_approval.get("unchecked_refused") is True)
-    record("E2E-38", "Phase 13 planner.gate stays closed until revision-bound human approval, then unlocks after SQLite reconciliation",
+    record("E2E-38", "planner.gate stays closed until revision-bound human approval, then unlocks after SQLite reconciliation",
            gate_ok, gate or setup_error)
 
     artifact_details: dict[str, Any] = {"files": 0, "sqlite_reconciled": 0, "missing": [], "validation_failures": []}
@@ -956,7 +757,7 @@ def phase13_planner_checks() -> None:
             )
         except Exception as exc:  # noqa: BLE001
             artifact_details["exception"] = f"{type(exc).__name__}: {exc}"
-    record("E2E-39", "Phase 13 generated artifacts exist, validate and match their SQLite revisions",
+    record("E2E-39", "generated artifacts exist, validate and match their SQLite revisions",
            artifacts_ok, artifact_details)
 
     required_roles = {
@@ -969,7 +770,7 @@ def phase13_planner_checks() -> None:
     models_seen = {item.get("model") for item in planner_entries}
     stub_ok = required_roles <= roles_seen and bool(planner_entries) and models_seen <= {"scripted", "dridhtest/scripted"}
     detail = {"roles": sorted(roles_seen), "models": sorted(str(value) for value in models_seen), "requests": len(planner_entries)}
-    record("E2E-40", "Phase 13 Indexer, Component and Testing workers each execute through OpenCode's stub model boundary",
+    record("E2E-40", "Indexer, Component and Testing workers each execute through OpenCode's stub model boundary",
            stub_ok, detail)
     # E2E-41: the feature lifecycle consumes the real gates (Ideator, Designer, Planner) and stops at EXECUTION.
     lifecycle_detail: Any = "planner gate was not unlocked"
@@ -1025,7 +826,7 @@ def phase13_planner_checks() -> None:
         except Exception as exc:  # noqa: BLE001 - recorded as a failed mandatory check
             ledger_detail = f"{type(exc).__name__}: {exc}"
     record("E2E-46", "Ledger import, reconciliation, drift detection and repair work from the packaged install", ledger_ok, ledger_detail)
-    FACTS["phase13_planner"] = {
+    FACTS["planner"] = {
         "project": str(project),
         "session_id": session_id,
         "status": generated and generated.get("status"),
@@ -1119,7 +920,7 @@ def delivery_plan_run(info: Any, planner: Any, project: Path, run_id: str) -> di
     def git(*args: str, cwd: Path = project) -> str:
         return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
-    remote = project.parent / "phase13-origin.git"
+    remote = project.parent / "planner-origin.git"
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
     git("branch", "-M", "main")
     git("remote", "add", "origin", str(remote))
@@ -1186,12 +987,12 @@ def worktree_permission_checks() -> None:
     try:
         env = base_env()
         # A first session registers the project with OpenCode (the worktree API needs a known project id).
-        opencode_events(["--agent", "dridh/code-reacher", "ping"], cwd=project, env=env)
+        opencode_events(["--agent", "dridh/executor", "ping"], cwd=project, env=env)
         listing = run([OPENCODE, "--standalone", "api", "GET", "/api/project"], env=env, cwd=project, timeout=120).stdout
         project_id = next(p["id"] for p in json.loads(listing) if Path(p["canonical"]).resolve() == project.resolve())
         outcomes: dict[str, Any] = {}
         survives: dict[str, bool] = {}
-        for agent in ("dridh/code-reacher", "dridh/executor"):
+        for agent in ("dridh/executor",):
             created = run([OPENCODE, "--standalone", "api", "POST", "/api/worktree", "-H", "content-type: application/json",
                            "-d", json.dumps({"projectID": project_id, "name": "probe-" + agent.split("/")[1]})], env=env, cwd=project, timeout=120)
             target = Path(json.loads(created.stdout)["directory"])
@@ -1208,7 +1009,7 @@ def worktree_permission_checks() -> None:
                  for v in outcomes.values()) and all(survives.values())
     except Exception as exc:  # noqa: BLE001 - recorded as a failed mandatory check
         detail = f"{type(exc).__name__}: {exc}"
-    record("E2E-45", "OpenCode permission rules refuse removal of an OpenCode-registered worktree for both worker profiles and it survives", ok, detail)
+    record("E2E-45", "OpenCode permission rules refuse removal of an OpenCode-registered worktree for the Executor and it survives", ok, detail)
 
 
 def ledger_checks(project: Path) -> dict[str, Any]:
@@ -1263,121 +1064,9 @@ def code_reacher_checks() -> None:
     record("E2E-42", "Code Reacher indexes Python, TypeScript and Java and answers queries from the packaged install", ok, detail)
 
 
-def approval_gates(project: Path, workflow: str) -> tuple[bool, Any]:
-    entries = [e for e in stub_entries() if e.get("role") == "dridh/coordinator"]
-    refused_in_session = any("not been approved" in e.get("last_result_head", "") for e in entries)
-    code, _, error = dridh_json(["workflow", "approve", workflow, "--project", str(project)], project=project, env=base_env())
-    no_tty = code == 5 and "AUTHORIZATION_DENIED" in error
-    wrong = pty_approve(project, workflow, answer=f"APPROVE {workflow} 000000000000")
-    state_after_wrong = workflow_status(project, workflow)["state"]
-    wrong_refused = wrong.exit_code == 5 and state_after_wrong == "AWAITING_APPROVAL"
-    FACTS["gates"] = {"unapproved_execute_refused": refused_in_session, "no_terminal_refused": no_tty, "wrong_confirmation_refused": wrong_refused}
-    approve_typed(project, workflow)
-    return refused_in_session and no_tty and wrong_refused, FACTS["gates"]
-
-
-def timeout_and_cancellation() -> tuple[bool, Any]:
-    details: dict[str, Any] = {}
-    delta = init_project("delta")
-    _, delta_wf = start_objective_via_cli(delta)
-    approve_typed(delta, delta_wf)
-    set_control(code_reacher_delay=60)
-    timeout_env = base_env(DRIDH_WORKER_TIMEOUT_SECONDS="5")
-    code, run_document, error = dridh_json(["workflow", "run", delta_wf, "--project", str(delta)], project=delta, env=timeout_env, timeout=900)
-    status = workflow_status(delta, delta_wf)
-    task = next(t for t in status["plan"]["tasks"] if t["id"] == "T-001")
-    details["timeout"] = {"outcome": run_document and run_document["outcome"], "state": status["state"], "attempts": task["attempts"], "failure_code": task["failure_code"]}
-    timeout_ok = status["state"] == "FAILED" and task["failure_code"] == "WORKER_TIMEOUT" and task["attempts"] == 2
-    leftover_after_timeout = wait_until(lambda: not processes(WORKER_PATTERN), 40)
-    details["timeout"]["no_worker_left"] = leftover_after_timeout
-
-    epsilon = init_project("epsilon")
-    eps_session, eps_wf = start_objective(epsilon, OBJECTIVE)
-    approve_typed(epsilon, eps_wf)
-    set_control(code_reacher_delay=120)
-    coordinator_env = base_env()
-    proc = subprocess.Popen(
-        [DRIDH, "session", "resume", eps_session, f"Continue workflow {eps_wf}", "--project", str(epsilon)],
-        env=coordinator_env,
-        cwd=str(epsilon),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
-    started = wait_for_worker(120)
-    children = [p for p in processes("opencode") if p[1] == proc.pid]
-    outer = children[0][0] if children else None
-    if outer is not None:
-        os.kill(outer, signal.SIGKILL)
-    gone = wait_until(lambda: not processes(WORKER_PATTERN) and not processes(DRIDH_BRIDGE_PATTERN), 60)
-    proc.wait(timeout=120)
-    cancelled_state = workflow_status(epsilon, eps_wf)["state"]
-    cancel_events = [r["event_type"] for r in db(epsilon).execute("SELECT event_type FROM ledger WHERE workflow_id = ?", (eps_wf,))]
-    details["cancellation"] = {"worker_seen": started, "outer_killed": outer is not None, "state": cancelled_state, "no_bridge_or_worker_left": gone, "cancelled_recorded": "WORKFLOW_CANCELLED" in cancel_events}
-    cancel_ok = started and outer is not None and gone and cancelled_state == "CANCELLED" and "WORKFLOW_CANCELLED" in cancel_events
-    FACTS["timeout_cancel"] = details
-    return timeout_ok and leftover_after_timeout and cancel_ok, details
-
-
-def start_objective_via_cli(project: Path) -> tuple[str, str]:
-    code, created, error = dridh_json(["workflow", "create", OBJECTIVE, "--project", str(project)], project=project)
-    if code != 0 or created is None:
-        raise RuntimeError(f"workflow create failed: {error[:200]}")
-    code, planned, error = dridh_json(["workflow", "plan", created["workflow_id"], "--project", str(project)], project=project, timeout=900)
-    if code != 0 or planned is None:
-        raise RuntimeError(f"workflow plan failed: {error[:200]}")
-    return "", created["workflow_id"]
-
-
-def recovery_after_kill() -> tuple[bool, Any]:
-    zeta = init_project("zeta")
-    zeta_session, zeta_wf = start_objective(zeta, OBJECTIVE)
-    approve_typed(zeta, zeta_wf)
-    set_control(code_reacher_delay=25)
-    recovery_env = base_env(DRIDH_LEASE_TTL_SECONDS="3")
-    proc = subprocess.Popen(
-        [DRIDH, "session", "resume", zeta_session, f"Continue workflow {zeta_wf}", "--project", str(zeta)],
-        env=recovery_env,
-        cwd=str(zeta),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
-    worker_seen = wait_for_worker(120)
-    bridges = processes(DRIDH_BRIDGE_PATTERN)
-    killed = False
-    if bridges:
-        os.kill(bridges[0][0], signal.SIGKILL)
-        killed = True
-    in_progress = [dict(r) for r in db(zeta).execute("SELECT id, state, lease_expires_at FROM tasks WHERE workflow_id = ? AND state = 'IN_PROGRESS'", (zeta_wf,))]
-    time.sleep(6)
-    proc.wait(timeout=120)
-    set_control(code_reacher_delay=0)
-    code, document, error = dridh_json(["workflow", "run", zeta_wf, "--project", str(zeta)], project=zeta, env=recovery_env, timeout=900)
-    status = workflow_status(zeta, zeta_wf)
-    events = [r["event_type"] for r in db(zeta).execute("SELECT event_type FROM ledger WHERE workflow_id = ?", (zeta_wf,))]
-    task = next(t for t in status["plan"]["tasks"] if t["id"] == "T-001")
-    orphan_exited = wait_until(lambda: not processes(WORKER_PATTERN), 60)
-    details = {
-        "worker_seen": worker_seen,
-        "bridge_killed": killed,
-        "in_progress_before_kill": len(in_progress),
-        "run_outcome": document and document["outcome"],
-        "state": status["state"],
-        "interrupted_recorded": "TASK_INTERRUPTED" in events,
-        "attempts": task["attempts"],
-        "orphaned_worker_exited": orphan_exited,
-    }
-    FACTS["recovery"] = details
-    ok = worker_seen and killed and in_progress and document and document["outcome"] == "COMPLETED" and "TASK_INTERRUPTED" in events
-    return bool(ok), details
-
-
 def isolation_checks(beta: Path, alpha: Path) -> tuple[bool, Any]:
-    beta_events = dridh_json(["workflow", "verify-ledger", "--project", str(beta)], project=beta)[1]["events"]
-    probe = opencode_events(["--agent", "dridh/code-reacher", "PROBE_EXECUTE"], cwd=alpha, env=base_env())
+    beta_events = ((dridh_json(["integrity", "--project", str(beta)], project=beta)[1] or {}).get("ledger") or {}).get("events")
+    probe = opencode_events(["--agent", "dridh/executor", "PROBE_EXECUTE"], cwd=alpha, env=base_env())
     denied = [c for c in tool_outputs(probe) if c["tool"] == "execute" and c["status"] == "error"]
     ordinary = opencode_events(["hello from an ordinary session"], cwd=beta, env=base_env())
     ordinary_text = " ".join(part.get("text", "") for e in ordinary for part in [e.get("part", {})] if part.get("type") == "text")

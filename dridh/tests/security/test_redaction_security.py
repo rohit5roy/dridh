@@ -1,4 +1,4 @@
-"""Phase 1.5 security regression suite for credential redaction."""
+"""Security regression suite for credential redaction."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Subprocess-level tests for `dridh validate` and `dridh ledger` (Phase 6).
+"""Subprocess-level tests for `dridh validate` and `dridh ledger`.
 
 These run the real CLI in a child process. Ledger approval is exercised through a
 pseudo-terminal so the TTY gate is tested as a human would meet it, and through a
@@ -301,7 +301,7 @@ def test_ledger_decisions_loader_is_empty_for_fresh_workspace(workspace: Path) -
 
 
 
-# Packaged Phase 6 contract registry
+# Packaged contract registry
 
 
 def test_contract_bundle_cli_reports_integrity_verified(tmp_path: Path) -> None:

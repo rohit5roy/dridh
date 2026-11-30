@@ -1,4 +1,4 @@
-"""Phase 12 agent profile roster and packaged worker permissions."""
+"""Agent profile roster and packaged worker permissions."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ EXPECTED = {
 }
 
 
-def test_all_phase12_profiles_are_registered_and_packaged() -> None:
+def test_all_designer_profiles_are_registered_and_packaged() -> None:
     for agent_id, relative_path in EXPECTED.items():
         assert agent_id in PROFILES
         content = (ROOT / relative_path).read_text(encoding="utf-8")

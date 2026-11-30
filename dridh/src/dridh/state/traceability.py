@@ -1,4 +1,4 @@
-"""Traceability read model for Phase 5.
+"""Traceability read model.
 
 Builds a deterministic, workspace-scoped traceability view from canonical SQLite
 relationships. It intentionally does not duplicate relationship facts or derive

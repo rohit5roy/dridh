@@ -1,4 +1,4 @@
-"""Design domain repository (Phase 5 increment 2): components, design decisions and traceability.
+"""Design domain repository: components, design decisions and traceability.
 
 Sources:
 - A feature TDD (Stage 2) defines components (``### CMP-NN:``), feature design decisions

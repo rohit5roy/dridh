@@ -1,4 +1,4 @@
-"""Phase 12 Technical Designer lifecycle, traceability and approval-gate tests."""
+"""Technical Designer lifecycle, traceability and approval-gate tests."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ RISK_CONTROLS = [{"flag": flag, "value": "NO", "rationale": "Not part of this or
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "ideator"
 
 
-class Phase12Workers:
+class StubWorkers:
     def run_sync(self, *, agent: str, prompt: str, model: str | None = None, title: str | None = None):
         if agent == "dridh/workers/ideator-inquirer":
             result = {
@@ -119,7 +119,7 @@ def workspace(tmp_path: Path):
 
 
 def approved_ideator(info: Any) -> str:
-    ideator = IdeatorService(info, runner=Phase12Workers(), jev_client=JevClient(base_url=""))
+    ideator = IdeatorService(info, runner=StubWorkers(), jev_client=JevClient(base_url=""))
     session_id = ideator.start(
         "Create an order intake capability.",
         existing_context="Customers currently submit orders by email.",
@@ -164,7 +164,7 @@ def approved_ideator(info: Any) -> str:
 
 def complete_designer(info: Any, *, evidence: str = "Code Reacher: existing service map and repository inventory verified.") -> tuple[DesignerService, str]:
     ideator_session_id = approved_ideator(info)
-    designer = DesignerService(info, runner=Phase12Workers())
+    designer = DesignerService(info, runner=StubWorkers())
     started = designer.start(
         ideator_session_id,
         feature="order-intake",
@@ -187,9 +187,9 @@ def complete_designer(info: Any, *, evidence: str = "Code Reacher: existing serv
 
 def test_technical_designer_refuses_unapproved_use_case_baseline(tmp_path: Path) -> None:
     _, info = workspace(tmp_path)
-    ideator = IdeatorService(info, runner=Phase12Workers(), jev_client=JevClient(base_url=""))
+    ideator = IdeatorService(info, runner=StubWorkers(), jev_client=JevClient(base_url=""))
     session_id = ideator.start("Build order intake")["session_id"]
-    designer = DesignerService(info, runner=Phase12Workers())
+    designer = DesignerService(info, runner=StubWorkers())
 
     with pytest.raises(DridhError) as locked:
         designer.start(session_id, feature="order-intake")
@@ -197,11 +197,13 @@ def test_technical_designer_refuses_unapproved_use_case_baseline(tmp_path: Path)
 
 
 def test_planner_is_blocked_after_use_case_approval_until_tdd_is_human_approved(tmp_path: Path) -> None:
+    from dridh.planner.service import PlannerService
+
     _, info = workspace(tmp_path)
-    approved_ideator(info)
+    _designer, session_id = complete_designer(info)  # the inquiry is complete, but no TDD is generated or approved
 
     with pytest.raises(DridhError) as blocked:
-        DesignerService.require_planner_gate(info)
+        PlannerService(info).start(session_id)
     assert blocked.value.code is ErrorCode.DEPENDENCY_NOT_READY
     assert "TDD" in blocked.value.message
 
@@ -223,7 +225,7 @@ def test_designer_inquiry_generation_table13_reconciliation_and_terminal_approva
     assert generated["gate"]["unlocked"] is False
     assert generated["jev_checkpoint"]["advisory"] is True and generated["jev_checkpoint"]["flagged"] is False  # recorded, never a gate
 
-    tdd_path = project / "order-intake_tdd.md"
+    tdd_path = project / "docs/dridh/000-UNASSIGNED/002-TECHNICAL-DESIGN.md"
     document = tdd_path.read_text(encoding="utf-8")
     result = validate_tdd(document, file=tdd_path.name)
     assert result.ok, result.errors
@@ -238,8 +240,8 @@ def test_designer_inquiry_generation_table13_reconciliation_and_terminal_approva
     assert "<aside" not in document and "<!--" not in document
 
     with StateStore(info.state_db, info.workspace_id) as store:
-        metadata = DocumentRepository(store.connection, info.workspace_id).document_metadata(tdd_path.name)
-        revision = DocumentRepository(store.connection, info.workspace_id).current_revision(tdd_path.name)
+        metadata = DocumentRepository(store.connection, info.workspace_id).document_metadata(tdd_path.relative_to(project).as_posix())
+        revision = DocumentRepository(store.connection, info.workspace_id).current_revision(tdd_path.relative_to(project).as_posix())
         assert metadata is not None and revision is not None
         assert revision.content_sha256 == generated["document"]["sha256"]
         review = store.connection.execute(
@@ -258,8 +260,6 @@ def test_designer_inquiry_generation_table13_reconciliation_and_terminal_approva
     )
     assert approved["status"] == "APPROVED"
     assert approved["gate"]["unlocked"] is True
-    planner_gate = DesignerService.require_planner_gate(info)
-    assert planner_gate is not None and planner_gate["unlocked"] is True
 
 
 def test_tdd_gate_closes_when_document_changes_after_approval(tmp_path: Path) -> None:
@@ -270,7 +270,7 @@ def test_tdd_gate_closes_when_document_changes_after_approval(tmp_path: Path) ->
     tick_review(designer.workspace, challenge["review_id"])
     designer.approve(session_id, reviewer="Engineering Owner", confirmation=challenge["confirmation"])
 
-    target = project / "order-intake_tdd.md"
+    target = project / "docs/dridh/000-UNASSIGNED/002-TECHNICAL-DESIGN.md"
     target.write_text(target.read_text(encoding="utf-8") + "\nManual edit after approval.\n", encoding="utf-8")
     gate = designer.gate(session_id)
     assert gate["unlocked"] is False
@@ -285,7 +285,7 @@ def test_tdd_gate_closes_when_approved_use_case_source_changes(tmp_path: Path) -
     tick_review(designer.workspace, challenge["review_id"])
     designer.approve(session_id, reviewer="Engineering Owner", confirmation=challenge["confirmation"])
 
-    canonical = project / "001-USE-CASES.md"
+    canonical = project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md"
     canonical.write_text(canonical.read_text(encoding="utf-8") + "\nManual requirement change.\n", encoding="utf-8")
     gate = designer.gate(session_id)
     assert gate["unlocked"] is False
@@ -295,7 +295,7 @@ def test_tdd_gate_closes_when_approved_use_case_source_changes(tmp_path: Path) -
 def test_tdd_traceability_must_cover_every_approved_flow(tmp_path: Path) -> None:
     _, info = workspace(tmp_path)
     ideator_session_id = approved_ideator(info)
-    designer = DesignerService(info, runner=Phase12Workers())
+    designer = DesignerService(info, runner=StubWorkers())
     source = designer.start(ideator_session_id, feature="order-intake")
     payload = designer._load(source["session_id"])
     source_record = designer._validate_source_current(payload)
@@ -351,14 +351,14 @@ def test_an_existing_codebase_design_gets_code_reacher_evidence_from_the_index(t
     info, _ = init_workspace(project, mode="existing")
     CodeIndexer(info).index(embed=False)
     ideator_id = approved_ideator(info)
-    designer = DesignerService(info, runner=Phase12Workers())
+    designer = DesignerService(info, runner=StubWorkers())
     started = designer.start(ideator_id, feature="add-farewell")
     evidence = designer._load(started["session_id"])["code_reacher_evidence"]
     assert evidence.startswith("Code Reacher index run ") and "greeter/__init__.py [python]" in evidence
     assert "function greeter.greet: greet(name: str) -> str (greeter/__init__.py:1)" in evidence and "_hidden" not in evidence
 
-    supplied = DesignerService(info, runner=Phase12Workers())._load  # an explicit caller-supplied evidence string still wins
-    other = DesignerService(info, runner=Phase12Workers()).start(ideator_id, feature="other", code_reacher_evidence="Owner-verified facts.")
+    supplied = DesignerService(info, runner=StubWorkers())._load  # an explicit caller-supplied evidence string still wins
+    other = DesignerService(info, runner=StubWorkers()).start(ideator_id, feature="other", code_reacher_evidence="Owner-verified facts.")
     assert supplied(other["session_id"])["code_reacher_evidence"] == "Owner-verified facts."
 
 
@@ -402,4 +402,4 @@ def test_an_interrupted_document_write_still_restores_the_previous_tdd(tmp_path:
     monkeypatch.setattr(designer_module, "_atomic_write", broken_write)
     with pytest.raises(OSError):
         designer.generate(session_id, model="m")
-    assert not list(info.project_root.glob("*_tdd.md"))  # nothing half-made is left behind
+    assert not (info.project_root / "docs/dridh/000-UNASSIGNED" / "002-TECHNICAL-DESIGN.md").exists()  # nothing half-made is left behind

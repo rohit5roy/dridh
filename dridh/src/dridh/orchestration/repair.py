@@ -27,7 +27,7 @@ from typing import Any
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.common.redaction import redact
 from dridh.integrations.opencode import AgentErrorCode, AgentRunError
-from dridh.orchestration.plan import extract_json_object
+from dridh.orchestration.output import extract_json_object
 
 MAX_REPAIRS = 3
 """Repair attempts after the initial call (plan rule 9): at most four worker calls in total."""

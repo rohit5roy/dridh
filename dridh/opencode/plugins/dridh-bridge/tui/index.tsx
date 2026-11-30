@@ -676,6 +676,15 @@ export default Plugin.define({
                   <For each={state().automation.notifications ?? []}>
                     {(n: Json) => <text>{`• ${n.title}`}<span style={{ fg: c.muted }}>{`  ${n.message}`.slice(0, 160)}</span></text>}
                   </For>
+                  <Show when={(state().automation.decisions ?? []).length}>
+                    <text fg={c.muted}>recent decisions</text>
+                    <For each={state().automation.decisions}>
+                      {(d: Json) => {
+                        const who = d.actor === "HUMAN" ? `● ${String(d.by)}` : "🤖 Dridh"  // a person by name, or Dridh's own checks (the robot is two cells wide)
+                        return <text><span style={{ fg: d.actor === "HUMAN" ? c.ok : c.accent }}>{(who.length > 22 ? who.slice(0, 21) + "…" : who).padEnd(23)}</span>{d.label}<span style={{ fg: c.muted }}>{`  ${d.subject}`.slice(0, 100)}</span></text>
+                      }}
+                    </For>
+                  </Show>
                 </box>
               </Show>
               <Show when={(state()?.repositories ?? []).length}>

@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from dridh.coordinator.lifecycle import FeatureLifecycle
 from dridh.designer.service import TOPICS as DESIGNER_TOPICS
 from dridh.designer.service import DesignerService
@@ -22,10 +24,10 @@ from dridh.jev import JevClient
 from dridh.ledger.drafts import ledger_path
 from dridh.planner.service import PlannerService
 from dridh.state.store import StateStore
-from dridh.workspace.documents_layout import LEGACY, DocumentLayout, feature_layout, upper_slug
+from dridh.workspace.documents_layout import UNASSIGNED, DocumentLayout, feature_layout, upper_slug
 from dridh.workspace.layout import init_workspace
 from tests.e2e.planner_test_helpers import tick_review
-from tests.unit.test_designer_service import Phase12Workers
+from tests.unit.test_designer_service import StubWorkers
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e"))
 _argv, sys.argv = sys.argv, ["stub_provider", "0", "/dev/null", "/dev/null"]
@@ -38,11 +40,11 @@ finally:
 class PlannerWorkers:
     def run_sync(self, *, agent: str, prompt: str, **_: object):
         if agent == "dridh/workers/planner-indexer":
-            reply = stub_provider._phase13_indexer(prompt)
+            reply = stub_provider._planner_indexer(prompt)
         elif agent == "dridh/workers/planner-component":
-            reply = stub_provider._phase13_component(prompt)
+            reply = stub_provider._planner_component(prompt)
         else:
-            reply = stub_provider._phase13_testing(prompt)
+            reply = stub_provider._planner_testing(prompt)
         return SimpleNamespace(text=json.dumps(reply), session_id="ses_folders00001")
 
 
@@ -56,7 +58,7 @@ def _project(tmp_path: Path):
 
 
 def _approved_use_cases(info, feature: str) -> str:
-    ideator = IdeatorService(info, runner=Phase12Workers(), jev_client=JevClient(base_url=""))
+    ideator = IdeatorService(info, runner=StubWorkers(), jev_client=JevClient(base_url=""))
     session = ideator.start("Create an order intake capability.")["session_id"]
     FeatureLifecycle(info).bind_session(feature, "ideator_session_id", session, actor="test")
     for topic in IDEATOR_TOPICS:
@@ -70,7 +72,7 @@ def _approved_use_cases(info, feature: str) -> str:
 
 
 def _approved_design(info, ideator_session: str) -> str:
-    designer = DesignerService(info, runner=Phase12Workers())
+    designer = DesignerService(info, runner=StubWorkers())
     session = designer.start(ideator_session, feature="order-intake", existing_context="New service.",
                              code_reacher_evidence="Code Reacher: new codebase, nothing to reuse.")["session_id"]
     for topic, _question, _impact in DESIGNER_TOPICS:
@@ -85,7 +87,7 @@ def _approved_design(info, ideator_session: str) -> str:
 def test_names_are_upper_case_and_numbered_in_stage_order() -> None:
     layout = DocumentLayout("docs/dridh/001-ORDER-INTAKE")
     assert layout.use_cases() == "docs/dridh/001-ORDER-INTAKE/001-USE-CASES.md"
-    assert layout.design("order-intake") == "docs/dridh/001-ORDER-INTAKE/002-TECHNICAL-DESIGN.md"
+    assert layout.design() == "docs/dridh/001-ORDER-INTAKE/002-TECHNICAL-DESIGN.md"
     assert [Path(p).name for p in (layout.central_plan(), layout.test_plan(), layout.project_structure(),
                                    layout.planning_checklist(), layout.ledger())] == [
         "003-CENTRAL-PLAN-INDEX.md", "004-TEST-PLAN.md", "005-PROJECT-STRUCTURE-PLAN.md",
@@ -94,11 +96,11 @@ def test_names_are_upper_case_and_numbered_in_stage_order() -> None:
     assert layout.phase_name(0, 1, "Order service") == "002-PHASE-1-ORDER-SERVICE.md"
     assert layout.phase_name(1, 2, "order_service/v2") == "003-PHASE-2-ORDER-SERVICE-V2.md"
     assert upper_slug("  ") == "COMPONENT"
-    # The legacy layout is exactly what features from before feature folders already have on disk.
-    assert (LEGACY.use_cases(), LEGACY.design("order-intake"), LEGACY.central_plan(), LEGACY.ledger()) == (
-        "001-USE-CASES.md", "order-intake_tdd.md", ".opencode/dridh/documents/CENTRAL-PLAN-INDEX.md",
-        ".opencode/dridh/documents/LEDGER.md")
-    assert LEGACY.phase_name(0, 1, "Order service") == "PHASE-1-order-service.md"
+    # A session no feature owns uses the same numbered names, in its own folder; there are no other names.
+    assert (UNASSIGNED.use_cases(), UNASSIGNED.design(), UNASSIGNED.central_plan(), UNASSIGNED.ledger()) == (
+        "docs/dridh/000-UNASSIGNED/001-USE-CASES.md", "docs/dridh/000-UNASSIGNED/002-TECHNICAL-DESIGN.md",
+        "docs/dridh/000-UNASSIGNED/003-CENTRAL-PLAN-INDEX.md", "docs/dridh/000-UNASSIGNED/007-LEDGER.md")
+    assert UNASSIGNED.phase_name(0, 1, "Order service") == "002-PHASE-1-ORDER-SERVICE.md"
 
 
 def test_numbered_names_are_recognised_as_the_same_kinds_of_document() -> None:
@@ -153,15 +155,16 @@ def test_a_feature_writes_every_document_into_its_own_folder(tmp_path: Path) -> 
     assert ledger_path(info) == "docs/dridh/001-ORDER-INTAKE/007-LEDGER.md"
 
 
-def test_a_feature_from_before_feature_folders_keeps_its_names(tmp_path: Path) -> None:
+def test_a_feature_without_its_folder_record_is_an_error_not_a_fallback(tmp_path: Path) -> None:
+    from dridh.common.errors import DridhError, ErrorCode
+
     _project_root, info = _project(tmp_path)
     feature = FeatureLifecycle(info).create_feature("Order intake", actor="test")
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        connection.execute("DELETE FROM feature_folder")  # as a feature created by an earlier version has no record
-    with StateStore(info.state_db, info.workspace_id) as store:
-        assert feature_layout(store.connection, info.workspace_id, feature["id"]) == LEGACY
-    assert FeatureLifecycle(info)._get(feature["slug"])["documents_folder"] is None
-    assert ledger_path(info) == ".opencode/dridh/documents/LEDGER.md"
+        connection.execute("DELETE FROM feature_folder")
+    with StateStore(info.state_db, info.workspace_id) as store, pytest.raises(DridhError) as raised:
+        feature_layout(store.connection, info.workspace_id, feature["id"])
+    assert raised.value.code is ErrorCode.STATE_CORRUPT
 
 
 def test_a_second_feature_does_not_overwrite_the_first_features_use_cases(tmp_path: Path) -> None:
@@ -232,4 +235,4 @@ def test_a_plan_keeps_its_folder_when_its_sessions_join_a_feature_later(tmp_path
     lifecycle.bind_session(feature["slug"], "planner_session_id", session, actor="test")
     planner.sync(session)  # raised "A planning projection is missing from SQLite" before the fix
     assert planner.gate(session)["unlocked"] is True
-    assert planner._load(session)["generated"]["central_plan"] == ".opencode/dridh/documents/CENTRAL-PLAN-INDEX.md"
+    assert planner._load(session)["generated"]["central_plan"] == "docs/dridh/000-UNASSIGNED/003-CENTRAL-PLAN-INDEX.md"

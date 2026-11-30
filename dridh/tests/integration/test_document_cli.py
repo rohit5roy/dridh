@@ -1,4 +1,4 @@
-"""Real CLI path for `dridh documents` and `dridh validate document-sync` (Phase 5 document domain).
+"""Real CLI path for `dridh documents` and `dridh validate document-sync`.
 
 Each test runs the installed command in a child process against a real workspace database.
 Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED. A BLOCKED result requires a genuinely missing prerequisite.
@@ -144,35 +144,6 @@ def test_no_workspace_is_blocked_with_exit_two(tmp_path: Path) -> None:
     document = json.loads(result.stdout)
     assert document["status"] == "BLOCKED"
     assert "PREREQUISITE_WORKSPACE_NOT_FOUND" in {f["code"] for f in document["findings"]}
-
-
-def test_v2_workspace_is_blocked_until_dridh_migrate_runs(tmp_path: Path) -> None:
-    project = make_workspace(tmp_path)
-    path = write(project, V1)
-    from dridh.workspace.layout import open_workspace
-
-    info = open_workspace(project)
-    raw = sqlite3.connect(info.state_db, isolation_level=None)
-    for trigger in ("document_finding_immutable_delete", "document_finding_immutable_update", "document_validation_immutable_delete", "document_validation_immutable_update",
-                    "document_section_immutable_delete", "document_section_immutable_update", "document_revision_immutable_delete", "document_revision_immutable_update",
-                    "document_no_delete", "document_workspace_guard"):
-        raw.execute(f"DROP TRIGGER IF EXISTS {trigger}")
-    for table in ("document_validation_finding", "document_validation", "document_section", "document_revision", "document"):
-        raw.execute(f"DROP TABLE IF EXISTS {table}")
-    raw.execute("UPDATE meta SET value='2' WHERE key='schema_version'")
-    raw.close()
-
-    blocked = run("validate", "document-sync", str(path), "--json", "--project", str(project), cwd=project)
-    assert blocked.returncode == 2
-    assert "PREREQUISITE_SCHEMA_UNSUPPORTED" in {f["code"] for f in json.loads(blocked.stdout)["findings"]}
-
-    migrated = run("migrate", "--project", str(project), cwd=project)
-    assert migrated.returncode == 0, migrated.stderr
-    assert json.loads(migrated.stdout)["migrated"] is True
-
-    run("documents", "record", str(path), "--project", str(project), cwd=project)
-    passed = run("validate", "document-sync", str(path), "--project", str(project), cwd=project)
-    assert passed.returncode == 0
 
 
 def test_path_outside_the_project_is_rejected(tmp_path: Path) -> None:

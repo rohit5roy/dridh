@@ -151,7 +151,6 @@ class CoordinatorIdAllocator:
                 return False
         append_ledger(
             self.connection,
-            None,
             RESERVED_EVENT,
             AUDIT_ACTOR,
             {
@@ -281,7 +280,6 @@ class CoordinatorIdAllocator:
             raise IdentifierAllocationError(f"Internal allocator collision while generating {candidate}")
         append_ledger(
             self.connection,
-            None,
             ALLOCATED_EVENT,
             AUDIT_ACTOR,
             {

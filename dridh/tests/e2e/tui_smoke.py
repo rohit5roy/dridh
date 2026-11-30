@@ -14,7 +14,7 @@ The scenario is a person's first run in a project:
      that changes the search model, the stored vectors are made stale and the panel re-indexes on its own; then a file
      is added and another deleted outside Dridh, and the panel updates the index on its own
   8. a real Dridh error (the state database is corrupted): its message, never raw JSON
-  9. in the populated Phase 13 workspace: overview, Use Case and design documents, partial review checklist, metrics,
+  9. in the populated workspace: overview, Use Case and design documents, partial review checklist, metrics,
      completion matrix and execution-lot review
 
 Dridh is installed into a throwaway HOME with `dridh install`, and OpenCode is started with a PATH that does NOT
@@ -152,8 +152,14 @@ def render_png(ansi: str, path: Path) -> bool:
         raise ValueError("the captured terminal is too tall for a 16:9 screenshot")
     image = Image.new("RGB", (image_width, image_height), DEFAULT_BG)
     draw = ImageDraw.Draw(image)
+    emoji_path = Path("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf")  # a colour bitmap font: drawn at 109 px, then scaled
+    emoji_font = ImageFont.truetype(str(emoji_path), 109) if emoji_path.is_file() else None
     for y, row in enumerate(parse_ansi(ansi)):
-        for x, (ch, fg, bg, is_bold) in enumerate(row[:WIDTH]):
+        x = -1
+        for ch, fg, bg, is_bold in row[:WIDTH]:
+            x += 1
+            if x >= WIDTH:
+                break
             left, top = pad_x + x * cell_w, pad_y + y * cell_h
             if bg != DEFAULT_BG:
                 draw.rectangle([left, top, left + cell_w - 1, top + cell_h - 1], fill=bg)
@@ -163,6 +169,14 @@ def render_png(ansi: str, path: Path) -> bool:
                 draw.rectangle([left, top, left + cell_w - 1, top + cell_h // 2 - 1], fill=fg)
             elif ch == "▄":
                 draw.rectangle([left, top + cell_h // 2, left + cell_w - 1, top + cell_h - 1], fill=fg)
+            elif ord(ch) > 0xFFFF and emoji_font is not None:  # an emoji (the robot of Dridh's own decisions): two cells wide
+                box = emoji_font.getbbox(ch)
+                glyph = Image.new("RGBA", (box[2] - box[0], box[3] - box[1]), (0, 0, 0, 0))
+                ImageDraw.Draw(glyph).text((-box[0], -box[1]), ch, font=emoji_font, embedded_color=True)
+                side = min(cell_w * 2, cell_h) - 2
+                glyph = glyph.resize((side, round(side * glyph.height / glyph.width)))
+                image.paste(glyph, (left, top + (cell_h - glyph.height) // 2), glyph)
+                x += 1  # tmux prints a wide character once; it covers two cells
             elif not ch.isspace():
                 face = braille if "\u2800" <= ch <= "\u28ff" else bold if is_bold else regular
                 draw.text((left, top + (cell_h - size) // 2), ch, font=face, fill=fg)
@@ -406,7 +420,7 @@ def main() -> int:
                 os.replace(corrupt, first_run_db)
                 for suffix in ("-wal", "-shm"):
                     Path(f"{first_run_db}{suffix}").unlink(missing_ok=True)
-                smoke.wait("8-error-message", "dridh · The workflow state database could not be opened", forbid=raw_json)
+                smoke.wait("8-error-message", "dridh · The state database could not be opened", forbid=raw_json)
                 return 0
 
             # OpenCode is launched directly into a session, so the plugin's views live in its right panel, leaving the
@@ -500,7 +514,7 @@ def main() -> int:
             os.replace(corrupt, database)
             for suffix in ("-wal", "-shm"):
                 Path(f"{database}{suffix}").unlink(missing_ok=True)
-            smoke.wait("8-error-message", "dridh · The workflow state database could not be opened", forbid=raw_json)
+            smoke.wait("8-error-message", "dridh · The state database could not be opened", forbid=raw_json)
             if args.feature_project:
                 keys("Escape")  # return focus to the OpenCode conversation before changing project roots
                 capture_feature_views(smoke, Path(args.feature_project).resolve())
@@ -604,6 +618,26 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
     for needle in ("AUTOMATION", "Post-approval automation is waiting", "Lot 2 is held for your review", "ST-005 asks to change files"):
         if needle not in shown:
             raise StepFailed(f"21-automation-waiting: {needle!r} is not shown")
+
+    # Dridh's supervisor releases a lot on its own (tests/e2e/automation_fixture.py: model, container and Jev doubles;
+    # a test-only qualification). The overview lists who decided what: the person's approvals and DRIDH-AUTO's.
+    auto = project.parent / f"{project.name}-auto-release"
+    released = subprocess.run([str(dridh.with_name("python")), str(Path(__file__).with_name("automation_fixture.py")), "auto-release", str(auto)],  # noqa: S603
+                              capture_output=True, text=True, timeout=300, check=False)
+    if released.returncode != 0:
+        raise StepFailed(f"22-automation-auto-release: the supervisor did not release a lot: {(released.stdout + released.stderr)[-800:]}")
+    keys("Escape")
+    keys(f"/cd {auto}")
+    time.sleep(1)
+    keys("Enter", "Enter")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("22-automation-auto-release", "Lot released", forbid=raw_json)
+    shown = screen()
+    for needle in ("recent decisions", "🤖 Dridh", "● Dridh pilot corpus", "Plan ready for execution"):  # Dridh's checks, and a person by name
+        if needle not in shown:
+            raise StepFailed(f"22-automation-auto-release: {needle!r} is not shown")
 
 
 if __name__ == "__main__":

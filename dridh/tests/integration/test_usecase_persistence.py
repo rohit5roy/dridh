@@ -1,4 +1,4 @@
-"""Use-case domain persistence against real SQLite (Phase 5 increment 1).
+"""Use-case domain persistence against real SQLite.
 
 No mocks. Constraints are asserted through SQLite itself, so the tests prove the database
 enforces the canonical rules rather than the Python code.
@@ -14,8 +14,8 @@ import pytest
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.state.documents import DocumentRepository
-from dridh.state.migration import CURRENT_SCHEMA_VERSION, migrate_to_current, schema_version
-from dridh.state.store import STATE_SCHEMA_VERSION, StateStore, append_ledger, verify_ledger
+from dridh.state.store import STATE_SCHEMA_VERSION, StateStore, verify_ledger
+from dridh.state.store import STATE_SCHEMA_VERSION as CURRENT_SCHEMA_VERSION
 from dridh.state.usecases import UseCaseRepository, parse_use_case_model, validated_model
 from dridh.workspace.layout import init_workspace
 
@@ -74,33 +74,6 @@ def test_fresh_database_has_use_case_tables_and_triggers(workspace) -> None:  # 
     assert {"actor", "use_case", "use_case_flow"} <= tables
     assert {"use_case_flow_origin_check", "use_case_flow_parent_prefix", "use_case_immutable_update"} <= triggers
     assert version == str(STATE_SCHEMA_VERSION) == str(CURRENT_SCHEMA_VERSION)
-
-
-def test_v3_workspace_upgrades_and_keeps_document_history_and_ledger(workspace) -> None:  # type: ignore[no-untyped-def]
-    with open_store(workspace) as store:
-        with store.transaction() as connection:
-            DocumentRepository(connection, workspace.workspace_id).record_revision(relative_path=PATH, document_type="use_cases", content=VALID, standards_version="2.1.0", source_path=PATH)
-        append_ledger(store.connection, None, "test.event", "tester", {"n": 1})  # type: ignore[arg-type]
-        head_before = verify_ledger(store.connection)["head"]  # type: ignore[arg-type]
-    raw = sqlite3.connect(workspace.state_db, isolation_level=None)
-    for name in [r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND (name LIKE 'actor%' OR name LIKE 'use_case%')").fetchall()]:
-        raw.execute(f"DROP TRIGGER IF EXISTS {name}")
-    for name in ("use_case_flow", "use_case", "actor"):
-        raw.execute(f"DROP TABLE IF EXISTS {name}")
-    raw.execute("UPDATE meta SET value='3' WHERE key='schema_version'")
-    raw.close()
-
-    with pytest.raises(DridhError) as refused:
-        open_store(workspace).open()
-    assert refused.value.code is ErrorCode.SCHEMA_UNSUPPORTED
-
-    result = migrate_to_current(workspace.state_db)
-    assert result["migrated"] is True and [s["to_version"] for s in result["steps"]] == [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
-    assert schema_version(workspace.state_db) == CURRENT_SCHEMA_VERSION
-    with open_store(workspace) as store:
-        assert DocumentRepository(store.connection, workspace.workspace_id).current_revision(PATH) is not None  # type: ignore[arg-type]
-        verdict = verify_ledger(store.connection)  # type: ignore[arg-type]
-        assert verdict["ok"] is True and verdict["head"] == head_before
 
 
 # ---------------------------------------------------------------------------

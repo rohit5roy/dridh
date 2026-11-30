@@ -3,10 +3,11 @@
 
 Steps owned by this runner: E2E-01 (image build), E2E-02 (isolated start), E2E-32
 (leftover inspection before safety cleanup), E2E-33 (removal of disposable resources)
-and E2E-34 (evidence export and manifest). The in-container scenario owns E2E-03 to
-E2E-31.
+and E2E-34 (evidence export and manifest). The in-container scenario owns the rest.
+E2E-17 to E2E-24, E2E-26, E2E-27, E2E-29 and E2E-30 were checks of the removed generic workflow engine; their numbers
+are not reused.
 
-Exit status is 0 only when all 47 mandatory IDs are present and PASS. A missing
+Exit status is 0 only when every mandatory ID is present and PASS. A missing
 check, a failed check, a failed build or a timeout all return non-zero. The runner
 removes only containers, images and networks that carry this run's label or name.
 """
@@ -25,7 +26,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-MANDATORY_IDS = tuple(f"E2E-{number:02d}" for number in range(1, 48))
+RETIRED_IDS = frozenset({17, 18, 19, 20, 21, 22, 23, 24, 26, 27, 29, 30})  # the generic workflow engine's checks
+MANDATORY_IDS = tuple(f"E2E-{number:02d}" for number in range(1, 51) if number not in RETIRED_IDS)
 RUNNER_OWNED = ("E2E-01", "E2E-02", "E2E-32", "E2E-33", "E2E-34")
 SCENARIO_TIMEOUT_SECONDS = 2400
 BUILD_TIMEOUT_SECONDS = 1800

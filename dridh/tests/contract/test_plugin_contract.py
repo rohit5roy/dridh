@@ -21,8 +21,8 @@ def test_plugin_runtime_operations_match_the_bridge() -> None:
     assert _array("RUNTIME_OPERATIONS") == set(RUNTIME_OPERATIONS)
 
 
-def test_plugin_workflow_operations_match_the_bridge() -> None:
-    plugin_orchestration = _array("WORKFLOW_OPERATIONS") | _array("IDEATOR_OPERATIONS") | _array("DESIGNER_OPERATIONS") | _array("PLANNER_OPERATIONS") | _array("COORDINATOR_OPERATIONS")
+def test_plugin_lifecycle_operations_match_the_bridge() -> None:
+    plugin_orchestration = _array("WORKSPACE_OPERATIONS") | _array("IDEATOR_OPERATIONS") | _array("DESIGNER_OPERATIONS") | _array("PLANNER_OPERATIONS") | _array("COORDINATOR_OPERATIONS")
     assert plugin_orchestration == set(ORCHESTRATION_OPERATIONS)
 
 
@@ -43,7 +43,7 @@ def test_plugin_designer_operations_match_the_bridge() -> None:
 
 
 def test_plugin_never_exposes_approval_or_rejection() -> None:
-    exposed = _array("WORKFLOW_OPERATIONS") | _array("IDEATOR_OPERATIONS") | _array("DESIGNER_OPERATIONS") | _array("PLANNER_OPERATIONS") | _array("COORDINATOR_OPERATIONS") | _array("CODE_REACHER_OPERATIONS") | _array("RUNTIME_OPERATIONS") | _array("JEV_OPERATIONS")
+    exposed = _array("WORKSPACE_OPERATIONS") | _array("IDEATOR_OPERATIONS") | _array("DESIGNER_OPERATIONS") | _array("PLANNER_OPERATIONS") | _array("COORDINATOR_OPERATIONS") | _array("CODE_REACHER_OPERATIONS") | _array("RUNTIME_OPERATIONS") | _array("JEV_OPERATIONS")
     assert not {op for op in exposed if "approve" in op or "reject" in op or "waive" in op or "complete" in op}
     from dridh.common.protocol import CODE_REACHER_OPERATIONS, HOOK_OPERATIONS
 

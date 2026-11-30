@@ -28,12 +28,13 @@ def test_ideator_start_binds_the_session_to_the_only_open_feature(tmp_path, monk
     assert lifecycle.status("library-holds")["sessions"]["ideator_session_id"] == "ideator-0123456789ab"
 
 
-def test_ideator_start_without_a_feature_says_the_lifecycle_cannot_advance(tmp_path, monkeypatch) -> None:
-    info, _ = seed_approved_baseline(tmp_path / "project")
-    monkeypatch.setattr(IdeatorService, "start", lambda self, objective, existing_context="": {"session_id": "ideator-0123456789ab"})
+def test_ideator_start_without_a_feature_is_refused(tmp_path) -> None:
+    info, _ = seed_approved_baseline(tmp_path / "project")  # a workspace with no feature
+    from dridh.common.errors import DridhError, ErrorCode
+
     out = CliRunner().invoke(cli.app, ["ideator", "start", "x", "--project", str(info.project_root)])
-    assert out.exit_code == 0, out.output
-    assert "cannot advance" in json.loads(out.output)["warning"]
+    assert out.exit_code != 0 and isinstance(out.exception, DridhError)
+    assert out.exception.code is ErrorCode.DEPENDENCY_NOT_READY and "feature create" in out.exception.recovery
 
 
 def test_an_approval_moves_the_feature_it_belongs_to(tmp_path) -> None:

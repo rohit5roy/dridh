@@ -1,1 +1,1 @@
-"""Phase 11 Ideator workflow package."""
+"""Ideator workflow package."""

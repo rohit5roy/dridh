@@ -193,30 +193,3 @@ def test_pr_numbers_repeat_across_repositories(two):
     assert [(r[0], r[1]) for r in rows] == [("ST-001", 2), ("ST-002", 1), ("ST-003", 3)]
 
 
-def test_migration_to_v17_keeps_every_pull_request(tmp_path):
-    """A v16 database (PRs unique by number) is rebuilt with PRs unique by URL; rows and checks are kept."""
-    import sqlite3
-
-    from dridh.state.migration import migrate_to_current, schema_version
-    from tests.e2e.planner_test_helpers import seed_approved_baseline
-
-    info, _ = seed_approved_baseline(tmp_path / "project")
-    db = sqlite3.connect(info.state_db)
-    old = db.execute("SELECT sql FROM sqlite_master WHERE name='pull_request'").fetchone()[0].replace("UNIQUE(workspace_id,url)", "UNIQUE(workspace_id,number)")
-    db.executescript(f"PRAGMA foreign_keys=OFF; DROP TABLE use_case_journey_link; DROP TABLE pull_request; {old}; "
-                    "UPDATE meta SET value='16' WHERE key='schema_version';")
-    db.execute("INSERT INTO pull_request(id,workspace_id,story_id,number,url,title,base_ref,head_ref,head_sha,state,created_at,updated_at) "
-               "VALUES('pr-1',?,'ST-001',1,'https://github.com/o/r/pull/1','t','main','h','s','OPEN','now','now')", (info.workspace_id,))
-    db.execute("INSERT INTO pull_request_check(id,pull_request_id,check_name,status,head_sha,updated_at) VALUES('c1','pr-1','ci','completed','s','now')")
-    db.commit()
-    db.close()
-    result = migrate_to_current(info.state_db)
-    assert [step["to_version"] for step in result["steps"]] == [17, 18, 19]  # then v18 adds the Journey Map table
-    assert result["steps"][0]["rows_preserved"] == {"pull_request": 1}
-    assert schema_version(info.state_db) == 19
-    db = sqlite3.connect(info.state_db)
-    assert db.execute("SELECT name FROM sqlite_master WHERE name='use_case_journey_link'").fetchone() is not None
-    assert db.execute("SELECT story_id FROM pull_request").fetchall() == [("ST-001",)]
-    assert db.execute("SELECT pull_request_id FROM pull_request_check").fetchall() == [("pr-1",)]
-    db.execute("INSERT INTO pull_request(id,workspace_id,number,url,title,base_ref,head_ref,head_sha,state,created_at,updated_at) "
-               "VALUES('pr-2',?,1,'https://github.com/o/payments/pull/1','t','main','h','s','OPEN','now','now')", (info.workspace_id,))

@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from dridh.state.migration import migrate_v7_to_v8, schema_version
 from dridh.state.reviews import ReviewRepository
 from dridh.state.store import StateStore
 from dridh.workspace.layout import init_workspace
@@ -37,16 +36,3 @@ def test_review_approval_audit_persistence(tmp_path: Path):
             c.execute("DELETE FROM human_approval WHERE id=?", (aid,))
 
 
-def test_v7_v8_migration(tmp_path: Path):
-    p = tmp_path / "p"
-    p.mkdir()
-    i, _ = init_workspace(p)
-    with StateStore(i.state_db, i.workspace_id):
-        pass
-    c = sqlite3.connect(i.state_db)
-    c.execute("UPDATE meta SET value='7' WHERE key='schema_version'")
-    c.commit()
-    c.close()
-    r = migrate_v7_to_v8(i.state_db)
-    assert r["migrated"] and Path(r["backup_path"]).exists() and schema_version(i.state_db) == 8
-    assert not migrate_v7_to_v8(i.state_db)["migrated"]

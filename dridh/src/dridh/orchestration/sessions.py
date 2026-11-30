@@ -14,10 +14,27 @@ from typing import Any, Protocol
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.integrations.opencode import AgentErrorCode, AgentRunError, AgentRunResult, OpenCodeRunner
-from dridh.orchestration.engine import _map_runner_error
 from dridh.orchestration.roster import COORDINATOR
 from dridh.state.store import StateStore, append_ledger, utc_now
 from dridh.workspace.layout import WorkspaceInfo
+
+
+def _map_runner_error(exc: AgentRunError) -> DridhError:
+    if exc.code is AgentErrorCode.TIMEOUT:
+        return DridhError(ErrorCode.WORKER_TIMEOUT, "The worker run exceeded its time limit.", details=(exc.code.value,), retryable=True)
+    if exc.code is AgentErrorCode.CANCELLED:
+        return DridhError(ErrorCode.CANCELLED, "The worker run was cancelled.", details=(exc.code.value,))
+    if exc.code in (AgentErrorCode.OPENCODE_UNAVAILABLE,):
+        return DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "The OpenCode runtime is unavailable.", details=(exc.code.value,))
+    if exc.code is AgentErrorCode.PROCESS_FAILURE:
+        return DridhError(ErrorCode.PROCESS_EXECUTION_FAILED, "The worker process failed.", details=(exc.code.value,))
+    # Keep the (already redacted) provider diagnostic: "Free usage limit reached" is useless as a bare QUOTA_EXHAUSTED.
+    diagnostics = tuple(item for item in exc.details if item.startswith("provider_diagnostic:"))[:1]
+    recovery = ("The provider refused the request (quota, rate or free-tier limit). Wait and retry, switch model, or start a "
+                "new session: Dridh's state is kept, so a fresh Coordinator session can continue.") if exc.code is AgentErrorCode.QUOTA_EXHAUSTED else None
+    return DridhError(ErrorCode.WORKER_FAILED, "The worker run did not produce a usable result.", details=(exc.code.value, *diagnostics),
+                      **({"recovery": recovery} if recovery else {}))
+
 
 DEFAULT_SESSION_TIMEOUT = 1800.0
 SESSION_TITLE = "Dridh Coordinator session"
@@ -70,20 +87,20 @@ class SessionService:
             row = store.read().execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
         return dict(row) if row is not None else None
 
-    def _record(self, conn: Any, session_id: str, event: str, payload: dict[str, Any], workflow_id: str | None = None) -> None:
+    def _record(self, conn: Any, session_id: str, event: str, payload: dict[str, Any]) -> None:
         now = utc_now()
         conn.execute(
-            """INSERT INTO sessions(session_id, agent, workflow_id, purpose, status, created_at, last_used_at)
-               VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?)
+            """INSERT INTO sessions(session_id, agent, purpose, status, created_at, last_used_at)
+               VALUES (?, ?, ?, 'ACTIVE', ?, ?)
                ON CONFLICT(session_id) DO UPDATE SET last_used_at = excluded.last_used_at""",
-            (session_id, COORDINATOR, workflow_id, event, now, now),
+            (session_id, COORDINATOR, event, now, now),
         )
-        append_ledger(conn, workflow_id, event, self.actor, {"session_id": session_id, **payload})
+        append_ledger(conn, event, self.actor, {"session_id": session_id, **payload})
 
     def _refuse(self, session_id: str, reason: str) -> None:
         with self._store() as store:
             with store.transaction() as conn:
-                append_ledger(conn, None, "SESSION_REFUSED", self.actor, {"session_id": session_id, "reason": reason})
+                append_ledger(conn, "SESSION_REFUSED", self.actor, {"session_id": session_id, "reason": reason})
         raise DridhError(
             ErrorCode.SESSION_UNSAFE,
             "The session cannot safely be resumed in this workspace.",

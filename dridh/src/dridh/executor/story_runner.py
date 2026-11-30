@@ -16,7 +16,7 @@ from dridh.config.dridh_yaml import ExecutionConfig
 from dridh.executor.flow_coverage import check_report, prove, unproven_claims
 from dridh.executor.policy import detect_test_command, new_mocks, run_test_command, skipped_tests, test_quality_warnings
 from dridh.integrations.opencode import AgentRunError
-from dridh.orchestration.plan import extract_json_object
+from dridh.orchestration.output import extract_json_object
 from dridh.orchestration.roster import parse_worker_result, paths_within
 from dridh.state.execution import ExecutionRepository
 from dridh.state.runs import RunRepository

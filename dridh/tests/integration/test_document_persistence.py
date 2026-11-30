@@ -1,4 +1,4 @@
-"""Document persistence against real temporary SQLite databases (Phase 5 document domain).
+"""Document persistence against real temporary SQLite databases.
 
 No mocks: every assertion reads the actual database file through SQLite.
 """
@@ -13,8 +13,8 @@ import pytest
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.document_contracts.validator import validate_document
 from dridh.state.documents import DocumentRepository, compute_sections, content_hash
-from dridh.state.migration import CURRENT_SCHEMA_VERSION, migrate_to_current, schema_version
-from dridh.state.store import STATE_SCHEMA_VERSION, StateStore, append_ledger, verify_ledger
+from dridh.state.store import STATE_SCHEMA_VERSION, StateStore
+from dridh.state.store import STATE_SCHEMA_VERSION as CURRENT_SCHEMA_VERSION
 from dridh.workspace.layout import init_workspace
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "document_contracts"
@@ -67,64 +67,6 @@ def test_fresh_database_creates_all_document_entities(workspace) -> None:  # typ
     assert "document_revision_immutable_update" in triggers
     assert "document_workspace_guard" in triggers
     assert version == str(STATE_SCHEMA_VERSION) == str(CURRENT_SCHEMA_VERSION)
-
-
-def test_v2_database_is_refused_until_migrated_and_upgrades_with_backup(workspace) -> None:  # type: ignore[no-untyped-def]
-    _, info = workspace
-    with open_store(info) as store:
-        append_ledger(store.connection, None, "test.event", "tester", {"n": 1})  # type: ignore[arg-type]
-        ledger_before = verify_ledger(store.connection)  # type: ignore[arg-type]
-    # Build a genuine v2 database: drop only the v3 document objects and record version 2.
-    raw = sqlite3.connect(info.state_db, isolation_level=None)
-    for name in ("document_finding_immutable_delete", "document_finding_immutable_update", "document_validation_immutable_delete", "document_validation_immutable_update",
-                 "document_section_immutable_delete", "document_section_immutable_update", "document_revision_immutable_delete", "document_revision_immutable_update",
-                 "document_no_delete", "document_workspace_guard"):
-        raw.execute(f"DROP TRIGGER IF EXISTS {name}")
-    for name in ("document_validation_finding", "document_validation", "document_section", "document_revision", "document"):
-        raw.execute(f"DROP TABLE IF EXISTS {name}")
-    raw.execute("UPDATE meta SET value='2' WHERE key='schema_version'")
-    raw.close()
-
-    with pytest.raises(DridhError) as refused:
-        open_store(info).open()
-    assert refused.value.code is ErrorCode.SCHEMA_UNSUPPORTED
-    assert "migrate" in refused.value.recovery
-
-    result = migrate_to_current(info.state_db)
-    assert result["migrated"] is True
-    assert result["steps"][0]["backup_path"] and Path(result["steps"][0]["backup_path"]).exists()
-    assert schema_version(info.state_db) == CURRENT_SCHEMA_VERSION
-
-    with open_store(info) as store:
-        ledger_after = verify_ledger(store.connection)  # type: ignore[arg-type]
-        assert ledger_after["ok"] is True
-        assert ledger_after["head"] == ledger_before["head"], "migration must not rewrite the audit chain"
-        assert "document_revision" in table_names(store.connection)  # type: ignore[arg-type]
-
-    again = migrate_to_current(info.state_db)
-    assert again["migrated"] is False
-
-
-def test_v1_to_v3_chain_upgrades_in_order(workspace) -> None:  # type: ignore[no-untyped-def]
-    _, info = workspace
-    raw = sqlite3.connect(info.state_db, isolation_level=None)
-    raw.execute("UPDATE meta SET value='1' WHERE key='schema_version'")
-    raw.close()
-    result = migrate_to_current(info.state_db)
-    assert [step["to_version"] for step in result["steps"]] == [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
-    assert schema_version(info.state_db) == CURRENT_SCHEMA_VERSION
-
-
-def test_migration_refuses_unknown_version(workspace) -> None:  # type: ignore[no-untyped-def]
-    _, info = workspace
-    raw = sqlite3.connect(info.state_db, isolation_level=None)
-    raw.execute("UPDATE meta SET value='99' WHERE key='schema_version'")
-    raw.close()
-    result = migrate_to_current(info.state_db)
-    assert result["migrated"] is False and result["steps"] == []
-    with pytest.raises(DridhError) as unsupported:
-        open_store(info).open()
-    assert unsupported.value.code is ErrorCode.SCHEMA_UNSUPPORTED
 
 
 # ---------------------------------------------------------------------------

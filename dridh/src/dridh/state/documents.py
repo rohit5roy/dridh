@@ -1,4 +1,4 @@
-"""Document persistence repository (Phase 5 document domain).
+"""Document persistence repository.
 
 A canonical Markdown document is identified within a workspace by its workspace-relative
 path. Each distinct content produces one immutable ``document_revision`` with its exact

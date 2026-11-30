@@ -116,3 +116,9 @@ and says why; nothing merged is reverted, nothing is force-pushed, and a re-run 
     *Clone…* for a missing repository.
   - The *Pull requests* card has *Merge in order…*, with the typed confirmation in a dialog. The panel's main process
     allows `repo add|clone|move` as records and `deliver merge` as a typed decision, and nothing else new.
+
+## Automation
+
+Features across several repositories work in `manual` mode. `post_approval` automation is qualified on a single
+repository (the pilot corpus); running a multi-repository feature unattended is not qualified, so keep its plan, run and
+lots with a person.

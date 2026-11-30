@@ -124,7 +124,7 @@ async def _terminate(process: asyncio.subprocess.Process) -> None:
     try:
         if os.name == "posix":
             os.killpg(process.pid, signal.SIGKILL)
-        else:  # pragma: no cover - host is macOS in Phase 0/1
+        else:  # pragma: no cover - Dridh supports Linux and macOS only
             process.kill()
     except ProcessLookupError:
         pass

@@ -41,7 +41,7 @@ skipped (`method: static`). A flow reported `IMPLEMENTED` without proof fails th
 ## Draft deviation entries
 
 For each flow reported `CHANGED` or `NOT_DONE` in a story that passed its checks, `ledger/drafts.py` appends an entry
-to the ledger of the feature in progress, `docs/dridh/NNN-FEATURE/007-LEDGER.md` (`.opencode/dridh/documents/LEDGER.md` for a feature created before feature folders; created with Table 14 when missing), and imports it:
+to the ledger of the feature in progress, `docs/dridh/NNN-FEATURE/007-LEDGER.md` (created with Table 14 when missing), and imports it:
 
 - `CHANGED` becomes `DEVIATED` and `NOT_DONE` stays `NOT_DONE`;
 - the original requirement is copied from the approved Use Case rows;

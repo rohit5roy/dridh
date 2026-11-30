@@ -1,4 +1,4 @@
-"""Deterministic Phase 13 story DAG, traceability and resumability tests."""
+"""Deterministic story DAG, traceability and resumability tests."""
 
 from __future__ import annotations
 
@@ -372,7 +372,7 @@ def test_provider_failure_is_persisted_and_start_retries_same_indexer_session(tm
     workspace = type("Workspace", (), {
         "root": tmp_path / ".opencode" / "dridh",
         "project_root": tmp_path,
-        "workspace_id": "phase13-retry-fixture",
+        "workspace_id": "planner-retry-fixture",
     })()
     source = {
         "tdd_path": "feature_tdd.md",

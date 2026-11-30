@@ -1,29 +1,21 @@
-"""Bridge operations for workflows.
+"""Bridge operations of the feature lifecycle: workspace, Ideator, Technical Designer, Planner and Coordinator.
 
-Only the Dridh Coordinator, acting through the plugin, may call these. Approval
-and rejection are not operations at all: they exist only in the terminal
-interface, where a person can type a confirmation.
+Only the Dridh Coordinator, acting through the plugin, may call these. No operation records a decision: human
+approvals exist only in the interactive interfaces, and Dridh's own system decisions only in its automation services.
 """
 
 from __future__ import annotations
 
-import asyncio
-import re
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.common.protocol import BridgeRequest
 from dridh.designer.service import DesignerService
 from dridh.ideator.service import IdeatorService
-from dridh.orchestration.engine import WorkflowEngine
-from dridh.orchestration.legacy import require_legacy
 from dridh.orchestration.roster import COORDINATOR
 from dridh.planner.service import PlannerService
 from dridh.workspace.layout import init_workspace, open_workspace
 from dridh.workspace.paths import validate_workspace_root
-
-WORKFLOW_ID = re.compile(r"^wf-[0-9a-f]{12}$")
-TASK_ID = re.compile(r"^T-\d{3}$")
 
 
 def _actor(request: BridgeRequest) -> str:
@@ -31,28 +23,17 @@ def _actor(request: BridgeRequest) -> str:
     if caller is None:
         raise DridhError(
             ErrorCode.AUTHORIZATION_DENIED,
-            "Workflow operations need a caller identity.",
-            recovery="Call workflow operations from the Dridh Coordinator session.",
+            "Lifecycle operations need a caller identity.",
+            recovery="Call lifecycle operations from the Dridh Coordinator session.",
         )
     if caller.source != "plugin" or caller.agent != COORDINATOR:
         raise DridhError(
             ErrorCode.AUTHORIZATION_DENIED,
-            "Only the Dridh Coordinator, acting through the plugin, may call workflow operations.",
+            "Only the Dridh Coordinator, acting through the plugin, may call lifecycle operations.",
             details=(f"source: {caller.source}", f"caller: {caller.agent}"),
-            recovery="Use the Dridh Coordinator session to drive the workflow. The CLI uses the engine directly.",
+            recovery="Use the Dridh Coordinator session to drive the feature.",
         )
     return f"agent:{caller.agent}"
-
-
-def _workflow_id(payload: dict[str, Any]) -> str:
-    value = payload.get("workflow_id")
-    if not isinstance(value, str) or not WORKFLOW_ID.match(value):
-        raise DridhError(
-            ErrorCode.VALIDATION_FAILED,
-            "workflow_id must look like wf-0123456789ab.",
-            details=(f"received: {value!r}"[:80],),
-        )
-    return value
 
 
 def dispatch_orchestration(request: BridgeRequest) -> dict[str, Any]:
@@ -71,7 +52,6 @@ def dispatch_orchestration(request: BridgeRequest) -> dict[str, Any]:
     info = open_workspace(root)
     if operation.startswith("coordinator."):
         return _dispatch_coordinator(info, operation, payload, actor)
-    engine = WorkflowEngine(info, actor=actor)
     if operation.startswith("ideator."):
         ideator = IdeatorService(info)
         if operation == "ideator.start":
@@ -81,10 +61,6 @@ def dispatch_orchestration(request: BridgeRequest) -> dict[str, Any]:
                 raise DridhError(ErrorCode.VALIDATION_FAILED, "objective and existing_context must be strings.")
             feature = _ideator_feature(info, payload.get("feature"))
             started = ideator.start(objective, existing_context=context)
-            if feature is None:
-                started["warning"] = ("No feature is bound to this Ideator session, so the lifecycle cannot advance. "
-                                      "Create the feature first (coordinator.create_feature) and pass its slug as `feature`.")
-                return started
             from dridh.coordinator.lifecycle import FeatureLifecycle
 
             FeatureLifecycle(info).bind_session(feature["slug"], "ideator_session_id", started["session_id"], actor=actor)
@@ -211,34 +187,14 @@ def dispatch_orchestration(request: BridgeRequest) -> dict[str, Any]:
                 raise DridhError(ErrorCode.VALIDATION_FAILED, "planner.gate requires a session_id.")
             return planner.gate(session_id)
     if operation == "workspace.status":
-        return {"workspace": info.to_dict(), "ledger": engine.verify_ledger()}
-    if operation == "workflow.create":
-        require_legacy("workflow.create")
-        return engine.create(str(payload.get("objective", "")))
-    if operation == "workflow.verify_ledger":
-        return engine.verify_ledger()
+        from dridh.state.store import StateStore, verify_ledger
 
-    workflow_id = _workflow_id(payload)
-    if operation == "workflow.plan":
-        require_legacy("workflow.plan")
-        return asyncio.run(engine.plan(workflow_id))
-    if operation == "workflow.next":
-        return engine.next_task(workflow_id)
-    if operation == "workflow.execute":
-        task_id = payload.get("task_id")
-        if task_id is not None and (not isinstance(task_id, str) or not TASK_ID.match(task_id)):
-            raise DridhError(ErrorCode.VALIDATION_FAILED, "task_id must look like T-001.")
-        return asyncio.run(engine.execute_task(workflow_id, task_id))
-    if operation == "workflow.status":
-        return engine.status(workflow_id)
-    if operation == "workflow.report":
-        return engine.report(workflow_id)
-    if operation == "workflow.cancel":
-        return engine.cancel(workflow_id, reason=str(payload.get("reason", "requested by the Coordinator"))[:300])
+        with StateStore(info.state_db, info.workspace_id) as store:
+            return {"workspace": info.to_dict(), "ledger": verify_ledger(store.read())}
     raise DridhError(ErrorCode.VALIDATION_FAILED, "Unknown orchestration operation.", details=(operation,))
 
 
-def _ideator_feature(info: Any, requested: Any) -> dict[str, Any] | None:
+def _ideator_feature(info: Any, requested: Any) -> dict[str, Any]:
     """The feature a new Ideator session belongs to (bound at start, so the lifecycle can advance).
 
     One feature has one Ideator session: starting another for a feature that already has one is refused, so a stuck agent
@@ -256,7 +212,8 @@ def _ideator_feature(info: Any, requested: Any) -> dict[str, Any] | None:
                              details=tuple(f["slug"] for f in features) or ("no features exist yet",))
     else:
         if not features:
-            return None
+            raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "Discovery belongs to a feature, and none exists yet.",
+                             recovery="Create the feature first (coordinator.create_feature, or `dridh feature create`), then start discovery for it.")
         open_features = [f for f in features if not f.get("ideator_session_id")]
         if len(open_features) != 1:
             raise DridhError(ErrorCode.VALIDATION_FAILED, "ideator.start needs `feature`: say which feature this discovery is for.",

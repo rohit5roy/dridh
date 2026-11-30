@@ -1,4 +1,4 @@
-"""The delivery engine (plan Phase 16).
+"""The delivery engine.
 
 For each reviewed story: push its branch and open a PR on a deterministic base, evaluate the required checks for
 that exact head SHA, integrate the story into ``dridh/integration/<feature>`` locally, verify it, push that branch

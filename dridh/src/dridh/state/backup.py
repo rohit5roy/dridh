@@ -17,6 +17,7 @@ from typing import Any
 import yaml
 
 from dridh.common.errors import DridhError, ErrorCode
+from dridh.state.store import verify_ledger
 
 _BACKUP_FORMAT = "dridh-workspace-backup-v1"
 _RESERVED_RESTORE_PATHS = {
@@ -36,13 +37,16 @@ def integrity_check(db_path: Path) -> dict[str, Any]:
             foreign_key_violations = [tuple(row) for row in conn.execute("PRAGMA foreign_key_check").fetchall()]
             row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
             version = int(row[0]) if row else 0
+            conn.row_factory = sqlite3.Row
+            ledger = verify_ledger(conn)  # the hash chain of recorded events (ID allocations, ledger decisions, sessions)
     except (sqlite3.Error, TypeError, ValueError):
         raise DridhError(ErrorCode.STATE_CORRUPT, "State database could not be verified.") from None
     return {
-        "ok": quick == "ok" and not foreign_key_violations and version > 0,
+        "ok": quick == "ok" and not foreign_key_violations and version > 0 and ledger["ok"],
         "quick_check": quick,
         "foreign_key_violations": foreign_key_violations,
         "schema_version": version,
+        "ledger": ledger,
     }
 
 

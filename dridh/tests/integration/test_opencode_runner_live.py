@@ -1,6 +1,6 @@
 """Category B live smoke tests: real OpenCode model execution through OpenRouter.
 
-The Phase 11 NVIDIA Nemotron acceptance test is mandatory in the live-provider
+The NVIDIA Nemotron acceptance test is mandatory in the live-provider
 workflow: provider, quota and authentication failures fail with redacted
 diagnostics. Only generic smoke/resume checks and Jev's separate quota condition
 remain skippable. No skipped test is counted as a successful model invocation.
@@ -156,7 +156,7 @@ def test_live_jev_decision_uses_the_same_opencode_provider_credential() -> None:
 
 
 def test_live_ideator_complete_pipeline_uses_nvidia_nemotron_via_openrouter() -> None:
-    """Require all three packaged Phase 11 workers to succeed on NVIDIA Nemotron via OpenRouter."""
+    """Require all three packaged workers to succeed on NVIDIA Nemotron via OpenRouter."""
     from pathlib import Path
 
     from dridh.ideator.service import TOPICS, IdeatorService

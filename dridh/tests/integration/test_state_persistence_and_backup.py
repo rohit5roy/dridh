@@ -1,7 +1,6 @@
 from __future__ import annotations
 # ruff: noqa: E701,E702,I001 — compact SQL persistence declarations and focused integration fixtures
 import json
-import sqlite3
 import stat
 import zipfile
 from pathlib import Path
@@ -68,21 +67,6 @@ def test_backup_restore_integrity(tmp_path: Path):
     assert restored_info.workspace_id == info.workspace_id
     restored_config = load_config(restored_info.root / "dridh.yaml")
     assert restored_config.workspace.root == str(restored.resolve())
-
-
-def test_explicit_v8_to_v10_migration_is_backed_up(tmp_path: Path):
-    from dridh.state.migration import migrate_to_current, schema_version
-    project,info=workspace(tmp_path)
-    with StateStore(info.state_db,info.workspace_id): pass
-    conn=sqlite3.connect(info.state_db)
-    tables=["code_search_fts","jev_provider_health","jev_evaluation_criterion","jev_evaluation","code_embedding","code_summary","code_repository_mapping","code_api_endpoint","code_relation","code_entity_parameter","code_entity","code_file","code_index_run","docker_test_environment","integration_commit","story_gate","pull_request_check","pull_request","worktree","git_branch"]
-    for name in tables: conn.execute(f"DROP TABLE IF EXISTS {name}")
-    conn.execute("UPDATE meta SET value='8' WHERE key='schema_version'"); conn.commit(); conn.close()
-    result=migrate_to_current(info.state_db)
-    assert result["to_version"]==19 and result["migrated"]
-    assert schema_version(info.state_db)==19
-    assert all(step["backup_path"] and Path(step["backup_path"]).exists() for step in result["steps"])
-    assert integrity_check(info.state_db)["ok"]
 
 
 def test_state_repositories_reject_a_mismatched_workspace_id(tmp_path: Path):
@@ -180,41 +164,6 @@ def test_backup_rejects_destination_inside_workspace(tmp_path: Path):
             dridh_version="0.1.0",
         )
     assert refused.value.code is ErrorCode.VALIDATION_FAILED
-
-
-def test_v8_to_v9_migration_rolls_back_ddl_on_failure(tmp_path: Path):
-    from dridh.state.migration import migrate_to_current, schema_version
-
-    _, info = workspace(tmp_path)
-    with StateStore(info.state_db, info.workspace_id):
-        pass
-
-    connection = sqlite3.connect(info.state_db)
-    tables = [
-        "code_search_fts", "jev_provider_health", "jev_evaluation_criterion", "jev_evaluation",
-        "code_embedding", "code_summary", "code_repository_mapping", "code_api_endpoint",
-        "code_relation", "code_entity_parameter", "code_entity", "code_file", "code_index_run",
-        "docker_test_environment", "integration_commit", "story_gate", "pull_request_check",
-        "pull_request", "worktree", "git_branch",
-    ]
-    for table in tables:
-        connection.execute(f"DROP TABLE IF EXISTS {table}")
-    # An incompatible pre-existing table makes the subsequent migration index fail.
-    connection.execute("CREATE TABLE worktree (id TEXT PRIMARY KEY)")
-    connection.execute("UPDATE meta SET value='8' WHERE key='schema_version'")
-    connection.commit()
-    connection.close()
-
-    with pytest.raises(DridhError):
-        migrate_to_current(info.state_db)
-
-    assert schema_version(info.state_db) == 8
-    connection = sqlite3.connect(info.state_db)
-    remaining = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    connection.close()
-    assert "git_branch" not in remaining
-    assert "worktree" in remaining
-    assert list(info.state_db.parent.glob("dridh.sqlite.v8-execution-backup-*"))
 
 
 def test_restore_rejects_symbolic_link_members(tmp_path: Path):

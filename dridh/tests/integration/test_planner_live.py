@@ -1,4 +1,4 @@
-"""Category B acceptance: the real Phase 13 Planner workers run via OpenCode/OpenRouter."""
+"""Category B acceptance: the real Planner workers run via OpenCode/OpenRouter."""
 from __future__ import annotations
 
 import json
@@ -78,7 +78,7 @@ class RecordingOpenCodeRunner:
 def test_planner_complete_pipeline_runs_all_workers_on_nvidia_openrouter_and_reconciles_sqlite(tmp_path: Path) -> None:
     assert os.environ.get("DRIDH_PLANNER_LIVE_MODEL") == MODEL, "Live workflow must pin the model under test."
     assert os.environ.get("OPENROUTER_API_KEY"), "OpenRouter credential must be present."
-    project = Path(WORKSPACE) / "phase13-planner-live"
+    project = Path(WORKSPACE) / "planner-live"
     project.mkdir(parents=True, exist_ok=True)
     info, designer_session_id = seed_approved_baseline(project)
 
@@ -173,7 +173,7 @@ def test_planner_complete_pipeline_runs_all_workers_on_nvidia_openrouter_and_rec
             reconciled.append({"path": path, "revision_id": revision.id, "kind": item["kind"]})
 
     evidence = {
-        "schema": "dridh.phase13-live-evidence",
+        "schema": "dridh.planner-live-evidence",
         "schema_version": 1,
         "model": MODEL,
         "provider": "OpenRouter",
@@ -191,4 +191,4 @@ def test_planner_complete_pipeline_runs_all_workers_on_nvidia_openrouter_and_rec
         target = Path(evidence_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print("PHASE13_LIVE_EVIDENCE " + json.dumps(evidence, sort_keys=True))
+    print("PLANNER_LIVE_EVIDENCE " + json.dumps(evidence, sort_keys=True))

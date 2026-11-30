@@ -1,4 +1,4 @@
-"""Deterministic validators for Dridh planning documents (Phase 6).
+"""Deterministic validators for Dridh planning documents.
 
 Every validator parses Markdown structurally (see ``markdown.py``), checks exact
 table headers and row widths, validates ID formats, uniqueness, enums and

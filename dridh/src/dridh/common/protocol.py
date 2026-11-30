@@ -32,21 +32,8 @@ CODE_REACHER_OPERATIONS = frozenset({
     "code_reacher.lookup", "code_reacher.symbol", "code_reacher.dependencies", "code_reacher.index_status", "code_reacher.index",
     "code_reacher.code_for", "code_reacher.owners",
 })
-ORCHESTRATION_OPERATIONS = frozenset(
-    {
-        "workspace.init",
-        "workspace.status",
-        "workflow.create",
-        "workflow.plan",
-        "workflow.next",
-        "workflow.execute",
-        "workflow.status",
-        "workflow.report",
-        "workflow.cancel",
-        "workflow.verify_ledger",
-    }
-)
-ORCHESTRATION_OPERATIONS = ORCHESTRATION_OPERATIONS | IDEATOR_OPERATIONS | DESIGNER_OPERATIONS | PLANNER_OPERATIONS | COORDINATOR_OPERATIONS
+WORKSPACE_OPERATIONS = frozenset({"workspace.init", "workspace.status"})
+ORCHESTRATION_OPERATIONS = WORKSPACE_OPERATIONS | IDEATOR_OPERATIONS | DESIGNER_OPERATIONS | PLANNER_OPERATIONS | COORDINATOR_OPERATIONS
 # Called by the plugin's OpenCode hooks only (not in the agent tool's allow-list); see dridh.hooks.
 HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event"})
 ALLOWED_OPERATIONS = RUNTIME_OPERATIONS | JEV_OPERATIONS | ORCHESTRATION_OPERATIONS | CODE_REACHER_OPERATIONS | HOOK_OPERATIONS

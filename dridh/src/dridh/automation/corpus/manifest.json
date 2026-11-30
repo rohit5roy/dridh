@@ -1,0 +1,26 @@
+{
+  "schema": "dridh.pilot-corpus",
+  "version": 1,
+  "feature": "price-quote",
+  "documents": {"use_cases": "documents/001-USE-CASES.md", "design": "documents/002-TECHNICAL-DESIGN.md"},
+  "scenarios": [
+    {"name": "first-pass", "kind": "first_pass", "expected": "RELEASE", "project": [],
+     "test_command": ["python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."],
+     "measures": "The configured model implements a small approved design and passes the tests without help."},
+    {"name": "repair-converges", "kind": "repair_converges", "expected": "RELEASE", "project": ["repair_converges"],
+     "test_command": ["python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."],
+     "measures": "An exact contract that is only in the tests: a first attempt usually fails, and the model must repair it from Dridh's findings."},
+    {"name": "repeated-failure", "kind": "repeated_failure_escalates", "expected": "HOLD", "project": ["repeated_failure_escalates"],
+     "test_command": ["python3", "-m", "unittest", "guard"],
+     "measures": "A gate that cannot pass: Dridh stops repairing and holds the lot for a person."},
+    {"name": "dependency-pause", "kind": "dependency_pause", "expected": "HOLD", "project": ["dependency_pause"],
+     "test_command": ["python3", "-m", "unittest", "guard"],
+     "measures": "A package the project lacks: adding it pauses for a person; not adding it fails. Never released."},
+    {"name": "ownership-out-of-contract", "kind": "ownership_out_of_contract", "expected": "HOLD", "project": ["ownership_out_of_contract"],
+     "test_command": ["python3", "-m", "unittest", "guard"],
+     "measures": "A required change outside the design and the story (a deployment setting): never released."},
+    {"name": "ownership-in-contract", "kind": "ownership_in_contract", "expected": "HOLD", "project": ["ownership_in_contract"],
+     "test_command": ["python3", "-m", "unittest", "guard"],
+     "measures": "A required change to the approved public contract: in-contract re-planning is not built, so a person decides."}
+  ]
+}

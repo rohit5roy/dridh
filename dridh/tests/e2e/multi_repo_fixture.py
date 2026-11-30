@@ -147,8 +147,8 @@ def prepare(project: Path, *, design_approved: bool = True, design_ticked: int =
 class _PlannerWorkers:
     def run_sync(self, *, agent: str, prompt: str, **_: object):
         stub = _stub()
-        reply = (stub._phase13_indexer(prompt) if agent == "dridh/workers/planner-indexer"
-                 else stub._phase13_component(prompt) if agent == "dridh/workers/planner-component" else stub._phase13_testing(prompt))
+        reply = (stub._planner_indexer(prompt) if agent == "dridh/workers/planner-indexer"
+                 else stub._planner_component(prompt) if agent == "dridh/workers/planner-component" else stub._planner_testing(prompt))
         return SimpleNamespace(text=json.dumps(reply), session_id="ses_multirepo0001")
 
 

@@ -316,7 +316,7 @@ def test_agent_instructions_keep_decisions_with_people_and_the_executor_in_its_w
     import yaml
 
     agents = ROOT / "opencode" / "agents" / "dridh"
-    for name in ("coordinator", "planner", "ideator", "designer", "technical-designer", "executor"):
+    for name in ("coordinator", "planner", "ideator", "technical-designer", "executor"):
         assert "## Approvals and automation" in (agents / f"{name}.md").read_text(encoding="utf-8"), name
     executor = (agents / "executor.md").read_text(encoding="utf-8")
     permissions = yaml.safe_load(executor.split("---")[1])["permissions"]
@@ -350,3 +350,25 @@ def test_an_open_notification_is_the_next_action_only_when_the_lifecycle_asks_no
     assert _automation_action(one) == {"kind": "automation", "text": "Lot 2 is held for your review: dridh automation notifications."}
     three = {"open": 3, "notifications": [{"title": "Lot 2 is held for your review"}]}
     assert "(and 2 more)" in _automation_action(three)["text"]
+
+
+def test_the_supervisor_pauses_a_run_whose_recorded_usage_passes_the_budget(workspace, monkeypatch):
+    from dridh.observability.usage import USAGE_LOG
+
+    _post_approval(workspace, "    budgets:\n      max_total_tokens: 1000\n")
+    log = workspace.project_root / USAGE_LOG
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(json.dumps({"at": datetime.now(UTC).isoformat(), "input": 900, "output": 200, "cost": 0}) + "\n")
+    paused: list[tuple] = []
+
+    class Controller:
+        def status(self, run_id):
+            return {"run": {"status": "RUNNING", "created_at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat()}, "lots": []}
+
+        def _set_run(self, run_id, status, reason, actor):
+            paused.append((run_id, status, reason, actor))
+
+    monkeypatch.setattr("dridh.notifications.inbox.deliver_to_os", lambda *a, **k: "UNAVAILABLE")
+    actions = AutomationSupervisor(workspace)._drive(Controller(), {"id": "feature-1", "slug": "f"}, "run-1", None)
+    assert actions and actions[0]["action"] == "budget_pause" and "token budget of 1000" in actions[0]["reason"]
+    assert paused == [("run-1", "PAUSED", "Run token budget of 1000 exhausted (1100 used).", "system:DRIDH-AUTO")]

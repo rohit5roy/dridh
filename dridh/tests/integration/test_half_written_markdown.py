@@ -82,7 +82,7 @@ def test_a_truncated_approved_use_case_document_is_caught_and_relocks_the_design
     service.approve(session_id, reviewer="Reviewer", confirmation=challenge["confirmation"])
     assert service.gate(session_id)["unlocked"] is True
 
-    target = project / "001-USE-CASES.md"
+    target = project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md"
     text = target.read_text(encoding="utf-8")
     target.write_text(text[: len(text) // 2], encoding="utf-8")  # as if a crash or a bad copy cut it in half
 

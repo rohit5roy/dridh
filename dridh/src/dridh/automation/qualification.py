@@ -5,13 +5,9 @@ version, the OpenCode version Dridh is pinned to, the configured models (each ag
 model), the digest of the shipped agent instructions, the document standards, the risk policy and the automation
 policy. Any change to one of them makes the qualification unusable until a new one is signed off.
 
-Two kinds, one gate:
-
-* ``REFERENCE``: Dridh maintainers run the full pilot for each release on the reference model stack and ship the
-  signed report with the release (``assets/qualification/reference.json``). It is imported when the user's fingerprint
-  matches it exactly.
-* ``LOCAL``: a user on another model or provider runs the shorter local pilot (``dridh automation pilot``; about
-  20-45 minutes and 60k-150k tokens, capped by ``workflow.automation.qualification``).
+Every installation qualifies its own runtime: ``dridh automation pilot`` runs the shipped scenario corpus with the
+configured models (about 20-45 minutes and 60k-150k tokens, capped by ``workflow.automation.qualification``). No
+report ships with Dridh and none is imported: there is no pre-signed qualification.
 
 A passing report is stored as ``PASSED_PENDING_SIGNOFF``. It becomes ``QUALIFIED`` only through an interactive human
 ``QUALIFICATION_SIGNOFF`` decision bound to that report's digest; nothing else can set that status (the table
@@ -101,8 +97,8 @@ def check_report(report: dict[str, Any]) -> list[str]:
 
 def import_report(workspace: WorkspaceInfo, report: dict[str, Any], *, kind: str = "LOCAL") -> dict[str, Any]:
     """Store a pilot report. A passing one waits for human sign-off; a failing one is recorded as FAILED."""
-    if kind not in ("LOCAL", "REFERENCE"):
-        raise DridhError(ErrorCode.VALIDATION_FAILED, "kind is LOCAL or REFERENCE.")
+    if kind != "LOCAL":
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "Only LOCAL qualifications exist: each installation runs its own pilot.")
     fields = report.get("fingerprint_fields") or fingerprint_fields(workspace)
     problems = check_report(report)
     record = {"id": str(uuid.uuid4()), "workspace_id": workspace.workspace_id, "kind": kind,
@@ -138,25 +134,6 @@ def signoff_challenge(workspace: WorkspaceInfo, qualification_id: str) -> dict[s
         raise DridhError(ErrorCode.VALIDATION_FAILED, f"Unknown qualification {qualification_id}.")
     return {"confirmation": f"QUALIFY {qualification_id[:8]} {row['report_digest'][:12]}",
             "summary": f"Sign off the {row['kind']} qualification {qualification_id} (report SHA-256 {row['report_digest']}, status {row['status']})."}
-
-
-def import_reference(workspace: WorkspaceInfo) -> dict[str, Any] | None:
-    """Import the release's maintainer-signed reference qualification if one ships and its fingerprint matches."""
-    from dridh.assets import asset_root
-
-    try:
-        text = (asset_root() / "qualification" / "reference.json").read_text(encoding="utf-8")
-    except OSError:
-        return None
-    shipped = json.loads(text)
-    if shipped.get("fingerprint") != current_fingerprint(workspace) or not shipped.get("maintainer_signoff"):
-        return None
-    with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
-        exists = connection.execute("SELECT id FROM automation_qualification WHERE workspace_id=? AND kind='REFERENCE' AND fingerprint=?",
-                                    (workspace.workspace_id, shipped["fingerprint"])).fetchone()
-        if exists:
-            return {"id": exists["id"]}
-    return import_report(workspace, shipped["report"], kind="REFERENCE")
 
 
 def usable(workspace: WorkspaceInfo) -> tuple[bool, str]:

@@ -10,7 +10,7 @@ from dridh.common.errors import DridhError
 from dridh.document_contracts import validator as validator_module
 from dridh.document_contracts.registry import supported_contract_versions
 from dridh.validation.registry import REGISTRY, inventory, kind_of, validator_for
-from dridh.workspace.documents_layout import LEGACY, DocumentLayout
+from dridh.workspace.documents_layout import UNASSIGNED, DocumentLayout
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -24,10 +24,10 @@ def test_registry_matches_the_validator_dispatch_and_supported_standards():
         assert all(source in REGISTRY for source in entry.sources)
 
 
-@pytest.mark.parametrize("layout", [LEGACY, DocumentLayout("docs/dridh/001-ORDER-INTAKE")], ids=["legacy", "numbered"])
+@pytest.mark.parametrize("layout", [UNASSIGNED, DocumentLayout("docs/dridh/001-ORDER-INTAKE")], ids=["unassigned", "feature"])
 def test_every_layout_path_routes_to_its_kind(layout):
     paths = {
-        "use_cases": layout.use_cases(), "tdd": layout.design("order-intake"), "central_plan": layout.central_plan(),
+        "use_cases": layout.use_cases(), "tdd": layout.design(), "central_plan": layout.central_plan(),
         "test_plan": layout.test_plan(), "ledger": layout.ledger(), "component_master": layout.component_master("CMP-01"),
         "phase_file": layout.phase_file("CMP-01", 0, 1, "Order Service"),
     }

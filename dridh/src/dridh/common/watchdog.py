@@ -1,7 +1,7 @@
 """Worker-side parent watchdog for bounded orphan termination.
 
-Phase 2 verified SIGTERM and parent-orphan paths, but a SIGKILL of the bridge
-could leave the child worker running until it finished (SF-01). This module
+SIGTERM and an orphaned parent are handled by the caller, but a SIGKILL of the
+bridge could leave the child worker running until it finished. This module
 provides a watchdog that monitors the parent process and terminates the worker's
 process group if the parent disappears.
 

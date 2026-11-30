@@ -1,4 +1,4 @@
-"""Real CLI path for `dridh planning` (Phase 5 increment 3). Subprocess tests against real SQLite."""
+"""Real CLI path for `dridh planning`. Subprocess tests against real SQLite."""
 
 from __future__ import annotations
 
@@ -155,21 +155,3 @@ def test_planning_import_requires_its_prerequisites_and_refuses_unknown_kinds(tm
     assert run("planning", "import", "notes.md", "--project", str(project), cwd=project).returncode == 4
 
 
-def test_migrate_upgrades_a_v6_workspace_through_the_cli(tmp_path: Path) -> None:
-    project = make_project(tmp_path)
-    import_all(project)
-    info = open_workspace(project)
-    connection = sqlite3.connect(info.state_db, isolation_level=None)
-    for name in [r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall()]:
-        if name.startswith(("story", "component_phase", "milestone", "risk", "test_phase", "planning")):
-            connection.execute(f"DROP TRIGGER IF EXISTS {name}")
-    for name in ("test_phase_component", "test_phase_flow", "test_phase_use_case", "test_phase", "risk", "milestone_story", "milestone", "story_test_evidence", "story_parallel_member", "story_parallel_group", "story_parallel_pair", "story_dependency", "story_use_case", "story", "component_phase", "planning_import"):
-        connection.execute(f"DROP TABLE IF EXISTS {name}")
-    connection.execute("UPDATE meta SET value='6' WHERE key='schema_version'")
-    connection.close()
-    blocked = run("planning", "graph", "--project", str(project), cwd=project)
-    assert blocked.returncode == 3
-    migrated = run("migrate", "--project", str(project), cwd=project)
-    assert migrated.returncode == 0, migrated.stderr
-    assert json.loads(migrated.stdout)["steps"][-1]["to_version"] == 19
-    assert run("usecases", "show", FILES["uc"], "--project", str(project), cwd=project).returncode == 0

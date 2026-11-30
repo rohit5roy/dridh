@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dridh — steady hands for AI-built software</title>
-<meta name="description" content="Dridh runs a feature through fixed stages inside OpenCode: use cases, technical design, plan, execution, delivery. Each produces a validated document, and none opens the next stage until you approve it.">
+<meta name="description" content="Dridh runs a feature through fixed stages inside OpenCode: use cases, technical design, plan, execution, delivery. Each produces a validated document; you approve the use cases and the design, and by default every later step too.">
 <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="site.css">
 <link rel="stylesheet" href="assets/flow.css">
@@ -34,7 +34,7 @@
     <div class="wrap">
       <div class="meta"><span data-release title="the latest stable release">pre-1.0</span> · harness for opencode · agpl-3.0</div>
       <h1><span>Steady hands</span> for AI&#8209;built software.</h1>
-      <p class="lede">Dridh runs a feature through fixed stages inside <a href="https://opencode.ai">OpenCode</a>: use cases, technical design, plan, execution, delivery. Each produces a validated document, and none opens the next stage until you approve it.</p>
+      <p class="lede">Dridh runs a feature through fixed stages inside <a href="https://opencode.ai">OpenCode</a>: use cases, technical design, plan, execution, delivery. Each produces a validated document. You approve the use cases and the design; by default you also approve the plan and every checkpoint, or you let Dridh take those steps itself once you have qualified it. An agent never approves anything.</p>
       <div class="install">
         <code><span class="dim">$ </span>curl -fsSL https://github.com/rohit5roy/dridh/releases/latest/download/install.sh | bash</code>
         <button type="button" data-copy="curl -fsSL https://github.com/rohit5roy/dridh/releases/latest/download/install.sh | bash">copy</button>
@@ -81,7 +81,7 @@
       </figure>
       <figure class="panel win" id="win-04" data-stage="6">
         <figcaption><small>04</small><b>You are the pilot</b><span>the agents work; you decide; every gate needs your typed confirmation in a real terminal</span></figcaption>
-        <div class="decide" data-chart="decides"><p class="nojs">Only you approve stages, tick checklists, start runs, judge lots, accept deviations and complete a feature.</p></div>
+        <div class="decide" data-chart="decides"><p class="nojs">Agents never approve anything. You approve the use cases and the design, accept deviations and complete a feature; the plan, runs and lots are yours by default, or Dridh's in a qualified post_approval mode.</p></div>
         <p class="caveat">scripts, pipes and agents are refused at every gate</p>
       </figure>
       <figure class="panel win wide" id="win-05" data-stage="0">
@@ -117,7 +117,7 @@
         <div class="icards">
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="14" width="22" height="14"/><path d="M10 14V9a6 6 0 0 1 12 0v5"/><path d="M16 19v4"/></svg><h3>Human-only approvals</h3><p>Every gate needs your typed confirmation.</p></article>
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><path d="M8 3h12l6 6v20H8z"/><path d="M20 3v6h6"/><path d="m12 19 3 3 6-7"/></svg><h3>Validated documents</h3><p>Checked against versioned standards, bound to the revision you read.</p></article>
-          <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="11" height="9"/><rect x="18" y="5" width="11" height="9"/><rect x="3" y="18" width="11" height="9"/><rect x="18" y="18" width="11" height="9"/></svg><h3>Isolated execution</h3><p>One worktree, branch and test container per story.</p></article>
+          <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="11" height="9"/><rect x="18" y="5" width="11" height="9"/><rect x="3" y="18" width="11" height="9"/><rect x="18" y="18" width="11" height="9"/></svg><h3>A worktree per story</h3><p>One worktree, branch and test container per story.</p></article>
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><circle cx="14" cy="14" r="8"/><path d="m20 20 8 8"/><path d="M10 14h8M14 10v8"/></svg><h3>Code Reacher</h3><p>A local index: search by meaning, call graphs, endpoints.</p></article>
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><path d="M26 16a10 10 0 1 1-3-7"/><path d="M26 4v6h-6"/></svg><h3>Recovery built in</h3><p>17 failure scenarios, each covered by a test.</p></article>
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="22"/><path d="M19 5v22"/><path d="M22 10h4M22 14h4M22 18h4"/></svg><h3>Inside OpenCode</h3><p>Terminal and desktop panels: documents, coverage, metrics, lots with diffs.</p></article>
@@ -164,6 +164,7 @@
         <figure><a href="assets/img/panel-design.png"><img src="assets/img/panel-design.png" width="1400" height="964" loading="lazy" alt="The Dridh document reviewer: a technical design with its outline, validation passing and its review approved"></a><figcaption>A technical design: outline, validation and review.</figcaption></figure>
         <figure><a href="assets/img/panel-lot.png"><img src="assets/img/panel-lot.png" width="1400" height="712" loading="lazy" alt="A Dridh checkpoint lot: four stories passed, each with its attempt, its tests and its diff"></a><figcaption>A checkpoint lot: every story's tests and diff, for your verdict.</figcaption></figure>
         <figure><a href="assets/img/panel-checklist.png"><img src="assets/img/panel-checklist.png" width="1400" height="334" loading="lazy" alt="The Dridh review checklist for the use cases, ticked by a person before approval"></a><figcaption>The review checklist you tick before approving.</figcaption></figure>
+        <figure class="wide"><a href="assets/img/panel-automation.png"><img src="assets/img/panel-automation.png" width="1400" height="910" loading="lazy" alt="The Dridh panel in post_approval mode: automation is active, and the recent decisions show who made each one: Dridh for its own plan-ready, run-start and lot-release decisions, and the approver by name"></a><figcaption>Who decided what: you, by name, or Dridh's own checks, in post_approval mode.</figcaption></figure>
         <figure><a href="assets/img/opencode-metrics-models.png"><img src="assets/img/opencode-metrics-models.png" width="1400" height="1119" loading="lazy" alt="The Dridh Metrics view: stories, runs and checkpoint lots, and which model each agent uses and why"></a><figcaption>Which model each agent uses, and what it costs.</figcaption></figure>
       </div>
     </div>
@@ -181,6 +182,7 @@
         <div class="shots three">
           <figure><a href="assets/img/desktop-design.png"><img src="assets/img/desktop-design.png" width="804" height="750" loading="lazy" alt="A technical design in the Dridh tab of the OpenCode desktop app: an outline on the left, and its architecture drawn as a real diagram"></a><figcaption>Documents read like documents: an outline, and Mermaid drawn as diagrams.</figcaption></figure>
           <figure><a href="assets/img/desktop-approve.png"><img src="assets/img/desktop-approve.png" width="560" height="660" loading="lazy" alt="The Approve dialog: the document, its revision and checklist, and the exact phrase Dridh asks you to type"></a><figcaption>Approving still means typing Dridh's own confirmation. Agents cannot.</figcaption></figure>
+          <figure><a href="assets/img/desktop-automation.png"><img src="assets/img/desktop-automation.png" width="810" height="420" loading="lazy" alt="The Automation card in the desktop app: post-approval automation is active; the recent decisions show a robot and Dridh for the plan-ready, run-start and lot-release decisions, and a person icon with the approver's name for the approvals"></a><figcaption>Who decided: a robot for Dridh's own checks, the name for a person.</figcaption></figure>
           <figure><a href="assets/img/desktop-overview.png"><img src="assets/img/desktop-overview.png" width="804" height="750" loading="lazy" alt="The Dridh tab: the feature in design review, whose turn it is, the documents with their status and checklist progress, and every document as a tree"></a><figcaption>Where the feature is, whose turn it is, and every document as a tree.</figcaption></figure>
         </div>
       </div>
@@ -218,9 +220,10 @@
       <h2 class="label">faq</h2>
       <div class="faq">
         <details><summary>Which model does Dridh use?</summary><p>The one OpenCode is set to. To pin a model for a project, set models.provider and models.default in .opencode/dridh/dridh.yaml.</p></details>
-        <details><summary>Can an agent approve something by mistake?</summary><p>No. Approvals need an interactive terminal and the exact confirmation text. Scripts, pipes and agents are refused, and no bridge operation approves, ticks a checklist, starts a run or completes a feature.</p></details>
+        <details><summary>Can an agent approve something by mistake?</summary><p>No. A person's approval needs an interactive terminal or panel and the exact confirmation text; scripts, pipes and agent sessions are refused, and no bridge operation records a decision. These are guards on the supported interfaces, not an operating-system boundary.</p></details>
+        <details><summary>Can Dridh approve things itself?</summary><p>Only if you turn on <code>post_approval</code> mode, run the shipped qualification pilot with your models and sign its report off, and keep <code>dridh automation run</code> going. Then, after you approve the use cases and the design, Dridh may mark the plan ready, start the run and release lots, each recorded as a DRIDH-AUTO decision, and only when its checks pass. Anything it cannot prove waits for you. Merging and completing the feature stay yours.</p></details>
         <details><summary>What leaves my machine?</summary><p>Dridh's state and code index stay in your project, and its documents are Markdown files in <code>docs/dridh/</code> of your repository. Model calls go to whichever provider OpenCode uses. The embedding model for code search comes with the release and runs locally. Delivery to GitHub is off unless you turn it on.</p></details>
-        <details><summary>Do I need Docker?</summary><p>No, but it is used when present: each story's tests then run in their own container. Without Docker they run on your machine, and the evidence says so.</p></details>
+        <details><summary>Do I need Docker?</summary><p>In the default manual mode, no: each story's tests run in their own container when Docker is present, and on your machine otherwise (the evidence says so). <code>post_approval</code> mode requires it. Either way the container holds the story's tests; the agents themselves run as ordinary processes on your machine.</p></details>
         <details><summary>Which platforms are supported?</summary><p>Linux and macOS with OpenCode 2.2.5 or later; the desktop app panel needs OpenCode 2.4 or later (approving from it needs macOS or Linux). OpenCode's browser version does not load plugin panels yet. Windows is not supported. Dridh is pre-1.0.</p></details>
       </div>
     </div>

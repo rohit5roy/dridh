@@ -1,4 +1,4 @@
-"""Phase 11 Ideator commands use the durable session and terminal approval boundary."""
+"""Ideator commands use the durable session and terminal approval boundary."""
 from __future__ import annotations
 
 import json
@@ -27,6 +27,9 @@ def make_workspace(tmp_path: Path) -> Path:
     info, _ = init_workspace(project)
     with StateStore(info.state_db, info.workspace_id):
         pass
+    from dridh.coordinator.lifecycle import FeatureLifecycle
+
+    FeatureLifecycle(info).create_feature("Order intake", actor="test")  # discovery belongs to a feature
     return project
 
 

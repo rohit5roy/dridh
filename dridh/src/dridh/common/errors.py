@@ -21,7 +21,6 @@ class ErrorCode(str, Enum):
     CONFIGURATION_CONFLICT = "CONFIGURATION_CONFLICT"
     STATE_CORRUPT = "STATE_CORRUPT"
     SCHEMA_UNSUPPORTED = "SCHEMA_UNSUPPORTED"
-    WORKFLOW_NOT_FOUND = "WORKFLOW_NOT_FOUND"
     INVALID_TRANSITION = "INVALID_TRANSITION"
     PLAN_INVALID = "PLAN_INVALID"
     APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
@@ -46,7 +45,6 @@ DEFAULT_RETRYABLE: dict[ErrorCode, bool] = {
     ErrorCode.CONFIGURATION_CONFLICT: False,
     ErrorCode.STATE_CORRUPT: False,
     ErrorCode.SCHEMA_UNSUPPORTED: False,
-    ErrorCode.WORKFLOW_NOT_FOUND: False,
     ErrorCode.INVALID_TRANSITION: False,
     ErrorCode.PLAN_INVALID: False,
     ErrorCode.APPROVAL_REQUIRED: False,
@@ -94,10 +92,7 @@ RECOVERY_GUIDANCE.update(
             "Keep the damaged files for diagnosis. Restore them from a backup or reinitialise the workspace, then retry."
         ),
         ErrorCode.SCHEMA_UNSUPPORTED: (
-            "Use a Dridh version that supports this schema, or run the documented migration, then retry."
-        ),
-        ErrorCode.WORKFLOW_NOT_FOUND: (
-            "Check the workflow ID and the workspace root, then retry."
+            "Re-create the workspace with this Dridh version (older workspace state is not migrated), then retry."
         ),
         ErrorCode.INVALID_TRANSITION: (
             "Inspect the workflow status. The requested change is not allowed from its current state."

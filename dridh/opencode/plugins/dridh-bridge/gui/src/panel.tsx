@@ -361,6 +361,21 @@ function CloneDialog(props: { env: Env; project: string; repository: Json; close
 }
 
 /** The latest run's pull requests and, when merging is on, Merge in order with a typed confirmation. */
+/** Who decided: a person (with their name) or Dridh's own checks. Inline icons so they follow the theme colour. */
+function PersonIcon() {
+  return (<svg class="dridh-actor__icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5" r="3" fill="none" stroke="currentColor" stroke-width="1.5" />
+    <path d="M2.5 14c.6-2.8 2.8-4.3 5.5-4.3s4.9 1.5 5.5 4.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>)
+}
+
+function RobotIcon() {
+  return (<svg class="dridh-actor__icon" viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M8 1.5v2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /><circle cx="8" cy="1.5" r="0.9" fill="currentColor" />
+    <rect x="2.5" y="4" width="11" height="8.5" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.5" />
+    <circle cx="5.8" cy="7.6" r="1.1" fill="currentColor" /><circle cx="10.2" cy="7.6" r="1.1" fill="currentColor" />
+    <path d="M6 10.4h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+    <path d="M1 7v2.5M15 7v2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>)
+}
+
 /** Post-approval automation (`ui state` .automation): whether Dridh may act, and what it is waiting on you for.
  * Read-only: the decisions it asks for are typed in a terminal (`dridh automation notifications`). */
 function Automation(props: { automation: Json }) {
@@ -375,6 +390,24 @@ function Automation(props: { automation: Json }) {
       <For each={a().notifications ?? []}>
         {(n: Json) => <p class="dridh-small"><strong>{n.title}</strong> <span class="dridh-muted">{n.message}</span></p>}
       </For>
+      <Show when={(a().decisions ?? []).length}>
+        <h3 class="dridh-eyebrow">Recent decisions</h3>
+        <ul class="dridh-decisions">
+          <For each={a().decisions}>
+            {(d: Json) => (
+              <li class="dridh-decision">
+                <span class={`dridh-actor dridh-actor--${d.actor === "HUMAN" ? "person" : "auto"}`}
+                  title={d.actor === "HUMAN" ? `Decided by ${d.by}` : "Decided by Dridh's own checks (DRIDH-AUTO)"}>
+                  {d.actor === "HUMAN" ? <PersonIcon /> : <RobotIcon />}
+                  <span class="dridh-actor__name">{d.actor === "HUMAN" ? d.by : "Dridh"}</span>
+                </span>
+                <span class="dridh-small"><strong>{d.label}</strong> <span class="dridh-muted">{d.subject}</span>
+                  <Show when={d.detail}><br /><span class="dridh-muted">{d.detail}</span></Show></span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
     </section>
   )
 }

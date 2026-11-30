@@ -1,4 +1,4 @@
-"""End-to-end Phase 11 acceptance: idea -> discovery -> Use Case -> approval -> Designer gate."""
+"""End-to-end acceptance: idea -> discovery -> Use Case -> approval -> Designer gate."""
 from __future__ import annotations
 
 import json
@@ -92,7 +92,7 @@ def test_ideator_end_to_end_from_initial_idea_to_designer_unlock(tmp_path: Path)
     checklist_path = info.root / "artifacts" / "ideator" / session_id / "REVIEW-CHECKLIST.md"
     inquiry = json.loads(json_path.read_text(encoding="utf-8"))
     notes = notes_path.read_text(encoding="utf-8")
-    canonical = (project / "001-USE-CASES.md").read_text(encoding="utf-8")
+    canonical = (project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md").read_text(encoding="utf-8")
     assert len(inquiry["questions"]) == len(TOPICS)
     assert "Current process: customers email orders" in notes
     assert "STAGING — NOT THE CANONICAL APPROVED USE-CASE DOCUMENT" in notes
@@ -102,8 +102,8 @@ def test_ideator_end_to_end_from_initial_idea_to_designer_unlock(tmp_path: Path)
 
     with StateStore(info.state_db, info.workspace_id) as store:
         documents = DocumentRepository(store.connection, info.workspace_id)
-        metadata = documents.document_metadata("001-USE-CASES.md")
-        revision = documents.current_revision("001-USE-CASES.md")
+        metadata = documents.document_metadata("docs/dridh/000-UNASSIGNED/001-USE-CASES.md")
+        revision = documents.current_revision("docs/dridh/000-UNASSIGNED/001-USE-CASES.md")
         assert metadata is not None and revision is not None
         marker = UseCaseRepository(store.connection, info.workspace_id).import_marker(str(metadata["id"]))
         assert marker is not None and marker["source_revision_id"] == revision.id

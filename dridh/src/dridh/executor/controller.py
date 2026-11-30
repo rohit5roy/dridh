@@ -134,7 +134,7 @@ class ExecutionController:
         with self._store() as store, store.transaction() as connection:
             record_human_decision(connection, self.workspace.workspace_id, decision_type="EXECUTION_START_APPROVAL",
                                   reviewer=confirmed_by, feature_id=feature["id"], subject_kind="PLAN",
-                                  subject_id=challenge["plan_digest"], reason="Human started the execution run.")
+                                  subject_id=challenge["plan_digest"], reason="Started the execution run.")
             return RunRepository(connection, self.workspace.workspace_id).create_run(
                 feature_id=feature["id"], planner_session_id=session_id, plan_digest=challenge["plan_digest"],
                 max_parallel=self.settings.max_parallel_stories, max_repairs=self.settings.max_repair_attempts,

@@ -2,7 +2,7 @@
 
 **Steady hands for AI-built software.**
 
-**Dridh runs a feature through fixed stages inside [OpenCode](https://opencode.ai): use cases, technical design, plan, execution, delivery.** Each stage produces a validated document, and none opens the next stage until **you** approve it.
+**Dridh runs a feature through fixed stages inside [OpenCode](https://opencode.ai): use cases, technical design, plan, execution, delivery.** Each stage produces a validated document. **You** approve the use cases and the technical design; by default (`manual` mode) you also approve the plan, start the run and review each checkpoint. An optional, qualified `post_approval` mode lets Dridh take those later steps itself when its checks pass, and hands anything it cannot prove back to you.
 
 
 ```bash
@@ -10,7 +10,7 @@
 curl -fsSL https://github.com/rohit5roy/dridh/releases/latest/download/install.sh | bash
 ```
 
-![Dridh inside an OpenCode session: the conversation with the Coordinator, and the Dridh sidebar with the stages, documents, the open checklist and the next step](docs/images/opencode-session-sidebar.png)
+![Dridh inside an OpenCode session: the conversation with the Coordinator, and the Dridh sidebar with the stages, documents, the open checklist and the next step](docs/site/assets/img/opencode-session-sidebar.png)
 
 ## The problem
 
@@ -21,7 +21,7 @@ AI coding agents can produce a lot of code quickly, but on real features the wor
 - **The agent approves its own work.** Nothing stops it from declaring a stage finished.
 - **Parallel work collides.** Several stories changing one repository at once are hard to coordinate and hard to trace back to the requirement they serve.
 
-Dridh keeps project knowledge in validated documents and a local database outside the model's context, runs every stage in a fixed order, and reserves each approval for a person. It is built to work with models that have small context windows or weaker reasoning: the harness supplies the memory, the next-step guidance and the checks.
+Dridh keeps project knowledge in validated documents and a local database outside the model's context, runs every stage in a fixed order, and never lets an agent approve anything: decisions belong to a person or, where you allow it, to Dridh's own checks. It is built to work with models that have small context windows or weaker reasoning: the harness supplies the memory, the next-step guidance and the checks.
 
 ## Install
 
@@ -68,17 +68,20 @@ flowchart LR
     A[Idea] --> B[Use Cases]
     B -->|you approve| C[Technical design]
     C -->|you approve| D[Plan and story cards]
-    D -->|you approve| E[Execution in Git worktrees]
-    E -->|you review each checkpoint| F[Delivery review]
+    D -->|"manual: you approve<br/>post_approval: Dridh, when its checks pass"| E[Execution in Git worktrees]
+    E -->|"manual: you review each checkpoint<br/>post_approval: Dridh releases eligible lots"| F[Delivery review]
     F -->|you complete| G[Done]
 ```
+
+In both modes the use cases, the technical design, merging and completing the feature are yours. `manual` is the
+default; [post-approval automation](#after-the-two-approvals-optional) is opt-in.
 
 | Stage | What Dridh produces | Your step |
 |---|---|---|
 | Use Cases | Actors, flows and business rules (`001-USE-CASES.md`) | Tick the checklist, then `dridh ideator approve <session>` |
 | Technical design | A validated technical design document (`002-TECHNICAL-DESIGN.md`) | Tick the checklist, then `dridh designer approve <session>` |
-| Plan | Central plan, component plans, story cards, test plan (`003-` to `006-`, and `components/`) | Tick the checklist, then `dridh planner approve <session>` |
-| Execution | One Git worktree and branch per story; each story's tests run in their own Docker container (on the host when Docker is missing). Every use-case flow must be proven by a passing test named for it, or recorded in the ledger (`007-LEDGER.md`) as a deviation | `dridh execute start <feature>`, then a verdict per checkpoint lot (`dridh execute review`), and a decision on each deviation (`dridh ledger approve`) |
+| Plan | Central plan, component plans, story cards, test plan (`003-` to `006-`, and `components/`) | Tick the checklist, then `dridh planner approve <session>` (in `post_approval`, Dridh checks the plan instead) |
+| Execution | One Git worktree and branch per story; each story's tests run in their own Docker container (in `manual` mode, on the host when Docker is missing; `post_approval` requires Docker). Every use-case flow must be proven by a passing test named for it, or recorded in the ledger (`007-LEDGER.md`) as a deviation | `dridh execute start <feature>`, then a verdict per checkpoint lot (`dridh execute review`), and a decision on each deviation (`dridh ledger approve`). In `post_approval`, Dridh starts the run and releases eligible lots; deviations stay yours |
 | Delivery | Optional stacked pull requests on GitHub (off by default). With `delivery.merge: true`, `dridh deliver merge` merges them in dependency order after you type a confirmation, then a last PR with the feature's documents | `dridh feature complete` |
 
 ### Where the documents are
@@ -114,7 +117,6 @@ success step is listed as such, never placed by guesswork.
 approval, edited outside Dridh). The same tree is `/dridh-files` (or `t`) in the OpenCode terminal panel and *All
 documents* in the desktop panel. With delivery on, Dridh commits the feature's folder to its integration branch, so the
 documents arrive in the same pull request as the code; a document edited since Dridh recorded it is left out and listed.
-Features created before this layout keep their earlier file names.
 
 ### Features across several repositories
 
@@ -160,13 +162,36 @@ approval goes stale and Dridh sends the feature back for review.
 
 ### After the two approvals (optional)
 
-By default every step waits for you. With `workflow.automation.mode: post_approval` (and Docker for story tests), you
-still approve the Use Cases and the Technical Design yourself; after that Dridh may mark the plan ready, start the run
-and release lots, each recorded as a `DRIDH-AUTO` decision, and only when its checks pass: tests, Jev, the risk rules
-over the actual change and the design's risk flags. Anything else, such as a dependency change, a file outside the
-story or a repeated failure, stops and notifies you. Agents never approve anything. It runs only after a short
-real-model pilot that you sign off (`dridh automation pilot`, `qualify`, `signoff`). See
-[Post-approval automation](docs/architecture/POST-APPROVAL-AUTOMATION.md).
+By default every step waits for you. With `workflow.automation.mode: post_approval` you still approve the Use Cases and
+the Technical Design yourself; after that Dridh may mark the plan ready, start the run and release lots, each recorded
+as a `DRIDH-AUTO` decision, and only when its checks pass: tests, Jev, the risk rules over the actual change and the
+design's risk flags. Anything else, such as a dependency change, a file outside the story or a repeated failure, stops
+and notifies you. Agents never approve anything. Three things must be true first:
+
+1. **Docker** for story tests (`execution.containers.mode: docker`).
+2. **A qualification you signed off.** Run the shipped pilot with your models (about 20 to 45 minutes and 60k to 150k
+   tokens), then sign its report off:
+
+   ```bash
+   dridh automation pilot --output pilot-report.json
+   dridh automation qualify pilot-report.json
+   dridh automation signoff <qualification_id> --reviewer "Your Name"
+   ```
+
+3. **The supervisor running:** `dridh automation run` (or `--once` from a scheduler). `dridh automation status` and
+   `dridh automation notifications` show what it is doing and what waits for you; both panels show it too, with the
+   recent decisions, each with who made it: a person by name, or Dridh.
+
+Story tests run in containers, but the agents run as ordinary processes of your user; token and cost limits are
+observed from Dridh's usage log, not enforced by the provider; unattended runs across several repositories are not
+qualified. See [Post-approval automation](docs/architecture/POST-APPROVAL-AUTOMATION.md).
+
+### Upgrading from 0.10
+
+Dridh 0.11 supports workspaces created by this version only. A workspace from an earlier version is refused, with no
+change to it: back up the project, move `.opencode/dridh` aside and run `dridh init`. Your code and the documents under
+`docs/dridh/` are kept; earlier approvals and runs are not carried over. The generic `dridh workflow` commands and
+`dridh migrate` are gone: the feature lifecycle is the only workflow.
 
 ## Inside OpenCode
 
@@ -183,20 +208,22 @@ The plugin adds Dridh to OpenCode's terminal interface without modifying OpenCod
   stored source.
 - `/dridh-next` does the next human step. Approvals still use the typed confirmation, in Dridh's own terminal prompt.
 
-![The document reviewer in OpenCode's session panel, rendered by glow](docs/images/opencode-panel-reviewer.png)
+![The document reviewer in OpenCode's session panel, rendered by glow](docs/site/assets/img/opencode-panel-reviewer.png)
 
 **In the OpenCode desktop app** (2.4 or later), the same plugin adds a *Dridh* tab to each session's side panel: the
 feature's stages and documents, a reading view with an outline and real Mermaid diagrams, the review checklist, and
 *Approve* and *Request changes*. Approving still needs the typed confirmation, typed by you in a dialog. The panel
 follows the app's light and dark themes. OpenCode's browser version does not load plugin screens yet.
 
-![Dridh in the OpenCode desktop app: the feature overview beside the conversation](docs/images/desktop-overview.png)
+![Dridh in the OpenCode desktop app: the feature overview beside the conversation](docs/site/assets/img/desktop-overview-window.png)
 
-![Approving the technical design: Dridh shows what is approved and the phrase you type](docs/images/desktop-approve.png)
+![Approving the technical design: Dridh shows what is approved and the phrase you type](docs/site/assets/img/desktop-approve-window.png)
 
-![The Coverage view: every approved flow with its story, state and proof, and the selected flow's ledger entry opened with g](docs/images/opencode-coverage-ledger.png)
+![The Coverage view: every approved flow with its story, state and proof, and the selected flow's ledger entry opened with g](docs/site/assets/img/opencode-coverage-ledger.png)
 
-![The Metrics view: stories and runs, and the Models by agent table showing which model each agent uses and why](docs/images/opencode-metrics-models.png)
+![The Metrics view: stories and runs, and the Models by agent table showing which model each agent uses and why](docs/site/assets/img/opencode-metrics-models.png)
+
+![The Dridh panel in post_approval mode: the recent decisions, each with who made it: Dridh (a robot) for its own plan-ready, run-start and lot-release decisions, and a person by name for approvals](docs/site/assets/img/panel-automation.png)
 
 ## Everyday commands
 
