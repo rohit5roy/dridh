@@ -588,6 +588,22 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str) -> 
     if f"{count} of {count} merged" not in screen():
         raise StepFailed("20-pull-requests-merged: not every PR is merged")
 
+    # Post-approval automation, switched on by the person after delivery: Dridh held a lot, a story asks for a file
+    # outside its ownership and a dependency change waits. The overview lists them, and the next action points there.
+    seeded = subprocess.run([sys.executable, str(Path(__file__).with_name("multi_repo_fixture.py")), "automation", str(project)],  # noqa: S603
+                            capture_output=True, text=True, timeout=120, check=False)
+    if seeded.returncode != 0:
+        raise StepFailed(f"21-automation-waiting: seeding failed: {seeded.stderr[-800:]}")
+    keys("Escape")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("21-automation-waiting", "Dependency change in ST-003 needs review", forbid=raw_json)
+    shown = screen()
+    for needle in ("AUTOMATION", "Post-approval automation is waiting", "Lot 2 is held for your review", "ST-005 asks to change files"):
+        if needle not in shown:
+            raise StepFailed(f"21-automation-waiting: {needle!r} is not shown")
+
 
 if __name__ == "__main__":
     sys.exit(main())

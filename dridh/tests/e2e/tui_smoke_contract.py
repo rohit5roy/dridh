@@ -30,6 +30,7 @@ FULL_REQUIRED_SCREENSHOTS = (
     "18-merge-confirmation",
     "19-merged",
     "20-pull-requests-merged",
+    "21-automation-waiting",
 )
 
 MULTI_ONLY_REQUIRED_SCREENSHOTS = (
@@ -37,6 +38,7 @@ MULTI_ONLY_REQUIRED_SCREENSHOTS = (
     "18-merge-confirmation",
     "19-merged",
     "20-pull-requests-merged",
+    "21-automation-waiting",
 )
 
 FIRST_RUN_REQUIRED_SCREENSHOTS = (

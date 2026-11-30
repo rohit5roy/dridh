@@ -518,6 +518,7 @@ export default Plugin.define({
           ["ledger", "approve", id, "--reviewer", name])
       }
       if (a.kind === "delivery_blocked") return ctx.ui.toast.show({ title: "Dridh", message: a.text, variant: "warning", duration: 10000 })
+      if (a.kind === "automation") return ctx.ui.toast.show({ title: "Dridh", message: a.text, variant: "warning", duration: 10000 })
       if (a.kind === "complete") {
         const name = await reviewer()
         if (!name) return

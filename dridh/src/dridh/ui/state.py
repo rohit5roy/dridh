@@ -279,6 +279,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
     _mark_stale(info, stages)
     runs = _runs(info, feature["id"])
     current = STAGES.index(feature["stage"])
+    automation = _automation_summary(info)
     timeline = [{"stage": s, "label": STAGE_LABELS.get(s, s),
                  "state": "done" if i < current or feature["stage"] == "COMPLETED" else "current" if i == current else "todo"}
                 for i, s in enumerate(STAGES) if not (s == "CODEBASE_INDEXING" and feature.get("mode") != "existing")]
@@ -288,15 +289,24 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
                     "status": feature["status"], "blocked_reason": feature.get("blocked_reason"), "blockers": status.get("blockers") or []},
         "features": [{"slug": f["slug"], "stage": f["stage"]} for f in features],
         "timeline": timeline, "documents": stages, "runs": runs,
-        "human_action": _human_action(feature, stages, runs, info),
+        "human_action": _human_action(feature, stages, runs, info) or _automation_action(automation),
         "code_index": _code_index(info),
         "metrics": _metrics_summary(info),
         "models": _models_headline(info),
         "coverage": _coverage_summary(info),
         "repositories": _repositories_summary(info),
         "delivery": _delivery_summary(info, runs),
-        "automation": _automation_summary(info),
+        "automation": automation,
     }
+
+
+def _automation_action(automation: dict[str, Any]) -> dict[str, Any] | None:
+    """When the lifecycle asks nothing of the person, an open automation notification still does."""
+    if not automation.get("open"):
+        return None
+    first = automation["notifications"][0]
+    more = automation["open"] - 1
+    return {"kind": "automation", "text": f"{first['title']}{f' (and {more} more)' if more else ''}: dridh automation notifications."}
 
 
 def _automation_summary(info: WorkspaceInfo) -> dict[str, Any]:

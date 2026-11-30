@@ -340,3 +340,13 @@ def test_token_and_cost_budgets_are_read_from_the_usage_log(tmp_path):
     assert exceeded(tmp_path, "2026-01-01T10:00:00+00:00", max_tokens=5000, max_cost_usd=1.0) is None
     assert "token budget" in exceeded(tmp_path, "2026-01-01T10:00:00+00:00", max_tokens=999, max_cost_usd=1.0)
     assert "cost budget" in exceeded(tmp_path, "2026-01-01T10:00:00+00:00", max_tokens=5000, max_cost_usd=0.5)
+
+
+def test_an_open_notification_is_the_next_action_only_when_the_lifecycle_asks_nothing():
+    from dridh.ui.state import _automation_action
+
+    assert _automation_action({"open": 0, "notifications": []}) is None
+    one = {"open": 1, "notifications": [{"title": "Lot 2 is held for your review"}]}
+    assert _automation_action(one) == {"kind": "automation", "text": "Lot 2 is held for your review: dridh automation notifications."}
+    three = {"open": 3, "notifications": [{"title": "Lot 2 is held for your review"}]}
+    assert "(and 2 more)" in _automation_action(three)["text"]
