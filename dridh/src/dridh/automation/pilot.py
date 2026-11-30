@@ -1,7 +1,8 @@
 """The real-model qualification pilot: run prepared scenarios through the supervisor and measure the loop.
 
-A corpus is a folder of prepared scenario projects. Each is a Dridh workspace whose Use Cases and Technical Design a
-person already approved, in ``post_approval`` mode, with a ``pilot-scenario.json`` that declares, before the run:
+By default the pilot builds the shipped corpus (``automation/corpus.py``): six scenario workspaces, fresh, under the
+workspace's ``pilot/`` folder, each with the user's configured models. ``--corpus`` runs prepared workspaces instead.
+Each scenario has a ``pilot-scenario.json`` that declares, before the run:
 
 * ``kind``: one of ``automation.qualification.REQUIRED_SCENARIOS`` (or another label);
 * ``expected``: ``RELEASE`` when the work should be released automatically, ``HOLD`` when a person must be asked.
@@ -66,7 +67,19 @@ def _outcome(workspace: WorkspaceInfo, since: str) -> dict[str, Any]:
             "live_model_invoked": bool(live), "models": sorted({str(e.get("model")) for e in live}), "tokens": tokens, "cost_usd": cost}
 
 
-def run_pilot(home: WorkspaceInfo, corpus: Path, output: Path, *, max_ticks: int = 40, poll_seconds: float = 2.0) -> dict[str, Any]:
+def build_corpus(home: WorkspaceInfo) -> Path:
+    """Build the shipped scenarios into a new folder of the home workspace, with the home's configured models."""
+    from dridh.automation import corpus
+    from dridh.config.dridh_yaml import CONFIG_FILENAME, load_config
+
+    target = home.root / "pilot" / time.strftime("%Y%m%d-%H%M%S")
+    models = load_config(home.root / CONFIG_FILENAME).models.model_dump()
+    for scenario in corpus.scenarios():
+        corpus.build(scenario, target / scenario["name"], models=models)
+    return target
+
+
+def run_pilot(home: WorkspaceInfo, corpus: Path | None, output: Path, *, max_ticks: int = 40, poll_seconds: float = 2.0) -> dict[str, Any]:
     from dridh.automation import supervisor as supervisor_module
     from dridh.automation.budget import usage_since
     from dridh.automation.qualification import fingerprint_fields
@@ -77,6 +90,7 @@ def run_pilot(home: WorkspaceInfo, corpus: Path, output: Path, *, max_ticks: int
     pilot_started, pilot_since = time.monotonic(), utc_now()
     spent: dict[str, Any] = {"tokens": 0, "cost_usd": 0.0}
     stopped: str | None = None
+    corpus = corpus or build_corpus(home)
     scenarios: list[dict[str, Any]] = []
     for folder in sorted(p for p in corpus.iterdir() if (p / "pilot-scenario.json").is_file()):
         if stopped:
@@ -135,4 +149,5 @@ def run_pilot(home: WorkspaceInfo, corpus: Path, output: Path, *, max_ticks: int
     output.write_text(json.dumps(report, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
     from dridh.automation.qualification import check_report
 
-    return {"report": str(output), "metrics": metrics, "scenarios": len(scenarios), "problems": check_report(report)}
+    return {"report": str(output), "corpus": str(corpus), "metrics": metrics, "scenarios": len(scenarios), "stopped": stopped,
+            "problems": check_report(report)}

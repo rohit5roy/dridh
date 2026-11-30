@@ -1,0 +1,2 @@
+# Deployment settings of the quote service.
+replicas: 1

@@ -136,7 +136,7 @@ DECISION_STATEMENTS: tuple[str, ...] = (
     f"""CREATE TABLE IF NOT EXISTS automation_qualification (
       id TEXT PRIMARY KEY,
       workspace_id TEXT NOT NULL,
-      kind TEXT NOT NULL CHECK (kind IN ('REFERENCE','LOCAL')),
+      kind TEXT NOT NULL CHECK (kind = 'LOCAL'),
       status TEXT NOT NULL CHECK (status IN {_in(QUALIFICATION_STATES)}),
       fingerprint TEXT NOT NULL,
       fingerprint_json TEXT NOT NULL,
