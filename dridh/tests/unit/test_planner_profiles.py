@@ -1,4 +1,4 @@
-"""Phase 13 Planner worker registration and policy tests."""
+"""Planner worker registration and policy tests."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ EXPECTED = {
 }
 
 
-def test_all_phase13_workers_are_registered_and_packaged() -> None:
+def test_all_planner_workers_are_registered_and_packaged() -> None:
     for agent_id, relative_path in EXPECTED.items():
         assert agent_id in PROFILES
         content = (ROOT / relative_path).read_text(encoding="utf-8")

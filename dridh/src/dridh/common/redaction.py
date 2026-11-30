@@ -1,7 +1,6 @@
 """Secret redaction for logs, errors and bridge diagnostics.
 
-The detector is deliberately conservative but broader than the Phase 1
-implementation: it recognises exact, prefixed, compound, snake_case,
+The detector is deliberately conservative but broad: it recognises exact, prefixed, compound, snake_case,
 camelCase and kebab-case credential names. It preserves benign names such as
 ``token_count`` and ``max_tokens``.
 """

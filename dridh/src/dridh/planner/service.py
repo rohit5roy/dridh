@@ -1,4 +1,4 @@
-"""Phase 13 Planner: approved-design decomposition, document generation and reconciliation."""
+"""Planner: approved-design decomposition, document generation and reconciliation."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ from dridh.state.planning import (
 from dridh.state.reviews import ReviewRepository
 from dridh.state.store import StateStore, canonical_json
 from dridh.state.usecases import UseCaseRepository
-from dridh.workspace.documents_layout import LEGACY, DocumentLayout, session_layout
+from dridh.workspace.documents_layout import UNASSIGNED, DocumentLayout, session_layout
 from dridh.workspace.layout import WorkspaceInfo
 
 SESSION_SCHEMA = "dridh.planning"
@@ -241,7 +241,7 @@ def _topological(stories: list[dict[str, Any]]) -> tuple[list[str], dict[str, in
 
 
 class PlannerService:
-    """Owns the Phase 13 lifecycle; model proposals are never authoritative until validated."""
+    """Owns the lifecycle; model proposals are never authoritative until validated."""
 
     def __init__(self, workspace: WorkspaceInfo, *, runner: Any | None = None) -> None:
         self.workspace = workspace
@@ -379,6 +379,13 @@ class PlannerService:
 
         return call_with_repair(run, prompt, label=_WORKER_LABELS.get(agent, agent), validate=validate)
 
+    def _feature_name(self, designer_session_id: str) -> str:
+        """The approved design's feature name, for display ('' when its session cannot be read)."""
+        try:
+            return str(DesignerService(self.workspace)._load(designer_session_id).get("feature") or "")  # noqa: SLF001
+        except DridhError:
+            return ""
+
     def _preflight(self, designer_session_id: str) -> tuple[dict[str, Any], Any, Any, dict[str, Any]]:
         gate = DesignerService(self.workspace).gate(designer_session_id)
         if not gate.get("unlocked"):
@@ -395,7 +402,7 @@ class PlannerService:
         if content_hash(tdd_text) != gate["tdd_sha256"]:
             raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "The approved TDD changed before Planner preflight.")
         tdd = validated_tdd_model(tdd_text, tdd_path.name)
-        use_case_rel = str(gate.get("use_case_path") or "001-USE-CASES.md")
+        use_case_rel = str(gate.get("use_case_path") or UNASSIGNED.use_cases())
         use_case_path = self.project_root / use_case_rel
         if not use_case_path.is_file() or use_case_path.is_symlink():
             raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, f"The approved Use Case document {use_case_rel} is missing.")
@@ -674,7 +681,7 @@ class PlannerService:
     def _indexer_prompt(self, baseline: dict[str, Any], payload: dict[str, Any]) -> str:
         """Build a prompt with instructions first and the canonical JSON input last."""
         parts = [
-            "You are the Phase 13 Central Plan Indexer. Return JSON only. Decompose the approved TDD into independently executable, "
+            "You are the Central Plan Indexer. Return JSON only. Decompose the approved TDD into independently executable, "
             "small stories. Preserve all approved Use Cases and their flows; every supplied flow must be covered. Components must match "
             "the supplied canonical CMP IDs and flow-to-component matrix. Do not invent codebase facts. For each story return: key "
             "(unique lowercase slug), component_id, title, description, use_case_ids, flow_ids, todos (ordered strings), acceptance_criteria "
@@ -798,7 +805,7 @@ class PlannerService:
             "session_id": session_id,
             "status": "INDEXING",
             "designer_session_id": designer_session_id,
-            "feature": Path(source["tdd_path"]).stem.replace("_tdd", "").replace("_", " "),
+            "feature": self._feature_name(designer_session_id),
             "source": source,
             "code_index": code_index,
             "clarifications": [],
@@ -1072,7 +1079,7 @@ class PlannerService:
 
     def _render_component(self, component: dict[str, Any], tdd_path: str, stories: list[dict[str, Any]],
                           story_ids: dict[str, str], depths: dict[str, int], by_key: dict[str, dict[str, Any]],
-                          statuses: dict[str, str] | None = None, layout: DocumentLayout = LEGACY) -> str:
+                          statuses: dict[str, str] | None = None, *, layout: DocumentLayout) -> str:
         statuses = statuses or {}
         selected = [item for item in stories if item["component_id"] == component["component_id"]]
         rows = [[story_ids[item["key"]], depths[item["key"]], item["title"], ", ".join(item["use_case_ids"]) or "Ops", statuses.get(item["key"], "NOT_STARTED")] for item in selected]
@@ -1468,7 +1475,7 @@ class PlannerService:
             payload["last_error"] = None
             self._save(payload)
             prompt = (
-                "You are the Phase 13 Component Planner. Return JSON only with components, summary and blockers. "
+                "You are the Component Planner. Return JSON only with components, summary and blockers. "
                 "Return exactly one item for every supplied CMP ID with component_id, summary, responsibilities, boundaries and dependencies. "
                 "Every one of those fields is a single non-empty plain-text string (use '; ' to separate several points); "
                 "blockers is an array of strings. Example: {\"summary\": \"...\", \"blockers\": [], \"components\": [{\"component_id\": \"CMP-01\", "
@@ -1504,7 +1511,7 @@ class PlannerService:
             self._save(payload)
             baseline = self._baseline(source, tdd, use_cases, code_index)
             prompt = (
-                "You are the Phase 13 Testing Planner. Return JSON only with phases, summary, blockers and mock_policy. "
+                "You are the Testing Planner. Return JSON only with phases, summary, blockers and mock_policy. "
                 "Create Table 15 test phases with key (unique lowercase slug: letters, digits and hyphens only, e.g. \"order-happy-path\"), test_scope, use_case_ids, flow_ids, component_ids, dependency_mode, environment, "
                 "execution_command, evidence, service_inventory, parallel_isolation, fallback_rationale. Cover every supplied approved flow. "
                 "Test the journey end to end: for every baseline journey link (AFTER, ALWAYS_AFTER, BEFORE), one phase must include the "
@@ -1725,7 +1732,7 @@ class PlannerService:
         baseline = self._baseline(source, tdd, use_cases, code_index)
         # A plan keeps the folder it was written to, even if its sessions were bound to a feature afterwards.
         recorded_dir = str(Path(generated["central_plan"]).parent.as_posix())
-        layout = LEGACY if recorded_dir == LEGACY.plan_dir else DocumentLayout(recorded_dir)
+        layout = DocumentLayout(recorded_dir)
         central_path = generated["central_plan"]
         test_path = generated["test_plan"]
         central_text = self._render_central({**payload, "baseline": baseline}, stories, story_ids, depths, partners, story_statuses)

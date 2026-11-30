@@ -1,4 +1,4 @@
-"""Phase 12 designer bridge operations are allow-listed and approval stays terminal-only."""
+"""Designer bridge operations are allow-listed and approval stays terminal-only."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Code Reacher: Tree-sitter code intelligence (Phase 14).
+"""Code Reacher: Tree-sitter code intelligence.
 
 Heavy native packages (Tree-sitter, sqlite-vec, FastEmbed) are imported inside the functions that need them,
 never at CLI start-up. Public entry points::

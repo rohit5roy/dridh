@@ -1,4 +1,4 @@
-"""Planning domain persistence against real SQLite (Phase 5 increment 3). No mocks.
+"""Planning domain persistence against real SQLite. No mocks.
 
 Each structural rule is asserted through SQLite itself (CHECK, foreign key, trigger), so the
 tests prove the database enforces it, not the Python layer.

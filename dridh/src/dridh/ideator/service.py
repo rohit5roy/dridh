@@ -1,4 +1,4 @@
-"""Phase 11 Ideator workflow: resumable discovery, deterministic documents and approval gates.
+"""Ideator workflow: resumable discovery, deterministic documents and approval gates.
 
 The conversation is captured as workspace-local JSON. Markdown notes are a deterministic
 projection of that JSON; Python owns IDs, validation, SQLite revisions and approval gates.
@@ -27,7 +27,7 @@ from dridh.state.documents import DocumentRepository, content_hash
 from dridh.state.reviews import ReviewRepository
 from dridh.state.store import StateStore
 from dridh.state.usecases import UseCaseRepository, validated_model
-from dridh.workspace.documents_layout import session_layout
+from dridh.workspace.documents_layout import UNASSIGNED, session_layout
 from dridh.workspace.layout import WorkspaceInfo
 
 SESSION_SCHEMA = "dridh.inquiry"
@@ -975,7 +975,7 @@ class IdeatorService:
 
     def _use_cases_path(self, session_id: str) -> str:
         """Where this session's Use Case document lives: the path it was generated at, else its feature's folder
-        (``docs/dridh/NNN-FEATURE/001-USE-CASES.md``), else the legacy ``001-USE-CASES.md`` for a session with no feature."""
+        (``docs/dridh/NNN-FEATURE/001-USE-CASES.md``); a session no feature owns uses ``docs/dridh/000-UNASSIGNED/``."""
         generated = self._load(session_id).get("generated") or {}
         if generated.get("path"):
             return str(generated["path"])
@@ -1002,7 +1002,7 @@ class IdeatorService:
                 continue
             generated = other.get("generated") or {}
             if (other.get("status") in ("IN_REVIEW", "APPROVED") and generated.get("sha256") == current
-                    and (generated.get("path") or "001-USE-CASES.md") == rel):
+                    and (generated.get("path") or UNASSIGNED.use_cases()) == rel):
                 raise DridhError(
                     ErrorCode.CONFIGURATION_CONFLICT,
                     f"{rel} belongs to Ideator session {folder.name} ({other['status']}); this session may not overwrite it.",
@@ -1030,7 +1030,7 @@ class IdeatorService:
             raise DridhError(ErrorCode.APPROVAL_REQUIRED, "The confirmation did not match. Nothing was changed.")
         if not reviewer.strip():
             raise IdeatorError("reviewer is required")
-        rel = str(payload["generated"].get("path") or "001-USE-CASES.md")
+        rel = str(payload["generated"].get("path") or UNASSIGNED.use_cases())
         canonical = self.project_root / rel
         if not canonical.is_file():
             raise DridhError(ErrorCode.VALIDATION_FAILED, "The canonical Use Case document is missing.")
@@ -1097,7 +1097,7 @@ class IdeatorService:
                 return {"unlocked": False, "stage": "dridh/technical-designer", "reason": "This inquiry session has not received human approval."}
         else:
             session = None
-        rel = str((session or {}).get("generated", {}).get("path") or "001-USE-CASES.md")
+        rel = str((session or {}).get("generated", {}).get("path") or UNASSIGNED.use_cases())
         canonical = self.project_root / rel
         if not canonical.is_file():
             return {"unlocked": False, "stage": "dridh/technical-designer", "reason": f"{rel} does not exist."}

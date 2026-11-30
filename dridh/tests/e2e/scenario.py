@@ -434,8 +434,8 @@ def main() -> int:
     # Isolation (step 31)
     check("E2E-31", "Ordinary sessions, workers and workspaces stay isolated from Dridh state", lambda: isolation_checks(beta, alpha))
 
-    # Phase 13 Planner lifecycle is separate from the generic legacy Planner scenario above.
-    phase13_planner_checks()
+    # Planner lifecycle is separate from the generic legacy Planner scenario above.
+    planner_checks()
     code_reacher_checks()
     worktree_permission_checks()
     multi = multi_repository_step()
@@ -524,7 +524,7 @@ def multi_repository_merge_check(multi: dict[str, Any] | None) -> None:
 def tui_smoke_step(multi: dict[str, Any] | None = None) -> None:
     """Drive the packaged install through the real terminal UI and retain its screen evidence."""
     output = EVIDENCE / "tui-screens"
-    project = PROJECTS / "phase13-planner"
+    project = PROJECTS / "planner-project"
     try:
         review = prepare_tui_review(project)
     except Exception as exc:  # noqa: BLE001 - report fixture failures as a mandatory E2E check
@@ -574,7 +574,7 @@ def prepare_tui_review(project: Path) -> dict[str, Any]:
         metadata = documents.document_metadata(use_cases)
         revision = documents.current_revision(use_cases)
         if metadata is None or revision is None:
-            raise RuntimeError("the Phase 13 fixture has no current Use Cases revision")
+            raise RuntimeError("the fixture has no current Use Cases revision")
         repository = ReviewRepository(connection, info.workspace_id)
         review_id = repository.create_review(document_id=str(metadata["id"]), revision_id=revision.id,
                                              reviewer="TUI smoke fixture", actor="test:tui-smoke")
@@ -592,7 +592,7 @@ def prepare_tui_review(project: Path) -> dict[str, Any]:
     flow = next(iter(flows), None)
     story = next((story_id for story_id, owned in ownership.items() if flow in owned), None)
     if flow is None or story is None:
-        raise RuntimeError("the Phase 13 fixture has no story linked to an approved flow")
+        raise RuntimeError("the fixture has no story linked to an approved flow")
     # E2E-46 imports a legacy-format ledger from the project root. Carry that row into the workspace ledger so this
     # additional screenshot-only draft gets the next deterministic ID rather than colliding with the existing LDG-01.
     canonical_ledger = project / ledger_path(info)
@@ -606,8 +606,8 @@ def prepare_tui_review(project: Path) -> dict[str, Any]:
 
 
 
-def phase13_planner_checks() -> None:
-    """Exercise the real Phase 13 PlannerService against the deterministic model boundary."""
+def planner_checks() -> None:
+    """Exercise the real PlannerService against the deterministic model boundary."""
     from planner_test_helpers import seed_approved_baseline
 
     from dridh.integrations.opencode import OpenCodeRunner
@@ -617,7 +617,7 @@ def phase13_planner_checks() -> None:
     from dridh.state.planning import PlanningRepository
     from dridh.state.store import StateStore
 
-    project = PROJECTS / "phase13-planner"
+    project = PROJECTS / "planner-project"
     session_id = ""
     service = None
     started: dict[str, Any] | None = None
@@ -642,7 +642,7 @@ def phase13_planner_checks() -> None:
         setup_error = f"{type(exc).__name__}: {exc}"
 
     start_ok = bool(started and session_id and started.get("status") == "INQUIRY" and started.get("stories", 0) > 0)
-    record("E2E-35", "Phase 13 planner.start runs the real OpenCode Indexer and persists its proposal",
+    record("E2E-35", "planner.start runs the real OpenCode Indexer and persists its proposal",
            start_ok, started or setup_error)
 
     if service is not None and session_id:
@@ -653,7 +653,7 @@ def phase13_planner_checks() -> None:
     status_ok = bool(discovered and discovered.get("session_id") == session_id
                      and discovered.get("status") == "INQUIRY" and discovered.get("stories", 0) > 0
                      and discovered.get("resumable") is True)
-    record("E2E-36", "Phase 13 planner.status returns the resumable persisted discovery session",
+    record("E2E-36", "planner.status returns the resumable persisted discovery session",
            status_ok, discovered or setup_error)
 
     if service is not None and session_id:
@@ -666,7 +666,7 @@ def phase13_planner_checks() -> None:
                          and generated.get("generated", {}).get("component_count", 0) > 0
                          and generated.get("generated", {}).get("test_phase_count", 0) > 0
                          and (generated.get("jev_checkpoint") or {}).get("advisory") is True)
-    record("E2E-37", "Phase 13 planner.generate creates central, component, phase and Table 15 plans",
+    record("E2E-37", "planner.generate creates central, component, phase and Table 15 plans",
            generation_ok, generated or setup_error)
 
     pre_approval: dict[str, Any] = {}
@@ -691,7 +691,7 @@ def phase13_planner_checks() -> None:
     gate_ok = bool(gate and gate.get("unlocked") is True and gate.get("session_id") == session_id
                    and pre_approval.get("unlocked") is False and pre_approval.get("plan_valid") is True
                    and pre_approval.get("unchecked_refused") is True)
-    record("E2E-38", "Phase 13 planner.gate stays closed until revision-bound human approval, then unlocks after SQLite reconciliation",
+    record("E2E-38", "planner.gate stays closed until revision-bound human approval, then unlocks after SQLite reconciliation",
            gate_ok, gate or setup_error)
 
     artifact_details: dict[str, Any] = {"files": 0, "sqlite_reconciled": 0, "missing": [], "validation_failures": []}
@@ -757,7 +757,7 @@ def phase13_planner_checks() -> None:
             )
         except Exception as exc:  # noqa: BLE001
             artifact_details["exception"] = f"{type(exc).__name__}: {exc}"
-    record("E2E-39", "Phase 13 generated artifacts exist, validate and match their SQLite revisions",
+    record("E2E-39", "generated artifacts exist, validate and match their SQLite revisions",
            artifacts_ok, artifact_details)
 
     required_roles = {
@@ -770,7 +770,7 @@ def phase13_planner_checks() -> None:
     models_seen = {item.get("model") for item in planner_entries}
     stub_ok = required_roles <= roles_seen and bool(planner_entries) and models_seen <= {"scripted", "dridhtest/scripted"}
     detail = {"roles": sorted(roles_seen), "models": sorted(str(value) for value in models_seen), "requests": len(planner_entries)}
-    record("E2E-40", "Phase 13 Indexer, Component and Testing workers each execute through OpenCode's stub model boundary",
+    record("E2E-40", "Indexer, Component and Testing workers each execute through OpenCode's stub model boundary",
            stub_ok, detail)
     # E2E-41: the feature lifecycle consumes the real gates (Ideator, Designer, Planner) and stops at EXECUTION.
     lifecycle_detail: Any = "planner gate was not unlocked"
@@ -826,7 +826,7 @@ def phase13_planner_checks() -> None:
         except Exception as exc:  # noqa: BLE001 - recorded as a failed mandatory check
             ledger_detail = f"{type(exc).__name__}: {exc}"
     record("E2E-46", "Ledger import, reconciliation, drift detection and repair work from the packaged install", ledger_ok, ledger_detail)
-    FACTS["phase13_planner"] = {
+    FACTS["planner"] = {
         "project": str(project),
         "session_id": session_id,
         "status": generated and generated.get("status"),
@@ -920,7 +920,7 @@ def delivery_plan_run(info: Any, planner: Any, project: Path, run_id: str) -> di
     def git(*args: str, cwd: Path = project) -> str:
         return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
-    remote = project.parent / "phase13-origin.git"
+    remote = project.parent / "planner-origin.git"
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
     git("branch", "-M", "main")
     git("remote", "add", "origin", str(remote))

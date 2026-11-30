@@ -1,4 +1,4 @@
-"""Phase 1.5 agent runner tests using a deterministic fake OpenCode executable."""
+"""Agent runner tests using a deterministic fake OpenCode executable."""
 
 from __future__ import annotations
 

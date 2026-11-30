@@ -1,4 +1,4 @@
-"""Phase 11 Ideator persistence, generation, approval and gate regression suite."""
+"""Ideator persistence, generation, approval and gate regression suite."""
 from __future__ import annotations
 
 import json
@@ -89,7 +89,7 @@ def test_generation_persists_usecase_projection_but_keeps_designer_locked_until_
     assert generated["technical_designer"]["unlocked"] is False
     assert service.parity(session_id)["ok"] is True
 
-    document = (project / "001-USE-CASES.md").read_text(encoding="utf-8")
+    document = (project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md").read_text(encoding="utf-8")
     assert "ACT-01" in document and "UC-01" in document
     assert "SF-01.1" in document and "EF-01.1" in document
     assert "## Journey Map" in document and "| UC-01 | STARTED_BY | ACT-01 | — |" in document  # from proposal.journey
@@ -99,7 +99,7 @@ def test_generation_persists_usecase_projection_but_keeps_designer_locked_until_
 
     with StateStore(info.state_db, info.workspace_id) as store:
         metadata = store.connection.execute(
-            "SELECT id FROM document WHERE relative_path='001-USE-CASES.md'"
+            "SELECT id FROM document WHERE relative_path='docs/dridh/000-UNASSIGNED/001-USE-CASES.md'"
         ).fetchone()
         assert metadata is not None
         model = UseCaseRepository(store.connection, info.workspace_id).stored_model(metadata["id"])
@@ -142,7 +142,7 @@ def test_approval_refuses_document_changed_after_review_and_never_unlocks(tmp_pa
     service.generate(session_id, proposal=load_proposal(), run_workers=False)
     challenge = service.approval_challenge(session_id)
     tick_review(service.workspace, challenge["review_id"])
-    target = project / "001-USE-CASES.md"
+    target = project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md"
     target.write_text(target.read_text(encoding="utf-8") + "\nEdited after review.\n", encoding="utf-8")
 
     with pytest.raises(DridhError) as error:
@@ -173,7 +173,7 @@ def test_existing_document_ids_are_reserved_before_regeneration(tmp_path: Path) 
     complete_discovery(service, session_id)
 
     first = service.generate(session_id, proposal=load_proposal(), run_workers=False)
-    first_document = (project / "001-USE-CASES.md").read_text(encoding="utf-8")
+    first_document = (project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md").read_text(encoding="utf-8")
     assert "ACT-01" in first_document and "UC-01" in first_document
     assert first["status"] == "IN_REVIEW"
 
@@ -185,7 +185,7 @@ def test_existing_document_ids_are_reserved_before_regeneration(tmp_path: Path) 
         source="Product owner",
     )
     second = service.generate(session_id, proposal=load_proposal(), run_workers=False)
-    second_document = (project / "001-USE-CASES.md").read_text(encoding="utf-8")
+    second_document = (project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md").read_text(encoding="utf-8")
     assert second["status"] == "IN_REVIEW"
     assert "ACT-02" in second_document and "UC-02" in second_document
     assert "SF-02.1" in second_document and "EF-02.1" in second_document
@@ -205,7 +205,7 @@ def test_previously_managed_but_tampered_canonical_document_is_not_overwritten(t
     session_id = service.start("Build order intake")["session_id"]
     complete_discovery(service, session_id)
     service.generate(session_id, proposal=load_proposal(), run_workers=False)
-    canonical = project / "001-USE-CASES.md"
+    canonical = project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md"
     canonical.write_text(canonical.read_text(encoding="utf-8") + "\\nManual edit.\\n", encoding="utf-8")
 
     service.record_answer(
@@ -312,7 +312,7 @@ def test_a_session_cannot_overwrite_the_document_another_session_put_under_revie
     reviewed = first.start("Build order intake")["session_id"]
     complete_discovery(first, reviewed)
     generated = first.generate(reviewed, proposal=load_proposal(), run_workers=False)
-    document = (project / "001-USE-CASES.md").read_bytes()
+    document = (project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md").read_bytes()
 
     second = service_for(info)
     other = second.start("A throwaway probe")["session_id"]
@@ -320,6 +320,6 @@ def test_a_session_cannot_overwrite_the_document_another_session_put_under_revie
     with pytest.raises(DridhError) as refused:
         second.generate(other, proposal=load_proposal(), run_workers=False)
     assert refused.value.code is ErrorCode.CONFIGURATION_CONFLICT and reviewed in refused.value.message
-    assert (project / "001-USE-CASES.md").read_bytes() == document
+    assert (project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md").read_bytes() == document
     challenge = first.approval_challenge(reviewed)  # the reviewed document is still approvable
     assert challenge["revision_id"] == generated["revision_id"]

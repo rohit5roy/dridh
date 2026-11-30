@@ -95,7 +95,7 @@ class ExecutionConfig(BaseModel):
 
 
 class DeliveryConfig(BaseModel):
-    """GitHub delivery (Phase 16). Off by default: pushing and opening PRs are outward-facing actions."""
+    """GitHub delivery. Off by default: pushing and opening PRs are outward-facing actions."""
 
     model_config = ConfigDict(extra="forbid")
 

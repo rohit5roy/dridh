@@ -1,4 +1,4 @@
-"""Phase 11 bridge operation allow-list and Coordinator-only discovery contract."""
+"""Bridge operation allow-list and Coordinator-only discovery contract."""
 from __future__ import annotations
 
 import json
@@ -28,6 +28,7 @@ def test_ideator_bridge_is_coordinator_only_and_persists_resume_key(tmp_path: Pa
     project.mkdir()
     initialised = _call("workspace.init", project, caller=COORDINATOR)
     assert initialised["ok"] is True
+    assert _call("coordinator.create_feature", project, {"name": "Order intake"}, caller=COORDINATOR)["ok"] is True
 
     denied = _call("ideator.start", project, {"objective": "A product idea"}, caller={"source": "cli"})
     assert denied["ok"] is False
@@ -82,7 +83,7 @@ def test_ideator_start_binds_the_feature_and_refuses_a_second_session_for_it(tmp
     assert _call("workspace.init", project, {"mode": "new"}, caller=COORDINATOR)["ok"] is True
 
     unbound = _call("ideator.start", project, {"objective": "An idea"}, caller=COORDINATOR)
-    assert unbound["ok"] is True and "coordinator.create_feature" in unbound["data"]["warning"]
+    assert unbound["ok"] is False and "coordinator.create_feature" in unbound["error"]["recovery"]  # discovery needs a feature
 
     assert _call("coordinator.create_feature", project, {"name": "Greeter"}, caller=COORDINATOR)["ok"] is True
     started = _call("ideator.start", project, {"objective": "Greet people"}, caller=COORDINATOR)  # the only open feature

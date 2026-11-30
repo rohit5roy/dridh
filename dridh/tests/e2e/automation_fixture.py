@@ -33,8 +33,8 @@ def _planner_reply(agent: str, prompt: str) -> dict[str, Any]:
     from multi_repo_fixture import _stub
 
     stub = _stub()
-    return (stub._phase13_indexer(prompt) if agent == "dridh/workers/planner-indexer"
-            else stub._phase13_component(prompt) if agent == "dridh/workers/planner-component" else stub._phase13_testing(prompt))
+    return (stub._planner_indexer(prompt) if agent == "dridh/workers/planner-indexer"
+            else stub._planner_component(prompt) if agent == "dridh/workers/planner-component" else stub._planner_testing(prompt))
 
 
 def _execute(prompt: str, worktree: Path, story_id: str) -> dict[str, Any]:

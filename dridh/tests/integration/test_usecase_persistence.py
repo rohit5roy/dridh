@@ -1,4 +1,4 @@
-"""Use-case domain persistence against real SQLite (Phase 5 increment 1).
+"""Use-case domain persistence against real SQLite.
 
 No mocks. Constraints are asserted through SQLite itself, so the tests prove the database
 enforces the canonical rules rather than the Python code.

@@ -41,14 +41,14 @@ REOPEN_TARGET = {
 
 NEXT_ACTIONS: dict[str, tuple[str, ...]] = {
     "INITIALISED": ("coordinator.sync",),
-    "CODEBASE_INDEXING": ("code_reacher.index (Phase 14)", "coordinator.sync"),
+    "CODEBASE_INDEXING": ("code_reacher.index", "coordinator.sync"),
     "IDEATION": ("ideator.start", "ideator.answer", "ideator.generate", "coordinator.sync"),
     "USE_CASE_REVIEW": ("human: `dridh ideator approve` or reject", "coordinator.sync"),
     "TECHNICAL_DISCOVERY": ("designer.start", "designer.answer", "designer.generate", "coordinator.sync"),
     "TDD_REVIEW": ("human: `dridh designer approve` or reject", "coordinator.sync"),
     "PLANNING": ("planner.start", "planner.clarify", "planner.generate", "coordinator.sync"),
     "PLAN_VALIDATION": ("planner.gate", "coordinator.sync", "human: dridh planner approve"),
-    "EXECUTION": ("Executor (Phase 15)", "coordinator.sync"),
+    "EXECUTION": ("Executor", "coordinator.sync"),
     "DELIVERY_REVIEW": ("human: `dridh feature complete`",),
     "COMPLETED": (),
 }

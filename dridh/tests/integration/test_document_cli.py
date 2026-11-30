@@ -1,4 +1,4 @@
-"""Real CLI path for `dridh documents` and `dridh validate document-sync` (Phase 5 document domain).
+"""Real CLI path for `dridh documents` and `dridh validate document-sync`.
 
 Each test runs the installed command in a child process against a real workspace database.
 Exit codes: 0 PASS, 1 FAIL, 2 BLOCKED. A BLOCKED result requires a genuinely missing prerequisite.

@@ -1,4 +1,4 @@
-"""Document persistence against real temporary SQLite databases (Phase 5 document domain).
+"""Document persistence against real temporary SQLite databases.
 
 No mocks: every assertion reads the actual database file through SQLite.
 """

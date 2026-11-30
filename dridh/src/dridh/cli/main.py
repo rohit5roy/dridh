@@ -1894,12 +1894,8 @@ def ideator_start(
     info = open_workspace(_project(project))
     chosen = _ideator_feature(info, feature)
     started = IdeatorService(info).start(objective, existing_context=existing_context)
-    if chosen is None:
-        started["warning"] = ("No feature is bound to this session, so the feature lifecycle cannot advance. Create one "
-                              "first (`dridh feature create \"<name>\"`) and start with --feature <slug>.")
-    else:
-        FeatureLifecycle(info).bind_session(chosen["slug"], "ideator_session_id", started["session_id"], actor=f"human:{getpass.getuser()}")
-        started["feature"] = chosen["slug"]
+    FeatureLifecycle(info).bind_session(chosen["slug"], "ideator_session_id", started["session_id"], actor=f"human:{getpass.getuser()}")
+    started["feature"] = chosen["slug"]
     _emit(started)
 
 

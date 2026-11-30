@@ -61,10 +61,6 @@ def dispatch_orchestration(request: BridgeRequest) -> dict[str, Any]:
                 raise DridhError(ErrorCode.VALIDATION_FAILED, "objective and existing_context must be strings.")
             feature = _ideator_feature(info, payload.get("feature"))
             started = ideator.start(objective, existing_context=context)
-            if feature is None:
-                started["warning"] = ("No feature is bound to this Ideator session, so the lifecycle cannot advance. "
-                                      "Create the feature first (coordinator.create_feature) and pass its slug as `feature`.")
-                return started
             from dridh.coordinator.lifecycle import FeatureLifecycle
 
             FeatureLifecycle(info).bind_session(feature["slug"], "ideator_session_id", started["session_id"], actor=actor)
@@ -198,7 +194,7 @@ def dispatch_orchestration(request: BridgeRequest) -> dict[str, Any]:
     raise DridhError(ErrorCode.VALIDATION_FAILED, "Unknown orchestration operation.", details=(operation,))
 
 
-def _ideator_feature(info: Any, requested: Any) -> dict[str, Any] | None:
+def _ideator_feature(info: Any, requested: Any) -> dict[str, Any]:
     """The feature a new Ideator session belongs to (bound at start, so the lifecycle can advance).
 
     One feature has one Ideator session: starting another for a feature that already has one is refused, so a stuck agent
@@ -216,7 +212,8 @@ def _ideator_feature(info: Any, requested: Any) -> dict[str, Any] | None:
                              details=tuple(f["slug"] for f in features) or ("no features exist yet",))
     else:
         if not features:
-            return None
+            raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "Discovery belongs to a feature, and none exists yet.",
+                             recovery="Create the feature first (coordinator.create_feature, or `dridh feature create`), then start discovery for it.")
         open_features = [f for f in features if not f.get("ideator_session_id")]
         if len(open_features) != 1:
             raise DridhError(ErrorCode.VALIDATION_FAILED, "ideator.start needs `feature`: say which feature this discovery is for.",

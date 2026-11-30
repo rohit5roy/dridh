@@ -1,4 +1,4 @@
-"""Coordinator-only authorization coverage for Phase 13 Planner bridge operations."""
+"""Coordinator-only authorization coverage for Planner bridge operations."""
 
 from __future__ import annotations
 

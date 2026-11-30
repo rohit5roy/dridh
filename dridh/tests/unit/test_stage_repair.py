@@ -13,7 +13,7 @@ from dridh.designer.service import TOPICS as DESIGNER_TOPICS
 from dridh.designer.service import DesignerService
 from dridh.ideator.service import IdeatorService
 from dridh.jev import JevClient
-from tests.unit.test_designer_service import Phase12Workers, approved_ideator
+from tests.unit.test_designer_service import StubWorkers, approved_ideator
 from tests.unit.test_designer_service import workspace as designer_workspace
 from tests.unit.test_ideator_service import complete_discovery, workspace
 
@@ -26,7 +26,7 @@ DESIGNER_DOC = "dridh/workers/designer-doc-generator"
 DESIGNER_HANDOFF = "dridh/workers/designer-handoff"
 
 
-class FlakyWorkers(Phase12Workers):
+class FlakyWorkers(StubWorkers):
     """Contract-violating replies first (``bad[agent]`` of them), then the normal valid reply."""
 
     def __init__(self, bad: dict[str, int]) -> None:
@@ -78,7 +78,7 @@ def test_ideator_stops_after_three_repairs_and_writes_nothing(tmp_path):
         service.generate(session_id, model="m")
     assert exc_info.value.code is ErrorCode.WORKER_FAILED and "after 3 repair attempts" in exc_info.value.message
     assert len(workers.prompts[IDEATOR_HANDOFF]) == 4 and "Human intervention" in exc_info.value.recovery
-    assert not (project / "001-USE-CASES.md").exists()
+    assert not (project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md").exists()
 
 
 def _designer(tmp_path, workers):
@@ -101,7 +101,7 @@ def test_designer_repairs_a_bad_tdd_proposal_and_records_it(tmp_path):
     assert generated["status"] == "IN_REVIEW" and len(workers.prompts[DESIGNER_DOC]) == 3
     assert "rejected by Dridh's deterministic validation" in workers.prompts[DESIGNER_DOC][1]
     assert designer._load(session_id)["repair_history"][0]["agent"] == DESIGNER_DOC
-    assert (project / "order-intake_tdd.md").is_file()
+    assert (project / "docs/dridh/000-UNASSIGNED/002-TECHNICAL-DESIGN.md").is_file()
 
 
 def test_designer_stops_after_three_repairs_and_writes_no_tdd(tmp_path):
@@ -110,7 +110,7 @@ def test_designer_stops_after_three_repairs_and_writes_no_tdd(tmp_path):
     with pytest.raises(DridhError) as exc_info:
         designer.generate(session_id, model="m")
     assert "after 3 repair attempts" in exc_info.value.message and len(workers.prompts[DESIGNER_DOC]) == 4
-    assert not (project / "order-intake_tdd.md").exists()
+    assert not (project / "docs/dridh/000-UNASSIGNED/002-TECHNICAL-DESIGN.md").exists()
 
 
 def test_designer_handoff_exhaustion_degrades_to_mandatory_human_review(tmp_path):

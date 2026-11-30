@@ -15,8 +15,9 @@ Every feature created by this version gets its own folder in the repository, com
         002-PHASE-1-ORDER-SERVICE.md
 
 File names are upper case with a three-digit serial: the order the stages write them in (component plans are numbered
-inside their own folder). Features created before this layout keep the names Dridh recorded for them (``LEGACY``):
-nothing on disk is renamed, so their approvals stay valid.
+inside their own folder). Every document lives in such a folder. A stage session that no feature owns (a service used
+directly, outside the lifecycle) writes to ``docs/dridh/000-UNASSIGNED/`` with the same names; the lifecycle itself
+always binds its sessions to a feature.
 """
 
 from __future__ import annotations
@@ -26,7 +27,6 @@ import sqlite3
 from dataclasses import dataclass
 
 DOCS_ROOT = "docs/dridh"
-LEGACY_PLAN_DIR = ".opencode/dridh/documents"
 
 USE_CASES = "001-USE-CASES.md"
 DESIGN = "002-TECHNICAL-DESIGN.md"
@@ -49,75 +49,69 @@ def feature_folder(serial: int, slug: str) -> str:
 
 @dataclass(frozen=True)
 class DocumentLayout:
-    """The paths of one feature's documents, relative to the project root. ``folder`` is None for the legacy layout."""
+    """The paths of one feature's documents, relative to the project root: all inside ``folder``."""
 
-    folder: str | None
-
-    @property
-    def legacy(self) -> bool:
-        return self.folder is None
+    folder: str
 
     @property
     def plan_dir(self) -> str:
-        return self.folder or LEGACY_PLAN_DIR
+        return self.folder
 
     def use_cases(self) -> str:
-        return f"{self.folder}/{USE_CASES}" if self.folder else "001-USE-CASES.md"
+        return f"{self.folder}/{USE_CASES}"
 
-    def design(self, feature_slug: str) -> str:
-        return f"{self.folder}/{DESIGN}" if self.folder else f"{feature_slug}_tdd.md"
+    def design(self) -> str:
+        return f"{self.folder}/{DESIGN}"
 
     def central_plan(self) -> str:
-        return f"{self.plan_dir}/{CENTRAL_PLAN if self.folder else 'CENTRAL-PLAN-INDEX.md'}"
+        return f"{self.folder}/{CENTRAL_PLAN}"
 
     def test_plan(self) -> str:
-        return f"{self.plan_dir}/{TEST_PLAN if self.folder else 'TEST-PLAN.md'}"
+        return f"{self.folder}/{TEST_PLAN}"
 
     def project_structure(self) -> str:
-        return f"{self.plan_dir}/{PROJECT_STRUCTURE if self.folder else 'PROJECT-STRUCTURE-PLAN.md'}"
+        return f"{self.folder}/{PROJECT_STRUCTURE}"
 
     def planning_checklist(self) -> str:
-        return f"{self.plan_dir}/{PLANNING_CHECKLIST if self.folder else 'PLANNING-REVIEW-CHECKLIST.md'}"
+        return f"{self.folder}/{PLANNING_CHECKLIST}"
 
     def ledger(self) -> str:
-        return f"{self.plan_dir}/{LEDGER if self.folder else 'LEDGER.md'}"
+        return f"{self.folder}/{LEDGER}"
 
     def component_dir(self, component_id: str) -> str:
-        return f"{self.plan_dir}/components/{component_id}"
+        return f"{self.folder}/components/{component_id}"
 
     def component_master(self, component_id: str) -> str:
-        return f"{self.component_dir(component_id)}/{COMPONENT_MASTER if self.folder else 'COMPONENT-MASTER.md'}"
+        return f"{self.component_dir(component_id)}/{COMPONENT_MASTER}"
 
     def phase_name(self, position: int, phase: int, component_name: str) -> str:
         """The file name of a component's ``position``-th phase file (0-based): it follows the component master."""
-        if self.folder:
-            return f"{position + 2:03d}-PHASE-{phase}-{upper_slug(component_name)}.md"
-        legacy = re.sub(r"[^a-z0-9]+", "-", component_name.lower()).strip("-")[:70] or "component"
-        return f"PHASE-{phase}-{legacy}.md"
+        return f"{position + 2:03d}-PHASE-{phase}-{upper_slug(component_name)}.md"
 
     def phase_file(self, component_id: str, position: int, phase: int, component_name: str) -> str:
         return f"{self.component_dir(component_id)}/{self.phase_name(position, phase, component_name)}"
 
 
-LEGACY = DocumentLayout(None)
+UNASSIGNED = DocumentLayout(f"{DOCS_ROOT}/000-UNASSIGNED")  # sessions that no feature owns (services used directly)
 
 
 def feature_layout(connection: sqlite3.Connection, workspace_id: str, feature_id: str | None) -> DocumentLayout:
-    """The layout of a feature: its folder when it has one, else the legacy names."""
+    """The folder of a feature (``UNASSIGNED`` without one). Every feature gets its folder when it is created."""
     if not feature_id:
-        return LEGACY
-    try:
-        row = connection.execute(
-            "SELECT folder FROM feature_folder WHERE workspace_id=? AND feature_id=?", (workspace_id, feature_id)).fetchone()
-    except sqlite3.OperationalError:  # a database from before feature folders
-        return LEGACY
-    return DocumentLayout(str(row[0])) if row else LEGACY
+        return UNASSIGNED
+    row = connection.execute(
+        "SELECT folder FROM feature_folder WHERE workspace_id=? AND feature_id=?", (workspace_id, feature_id)).fetchone()
+    if row is None:
+        from dridh.common.errors import DridhError, ErrorCode
+
+        raise DridhError(ErrorCode.STATE_CORRUPT, "The feature has no documents folder recorded.", details=(feature_id,))
+    return DocumentLayout(str(row[0]))
 
 
 def session_layout(connection: sqlite3.Connection, workspace_id: str, **sessions: str | None) -> DocumentLayout:
     """The layout of the feature bound to any of the given stage sessions (``ideator=``, ``designer=``, ``planner=``).
 
-    A session that belongs to no feature keeps the legacy names.
+    A session that belongs to no feature writes to ``UNASSIGNED``.
     """
     for stage in ("planner", "designer", "ideator"):
         session_id = sessions.get(stage)
@@ -128,4 +122,4 @@ def session_layout(connection: sqlite3.Connection, workspace_id: str, **sessions
             (workspace_id, session_id)).fetchone()
         if row is not None:
             return feature_layout(connection, workspace_id, str(row[0]))
-    return LEGACY
+    return UNASSIGNED

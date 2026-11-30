@@ -1,4 +1,4 @@
-"""Planning domain repository (Phase 5 increment 3): stories, dependency DAG, parallel groups,
+"""Planning domain repository: stories, dependency DAG, parallel groups,
 component phases, milestones, risks, test phases and evidence.
 
 Sources, each validated by the canonical validator before any row is written:

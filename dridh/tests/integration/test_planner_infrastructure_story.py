@@ -25,7 +25,7 @@ finally:
 class Workers:
     def run_sync(self, *, agent: str, prompt: str, **_: object):
         if agent == "dridh/workers/planner-indexer":
-            reply = stub_provider._phase13_indexer(prompt)
+            reply = stub_provider._planner_indexer(prompt)
             component = reply["stories"][0]["component_id"]
             scaffold = {
                 "key": "scaffold", "component_id": component, "title": "Scaffold the package", "description": "Create the package layout.",
@@ -38,9 +38,9 @@ class Workers:
                 story["dependency_rationale"] = {"scaffold": "Needs the package layout."}
             reply["stories"].insert(0, scaffold)
         elif agent == "dridh/workers/planner-component":
-            reply = stub_provider._phase13_component(prompt)
+            reply = stub_provider._planner_component(prompt)
         else:
-            reply = stub_provider._phase13_testing(prompt)
+            reply = stub_provider._planner_testing(prompt)
         return SimpleNamespace(text=json.dumps(reply), session_id="ses_infra00000001")
 
 
@@ -57,7 +57,7 @@ def test_a_plan_with_an_infrastructure_prerequisite_generates_reconciles_and_is_
     scaffold_id = stories["scaffold"]["story_id"]
     dependents = [s for k, s in stories.items() if k != "scaffold"]
     assert dependents and all(s["dependencies"] == [scaffold_id] for s in dependents)
-    phase_files = [f["path"] for f in generated["generated"]["files"] if "/PHASE-" in f["path"]]
+    phase_files = [f["path"] for f in generated["generated"]["files"] if "-PHASE-" in Path(f["path"]).name]
     text = "\n".join((info.project_root / p).read_text(encoding="utf-8") for p in phase_files)
     assert "| Unlocks | scaffold" not in text and "| Use Case ID | N/A |" in text
     service.sync(session)  # status-only synchronisation must accept the projection (it raised before the fix)

@@ -30,7 +30,7 @@ from dridh.common.redaction import redact
 STATE_SCHEMA_VERSION = 20
 GENESIS_HASH = "0" * 64
 
-# Phase 5 increments 6-8: execution/Git, Code Reacher and Jev canonical records.
+# execution/Git, Code Reacher and Jev canonical records.
 _EXECUTION_STATEMENTS: tuple[str, ...] = (
 """CREATE TABLE IF NOT EXISTS git_branch (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, story_id TEXT, branch_name TEXT NOT NULL, base_ref TEXT, head_sha TEXT, status TEXT NOT NULL CHECK(status IN ('ACTIVE','MERGED','CLOSED','DELETED')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(workspace_id,branch_name))""",
 """CREATE TABLE IF NOT EXISTS worktree (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, story_id TEXT, branch_id TEXT REFERENCES git_branch(id), path TEXT NOT NULL, base_sha TEXT, head_sha TEXT, status TEXT NOT NULL CHECK(status IN ('CREATING','ACTIVE','DIRTY','INTEGRATED','CLEANED','FAILED')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, cleaned_at TEXT, UNIQUE(workspace_id,path))""",
@@ -60,7 +60,7 @@ _EXECUTION_STATEMENTS: tuple[str, ...] = (
 "CREATE INDEX IF NOT EXISTS jev_subject_history ON jev_evaluation(workspace_id,subject_type,subject_id,started_at)"
 )
 
-# Document persistence (Phase 5 document domain). Each entry is one complete statement:
+# Document persistence. Each entry is one complete statement:
 # trigger bodies contain semicolons, so these are executed individually, never split.
 _DOCUMENT_STATEMENTS: tuple[str, ...] = (
     """CREATE TABLE IF NOT EXISTS document (
@@ -144,7 +144,7 @@ _DOCUMENT_STATEMENTS: tuple[str, ...] = (
       BEGIN SELECT RAISE(ABORT, 'validation findings are immutable'); END""",
 )
 
-# Use-case domain (Phase 5 increment 1): actors, use cases and flows as a projection of an
+# Use-case domain: actors, use cases and flows as a projection of an
 # approved Use Case document revision. Rows carry the canonical IDs of 001-USE-CASES.md.
 # Projection rows are replaced by import, never updated in place.
 _USECASE_STATEMENTS: tuple[str, ...] = (
@@ -255,7 +255,7 @@ _USECASE_STATEMENTS: tuple[str, ...] = (
       BEGIN SELECT RAISE(ABORT, 'flow rows are replaced by import, not updated'); END""",
 )
 
-# Design domain (Phase 5 increment 2, scope rules corrected in schema v6).
+# Design domain (scope rules corrected in schema v6).
 #
 # Uniqueness (TABLE-STANDARDS v2.1.0 sections 2 and 13.1):
 #   - Feature DD-N is feature-wide: unique per workspace (one feature per workspace).
@@ -436,7 +436,7 @@ _DESIGN_V5_STATEMENTS: tuple[str, ...] = tuple(
     for statement in _DESIGN_STATEMENTS
 )
 
-# Planning domain (Phase 5 increment 3): stories, dependency DAG, parallel groups, component
+# Planning domain: stories, dependency DAG, parallel groups, component
 # phases, milestones, risks, test phases and evidence. Projections of approved central plan,
 # phase-file and test-plan revisions are replaced by import. Evidence is append-only.
 #

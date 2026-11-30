@@ -1,4 +1,4 @@
-"""Document contracts, templates and deterministic validators (Phase 6)."""
+"""Document contracts, templates and deterministic validators."""
 
 from __future__ import annotations
 

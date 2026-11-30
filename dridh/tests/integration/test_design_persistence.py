@@ -1,4 +1,4 @@
-"""Design domain persistence against real SQLite (Phase 5 increment 2). No mocks."""
+"""Design domain persistence against real SQLite. No mocks."""
 
 from __future__ import annotations
 

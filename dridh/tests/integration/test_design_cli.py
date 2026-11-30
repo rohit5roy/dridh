@@ -1,4 +1,4 @@
-"""Real CLI path for `dridh design` and the use-case prerequisite (Phase 5 increment 2). Subprocess tests."""
+"""Real CLI path for `dridh design` and the use-case prerequisite. Subprocess tests."""
 
 from __future__ import annotations
 

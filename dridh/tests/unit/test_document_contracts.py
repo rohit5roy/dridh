@@ -1,4 +1,4 @@
-"""Document contract validators (Phase 6).
+"""Document contract validators.
 
 Valid fixtures live in tests/fixtures/document_contracts. Each negative test
 mutates one valid fixture by a single exact substitution and asserts the rule code.

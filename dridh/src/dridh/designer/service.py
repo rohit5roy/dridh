@@ -1,4 +1,4 @@
-"""Phase 12 Technical Designer: approved-baseline inquiry, TDD generation and review."""
+"""Technical Designer: approved-baseline inquiry, TDD generation and review."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from dridh.state.documents import DocumentRepository, content_hash
 from dridh.state.reviews import ReviewRepository
 from dridh.state.store import StateStore
 from dridh.state.usecases import UseCaseRepository
-from dridh.workspace.documents_layout import session_layout
+from dridh.workspace.documents_layout import UNASSIGNED, session_layout
 from dridh.workspace.layout import WorkspaceInfo
 
 SESSION_SCHEMA = "dridh.technical-inquiry"
@@ -162,7 +162,7 @@ def _approved_use_case(workspace: WorkspaceInfo, session_id: str | None) -> dict
             details=(str(gate.get("reason", "Human approval and reconciliation are required.")),),
             recovery="Complete Ideator review, obtain human terminal approval and reconcile the exact Use Case revision.",
         )
-    rel = str(gate.get("document") or "001-USE-CASES.md")
+    rel = str(gate.get("document") or UNASSIGNED.use_cases())
     canonical = workspace.project_root / rel
     if not canonical.is_file() or canonical.is_symlink():
         raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, f"{rel} must be a regular file before Technical Designer can start.")
@@ -432,7 +432,7 @@ class DesignerService:
         }
         inquirer = self._worker(
             "dridh/workers/designer-inquirer",
-            "You are the Phase 12 Technical Inquirer. Analyse the approved Use Case baseline, existing context and supplied Code Reacher evidence. "
+            "You are the Technical Inquirer. Analyse the approved Use Case baseline, existing context and supplied Code Reacher evidence. "
             "Return JSON only with summary (string), key_facts (string array), gaps (string array), and recommended_questions "
             "(array of objects with topic and question). Do not invent repository facts. If Code Reacher evidence is absent, explicitly state that existing-codebase facts need owner confirmation. "
             "Keep all approved requirements immutable.\nAPPROVED BASELINE:\n" + json.dumps(baseline, ensure_ascii=False)
@@ -460,7 +460,7 @@ class DesignerService:
             "objective": objective,
             "ideator_session_id": ideator_session_id,
             "source": {
-                "path": source.get("path", "001-USE-CASES.md"),
+                "path": source.get("path", UNASSIGNED.use_cases()),
                 "document_id": source["document_id"],
                 "revision_id": source["revision_id"],
                 "sha256": source["sha256"],
@@ -967,7 +967,7 @@ class DesignerService:
         )
         with StateStore(self.workspace.state_db, self.workspace.workspace_id) as store:
             layout = session_layout(store.connection, self.workspace.workspace_id, designer=payload["session_id"], ideator=payload["ideator_session_id"])
-        target_rel = (payload.get("generated") or {}).get("path") or layout.design(payload["feature_slug"])
+        target_rel = (payload.get("generated") or {}).get("path") or layout.design()
         target = self.project_root / target_rel
         if target.exists() and (not target.is_file() or target.is_symlink()):
             raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "The target TDD path is not a regular file.")
@@ -1221,42 +1221,10 @@ class DesignerService:
             "stage": "dridh/planner",
             "session_id": session_id,
             "tdd_path": generated["path"],
-            "use_case_path": payload["source"].get("path", "001-USE-CASES.md"),
+            "use_case_path": payload["source"].get("path", UNASSIGNED.use_cases()),
             "tdd_revision_id": generated["revision_id"],
             "tdd_sha256": generated["sha256"],
             "source_use_case_revision_id": source["revision_id"],
             "approved_by": payload["approved_by"],
             "approved_at": payload["approved_at"],
         }
-
-    @staticmethod
-    def require_planner_gate(workspace: WorkspaceInfo) -> dict[str, Any] | None:
-        """Require an approved TDD whenever a workspace has a canonical managed Use Case baseline."""
-        canonical = workspace.project_root / "001-USE-CASES.md"
-        if not canonical.exists():
-            return None
-        use_case_gate = IdeatorService(workspace).gate()
-        if not use_case_gate.get("unlocked"):
-            raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "Planner is blocked because the approved Use Case baseline is not current.", details=(str(use_case_gate.get("reason", "")),))
-        root = workspace.root / "artifacts" / "designer"
-        if not root.is_dir():
-            raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "Planner is blocked until Technical Designer produces and approves a TDD.")
-        baseline_revision = use_case_gate.get("source_revision_id")
-        for folder in root.iterdir():
-            if not folder.is_dir() or not SESSION_ID.fullmatch(folder.name):
-                continue
-            json_path = folder / "technical-inquiry.json"
-            try:
-                payload = json.loads(json_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if payload.get("status") == "APPROVED" and payload.get("source", {}).get("revision_id") == baseline_revision:
-                gate = DesignerService(workspace).gate(payload.get("session_id"))
-                if gate.get("unlocked"):
-                    return gate
-        raise DridhError(
-            ErrorCode.DEPENDENCY_NOT_READY,
-            "Planner is blocked until a TDD for the current approved Use Case revision receives explicit human approval.",
-            details=(f"Use Case revision: {baseline_revision}",),
-            recovery="Run dridh designer start, complete inquiry, generate the TDD, then approve it in an interactive terminal.",
-        )

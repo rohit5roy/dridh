@@ -1,4 +1,4 @@
-"""Real CLI path for `dridh planning` (Phase 5 increment 3). Subprocess tests against real SQLite."""
+"""Real CLI path for `dridh planning`. Subprocess tests against real SQLite."""
 
 from __future__ import annotations
 

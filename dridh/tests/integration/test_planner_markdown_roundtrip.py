@@ -27,12 +27,12 @@ finally:
 class MarkdownWorkers:
     def run_sync(self, *, agent: str, prompt: str, **_: object):
         if agent == "dridh/workers/planner-indexer":
-            reply = stub_provider._phase13_indexer(prompt)
+            reply = stub_provider._planner_indexer(prompt)
             reply["stories"][0]["title"] = "Add the `place_hold` **entry point**"
         elif agent == "dridh/workers/planner-component":
-            reply = stub_provider._phase13_component(prompt)
+            reply = stub_provider._planner_component(prompt)
         else:
-            reply = stub_provider._phase13_testing(prompt)
+            reply = stub_provider._planner_testing(prompt)
             for phase in reply["phases"]:
                 phase["test_scope"] = f"`library_holds` package: **{phase['test_scope']}** (a | b)"
                 phase["evidence"] = f"`pytest` report; {phase['evidence']}"

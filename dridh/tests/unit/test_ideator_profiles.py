@@ -1,4 +1,4 @@
-"""Phase 11 agent roster and profile contract regression tests."""
+"""Agent roster and profile contract regression tests."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -14,7 +14,7 @@ EXPECTED = {
 }
 
 
-def test_all_four_phase11_profiles_are_registered_and_packaged() -> None:
+def test_all_four_ideator_profiles_are_registered_and_packaged() -> None:
     for agent_id, relative_path in EXPECTED.items():
         assert agent_id in PROFILES
         content = (ROOT / relative_path).read_text(encoding="utf-8")

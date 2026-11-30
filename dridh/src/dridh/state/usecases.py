@@ -1,4 +1,4 @@
-"""Use-case domain repository (Phase 5 increment 1): actors, use cases and flows.
+"""Use-case domain repository: actors, use cases and flows.
 
 The rows are a projection of one approved ``001-USE-CASES.md`` revision. Canonical IDs
 (``ACT-NN``, ``UC-NN``, ``SF-NN.N``, ``AF-NN.N``, ``EF-NN.N``, ``BE-NN.N``, ``BR-NN.N``)

@@ -1,4 +1,4 @@
-"""Phase 13 Planner CLI command-surface integration tests."""
+"""Planner CLI command-surface integration tests."""
 
 from __future__ import annotations
 

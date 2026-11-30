@@ -12,7 +12,7 @@ from dridh.common.errors import (
 
 
 def test_all_stable_error_categories_exist() -> None:
-    # Phase 1 categories are a stable prefix. Phase 2 appends its categories; it never reorders them.
+    # The first categories are a stable prefix; new categories are appended, never reordered.
     values = [code.value for code in ErrorCode]
     assert values[:7] == [
         "CONFIGURATION_ERROR",

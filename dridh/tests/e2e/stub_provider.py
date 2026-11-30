@@ -95,12 +95,12 @@ def _json_after_marker(text: str, marker: str = "APPROVED INPUT (canonical JSON)
     """Parse a marked, multiline JSON object from the Planner worker prompt."""
     position = text.rfind(marker)
     if position < 0:
-        raise ValueError(f"the Phase 13 worker prompt is missing {marker!r}")
+        raise ValueError(f"the worker prompt is missing {marker!r}")
     decoder = json.JSONDecoder()
     payload = text[position + len(marker):].lstrip()
     value, _end = decoder.raw_decode(payload)
     if not isinstance(value, dict):
-        raise ValueError("the Phase 13 worker prompt's canonical payload is not an object")
+        raise ValueError("the worker prompt's canonical payload is not an object")
     return value
 
 
@@ -123,10 +123,10 @@ def _last_json_object(text: str) -> dict:
                 continue
             if isinstance(value, dict):
                 return value
-    raise ValueError("the Phase 13 worker prompt did not contain a canonical JSON object")
+    raise ValueError("the worker prompt did not contain a canonical JSON object")
 
 
-def _phase13_indexer(user_text: str) -> dict:
+def _planner_indexer(user_text: str) -> dict:
     baseline = _last_json_object(user_text)
     mapping: dict[str, set[str]] = {}
     for item in baseline.get("tdd_traceability", []):
@@ -150,7 +150,7 @@ def _phase13_indexer(user_text: str) -> dict:
                 "definition_of_done": ["Implementation and tests are reviewed.", "The relevant integration test passes against real dependencies."],
                 "dependencies": [],
                 "dependency_rationale": {},
-                "file_ownership": [f"src/phase13/{key}.py"],
+                "file_ownership": [f"src/order_intake/{key}.py"],
                 "resource_ownership": [],
                 "infrastructure": False,
                 "infrastructure_rationale": "",
@@ -166,7 +166,7 @@ def _phase13_indexer(user_text: str) -> dict:
     }
 
 
-def _phase13_component(user_text: str) -> dict:
+def _planner_component(user_text: str) -> dict:
     payload = _last_json_object(user_text)
     return {
         "summary": "Deterministic component ownership proposals.",
@@ -184,7 +184,7 @@ def _phase13_component(user_text: str) -> dict:
     }
 
 
-def _phase13_testing(user_text: str) -> dict:
+def _planner_testing(user_text: str) -> dict:
     payload = _last_json_object(user_text)
     baseline = payload.get("baseline", payload)
     flows = baseline.get("flows", [])
@@ -207,7 +207,7 @@ def _phase13_testing(user_text: str) -> dict:
             "dependency_mode": "TESTCONTAINERS",
             "environment": "Testcontainers PostgreSQL and payment-adapter container; isolated network and per-run test data.",
             "execution_command": "pytest -m integration tests/integration/test_order_intake.py",
-            "evidence": ".opencode/dridh/evidence/phase13-order-intake-tests.json",
+            "evidence": ".opencode/dridh/evidence/order-intake-tests.json",
             "service_inventory": "PostgreSQL 16 container; payment-adapter simulator container; Order Service and Notification Service.",
             "parallel_isolation": "Use a unique database/schema per run, unique container network, seeded data and deterministic cleanup.",
             "fallback_rationale": "",
@@ -230,11 +230,11 @@ def decide(request: dict) -> dict:
     _state["last_result"] = last_result[:300]
 
     if role == "dridh/workers/planner-indexer":
-        return {"content": json.dumps(_phase13_indexer(user_text))}
+        return {"content": json.dumps(_planner_indexer(user_text))}
     if role == "dridh/workers/planner-component":
-        return {"content": json.dumps(_phase13_component(user_text))}
+        return {"content": json.dumps(_planner_component(user_text))}
     if role == "dridh/workers/planner-testing":
-        return {"content": json.dumps(_phase13_testing(user_text))}
+        return {"content": json.dumps(_planner_testing(user_text))}
     if role == "dridh/workers/code-summarizer":  # one sentence per entity asked for, ids copied
         entities = _json_after_marker(user_text, "INPUT:").get("entities", []) if "INPUT:" in user_text else []
         return {"content": json.dumps({"summaries": [{"id": e["id"], "summary": f"Scripted summary of {e['name']}."} for e in entities]})}

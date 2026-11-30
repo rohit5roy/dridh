@@ -129,7 +129,7 @@ def _approve_documents(info: WorkspaceInfo) -> None:
     lifecycle = FeatureLifecycle(info)
     feature = lifecycle.create_feature(spec["feature"], actor=_ACTOR)
     layout = DocumentLayout(feature["documents_folder"])
-    use_case_rel, design_rel = layout.use_cases(), layout.design(feature["slug"])
+    use_case_rel, design_rel = layout.use_cases(), layout.design()
     for relative, text in ((use_case_rel, use_case_text), (design_rel, design_text)):
         (info.project_root / relative).parent.mkdir(parents=True, exist_ok=True)
         (info.project_root / relative).write_text(text, encoding="utf-8")

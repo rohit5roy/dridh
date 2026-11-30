@@ -1,4 +1,4 @@
-"""Phase 5 execution, indexing and evaluation persistence repositories.
+"""Execution, indexing and evaluation persistence repositories.
 
 All write operations require the caller's StateStore transaction. These repositories
 persist verified facts; they do not execute Git, CI, Docker, Code Reacher or Jev.

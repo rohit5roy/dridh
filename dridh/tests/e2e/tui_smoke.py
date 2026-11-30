@@ -14,7 +14,7 @@ The scenario is a person's first run in a project:
      that changes the search model, the stored vectors are made stale and the panel re-indexes on its own; then a file
      is added and another deleted outside Dridh, and the panel updates the index on its own
   8. a real Dridh error (the state database is corrupted): its message, never raw JSON
-  9. in the populated Phase 13 workspace: overview, Use Case and design documents, partial review checklist, metrics,
+  9. in the populated workspace: overview, Use Case and design documents, partial review checklist, metrics,
      completion matrix and execution-lot review
 
 Dridh is installed into a throwaway HOME with `dridh install`, and OpenCode is started with a PATH that does NOT
