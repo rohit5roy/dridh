@@ -71,6 +71,8 @@ def build(scenario: dict[str, Any], target: Path, *, models: dict[str, Any] | No
     for overlay in scenario.get("project", []):
         _copy_tree(CORPUS_ROOT / "projects" / overlay, target)
     _git(target, "init", "-q", "-b", "main")
+    for key, value in (("user.name", "Dridh pilot"), ("user.email", "pilot@dridh.invalid")):  # a throwaway repository's own
+        _git(target, "config", key, value)  # identity: the pilot never depends on the person's Git configuration
     _git(target, "add", "-A")
     _git(target, "commit", "-q", "-m", "Pilot scenario base")
 
