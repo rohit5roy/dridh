@@ -6,7 +6,7 @@ Technical Design, post_approval mode), records a test-only qualification signed 
 the real supervisor until it records a DRIDH-AUTO lot release. Doubles, and only these:
 
 * model calls: the E2E stub's deterministic Planner workers and a scripted Executor that writes owned files and tests;
-* story tests: run on the host instead of a container (this machine may have no Docker);
+* story tests: run on the host instead of a container (this machine may have no Docker), and no container cleanup;
 * Jev: a passing checkpoint result.
 
 Everything Dridh decides (plan readiness, run start, risk, lot release) runs for real. This is not qualification
@@ -78,6 +78,9 @@ class _Doubles:
         async def run_in_container(plan: Any, path: Path, *, timeout: float) -> dict[str, Any]:
             return {**await run_test_command(plan.command, path, timeout=timeout), "containers": {"mode": "e2e-host-double", "cleanup": {}}}
 
+        async def cleanup_stale(*_: Any, **__: Any) -> None:  # nothing to clean: no container was started
+            return None
+
         def run_checkpoint(*_: Any, **__: Any) -> dict[str, Any]:
             return {"status": "SUCCEEDED", "decision": "PROCEED", "readiness": 0.95, "threshold": 0.8, "used_fallback": False, "flagged": False}
 
@@ -85,9 +88,10 @@ class _Doubles:
                        (OpenCodeRunner, "run_sync", OpenCodeRunner.run_sync), (OpenCodeRunner, "run", OpenCodeRunner.run),
                        (containers, "docker_available", containers.docker_available),
                        (containers, "run_in_container", containers.run_in_container),
+                       (containers, "cleanup_stale", containers.cleanup_stale),
                        (checkpoints, "run_checkpoint", checkpoints.run_checkpoint)]
         OpenCodeRunner.__init__, OpenCodeRunner.run_sync, OpenCodeRunner.run = init, run_sync, run  # type: ignore[method-assign]
-        containers.docker_available, containers.run_in_container = docker_available, run_in_container
+        containers.docker_available, containers.run_in_container, containers.cleanup_stale = docker_available, run_in_container, cleanup_stale
         checkpoints.run_checkpoint = run_checkpoint
         return self
 
