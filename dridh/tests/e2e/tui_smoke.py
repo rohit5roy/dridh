@@ -152,8 +152,14 @@ def render_png(ansi: str, path: Path) -> bool:
         raise ValueError("the captured terminal is too tall for a 16:9 screenshot")
     image = Image.new("RGB", (image_width, image_height), DEFAULT_BG)
     draw = ImageDraw.Draw(image)
+    emoji_path = Path("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf")  # a colour bitmap font: drawn at 109 px, then scaled
+    emoji_font = ImageFont.truetype(str(emoji_path), 109) if emoji_path.is_file() else None
     for y, row in enumerate(parse_ansi(ansi)):
-        for x, (ch, fg, bg, is_bold) in enumerate(row[:WIDTH]):
+        x = -1
+        for ch, fg, bg, is_bold in row[:WIDTH]:
+            x += 1
+            if x >= WIDTH:
+                break
             left, top = pad_x + x * cell_w, pad_y + y * cell_h
             if bg != DEFAULT_BG:
                 draw.rectangle([left, top, left + cell_w - 1, top + cell_h - 1], fill=bg)
@@ -163,6 +169,14 @@ def render_png(ansi: str, path: Path) -> bool:
                 draw.rectangle([left, top, left + cell_w - 1, top + cell_h // 2 - 1], fill=fg)
             elif ch == "▄":
                 draw.rectangle([left, top + cell_h // 2, left + cell_w - 1, top + cell_h - 1], fill=fg)
+            elif ord(ch) > 0xFFFF and emoji_font is not None:  # an emoji (the robot of Dridh's own decisions): two cells wide
+                box = emoji_font.getbbox(ch)
+                glyph = Image.new("RGBA", (box[2] - box[0], box[3] - box[1]), (0, 0, 0, 0))
+                ImageDraw.Draw(glyph).text((-box[0], -box[1]), ch, font=emoji_font, embedded_color=True)
+                side = min(cell_w * 2, cell_h) - 2
+                glyph = glyph.resize((side, round(side * glyph.height / glyph.width)))
+                image.paste(glyph, (left, top + (cell_h - glyph.height) // 2), glyph)
+                x += 1  # tmux prints a wide character once; it covers two cells
             elif not ch.isspace():
                 face = braille if "\u2800" <= ch <= "\u28ff" else bold if is_bold else regular
                 draw.text((left, top + (cell_h - size) // 2), ch, font=face, fill=fg)
@@ -621,7 +635,7 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
     keys("Enter")
     smoke.wait("22-automation-auto-release", "Lot released", forbid=raw_json)
     shown = screen()
-    for needle in ("recent decisions", "⚙ Dridh", "● Dridh pilot corpus", "Plan ready for execution"):  # Dridh's checks, and a person by name
+    for needle in ("recent decisions", "🤖 Dridh", "● Dridh pilot corpus", "Plan ready for execution"):  # Dridh's checks, and a person by name
         if needle not in shown:
             raise StepFailed(f"22-automation-auto-release: {needle!r} is not shown")
 

@@ -223,7 +223,7 @@ follows the app's light and dark themes. OpenCode's browser version does not loa
 
 ![The Metrics view: stories and runs, and the Models by agent table showing which model each agent uses and why](docs/site/assets/img/opencode-metrics-models.png)
 
-![The Dridh panel in post_approval mode: the recent decisions, each with who made it: Dridh (a gear) for its own plan-ready, run-start and lot-release decisions, and a person by name for approvals](docs/site/assets/img/panel-automation.png)
+![The Dridh panel in post_approval mode: the recent decisions, each with who made it: Dridh (a robot) for its own plan-ready, run-start and lot-release decisions, and a person by name for approvals](docs/site/assets/img/panel-automation.png)
 
 ## Everyday commands
 

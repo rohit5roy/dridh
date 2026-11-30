@@ -367,9 +367,13 @@ function PersonIcon() {
     <path d="M2.5 14c.6-2.8 2.8-4.3 5.5-4.3s4.9 1.5 5.5 4.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>)
 }
 
-function GearIcon() {
-  return (<svg class="dridh-actor__icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5" />
-    <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>)
+function RobotIcon() {
+  return (<svg class="dridh-actor__icon" viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M8 1.5v2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /><circle cx="8" cy="1.5" r="0.9" fill="currentColor" />
+    <rect x="2.5" y="4" width="11" height="8.5" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.5" />
+    <circle cx="5.8" cy="7.6" r="1.1" fill="currentColor" /><circle cx="10.2" cy="7.6" r="1.1" fill="currentColor" />
+    <path d="M6 10.4h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+    <path d="M1 7v2.5M15 7v2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>)
 }
 
 /** Post-approval automation (`ui state` .automation): whether Dridh may act, and what it is waiting on you for.
@@ -394,7 +398,7 @@ function Automation(props: { automation: Json }) {
               <li class="dridh-decision">
                 <span class={`dridh-actor dridh-actor--${d.actor === "HUMAN" ? "person" : "auto"}`}
                   title={d.actor === "HUMAN" ? `Decided by ${d.by}` : "Decided by Dridh's own checks (DRIDH-AUTO)"}>
-                  {d.actor === "HUMAN" ? <PersonIcon /> : <GearIcon />}
+                  {d.actor === "HUMAN" ? <PersonIcon /> : <RobotIcon />}
                   <span class="dridh-actor__name">{d.actor === "HUMAN" ? d.by : "Dridh"}</span>
                 </span>
                 <span class="dridh-small"><strong>{d.label}</strong> <span class="dridh-muted">{d.subject}</span>
