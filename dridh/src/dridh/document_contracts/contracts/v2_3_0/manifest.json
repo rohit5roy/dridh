@@ -1,0 +1,16 @@
+{
+  "schema": "dridh.document-contracts/1",
+  "bundle_version": "2.3.0",
+  "standards": {
+    "version": "2.3.0",
+    "file": "TABLE-STANDARDS.md",
+    "source": "TABLE-STANDARDS.md",
+    "sha256": "41116db60211b3b487d7a4e4a59bc536bbd366e48dd06cfe3b877d8c4be8fef0"
+  },
+  "tdd_template": {
+    "version": "2.3.0",
+    "file": "Tech-Design-Template.md",
+    "source": "Tech-Design-Template.md",
+    "sha256": "8b54f79917495534b9d363c8c371dccc657a0ec33f42b44270ffc09cdc036969"
+  }
+}

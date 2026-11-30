@@ -25,7 +25,7 @@ from typing import Any
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.common.redaction import redact
 
-STATE_SCHEMA_VERSION = 18
+STATE_SCHEMA_VERSION = 19
 GENESIS_HASH = "0" * 64
 
 # Phase 5 increments 6-8: execution/Git, Code Reacher and Jev canonical records.
@@ -1019,11 +1019,13 @@ class StateStore:
             from dridh.state.lifecycle import FEATURE_FOLDER_STATEMENTS, LIFECYCLE_STATEMENTS
             for statement in (*LIFECYCLE_STATEMENTS, *FEATURE_FOLDER_STATEMENTS):
                 connection.execute(statement)
+            from dridh.state.decisions import DECISION_STATEMENTS
             from dridh.state.invocations import INVOCATION_STATEMENTS
             from dridh.state.ledger_entries import LEDGER_ENTRY_STATEMENTS
             from dridh.state.runs import RUN_STATEMENTS, STORY_STATUS_STATEMENTS
             from dridh.state.usecases import JOURNEY_LINK_STATEMENTS
-            for statement in (*RUN_STATEMENTS, *STORY_STATUS_STATEMENTS, *INVOCATION_STATEMENTS, *LEDGER_ENTRY_STATEMENTS, *JOURNEY_LINK_STATEMENTS):
+            for statement in (*RUN_STATEMENTS, *STORY_STATUS_STATEMENTS, *INVOCATION_STATEMENTS, *LEDGER_ENTRY_STATEMENTS,
+                              *JOURNEY_LINK_STATEMENTS, *DECISION_STATEMENTS):
                 connection.execute(statement)
             connection.execute("INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(STATE_SCHEMA_VERSION),))
             connection.execute("INSERT INTO meta(key, value) VALUES ('workspace_id', ?)", (self.workspace_id,))

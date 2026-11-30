@@ -322,8 +322,18 @@ def main() -> int:
         ordered = [m["repo"].split("/")[1] for m in merged["merges"]] == [o.split(":")[0] for o in result["order"]] + [listed["anchor"]]
         step("18-merged-in-order", ordered and heads[-1].endswith("order-intake") and state()["delivery"]["merged"] == result["to_merge"],
              " → ".join(heads))
-        # The use cases as one connected journey: each stretch's success path with its branches, colour-coded, every flow proven.
+        # Post-approval automation, switched on after delivery: Dridh has held a lot, a story asks for a file outside its
+        # ownership and a dependency change waits for review. The overview lists them (read-only: decisions stay typed).
         keys("Escape", wait=1)  # close the merge dialog
+        automation = run([python, fixture, "automation", str(home)], env=env, timeout=120)
+        if automation.returncode != 0:
+            raise Failed(f"automation seeding failed: {automation.stderr[-1200:]}")
+        time.sleep(7)  # the panel refreshes every 5 seconds
+        scroll_to_end()
+        auto = state().get("automation") or {}
+        step("18a-automation-waiting", auto.get("mode") == "post_approval" and auto.get("open") == 3 and auto.get("qualified") is False,
+             f"mode {auto.get('mode')}, {auto.get('open')} open, qualified {auto.get('qualified')}")
+        # The use cases as one connected journey: each stretch's success path with its branches, colour-coded, every flow proven.
         run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
         for _ in range(30):
             run(["xdotool", "click", "4"], env=env)  # back to the top of the overview
@@ -354,6 +364,7 @@ def main() -> int:
         keys("Escape", wait=2)
         click(JOURNEY_IN_DOCUMENT, 5)
         step("22-journey-to-document")
+
         code = 0
     except Failed as failure:
         print(f"FAIL {failure}", file=sys.stderr)

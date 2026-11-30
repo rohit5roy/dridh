@@ -1,0 +1,1 @@
+"""Dridh's validation inventory."""

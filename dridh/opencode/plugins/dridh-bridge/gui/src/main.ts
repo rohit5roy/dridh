@@ -29,7 +29,7 @@ function pluginDirectory(): string {
 
 const executable = () => resolveDridhExecutable({ pluginDirectory: pluginDirectory() })
 
-const environment = () => ({ ...process.env, DRIDH_OUTPUT: "json", NO_COLOR: "1" })
+const environment = () => ({ ...process.env, DRIDH_OUTPUT: "json", NO_COLOR: "1", DRIDH_DECISION_SOURCE: "DESKTOP" })
 
 /** Runs a listed command with --json and returns its data, or throws Dridh's own error. */
 function runJson(project: string, args: readonly string[]): Promise<unknown> {

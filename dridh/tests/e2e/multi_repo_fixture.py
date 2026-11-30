@@ -13,7 +13,10 @@
 stub), its approval, execution with a scripted Executor, the checkpoint reviews, and delivery of every story to its own
 repository. Each story's PR is open with green checks; merging is left to the test (`dridh deliver merge`).
 
-Usage: multi_repo_fixture.py prepare PROJECT [--design-review] [--missing] | deliver PROJECT | merged PROJECT
+`automation` switches the project to post_approval mode and records what Dridh would have asked a person for: a held
+lot, an ownership request and a dependency change waiting for review (no supervisor runs; it is not qualified).
+
+Usage: multi_repo_fixture.py prepare PROJECT [--design-review] [--missing] | deliver PROJECT | merged PROJECT | automation PROJECT
 """
 
 from __future__ import annotations
@@ -254,6 +257,27 @@ def merged(project: Path) -> dict[str, Any]:
     return {"merges": state.get("merged", []), "main": trees}
 
 
+def automation(project: Path) -> dict[str, Any]:
+    from dridh.automation import dependencies
+    from dridh.notifications.inbox import notify
+    from dridh.workspace.layout import open_workspace
+
+    workspace = open_workspace(project)
+    config = workspace.root / "dridh.yaml"
+    config.write_text(config.read_text(encoding="utf-8")
+                      + "\nexecution:\n  containers:\n    mode: docker\nworkflow:\n  automation:\n    mode: post_approval\n", encoding="utf-8")
+    notify(workspace, feature_id=None, severity="WARNING", kind="AUTOMATION_HOLD", title="Lot 2 is held for your review",
+           message="ST-004 changes the database schema (risk rule SCHEMA_MIGRATION), so it is not released automatically.",
+           idempotency_key="e2e-hold", deliver=False)
+    notify(workspace, feature_id=None, severity="ACTION_REQUIRED", kind="OWNERSHIP_REQUEST",
+           title="ST-005 asks to change files outside its ownership",
+           message="ST-005 needs src/orders/api/routes.py: the cancel endpoint must be registered with the router.",
+           idempotency_key="e2e-ownership", deliver=False)
+    dependencies.request(workspace, feature_id=None, run_id="7f3c2a91-e2e", story_id="ST-003",
+                         paths=["package.json", "package-lock.json"], diff='+    "nodemailer": "6.9.14"\n')
+    return {"mode": "post_approval", "notifications": 3}
+
+
 def main(argv: list[str]) -> int:
     command, project = argv[0], Path(argv[1])
     if command == "prepare":
@@ -263,6 +287,8 @@ def main(argv: list[str]) -> int:
         result = deliver(project)
     elif command == "merged":
         result = merged(project)
+    elif command == "automation":
+        result = automation(project)
     else:
         raise SystemExit(__doc__)
     print(json.dumps(result))

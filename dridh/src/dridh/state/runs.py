@@ -202,6 +202,24 @@ class RunRepository:
         ids = [r["id"] for r in self.connection.execute("SELECT id FROM execution_lot WHERE run_id=? ORDER BY ordinal", (run_id,))]
         return [self.get_lot(lot_id) for lot_id in ids]
 
+    def system_release_lot(self, lot_id: str, *, system_decision_id: str) -> dict[str, Any]:
+        """Release a lot on a DRIDH-AUTO LOT_RELEASE decision. No human review row is written: the system decision is the
+        record, and the audit event names the system actor and the decision. Idempotent for an already released lot."""
+        self._tx()
+        decision = self.connection.execute(
+            "SELECT decision_type, subject_id FROM system_decision WHERE id=? AND workspace_id=?", (system_decision_id, self.workspace_id)).fetchone()
+        if decision is None or decision["decision_type"] != "LOT_RELEASE" or decision["subject_id"] != lot_id:
+            raise DridhError(ErrorCode.AUTHORIZATION_DENIED, "A system lot release needs the matching LOT_RELEASE decision.")
+        lot = self.get_lot(lot_id)
+        if lot["status"] == "APPROVED":
+            return lot
+        if lot["status"] != "AWAITING_REVIEW":
+            raise DridhError(ErrorCode.INVALID_TRANSITION, f"The lot is {lot['status']}, not awaiting release.")
+        self.connection.execute("UPDATE execution_lot SET status='APPROVED', updated_at=? WHERE id=?", (utc_now(), lot_id))
+        _audit(self.connection, self.workspace_id, "system:DRIDH-AUTO", "execution.lot_system_released", "execution_lot", lot_id,
+               {"system_decision_id": system_decision_id})
+        return self.get_lot(lot_id)
+
     def review_lot(self, lot_id: str, *, verdict: str, reviewer: str, notes: str, actor: str) -> dict[str, Any]:
         """Record a whole-lot verdict. Only a lot awaiting review can be decided."""
         self._tx()

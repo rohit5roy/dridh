@@ -46,6 +46,20 @@ export const SEARCH_FIRST_MESSAGE =
   "It knows this project's classes, methods and their parameters. Use grep or glob afterwards for exact text, or if dridh_code has no index or no answer."
 
 /** True when a tool call is a Code Reacher search: the dridh_code tool, or a code_reacher.* operation on the bridge. */
+// Decisions belong to people (typed, in a terminal) or to Dridh's own scripts, never to an agent. A shell call that
+// would record one is refused before it runs; Dridh's commands also refuse when DRIDH_AGENT_SESSION is set.
+export const SHELL_TOOLS = ["bash", "shell"] as const
+export const DECISION_COMMAND =
+  /\bdridh\b[^\n;&|]*\b(?:approve|signoff|review-lot|release|deliver\s+merge|execute\s+start|feature\s+complete|automation\s+(?:dependency|signoff|qualify|run|resume))\b/i
+export const DECISION_REFUSED_MESSAGE =
+  "Agents cannot record approvals, releases or other decisions. Tell the person which Dridh command to run in their terminal."
+
+export function isDecisionCommand(tool: string, input: unknown): boolean {
+  if (!(SHELL_TOOLS as readonly string[]).includes(tool) || !input || typeof input !== "object") return false
+  const command = (input as Record<string, unknown>).command
+  return typeof command === "string" && DECISION_COMMAND.test(command)
+}
+
 export function isCodeSearch(tool: string, input: unknown): boolean {
   if (tool === "dridh_code") return true
   const operation = input && typeof input === "object" ? (input as { operation?: unknown }).operation : undefined
@@ -64,6 +78,7 @@ export default Plugin.define({
       executable: process.env.DRIDH_BIN,
       workspaceRoot: workspaceRoot(ctx),
       timeoutMs: positiveNumberFromEnvironment("DRIDH_BRIDGE_TIMEOUT_MS", DEFAULT_RUNTIME_TIMEOUT_MS),
+      env: { DRIDH_AGENT_SESSION: "1" }, // every bridge call comes from an agent: Dridh refuses decisions in it
     })
     const workflowTimeoutMs = positiveNumberFromEnvironment("DRIDH_WORKFLOW_TIMEOUT_MS", DEFAULT_WORKFLOW_TIMEOUT_MS)
 
@@ -303,6 +318,7 @@ export default Plugin.define({
       await ctx.tool.hook("execute.before", (input) => {
         if (!isDridh(input.agent)) return
         markDridh(input.sessionID, input.agent)
+        if (isDecisionCommand(input.tool, input.input)) throw new Error(DECISION_REFUSED_MESSAGE)
         if (isCodeSearch(input.tool, input.input)) searched.add(input.sessionID)
         else if ((TEXT_SEARCH_TOOLS as readonly string[]).includes(input.tool) && !searched.has(input.sessionID)) {
           // Code Reacher first: refused once per session, until the agent has searched with dridh_code (also when the

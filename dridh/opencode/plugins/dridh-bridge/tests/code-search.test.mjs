@@ -116,3 +116,22 @@ test("every Dridh agent profile grants dridh_code and says to search with it fir
     if (/- action: grep/.test(text)) assert.match(text, /Use the `dridh_code` tool FIRST/, `${file} searches with dridh_code before grep`)
   }
 })
+
+test("agent shells cannot run Dridh decision commands", async () => {
+  const { isDecisionCommand, DECISION_REFUSED_MESSAGE } = plugin
+  for (const command of ["dridh ideator approve s1", "cd x && dridh designer approve", "dridh execute start order",
+                         "dridh deliver merge order", "dridh automation dependency r S-01 --reviewer me", "dridh feature complete order"]) {
+    assert.equal(isDecisionCommand("bash", { command }), true, command)
+  }
+  for (const command of ["dridh status", "dridh automation status", "dridh execute status r1", "echo approve"]) {
+    assert.equal(isDecisionCommand("bash", { command }), false, command)
+  }
+  assert.equal(isDecisionCommand("read", { command: "dridh ideator approve" }), false)
+  const { before, stop } = await started()
+  try {
+    assert.throws(() => before(call("bash", "dridh/coordinator", "s-dec", { command: "dridh designer approve d1" })),
+      { message: DECISION_REFUSED_MESSAGE })
+  } finally {
+    await stop()
+  }
+})

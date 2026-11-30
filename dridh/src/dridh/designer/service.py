@@ -26,6 +26,7 @@ from dridh.document_contracts.validator import (
 from dridh.ideator.service import IdeatorService, _atomic_pair, _atomic_write
 from dridh.integrations.opencode import AgentRunError, OpenCodeRunner
 from dridh.orchestration.repair import call_with_repair
+from dridh.risk.flags import RISK_FLAGS
 from dridh.state.design import DesignRepository, validated_tdd_model
 from dridh.state.documents import DocumentRepository, content_hash
 from dridh.state.reviews import ReviewRepository
@@ -115,6 +116,27 @@ def _strings(value: Any, field: str, *, maximum: int = 100) -> list[str]:
     if not isinstance(value, list) or len(value) > maximum or any(not isinstance(item, str) or not item.strip() for item in value):
         raise DridhError(ErrorCode.VALIDATION_FAILED, f"{field} must be an array of {maximum} or fewer non-empty strings.")
     return [item.strip() for item in value]
+
+def _risk_controls(value: Any) -> list[dict[str, str]]:
+    """Table 16: every risk flag exactly once, YES or NO, with a rationale (Standards 2.3.0). Missing is not NO."""
+    if not isinstance(value, list):
+        raise DridhError(ErrorCode.WORKER_FAILED, "risk_controls must answer every risk flag.", details=("expected: " + ", ".join(RISK_FLAGS),))
+    answers: dict[str, dict[str, str]] = {}
+    for index, item in enumerate(value):
+        if not isinstance(item, dict) or item.get("flag") not in RISK_FLAGS:
+            raise DridhError(ErrorCode.WORKER_FAILED, f"risk_controls[{index}] names an unknown flag.", details=(str(item)[:200],))
+        if item["flag"] in answers:
+            raise DridhError(ErrorCode.WORKER_FAILED, f"risk flag {item['flag']} is answered twice.")
+        flag_value = str(item.get("value", "")).strip().upper()
+        if flag_value not in ("YES", "NO"):
+            raise DridhError(ErrorCode.WORKER_FAILED, f"risk flag {item['flag']} must be YES or NO.")
+        answers[item["flag"]] = {"flag": item["flag"], "value": flag_value,
+                                 "rationale": _required_text(item.get("rationale"), f"risk_controls[{index}].rationale", limit=400).replace("|", "/").replace("\n", " ")}
+    missing = [flag for flag in RISK_FLAGS if flag not in answers]
+    if missing:
+        raise DridhError(ErrorCode.WORKER_FAILED, "Every risk flag must be answered; a missing flag is not NO.", details=tuple(missing))
+    return [answers[flag] for flag in RISK_FLAGS]
+
 
 def _required_text(value: Any, field: str, *, limit: int = 8000) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
@@ -581,6 +603,7 @@ class DesignerService:
         sections = generated.get("sections")
         if not isinstance(components, list) or not components or not isinstance(decisions, list) or not isinstance(risks, list) or not isinstance(trace, list) or not isinstance(sections, dict):
             raise DridhError(ErrorCode.WORKER_FAILED, "Designer Document Generator must return components, decisions, risks, traceability and sections.")
+        generated["risk_controls"] = _risk_controls(generated.get("risk_controls"))
         component_names: list[str] = []
         component_keys: set[str] = set()
         for index, item in enumerate(components):
@@ -685,6 +708,7 @@ class DesignerService:
             "risks": risks,
             "traceability": normalised_trace,
             "sections": normalised_sections,
+            "risk_controls": generated["risk_controls"],
         }
 
     @staticmethod
@@ -802,7 +826,11 @@ class DesignerService:
                 for item in payload["questions"]
             ] or [["—", "—", "—", "—", "—", "—"]]),
         ])
-        blocks["risks"] = "\n\n".join(
+        risk_table = "\n".join([
+            "### Automation Risk Controls", "",
+            _table(("Flag", "Value", "Rationale"), [[item["flag"], item["value"], item["rationale"]] for item in generated["risk_controls"]]),
+        ])
+        blocks["risks"] = risk_table + "\n\n" + "\n\n".join(
             "\n".join([
                 f"### {item['risk_id']}: {risk['title']}",
                 "",
@@ -920,6 +948,8 @@ class DesignerService:
             "Component items: key,name,status(EXISTING/NEW),responsibility,owner,inputs_outputs,dependencies,use_case_ids,flow_ids. "
             "Decision items: key,title,context,decision,alternatives,rationale,consequences,reversibility,evidence,component_keys,related_ids. "
             "Risk items: title,description,mitigation. Traceability items: uc_id,flow_ids,component_keys,decision_keys,api_event. "
+            "risk_controls: one item {flag, value: YES or NO, rationale} for EVERY flag in " + json.dumps(list(RISK_FLAGS)) + "; "
+            "answer YES with what is unknown when the evidence cannot settle a flag (NO is a claim that must be supported). "
             "Do not allocate CMP, DD or R IDs. Do not mark requirements approved.\n"
             + (("REPOSITORIES (this feature may change several; the first is the anchor, which keeps the documents): "
                 + json.dumps(names) + ". Every component item also has repository (one of these names) and uses (an array of "

@@ -180,6 +180,15 @@ jobs:
           npm run build
           cd "$GITHUB_WORKSPACE/dridh" && uv run python scripts/build_assets.py
 
+      - name: Approval boundaries (human and DRIDH-AUTO paths, agent refusal, risk, journey, validator registry)
+        shell: bash
+        working-directory: dridh
+        run: |
+          set -euo pipefail
+          uv run pytest -q -rs tests/integration/test_decision_paths.py tests/integration/test_automation_runtime.py \
+            tests/unit/test_system_writer_boundary.py tests/unit/test_risk_controls.py tests/unit/test_planner_journey.py \
+            tests/unit/test_validation_registry.py
+
       - name: Category A tests (mandatory; no unexplained skips)
         shell: bash
         working-directory: dridh
@@ -284,6 +293,13 @@ jobs:
           printf '%s' '{"protocol_version":1,"request_id":"3f0d6f1e-2f7a-4c39-9f31-2a8c2f6f2a01","workspace_root":"'"$RUNNER_TEMP"'/smoke-workspace","operation":"runtime.ping","payload":{}}' \
             | "$RUNNER_TEMP/clean-venv/bin/dridh" bridge | tee "$RUNNER_TEMP/bridge-ping.json"
           grep -q '"status":"healthy"' "$RUNNER_TEMP/bridge-ping.json"
+          # A fresh workspace is on the current schema and in manual mode: automation does nothing until configured,
+          # qualified and signed off by a person.
+          mkdir -p "$RUNNER_TEMP/smoke-project"
+          "$RUNNER_TEMP/clean-venv/bin/dridh" init --project "$RUNNER_TEMP/smoke-project" --mode new > /dev/null
+          "$RUNNER_TEMP/clean-venv/bin/dridh" automation status --json --project "$RUNNER_TEMP/smoke-project" | tee "$RUNNER_TEMP/automation-status.json"
+          grep -q '"mode": "manual"' "$RUNNER_TEMP/automation-status.json"
+          grep -q '"qualified": false' "$RUNNER_TEMP/automation-status.json"
 
   docker-e2e:
     name: "2 · Docker full-system E2E (Category C, including TUI screenshots)"

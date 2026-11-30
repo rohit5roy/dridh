@@ -158,6 +158,16 @@ continues where it stopped.
 Each approval shows what you are approving and asks you to type a confirmation. If a document changes afterwards, the
 approval goes stale and Dridh sends the feature back for review.
 
+### After the two approvals (optional)
+
+By default every step waits for you. With `workflow.automation.mode: post_approval` (and Docker for story tests), you
+still approve the Use Cases and the Technical Design yourself; after that Dridh may mark the plan ready, start the run
+and release lots, each recorded as a `DRIDH-AUTO` decision, and only when its checks pass: tests, Jev, the risk rules
+over the actual change and the design's risk flags. Anything else, such as a dependency change, a file outside the
+story or a repeated failure, stops and notifies you. Agents never approve anything. It runs only after a short
+real-model pilot that you sign off (`dridh automation pilot`, `qualify`, `signoff`). See
+[Post-approval automation](docs/architecture/POST-APPROVAL-AUTOMATION.md).
+
 ## Inside OpenCode
 
 The plugin adds Dridh to OpenCode's terminal interface without modifying OpenCode:

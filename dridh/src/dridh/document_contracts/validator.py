@@ -26,10 +26,11 @@ from dridh.document_contracts.markdown import (
 from dridh.document_contracts.records import record_findings
 from dridh.document_contracts.registry import ContractBundleError, load_contract_bundle
 
-STANDARDS_VERSION = "2.2.0"  # what new documents are generated with
+STANDARDS_VERSION = "2.3.0"  # what new documents are generated with
 # Documents of these versions are read and validated. 2.2.0 added Table 1C (the Journey Map), required from 2.2.0 on.
-SUPPORTED_STANDARDS_VERSIONS = ("2.1.0", "2.2.0")
+SUPPORTED_STANDARDS_VERSIONS = ("2.1.0", "2.2.0", "2.3.0")
 JOURNEY_MAP_SINCE = "2.2.0"
+RISK_CONTROLS_SINCE = "2.3.0"  # Table 16, Automation Risk Controls, in the Technical Design
 
 UC_ID = re.compile(r"UC-\d{2}")
 ACT_ID = re.compile(r"ACT-\d{2}")
@@ -1128,6 +1129,40 @@ def sanitize_tdd(content: str) -> tuple[str, list[dict[str, object]]]:
     return text, actions
 
 
+def _validate_risk_controls(report: _Report, content: str, tables: list[Table]) -> None:
+    """Table 16 (TABLE-STANDARDS 12.4): every risk flag answered YES or NO with a rationale, required from 2.3.0."""
+    from dridh.risk.flags import RISK_FLAGS, RISK_TABLE_HEADER, RISK_VALUES
+
+    found = [table for table in tables if tuple(table.header) == RISK_TABLE_HEADER]
+    version = document_standards_version(content)
+    if not found:
+        if tuple(int(p) for p in version.split(".")) >= tuple(int(p) for p in RISK_CONTROLS_SINCE.split(".")):
+            report.error("RISK_CONTROLS_MISSING", "Table 16 Automation Risk Controls is missing", expected="### Automation Risk Controls with Table 16",
+                         hint="Answer every risk flag YES or NO with a rationale under ## Risks")
+        return
+    if len(found) > 1:
+        report.error("RISK_CONTROLS_DUPLICATE", "More than one Table 16 Automation Risk Controls", line=found[1].line)
+    seen: dict[str, int] = {}
+    for row in found[0].rows:
+        if not _check_width(report, row.line, row.cells, len(RISK_TABLE_HEADER)):
+            continue
+        flag, value, rationale = (plain(cell) for cell in row.cells)
+        if flag not in RISK_FLAGS:
+            report.error("RISK_FLAG_UNKNOWN", "Unknown risk flag", line=row.line, entity=flag, expected=", ".join(RISK_FLAGS))
+            continue
+        if flag in seen:
+            report.error("DUPLICATE_DEFINITION", "Risk flag answered more than once", line=row.line, entity=flag)
+            continue
+        seen[flag] = row.line
+        if value.upper() not in RISK_VALUES or value != value.upper():
+            report.error("ENUM_INVALID", "Risk flag value must be YES or NO", line=row.line, entity=flag, actual=value)
+        if not rationale or rationale in ("—", "-"):
+            report.error("REQUIRED_FIELD_MISSING", "Every risk flag needs a rationale", line=row.line, entity=flag)
+    for flag in RISK_FLAGS:
+        if flag not in seen:
+            report.error("RISK_FLAG_MISSING", "Risk flag is not answered; a missing flag is not a NO", line=found[0].line, entity=flag)
+
+
 def validate_tdd(content: str, file: str = "tdd.md") -> ValidationResult:
     report = _Report(file)
     _check_separators(report, parse_tables(content))
@@ -1224,6 +1259,7 @@ def validate_tdd(content: str, file: str = "tdd.md") -> ValidationResult:
     api_cells = [(row.line, row.cells[3].replace("`", "")) for row in (table_13.rows if table_13 is not None else ()) if len(row.cells) > 3]
     for finding in record_findings(lines, headings, tables, api_cells):
         report.error(finding["code"], finding["message"], line=finding["line"], entity=finding["entity"], hint=finding["hint"])
+    _validate_risk_controls(report, content, tables)
     return report.result()
 
 

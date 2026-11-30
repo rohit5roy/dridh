@@ -32,7 +32,7 @@ def test_review_approval_audit_persistence(tmp_path: Path):
             aid = x.decide(rid, decision="APPROVED", reviewer="Human", reason="", actor="cli:test", revision_id="r")
         assert x.get_review(rid)["status"] == "APPROVED"
         assert len(x.get_review(rid)["approvals"]) == 1
-        assert c.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0] == 4
+        assert c.execute("SELECT COUNT(*) FROM audit_event").fetchone()[0] == 5  # + the typed HUMAN_DECISION event (schema v19)
         with pytest.raises(sqlite3.IntegrityError):
             c.execute("DELETE FROM human_approval WHERE id=?", (aid,))
 

@@ -27,14 +27,14 @@ def _workspace(tmp_path: Path) -> tuple[object, StateStore]:
 
 def test_packaged_contract_bundle_is_versioned_and_integrity_checked() -> None:
     bundle = load_contract_bundle()
-    assert bundle.version == "2.2.0"
-    assert supported_contract_versions() == ("2.1.0", "2.2.0")  # 2.1.0 documents are still read; new ones are 2.2.0
+    assert bundle.version == "2.3.0"
+    assert supported_contract_versions() == ("2.1.0", "2.2.0", "2.3.0")  # older documents are still read; new ones are 2.3.0
     assert load_contract_bundle("2.1.0").version == "2.1.0"
     assert "Table 1C — Journey Map" in bundle.standards_text and "Table 1C" not in load_contract_bundle("2.1.0").standards_text
     assert bundle.standards_sha256 == hashlib.sha256(bundle.standards_text.encode("utf-8")).hexdigest()
     assert bundle.template_sha256 == hashlib.sha256(bundle.template_text.encode("utf-8")).hexdigest()
-    assert "**Standards Version:** 2.2.0" in bundle.standards_text[:1000]
-    assert "Table 15" in bundle.standards_text
+    assert "**Standards Version:** 2.3.0" in bundle.standards_text[:1000]
+    assert "Table 15" in bundle.standards_text and "Table 16 — Automation Risk Controls" in bundle.standards_text
     assert "## Document Control" in bundle.template_text
     assert bundle.manifest["standards"]["sha256"] == bundle.standards_sha256
     assert bundle.manifest["tdd_template"]["sha256"] == bundle.template_sha256

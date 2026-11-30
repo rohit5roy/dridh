@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import subprocess
 from typing import Any
 
@@ -267,7 +268,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
                   else {"kind": "create", "text": "Select Dridh/Coordinator (Shift+Tab) and describe a feature."})
         return {"workspace": str(info.project_root), "mode": info.mode, "feature": None, "features": [],
                 "setup": setup, "human_action": action, "code_index": _code_index(info), "metrics": _metrics_summary(info), "models": _models_headline(info),
-                "repositories": _repositories_summary(info)}
+                "repositories": _repositories_summary(info), "automation": _automation_summary(info)}
     active = [f for f in features if f["stage"] != "COMPLETED"]
     chosen = next((f for f in features if f["slug"] == feature_ref), None) if feature_ref else (active or features)[-1]
     if chosen is None:
@@ -278,6 +279,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
     _mark_stale(info, stages)
     runs = _runs(info, feature["id"])
     current = STAGES.index(feature["stage"])
+    automation = _automation_summary(info)
     timeline = [{"stage": s, "label": STAGE_LABELS.get(s, s),
                  "state": "done" if i < current or feature["stage"] == "COMPLETED" else "current" if i == current else "todo"}
                 for i, s in enumerate(STAGES) if not (s == "CODEBASE_INDEXING" and feature.get("mode") != "existing")]
@@ -287,14 +289,43 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
                     "status": feature["status"], "blocked_reason": feature.get("blocked_reason"), "blockers": status.get("blockers") or []},
         "features": [{"slug": f["slug"], "stage": f["stage"]} for f in features],
         "timeline": timeline, "documents": stages, "runs": runs,
-        "human_action": _human_action(feature, stages, runs, info),
+        "human_action": _human_action(feature, stages, runs, info) or _automation_action(automation),
         "code_index": _code_index(info),
         "metrics": _metrics_summary(info),
         "models": _models_headline(info),
         "coverage": _coverage_summary(info),
         "repositories": _repositories_summary(info),
         "delivery": _delivery_summary(info, runs),
+        "automation": automation,
     }
+
+
+def _automation_action(automation: dict[str, Any]) -> dict[str, Any] | None:
+    """When the lifecycle asks nothing of the person, an open automation notification still does."""
+    if not automation.get("open"):
+        return None
+    first = automation["notifications"][0]
+    more = automation["open"] - 1
+    return {"kind": "automation", "text": f"{first['title']}{f' (and {more} more)' if more else ''}: dridh automation notifications."}
+
+
+def _automation_summary(info: WorkspaceInfo) -> dict[str, Any]:
+    """The automation mode, whether it may act, and the open notifications (``dridh automation notifications``)."""
+    try:
+        from dridh.automation.qualification import usable
+        from dridh.automation.settings import automation_config
+        from dridh.notifications.inbox import inbox
+
+        mode = automation_config(info).mode
+        qualified, why = usable(info) if mode == "post_approval" else (False, "Manual mode: every step waits for you.")
+        notes = inbox(info, limit=20)
+    except (DridhError, sqlite3.Error, OSError):
+        return {"mode": "manual", "qualified": False, "summary": "Automation status is unavailable.", "notifications": [], "open": 0}
+    summary = ("Manual mode: every step waits for you." if mode == "manual" else
+               "Post-approval automation is active." if qualified else f"Post-approval automation is waiting: {why}")
+    return {"mode": mode, "qualified": qualified, "summary": summary, "open": len(notes),
+            "notifications": [{"id": n["id"], "severity": n["severity"], "kind": n["kind"], "title": n["title"], "message": n["message"],
+                               "created_at": n["created_at"]} for n in notes[:5]]}
 
 
 def _delivery_summary(info: WorkspaceInfo, runs: list[dict[str, Any]]) -> dict[str, Any] | None:
