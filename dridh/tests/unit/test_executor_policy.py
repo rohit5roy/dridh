@@ -61,12 +61,9 @@ def test_new_mocks_are_found_only_on_added_lines():
 
 def test_agents_cannot_start_approve_or_run_execution():
     from dridh.common.protocol import ALLOWED_OPERATIONS
-    from dridh.orchestration.plan import EXECUTABLE_AGENTS
 
-    assert "dridh/executor" not in EXECUTABLE_AGENTS  # the generic task engine can never schedule it
     forbidden = ("execute", "approve", "release", "confirm", "run_stories")
-    # workflow.execute drives the generic task engine, which cannot schedule dridh/executor (asserted above).
-    assert not [op for op in ALLOWED_OPERATIONS if any(word in op for word in forbidden) and op != "workflow.execute"]
+    assert not [op for op in ALLOWED_OPERATIONS if any(word in op for word in forbidden)]
 
 
 def test_cli_execution_start_needs_an_interactive_terminal(tmp_path):

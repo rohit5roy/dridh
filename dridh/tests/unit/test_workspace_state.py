@@ -23,7 +23,7 @@ def test_init_creates_versioned_layout_and_is_idempotent(tmp_path: Path) -> None
     descriptor = json.loads((info.root / "workspace.json").read_text())
     assert descriptor["schema"] == "dridh.workspace" and descriptor["schema_version"] == 1
     assert descriptor["project_root"] == str(project.resolve())
-    for name in ("state", "artifacts", "reports", "evidence", "logs"):
+    for name in ("state", "artifacts", "evidence", "logs"):
         assert (info.root / name).is_dir()
     assert "state/" in (info.root / ".gitignore").read_text()
     again, created_again = init_workspace(project)

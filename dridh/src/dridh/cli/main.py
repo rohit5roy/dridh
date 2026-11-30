@@ -67,7 +67,6 @@ from dridh.install.installer import (
 from dridh.install.installer import (
     status as runtime_status,
 )
-from dridh.orchestration.engine import WorkflowEngine
 from dridh.orchestration.sessions import SessionService
 from dridh.state.design import DesignRepository, validated_master_model, validated_tdd_model
 from dridh.state.documents import DocumentRepository
@@ -84,12 +83,9 @@ app = typer.Typer(
     invoke_without_command=True,
     no_args_is_help=True,
 )
-workflow_app = typer.Typer(help="Inspect and finish generic workflows created before the feature lifecycle (creating new ones is retired).",
-                           no_args_is_help=True)
 session_app = typer.Typer(help="Start or resume Dridh Coordinator sessions through OpenCode.", no_args_is_help=True)
 ideator_app = typer.Typer(help="Run resumable Ideator discovery, Use Case generation and human review.", no_args_is_help=True)
 designer_app = typer.Typer(help="Run approved-baseline Technical Designer inquiry, TDD generation and review.", no_args_is_help=True)
-app.add_typer(workflow_app, name="workflow", hidden=True)  # retired; kept to finish workflows created before the lifecycle
 app.add_typer(session_app, name="session")
 feature_app = typer.Typer(help="Track a feature through the Dridh lifecycle (ideation to completion).", no_args_is_help=True)
 app.add_typer(feature_app, name="feature")
@@ -169,24 +165,6 @@ def _confirm(expected: str, summary: str) -> None:
             details=(f"expected: {expected}", f"typed: {typed[:120]}"),
             recovery="Run the command again and type the confirmation exactly as shown, on one line.",
         )
-
-
-def _plan_summary(status: dict[str, Any]) -> str:
-    lines = [
-        f"Workflow {status['workflow_id']} is {status['state']}.",
-        f"Objective: {status['objective']}",
-        f"Plan SHA-256: {status['plan']['sha256']}",
-    ]
-    for task in status["plan"]["tasks"]:
-        depends = ", ".join(task["depends_on"]) or "none"
-        lines.append(f"  {task['id']} [{task['agent']}] depends on: {depends} - {task['title']}")
-        lines.append(f"      instructions: {task['instructions']}")
-        lines.append(f"      allowed paths: {', '.join(task['allowed_paths'])}")
-        for check in task["acceptance"]:
-            lines.append(f"      acceptance: {check['type']} {check.get('path') or ' '.join(check.get('argv', []))}".rstrip())
-    for check in status["plan"].get("acceptance", []):
-        lines.append(f"  workflow acceptance: {check['type']} {check.get('path') or ' '.join(check.get('argv', []))}".rstrip())
-    return "\n".join(lines)
 
 
 @app.callback()
@@ -809,148 +787,6 @@ def session_resume(
 
     service = SessionService(_workspace(project), actor=_operator())
     _emit(asyncio.run(service.resume(session_id, message, fresh_if_unsafe=fresh_if_unsafe)))
-
-
-def _engine(project: str) -> WorkflowEngine:
-    return WorkflowEngine(_workspace(project), actor=_operator())
-
-
-@workflow_app.command("create", hidden=True)
-def workflow_create(objective: str, project: str = PROJECT_OPTION) -> None:
-    """Retired: use the feature lifecycle (`dridh start`, `dridh planner`, `dridh execute`)."""
-    from dridh.orchestration.legacy import require_legacy
-
-    require_legacy("`dridh workflow create`")
-    _emit(_engine(project).create(objective))
-
-
-@workflow_app.command("plan", hidden=True)
-def workflow_plan(workflow_id: str, project: str = PROJECT_OPTION) -> None:
-    """Retired: use the Planner stage and `dridh execute`."""
-    from dridh.orchestration.legacy import require_legacy
-
-    require_legacy("`dridh workflow plan`")
-    _emit(asyncio.run(_engine(project).plan(workflow_id)))
-
-
-@workflow_app.command("status")
-def workflow_status(workflow_id: str, project: str = PROJECT_OPTION) -> None:
-    _emit(_engine(project).status(workflow_id))
-
-
-@workflow_app.command("approve")
-def workflow_approve(workflow_id: str, project: str = PROJECT_OPTION) -> None:
-    """Approve the reviewed plan. Requires a terminal and typing the confirmation shown."""
-
-    engine = _engine(project)
-    status = engine.status(workflow_id)
-    if status["state"] != "AWAITING_APPROVAL":
-        raise DridhError(
-            ErrorCode.INVALID_TRANSITION,
-            "Only a plan awaiting approval can be approved.",
-            details=(f"workflow: {workflow_id}", f"state: {status['state']}"),
-        )
-    sha = status["plan"]["sha256"]
-    expected = f"APPROVE {workflow_id} {sha[:12]}"
-    _confirm(expected, _plan_summary(status))
-    reviewer = f"human:{getpass.getuser()}"
-    _emit(engine.approve(workflow_id, reviewer=reviewer, method="terminal-confirmation", expected_plan_sha=sha))
-
-
-@workflow_app.command("reject")
-def workflow_reject(workflow_id: str, reason: str = typer.Option(..., "--reason", help="Why the plan is rejected."), project: str = PROJECT_OPTION) -> None:
-    """Reject the reviewed plan and return the workflow to planning."""
-
-    engine = _engine(project)
-    status = engine.status(workflow_id)
-    if status["state"] != "AWAITING_APPROVAL":
-        raise DridhError(
-            ErrorCode.INVALID_TRANSITION,
-            "Only a plan awaiting approval can be rejected.",
-            details=(f"workflow: {workflow_id}", f"state: {status['state']}"),
-        )
-    expected = f"REJECT {workflow_id} {status['plan']['sha256'][:12]}"
-    _confirm(expected, _plan_summary(status))
-    reviewer = f"human:{getpass.getuser()}"
-    _emit(engine.reject(workflow_id, reviewer=reviewer, method="terminal-confirmation", reason=reason))
-
-
-@workflow_app.command("run")
-def workflow_run(
-    workflow_id: str,
-    project: str = PROJECT_OPTION,
-    parallel: bool = typer.Option(False, "--parallel", help="Run ready tasks in parallel up to --concurrency."),
-    concurrency: int = typer.Option(2, "--concurrency", help="Maximum concurrent workers when --parallel is set."),
-) -> None:
-    """Execute the approved tasks until the workflow finishes."""
-
-    engine = _engine(project)
-    if parallel:
-        _emit(asyncio.run(engine.run_parallel(workflow_id, concurrency=concurrency)))
-    else:
-        _emit(asyncio.run(engine.run_to_end(workflow_id)))
-
-
-@workflow_app.command("clarify")
-def workflow_clarify(
-    workflow_id: str,
-    question: str = typer.Option(..., "--question", help="The clarification question."),
-    answer: str = typer.Option(None, "--answer", help="The user's answer (optional)."),
-    source: str = typer.Option("user", "--source", help="Source of the clarification."),
-    project: str = PROJECT_OPTION,
-) -> None:
-    """Record a requirement clarification for a workflow."""
-
-    _emit(_engine(project).record_clarification(workflow_id, question, answer, source=source))
-
-
-@workflow_app.command("qa")
-def workflow_qa(
-    workflow_id: str,
-    task_id: str = typer.Option(..., "--task", help="Task being reviewed."),
-    reviewer: str = typer.Option(..., "--reviewer", help="Reviewer identity."),
-    verdict: str = typer.Option(..., "--verdict", help="PASS, FAIL, or WAIVED."),
-    detail: str = typer.Option("", "--detail", help="Review detail."),
-    project: str = PROJECT_OPTION,
-) -> None:
-    """Record an independent QA/review result for a task."""
-
-    _emit(_engine(project).record_qa_result(workflow_id, task_id, reviewer, verdict, detail))
-
-
-@workflow_app.command("qa-summary")
-def workflow_qa_summary(workflow_id: str, project: str = PROJECT_OPTION) -> None:
-    """Show QA results for a workflow."""
-
-    _emit(_engine(project).qa_summary(workflow_id))
-
-@workflow_app.command("check-integration")
-def workflow_check_integration(
-    workflow_id: str,
-    task_id: str = typer.Option(..., "--task", help="Task to check integration eligibility."),
-    project: str = PROJECT_OPTION,
-) -> None:
-    """Check if a task is eligible for integration based on QA results."""
-
-    _emit(_engine(project).check_integration_eligible(workflow_id, task_id))
-
-
-@workflow_app.command("report")
-def workflow_report(workflow_id: str, project: str = PROJECT_OPTION) -> None:
-    _emit(_engine(project).report(workflow_id))
-
-
-@workflow_app.command("cancel")
-def workflow_cancel(workflow_id: str, reason: str = typer.Option("cancelled by the operator", "--reason"), project: str = PROJECT_OPTION) -> None:
-    _emit(_engine(project).cancel(workflow_id, reason=reason))
-
-
-@workflow_app.command("verify-ledger")
-def workflow_verify_ledger(project: str = PROJECT_OPTION) -> None:
-    result = _engine(project).verify_ledger()
-    _emit(result)
-    if not result["ok"]:
-        raise typer.Exit(code=1)
 
 
 contracts_app = typer.Typer(help="Inspect and verify packaged, versioned document contracts.", no_args_is_help=True)
@@ -2395,7 +2231,7 @@ def restore_command(backup: Path = typer.Option(..., "--backup", help="Dridh bac
 
 @app.command("integrity")
 def integrity_command(project: str = PROJECT_OPTION) -> None:
-    """Check SQLite and foreign-key integrity for a workspace."""
+    """Check SQLite, foreign-key and event-ledger integrity for a workspace."""
     from dridh.state.backup import integrity_check
     info = _workspace(project)
     verdict = integrity_check(info.state_db)

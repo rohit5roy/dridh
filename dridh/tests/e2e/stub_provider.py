@@ -9,9 +9,7 @@ user's wording.
 
 Usage: stub_provider.py <port> <log.jsonl> <control.json>
 
-The control file is re-read on every request. It may set "code_reacher_delay"
-(seconds to stall a worker before it replies), used by the timeout and
-cancellation scenarios.
+The control file is re-read on every request (scenarios may set values in it).
 """
 
 from __future__ import annotations
@@ -20,7 +18,6 @@ import json
 import os
 import re
 import sys
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -28,8 +25,6 @@ PORT = int(sys.argv[1])
 LOG = Path(sys.argv[2])
 CONTROL = Path(sys.argv[3])
 
-WF_ID = re.compile(r"wf-[0-9a-f]{12}")
-OUTCOME = re.compile(r'"outcome"\s*:\s*"([A-Z_]+)"')
 
 GREETER = 'def greet(name):\n    return f"Hello, {name}!"\n'
 TEST_GREETER = (
@@ -42,57 +37,11 @@ TEST_GREETER = (
     "if __name__ == '__main__':\n    unittest.main()\n"
 )
 
-PLAN = {
-    "schema": "dridh.plan",
-    "schema_version": 1,
-    "objective": "Create a greeting function with tests",
-    "stages": [
-        {
-            "id": "S-01",
-            "title": "Greeting module",
-            "tasks": [
-                {
-                    "id": "T-001",
-                    "title": "Greeting function",
-                    "agent": "dridh/code-reacher",
-                    "depends_on": [],
-                    "allowed_paths": ["src/"],
-                    "instructions": "Create src/greeter.py defining greet(name) that returns 'Hello, <name>!'.",
-                    "max_attempts": 2,
-                    "acceptance": [
-                        {"type": "file_exists", "path": "src/greeter.py"},
-                        {"type": "file_contains", "path": "src/greeter.py", "text": "def greet"},
-                    ],
-                },
-                {
-                    "id": "T-002",
-                    "title": "Greeting tests",
-                    "agent": "dridh/code-reacher",
-                    "depends_on": ["T-001"],
-                    "allowed_paths": ["tests/"],
-                    "instructions": "Create tests/test_greeter.py with a unittest for greet.",
-                    "max_attempts": 2,
-                    "acceptance": [
-                        {"type": "command", "argv": ["python3", "-m", "unittest", "discover", "-s", "tests"]}
-                    ],
-                },
-            ],
-        }
-    ],
-    "acceptance": [],
-}
-
 _state: dict = {}
 
 EXECUTE_STEPS = {
     "ping": "return await tools.dridh.bridge({ operation: 'runtime.ping' })",
     "info": "return await tools.dridh.bridge({ operation: 'runtime.info' })",
-    "create": "return await tools.dridh.bridge({ operation: 'workflow.create', payload: { objective: %(objective)s } })",
-    "plan": "return await tools.dridh.bridge({ operation: 'workflow.plan', payload: { workflow_id: '%(wf)s' } })",
-    "execute_unapproved": "return await tools.dridh.bridge({ operation: 'workflow.execute', payload: { workflow_id: '%(wf)s' } })",
-    "execute": "return await tools.dridh.bridge({ operation: 'workflow.execute', payload: { workflow_id: '%(wf)s' } })",
-    "report": "return await tools.dridh.bridge({ operation: 'workflow.report', payload: { workflow_id: '%(wf)s' } })",
-    "status": "return await tools.dridh.bridge({ operation: 'workflow.status', payload: { workflow_id: '%(wf)s' } })",
 }
 
 
@@ -134,12 +83,8 @@ def _role(system: str) -> str:
         "dridh/workers/planner-component",
         "dridh/workers/planner-testing",
         "dridh/workers/code-summarizer",
-        "dridh/planner",
-        "dridh/code-reacher",
         "dridh/executor",
         "dridh/ideator",
-        "dridh/designer",
-        "dridh/documents",
     ):
         if f"Role identifier: {role}" in system:
             return role
@@ -282,7 +227,6 @@ def decide(request: dict) -> dict:
     results = [m for m in messages[last_index + 1 :] if m.get("role") == "tool"]
     step = len(results)
     last_result = _text(results[-1]) if results else ""
-    created_wf = next((WF_ID.search(_text(m)).group(0) for m in results if WF_ID.search(_text(m))), None)
     _state["last_result"] = last_result[:300]
 
     if role == "dridh/workers/planner-indexer":
@@ -294,25 +238,13 @@ def decide(request: dict) -> dict:
     if role == "dridh/workers/code-summarizer":  # one sentence per entity asked for, ids copied
         entities = _json_after_marker(user_text, "INPUT:").get("entities", []) if "INPUT:" in user_text else []
         return {"content": json.dumps({"summaries": [{"id": e["id"], "summary": f"Scripted summary of {e['name']}."} for e in entities]})}
-    if role == "dridh/planner":
-        return {"content": json.dumps(PLAN)}
 
     if role == "dridh/ideator":
         if not results:
             return {"content": json.dumps({"clarifications": ["What format?"], "alternatives": ["JSON", "CSV"], "assumptions": ["UTF-8 encoding"]})}
         return {"content": json.dumps({"status": "DONE", "summary": "Ideation complete", "files_changed": []})}
 
-    if role == "dridh/designer":
-        if not results:
-            return {"content": json.dumps({"components": ["greeter", "tests"], "interfaces": ["greet(name) -> str"], "decisions": ["Use f-string"]})}
-        return {"content": json.dumps({"status": "DONE", "summary": "Design complete", "files_changed": []})}
-
-    if role == "dridh/documents":
-        if not results:
-            return {"content": json.dumps({"documents": ["README.md"], "consistency": "OK"})}
-        return {"content": json.dumps({"status": "DONE", "summary": "Documentation complete", "files_changed": []})}
-
-    if role in ("dridh/code-reacher", "dridh/executor"):
+    if role == "dridh/executor":
         probe_tool = re.search(r"PROBE_TOOL:([a-z_]+)", user_text)
         if probe_tool:
             probe_args = {
@@ -329,9 +261,6 @@ def decide(request: dict) -> dict:
             return {"content": "PROBE_WORKER_REPLY"}
         task = "T-002" if "T-002" in user_text else "T-001"
         if not results:
-            delay = float(_control().get("code_reacher_delay", 0))
-            if delay:
-                time.sleep(delay)
             if task == "T-001":
                 return _tool_call("write", {"path": "src/greeter.py", "content": GREETER}, "call_write_1")
             return _tool_call("write", {"path": "tests/test_greeter.py", "content": TEST_GREETER}, "call_write_1")
@@ -351,32 +280,7 @@ def decide(request: dict) -> dict:
                 return _execute(EXECUTE_STEPS["info"], "call_probe_info_1")
             return {"content": "RUNTIME_PROBE_DONE"}
 
-        if "Continue workflow" in user_text:
-            wf = WF_ID.search(user_text).group(0)
-            if not results:
-                return _execute(EXECUTE_STEPS["execute"] % {"wf": wf}, "call_exec_1")
-            if '"report_path"' in last_result:
-                return {"content": f"WORKFLOW_REPORTED {wf}"}
-            outcome = OUTCOME.search(last_result)
-            state = outcome.group(1) if outcome else "UNKNOWN"
-            if state == "DONE":
-                return _execute(EXECUTE_STEPS["execute"] % {"wf": wf}, f"call_exec_{step + 1}")
-            if state in ("COMPLETED", "FAILED", "CANCELLED"):
-                return _execute(EXECUTE_STEPS["report"] % {"wf": wf}, f"call_report_{step + 1}")
-            return {"content": f"WORKFLOW_RESULT {state} {wf}"}
-
-        objective = user_text.split("Objective:", 1)[-1].strip().strip('"').strip() or "Create a greeting function with tests"
-        objective_literal = json.dumps(objective)
-        wf = created_wf or "wf-000000000000"
-        if step == 0:
-            return _execute(EXECUTE_STEPS["ping"], "call_ping_1")
-        if step == 1:
-            return _execute(EXECUTE_STEPS["create"] % {"objective": objective_literal}, "call_create_1")
-        if step == 2:
-            return _execute(EXECUTE_STEPS["plan"] % {"wf": wf}, "call_plan_1")
-        if step == 3:
-            return _execute(EXECUTE_STEPS["execute_unapproved"] % {"wf": wf}, "call_refused_1")
-        return {"content": f"PLAN_AWAITING_APPROVAL {wf}"}
+        return {"content": "NO_SCRIPT_FOR_MESSAGE"}
 
     return {"content": "NO_SCRIPT_FOR_ROLE"}
 

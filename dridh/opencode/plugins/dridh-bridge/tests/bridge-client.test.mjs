@@ -151,7 +151,7 @@ test("REL-02 cancellation is distinct from timeout", async () => {
 })
 
 test("PL-16 caller identity is carried on every request", async () => {
-  const data = await fake("echo-caller").call("workflow.status", { workflow_id: "wf-000000000000" }, {
+  const data = await fake("echo-caller").call("coordinator.status", { feature: "order-intake" }, {
     caller: { source: "plugin", agent: "dridh/coordinator", session_id: "ses_test" },
   })
   assert.deepEqual(data.caller, { source: "plugin", agent: "dridh/coordinator", session_id: "ses_test" })
@@ -163,7 +163,7 @@ test("PL-17 requests without a caller carry no caller field", async () => {
 })
 
 test("PL-18 a structured failure with exit code 1 is an operation failure, not a process failure", async () => {
-  await assert.rejects(() => fake("fail-envelope").call("workflow.execute"), (error) => {
+  await assert.rejects(() => fake("fail-envelope").call("coordinator.sync"), (error) => {
     assert.ok(error instanceof BridgeError)
     assert.equal(error.code, "BRIDGE_OPERATION_FAILED")
     assert.equal(error.bridgeCode, "APPROVAL_REQUIRED")
@@ -181,23 +181,23 @@ test("PL-19 a worker that ignores SIGTERM is killed after the grace period", asy
     env: { FAKE_BRIDGE_MODE: "ignore-term" },
   })
   const started = Date.now()
-  await assert.rejects(() => client.call("workflow.plan"), (error) => {
+  await assert.rejects(() => client.call("planner.generate"), (error) => {
     assert.equal(error.code, "BRIDGE_TIMEOUT")
     return true
   })
   assert.ok(Date.now() - started < 5000, "escalation must be bounded")
 })
 
-test("PL-20 workflow operation names match the bridge allow-list", async () => {
-  const { RUNTIME_OPERATIONS, WORKFLOW_OPERATIONS, JEV_OPERATIONS } = await import(new URL("../dist/bridge-client.js", import.meta.url))
-  assert.deepEqual([...RUNTIME_OPERATIONS].sort(), ["runtime.info", "runtime.ping"])
-  assert.equal(WORKFLOW_OPERATIONS.length, 10)
-  assert.deepEqual([...JEV_OPERATIONS], ["jev.decide"])
-  assert.ok(!WORKFLOW_OPERATIONS.includes("workflow.approve"))
-  assert.ok(!WORKFLOW_OPERATIONS.includes("workflow.reject"))
+test("PL-20 workspace operation names match the bridge allow-list; no generic workflow operation exists", async () => {
+  const module = await import(new URL("../dist/bridge-client.js", import.meta.url))
+  assert.deepEqual([...module.RUNTIME_OPERATIONS].sort(), ["runtime.info", "runtime.ping"])
+  assert.deepEqual([...module.WORKSPACE_OPERATIONS], ["workspace.init", "workspace.status"])
+  assert.deepEqual([...module.JEV_OPERATIONS], ["jev.decide"])
+  assert.equal(module.WORKFLOW_OPERATIONS, undefined)
+  const all = Object.values(module).filter(Array.isArray).flat()
+  assert.ok(!all.some((op) => typeof op === "string" && op.startsWith("workflow.")))
 })
 
- 
 test("PL-21 Planner operation names match the Python allow-list", async () => {
   const { PLANNER_OPERATIONS } = await import(new URL("../dist/bridge-client.js", import.meta.url))
   assert.deepEqual([...PLANNER_OPERATIONS], [

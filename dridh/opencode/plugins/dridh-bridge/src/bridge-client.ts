@@ -48,23 +48,12 @@ export const CODE_REACHER_OPERATIONS = [
 export const COORDINATOR_OPERATIONS = ["coordinator.create_feature", "coordinator.status", "coordinator.sync", "coordinator.transition", "coordinator.get_context", "coordinator.query", "coordinator.validate", "coordinator.list_reviews", "coordinator.review_checklist"] as const
 
 
-export const WORKFLOW_OPERATIONS = [
-  "workspace.init",
-  "workspace.status",
-  "workflow.create",
-  "workflow.plan",
-  "workflow.next",
-  "workflow.execute",
-  "workflow.status",
-  "workflow.report",
-  "workflow.cancel",
-  "workflow.verify_ledger",
-] as const
+export const WORKSPACE_OPERATIONS = ["workspace.init", "workspace.status"] as const
 
 // Called by the plugin's own OpenCode hooks, never offered to agents through the dridh.bridge tool.
 export const HOOK_OPERATIONS = ["hook.context", "hook.tool_call", "hook.session_event"] as const
 
-export type BridgeOperation = (typeof HOOK_OPERATIONS)[number] | (typeof RUNTIME_OPERATIONS)[number] | (typeof JEV_OPERATIONS)[number] | (typeof IDEATOR_OPERATIONS)[number] | (typeof DESIGNER_OPERATIONS)[number] | (typeof PLANNER_OPERATIONS)[number] | (typeof COORDINATOR_OPERATIONS)[number] | (typeof CODE_REACHER_OPERATIONS)[number] | (typeof WORKFLOW_OPERATIONS)[number]
+export type BridgeOperation = (typeof HOOK_OPERATIONS)[number] | (typeof RUNTIME_OPERATIONS)[number] | (typeof JEV_OPERATIONS)[number] | (typeof IDEATOR_OPERATIONS)[number] | (typeof DESIGNER_OPERATIONS)[number] | (typeof PLANNER_OPERATIONS)[number] | (typeof COORDINATOR_OPERATIONS)[number] | (typeof CODE_REACHER_OPERATIONS)[number] | (typeof WORKSPACE_OPERATIONS)[number]
 
 export interface BridgeCaller {
   source: "plugin"

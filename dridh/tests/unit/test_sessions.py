@@ -75,7 +75,7 @@ def test_unregistered_session_is_refused_without_calling_opencode(workspace) -> 
 
 
 def test_session_registered_to_another_agent_is_a_mismatch(workspace) -> None:
-    register(workspace, "ses_worker00000000000001", agent="dridh/code-reacher")
+    register(workspace, "ses_worker00000000000001", agent="dridh/executor")
     runner = FakeRunner()
     with pytest.raises(DridhError) as mismatch:
         asyncio.run(SessionService(workspace, actor="cli:test", runner=runner).resume("ses_worker00000000000001", "x"))
@@ -133,7 +133,7 @@ def test_timeouts_and_cancellations_never_fall_back_to_a_fresh_session(workspace
 
 def test_a_provider_refusal_keeps_its_diagnostic_and_says_what_to_do() -> None:
     from dridh.integrations.opencode import AgentErrorCode, AgentRunError
-    from dridh.orchestration.engine import _map_runner_error
+    from dridh.orchestration.sessions import _map_runner_error
 
     error = _map_runner_error(AgentRunError(AgentErrorCode.QUOTA_EXHAUSTED, "Agent process reported a provider/quota failure.",
                                             details=("exit_code: 1", "provider_diagnostic: provider.free-limit\nFree usage limit reached.")))

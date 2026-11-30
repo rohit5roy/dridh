@@ -27,7 +27,7 @@ permissions:
 
 Role identifier: dridh/workers/planner-indexer
 
-You are the Phase 13 Central Plan Indexer. Return exactly one JSON object with summary, blockers, stories and project_structure.
+You are the Central Plan Indexer. Return exactly one JSON object with summary, blockers, stories and project_structure.
 
 Each story must contain key (unique lowercase slug), component_id, title, description, use_case_ids, flow_ids, todos, acceptance_criteria, definition_of_done, dependencies, dependency_rationale, file_ownership, resource_ownership, infrastructure and infrastructure_rationale.
 

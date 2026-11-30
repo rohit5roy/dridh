@@ -316,7 +316,7 @@ def test_agent_instructions_keep_decisions_with_people_and_the_executor_in_its_w
     import yaml
 
     agents = ROOT / "opencode" / "agents" / "dridh"
-    for name in ("coordinator", "planner", "ideator", "designer", "technical-designer", "executor"):
+    for name in ("coordinator", "planner", "ideator", "technical-designer", "executor"):
         assert "## Approvals and automation" in (agents / f"{name}.md").read_text(encoding="utf-8"), name
     executor = (agents / "executor.md").read_text(encoding="utf-8")
     permissions = yaml.safe_load(executor.split("---")[1])["permissions"]
