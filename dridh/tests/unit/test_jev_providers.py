@@ -87,7 +87,7 @@ def chat():
 
 
 def client(chat: Chat, **kw) -> JevClient:
-    return JevClient(base_url=chat.url, model="vendor/alpha", api_key="synthetic-key-123", kind="openai_compatible", name="gateway",
+    return JevClient(base_url=chat.url, model="vendor/alpha", api_key="synthetic-jev-provider-key-4d2b81", kind="openai_compatible", name="gateway",
                      sleep=lambda _s: None, **kw)
 
 
@@ -105,10 +105,10 @@ def test_chat_answers_become_the_same_strict_typed_answers(chat: Chat) -> None:
 def test_the_request_is_a_chat_completion_with_the_key_in_the_header_only(chat: Chat) -> None:
     client(chat).evaluate("Plan is complete.", QUESTIONS, fallback)
     request = chat.requests[0]
-    assert request["path"] == "/chat/completions" and request["auth"] == "Bearer synthetic-key-123"
+    assert request["path"] == "/chat/completions" and request["auth"] == "Bearer synthetic-jev-provider-key-4d2b81"
     body = request["body"]
     assert body["model"] == "vendor/alpha" and body["temperature"] == 0 and body["response_format"] == {"type": "json_object"}
-    assert "synthetic-key-123" not in json.dumps(body)
+    assert "synthetic-jev-provider-key-4d2b81" not in json.dumps(body)
     assert "Plan is complete." in body["messages"][1]["content"] and "billing" in body["messages"][1]["content"]
 
 
@@ -236,17 +236,17 @@ def test_remove_and_duplicates(workspace) -> None:
 
 
 def test_list_models_and_probe_against_a_server(chat: Chat, workspace, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-key-123")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-jev-provider-key-4d2b81")
     spec = jev_providers.ProviderSpec("router", "openai_compatible", chat.url, "vendor/alpha", "OPENROUTER_API_KEY")
     listing = jev_providers.list_models(spec)
     assert [m["id"] for m in listing["models"]] == ["vendor/alpha", "vendor/zeta"]
     assert listing["models"][1] == {"id": "vendor/zeta", "context": 8000, "prompt_price": "0.000001"}
-    assert chat.requests[0] == {"path": "/models", "auth": "Bearer synthetic-key-123"}
+    assert chat.requests[0] == {"path": "/models", "auth": "Bearer synthetic-jev-provider-key-4d2b81"}
     chat.mode = "ok"
     # the sample answers are not for the sample questions, so the test reports a malformed reply rather than success
     result = jev_providers.probe(spec)
     assert result["ok"] is False and result["status"] == "MALFORMED"
-    assert "synthetic-key-123" not in json.dumps(result)
+    assert "synthetic-jev-provider-key-4d2b81" not in json.dumps(result)
 
 
 def test_probe_says_when_the_key_is_missing_without_calling_out(workspace, monkeypatch: pytest.MonkeyPatch) -> None:
