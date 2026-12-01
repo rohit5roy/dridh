@@ -297,3 +297,44 @@ def test_status_asks_for_a_choice_only_after_repeated_failures(workspace, monkey
     assert state["needs_choice"] is True and "did not answer" in state["reason"]
     record("HEALTHY", 1)
     assert jev_providers.status(workspace)["needs_choice"] is False
+
+
+def test_every_provider_that_was_asked_gets_a_health_row_even_when_a_fallback_answers(chat: Chat, workspace) -> None:
+    chat.mode = "eval"
+    dead = JevClient(base_url="http://127.0.0.1:9", model="m", timeout_seconds=1, sleep=lambda _s: None, name="opencode")
+    service = JevEvaluationService(workspace, client=jev_providers.JevChain([dead, client(chat)]))
+    result = service.evaluate("All stories done.", default_evaluation_questions("story_readiness"), subject_type="TASK", subject_id="s1",
+                              agent_id="dridh/test", session_id=None, evaluation_level="TASK", task_type="story_readiness")
+    assert not result.used_fallback
+    from dridh.state.store import StateStore
+
+    with StateStore(workspace.state_db, workspace.workspace_id) as store:
+        rows = store.read().execute("SELECT provider, status FROM jev_provider_health ORDER BY rowid").fetchall()
+    assert [tuple(r) for r in rows] == [("opencode", "UNAVAILABLE"), ("gateway", "HEALTHY")]
+
+
+def test_an_unconfigured_jev_is_never_reported_as_not_answering(workspace) -> None:
+    from dridh.state.execution import JevRepository
+    from dridh.state.store import StateStore
+
+    with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as conn:
+        for i in range(5):
+            JevRepository(conn, workspace.workspace_id).provider_health(health_id=f"d{i}", provider="opencode", status="DEGRADED", model="jev-1.13-free")
+    state = jev_providers.status(workspace)
+    assert state["configured"] is False and state["needs_choice"] is False and "not set up" in state["reason"]
+
+
+def test_the_reason_names_the_provider_that_is_answering_instead(workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dridh.state.execution import JevRepository
+    from dridh.state.store import StateStore
+
+    monkeypatch.setenv("OPENCODE_PROVIDER_CREDENTIAL", "synthetic")
+    jev_providers.upsert(workspace, JevProviderConfig(**provider(name="gateway", base_url="http://localhost:4000", key_env=None)), first=False)
+    with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as conn:
+        repo = JevRepository(conn, workspace.workspace_id)
+        for i in range(3):
+            repo.provider_health(health_id=f"u{i}", provider="opencode", status="UNAVAILABLE", model="jev-1.13-free")
+        repo.provider_health(health_id="ok", provider="gateway", status="HEALTHY", model="vendor/alpha")
+    state = jev_providers.status(workspace)
+    assert state["needs_choice"] is True and state["covered_by_fallback"] is True
+    assert "gateway is answering instead" in state["reason"]

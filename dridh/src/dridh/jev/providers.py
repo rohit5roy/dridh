@@ -90,6 +90,31 @@ class ProviderSpec:
                 "key": self.key_status(), "builtin": self.builtin}
 
 
+def preset_list() -> list[dict[str, Any]]:
+    """The choices a picker shows, each with whether its key variable is set here (never the key)."""
+    out = []
+    for preset_id, preset in PRESETS.items():
+        key = "not_needed" if not preset["key_env"] else ("found" if os.environ.get(preset["key_env"]) else "missing")
+        if preset_id == "opencode":
+            key = "found" if any(os.environ.get(name) for name in BUILTIN_KEY_ENVS) else "missing"
+        out.append({"id": preset_id, "label": preset["label"], "kind": preset["kind"], "base_url": preset["base_url"], "model": preset["model"],
+                    "key_env": preset["key_env"], "key": key, "about": preset["about"]})
+    return out
+
+
+def draft_spec(preset: str, *, base_url: str | None = None, model: str | None = None, key_env: str | None = None, name: str | None = None) -> ProviderSpec:
+    """A provider that is not saved yet, built from a preset and the person's changes."""
+    chosen = PRESETS.get(preset)
+    if chosen is None:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"Unknown preset '{preset}'.", details=(f"choose from: {', '.join(PRESETS)}",))
+    address = base_url or chosen["base_url"]
+    if not address:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "A custom provider needs an address.")
+    config = JevProviderConfig(name=name or preset, kind=chosen["kind"], base_url=address, model=model or chosen["model"] or "pending",
+                               key_env=key_env if key_env is not None else chosen["key_env"])
+    return ProviderSpec(config.name, config.kind, config.base_url, config.model, config.key_env, config.timeout_seconds)
+
+
 def builtin_spec() -> ProviderSpec:
     """OpenCode SystemOne as configured today: DRIDH_JEV_URL, DRIDH_JEV_MODEL, DRIDH_JEV_API_KEY / OPENCODE_PROVIDER_CREDENTIAL."""
     url = os.environ.get("DRIDH_JEV_URL")
@@ -137,18 +162,22 @@ class JevChain:
 
     def evaluate(self, state: str, questions: list[JevQuestion], fallback: Callable[[JevQuestion], Any]) -> JevOutcome:
         failures: list[str] = []
+        trail: list[tuple[str, str, str]] = []
         first: JevOutcome | None = None
         for client in self.clients:
             outcome = client.evaluate(state, questions, fallback)
+            if outcome.status is not JevStatus.DISABLED:
+                trail.append((client.name, client.model, outcome.status.value))
             if outcome.decided_by_jev:
                 if failures:
                     outcome = replace(outcome, details=tuple(failures), detail=f"{outcome.detail} ({'; '.join(failures)})")
-                return outcome
+                return replace(outcome, trail=tuple(trail))
             if outcome.status is not JevStatus.DISABLED:
                 failures.append(f"{client.name}: {outcome.status.value.lower()}")
             first = first or outcome
         assert first is not None  # at least one client always exists
-        return replace(first, details=tuple(failures), detail=first.detail + (f" Tried: {'; '.join(failures)}." if len(failures) > 1 else ""))
+        return replace(first, details=tuple(failures), trail=tuple(trail),
+                       detail=first.detail + (f" Tried: {'; '.join(failures)}." if len(failures) > 1 else ""))
 
 
 def build_chain(workspace: WorkspaceInfo, *, opener: Callable[..., Any] | None = None) -> JevChain:
@@ -305,11 +334,13 @@ def status(workspace: WorkspaceInfo) -> dict[str, Any]:
         health = recent_health(workspace, spec.name)
         providers.append({**spec.public(), "priority": index + 1,
                           "last": health[0] if health else None,
-                          "unreachable": len(health) >= UNREACHABLE_AFTER and all(item != "HEALTHY" for item in health)})
+                          "unreachable": bool(spec.base_url) and len(health) >= UNREACHABLE_AFTER and all(item != "HEALTHY" for item in health)})
     first = providers[0]
     configured = first["base_url"] is not None
     covered = any(p["last"] == "HEALTHY" for p in providers[1:])
     return {"providers": providers, "active": first["name"], "model": first["model"], "configured": configured,
             "needs_choice": bool(first["unreachable"]), "covered_by_fallback": bool(first["unreachable"]) and covered,
-            "reason": (f"{first['name']} · {first['model']} did not answer the last {UNREACHABLE_AFTER} times." if first["unreachable"]
+            "reason": (f"{first['name']} · {first['model']} did not answer the last {UNREACHABLE_AFTER} times"
+                       + (f"; {next(p['name'] for p in providers[1:] if p['last'] == 'HEALTHY')} is answering instead." if first["unreachable"] and covered else ".")
+                       if first["unreachable"]
                        else None if configured else "Jev is not set up, so reviews use the fixed fallback.")}

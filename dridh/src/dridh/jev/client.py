@@ -79,6 +79,7 @@ class JevOutcome:
     model: str = ""
     kind: str = ""
     self_reported: bool = False  # the confidence came from the model's own statement, not from SystemOne probabilities
+    trail: tuple[tuple[str, str, str], ...] = ()  # (provider, model, status) for every provider that was asked, in order
 
     @property
     def decided_by_jev(self) -> bool:
