@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -134,10 +135,78 @@ DEFAULT_JEV_THRESHOLDS = {
 }
 
 
+JEV_PROVIDER_KINDS = ("systemone", "openai_compatible")
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
+
+
+class JevProviderConfig(BaseModel):
+    """One place Jev's evaluation can come from. The API key is never stored: ``key_env`` names the environment
+    variable that holds it. ``systemone`` is the native typed-answer API; ``openai_compatible`` is any chat-completions
+    endpoint (OpenRouter, a LiteLLM proxy, Ollama, ...), whose scores are the model's own reported confidence."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    kind: Literal["systemone", "openai_compatible"]
+    base_url: str
+    model: str
+    key_env: str | None = None
+    timeout_seconds: float | None = Field(default=None, gt=0, le=30)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", value):
+            raise ValueError("a provider name is 1-32 lowercase letters, digits, '-' or '_', starting with a letter")
+        return value
+
+    @field_validator("model")
+    @classmethod
+    def _model(cls, value: str) -> str:
+        if not value.strip() or len(value) > 120 or any(ch.isspace() for ch in value):
+            raise ValueError("model must be 1-120 characters without spaces")
+        return value
+
+    @field_validator("key_env")
+    @classmethod
+    def _key_env(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"[A-Z_][A-Z0-9_]{0,63}", value):
+            raise ValueError("key_env is the NAME of an environment variable (for example OPENROUTER_API_KEY), never the key itself")
+        return value
+
+    @field_validator("base_url")
+    @classmethod
+    def _base_url(cls, value: str) -> str:
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(value.strip())
+        if parts.scheme not in {"http", "https"} or not parts.hostname:
+            raise ValueError("base_url must be an http(s) address")
+        if parts.username or parts.password or parts.query or parts.fragment:
+            raise ValueError("base_url must not contain credentials, a query or a fragment")
+        if parts.scheme == "http" and parts.hostname not in _LOOPBACK_HOSTS:
+            raise ValueError("base_url must use https (plain http is allowed only for localhost)")
+        return value.strip().rstrip("/")
+
+
 class JevConfig(BaseModel):
+    """Jev settings. ``providers`` is a priority list: the first reachable one answers. Empty means the built-in
+    default (OpenCode SystemOne, configured by the DRIDH_JEV_* environment variables as before)."""
+
     model_config = ConfigDict(extra="forbid")
 
     thresholds: dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_JEV_THRESHOLDS))
+    providers: list[JevProviderConfig] = Field(default_factory=list)
+
+    @field_validator("providers")
+    @classmethod
+    def _unique_providers(cls, value: list[JevProviderConfig]) -> list[JevProviderConfig]:
+        names = [item.name for item in value]
+        if len(names) != len(set(names)):
+            raise ValueError("Jev provider names must be unique")
+        if len(value) > 6:
+            raise ValueError("at most 6 Jev providers")
+        return value
 
     @field_validator("thresholds")
     @classmethod

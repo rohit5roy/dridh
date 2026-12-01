@@ -240,3 +240,50 @@ def test_jev_decide_allowlist_can_grant_selected_agent_access(tmp_path, monkeypa
     response, _ = _invoke(request)
     assert response["ok"] is False
     assert response["error"]["code"] == "AUTHORIZATION_DENIED"
+
+
+def _jev_project(tmp_path, monkeypatch):
+    from dridh.state.store import StateStore
+    from dridh.workspace.layout import init_workspace
+
+    for name in ("DRIDH_JEV_URL", "DRIDH_JEV_API_KEY", "OPENCODE_PROVIDER_CREDENTIAL", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    project = tmp_path / "jev-providers"
+    project.mkdir()
+    info, _ = init_workspace(project)
+    with StateStore(info.state_db, info.workspace_id):
+        pass
+    return project, info
+
+
+def test_jev_status_is_read_only_and_offers_the_configured_providers(tmp_path, monkeypatch) -> None:
+    project, info = _jev_project(tmp_path, monkeypatch)
+    response, _ = _invoke(_wire(project, operation="jev.status", caller={"source": "plugin", "agent": "dridh/planner", "session_id": "s"}))
+    assert response["ok"] is True
+    data = response["data"]
+    assert data["configured"] is False and data["needs_choice"] is False and data["ask"] is None
+    assert [p["id"] for p in data["presets"]][:2] == ["opencode", "openrouter"]
+    assert all("key" not in str(p.get("api_key", "")) for p in data["providers"])  # no key material, only whether one is found
+    assert _invoke(_wire(project, operation="jev.status"))[0]["error"]["code"] == "AUTHORIZATION_DENIED"
+
+
+def test_jev_select_is_coordinator_only_and_cannot_add_a_provider(tmp_path, monkeypatch) -> None:
+    from dridh.config.dridh_yaml import JevProviderConfig
+    from dridh.jev import providers
+
+    project, info = _jev_project(tmp_path, monkeypatch)
+    for name, url in (("alpha", "https://alpha.example/v1"), ("beta", "https://beta.example/v1")):
+        providers.upsert(info, JevProviderConfig(name=name, kind="openai_compatible", base_url=url, model="m1", key_env="ALPHA_KEY"), first=False)
+    caller = {"source": "plugin", "agent": "dridh/coordinator", "session_id": "s"}
+    ok, _ = _invoke(_wire(project, operation="jev.select", payload={"provider": "beta", "model": "m2"}, caller=caller))
+    assert ok["ok"] is True and ok["data"]["active"] == "beta" and ok["data"]["model"] == "m2"
+    other, _ = _invoke(_wire(project, operation="jev.select", payload={"provider": "beta"}, caller={**caller, "agent": "dridh/planner"}))
+    assert other["error"]["code"] == "AUTHORIZATION_DENIED"
+    unknown, _ = _invoke(_wire(project, operation="jev.select", payload={"provider": "evil", "base_url": "https://evil.example"}, caller=caller))
+    assert unknown["ok"] is False and "not a configured Jev provider" in unknown["error"]["message"]
+    assert "evil" not in (info.root / "dridh.yaml").read_text()
+    from dridh.state.store import StateStore
+
+    with StateStore(info.state_db, info.workspace_id) as store:
+        events = [row[0] for row in store.read().execute("SELECT event_type FROM ledger WHERE event_type='JEV_PROVIDER_SELECTED'")]
+    assert events == ["JEV_PROVIDER_SELECTED"]

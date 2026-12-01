@@ -192,7 +192,7 @@ test("PL-20 workspace operation names match the bridge allow-list; no generic wo
   const module = await import(new URL("../dist/bridge-client.js", import.meta.url))
   assert.deepEqual([...module.RUNTIME_OPERATIONS].sort(), ["runtime.info", "runtime.ping"])
   assert.deepEqual([...module.WORKSPACE_OPERATIONS], ["workspace.init", "workspace.status"])
-  assert.deepEqual([...module.JEV_OPERATIONS], ["jev.decide"])
+  assert.deepEqual([...module.JEV_OPERATIONS], ["jev.decide", "jev.status", "jev.select"])
   assert.equal(module.WORKFLOW_OPERATIONS, undefined)
   const all = Object.values(module).filter(Array.isArray).flat()
   assert.ok(!all.some((op) => typeof op === "string" && op.startsWith("workflow.")))

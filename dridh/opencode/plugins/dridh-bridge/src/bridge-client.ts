@@ -12,7 +12,7 @@ import { resolveDridhExecutable } from "./executable.js"
 
 export const RUNTIME_OPERATIONS = ["runtime.info", "runtime.ping"] as const
 
-export const JEV_OPERATIONS = ["jev.decide"] as const
+export const JEV_OPERATIONS = ["jev.decide", "jev.status", "jev.select"] as const
 
 export const IDEATOR_OPERATIONS = [
   "ideator.start",

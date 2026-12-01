@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from dridh.common.redaction import redact
-from dridh.jev import JevClient, JevQuestion, JevStatus
+from dridh.jev import JevClient, JevQuestion, JevStatus  # noqa: F401  (JevClient is re-exported for callers)
 from dridh.state.execution import JevRepository
 from dridh.state.store import StateStore, utc_now
 from dridh.workspace.layout import WorkspaceInfo
@@ -92,10 +92,20 @@ def default_evaluation_questions(task_type: str = "agent_turn") -> list[JevQuest
     ]
 
 
+def _provider_label(outcome: Any, client: Any) -> str:
+    """The provider recorded with an evaluation. The default keeps its historical label so earlier records stay comparable."""
+    name = getattr(outcome, "provider", "") or getattr(client, "name", "opencode")
+    return "opencode-system-one" if name == "opencode" else name
+
+
 class JevEvaluationService:
     def __init__(self, workspace: WorkspaceInfo, *, client: JevClient | None = None) -> None:
         self.workspace = workspace
-        self.client = client or JevClient()
+        if client is None:
+            from dridh.jev.providers import build_chain
+
+            client = build_chain(workspace)
+        self.client = client
 
     def evaluate(
         self,
@@ -180,6 +190,9 @@ class JevEvaluationService:
                 }
                 for question in questions
             ],
+            "provider": outcome.provider or getattr(self.client, "name", "opencode"),
+            "provider_kind": outcome.kind or "systemone",
+            "confidence_basis": "self_reported" if outcome.self_reported else "model_probabilities",
             "attempts": outcome.attempts,
             "used_fallback": outcome.used_fallback,
             "answers": answers,
@@ -195,8 +208,8 @@ class JevEvaluationService:
                     evaluation_id=evaluation_id,
                     subject_type=subject_type,
                     subject_id=subject_id,
-                    provider="opencode-system-one",
-                    model=self.client.model,
+                    provider=_provider_label(outcome, self.client),
+                    model=outcome.model or self.client.model,
                     input_sha=input_sha,
                     status=status,
                     decision=decision,
@@ -231,8 +244,8 @@ class JevEvaluationService:
                     )
                 repository.provider_health(
                     health_id=str(uuid.uuid4()),
-                    provider="opencode-system-one",
-                    model=self.client.model,
+                    provider=outcome.provider or getattr(self.client, "name", "opencode"),
+                    model=outcome.model or self.client.model,
                     status=provider_status,
                     latency_ms=latency_ms,
                     error_code=None if outcome.decided_by_jev else outcome.status.value,
