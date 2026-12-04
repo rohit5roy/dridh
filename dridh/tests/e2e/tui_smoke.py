@@ -460,8 +460,18 @@ def main() -> int:
             keys("Down", "Enter")  # the second option: Existing codebase
             smoke.glimpse("6b-indexing-in-the-background", rf"[\u2800-\u28ff] .*indexing \d+/{OTHER_FILES} files")  # spinner + progress
             smoke.glimpse("6c-working-in-the-panel", r"[\u2800-\u28ff] indexing the code", timeout=5)  # the panel's spinner, below the steps
-            smoke.wait("7-indexed", f"Code indexed ({OTHER_FILES} files)", timeout=240, forbid=raw_json)
-            smoke.wait("7a-setup-step-3", "Setup · step 3 of 3")
+            # The success toast is transient and may be replaced by a health notification. The setup
+            # checklist is durable UI state; verify it first, then assert the completed index in SQLite.
+            smoke.wait("7-indexed", "Setup · step 3 of 3", timeout=240, forbid=raw_json)
+            database = other / ".opencode" / "dridh" / "state" / "dridh.sqlite"
+            with closing(sqlite3.connect(database)) as connection:
+                indexed = connection.execute(
+                    "SELECT status, files_seen FROM code_index_run WHERE status='SUCCEEDED' "
+                    "ORDER BY started_at DESC, rowid DESC LIMIT 1"
+                ).fetchone()
+            if indexed is None or indexed[0] != "SUCCEEDED" or indexed[1] < OTHER_FILES:
+                raise StepFailed(f"7-indexed: setup completed without a successful index of {OTHER_FILES} files; latest run={indexed!r}")
+            smoke.steps.append({"step": "7a-index-database-verified", "saw": f"SUCCEEDED index with {indexed[1]} files"})
             workspace = json.loads((other / ".opencode" / "dridh" / "workspace.json").read_text())
             if workspace.get("mode") != "existing":
                 raise StepFailed(f"7-indexed: workspace mode is {workspace.get('mode')!r}, expected 'existing'")
@@ -473,7 +483,6 @@ def main() -> int:
 
             # An upgrade changes the search model or the embedded text: the stored vectors are then stale (made as an
             # older release made them), and the panel re-indexes in the background on its own.
-            database = other / ".opencode" / "dridh" / "state" / "dridh.sqlite"
             with closing(sqlite3.connect(database)) as connection, connection:
                 connection.execute("UPDATE code_embedding SET model='BAAI/bge-small-en-v1.5'")
             smoke.wait("7c-search-model-changed", "Code search was improved", forbid=raw_json)
