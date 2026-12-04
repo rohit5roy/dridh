@@ -270,7 +270,9 @@ class Smoke:
         text = ""
         while time.monotonic() < deadline:
             text = screen()
-            if needle in text:
+            # The session sidebar can show the needle before the Dridh panel's own view opens (seen on OpenCode 2.4.4):
+            # a captured step waits until that view is on screen as well.
+            if needle in text and not (capture and self.require_side_by_side and not PANEL_HEADER.search(text)):
                 for bad in forbid:
                     if bad in text:
                         save_error = self.save_failure(f"{name}-FAILED", text)
