@@ -34,7 +34,7 @@ def test_a_new_workspace_without_credentials_says_what_is_missing_and_how_to_fix
     info, _ = init_workspace(tmp_path, mode="new")
     report = health(info)
     checks = by_id(report)
-    assert report["ok"] is True and report["discovery_ready"] is True and report["full"] is False
+    assert report["healthy"] is True and report["discovery_ready"] is True and report["full"] is False
     assert checks["workspace"]["state"] == "ok" and "schema" in checks["workspace"]["detail"]
     assert checks["code"]["state"] == "info"  # a new codebase has nothing to index
     assert checks["models"]["state"] == "warn" and "opencode auth login" in checks["models"]["fix"]

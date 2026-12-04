@@ -325,3 +325,8 @@ button.dridh-jlink:hover, button.dridh-jlink:focus-visible { color: var(--dridh-
 .dridh-topic--unresolved { color: var(--dridh-attention); border-color: color-mix(in srgb, var(--dridh-attention) 45%, transparent); }
 .dridh-topic--next { color: var(--dridh-text); border-color: var(--dridh-text); font-weight: 600; }
 .dridh-health { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+
+/* The header's corner badges float, so they never move what the layout below them does. */
+.dridh-head { position: relative; }
+.dridh-badges { position: absolute; right: 0; top: 0; display: flex; align-items: center; gap: 6px; }
+.dridh-badge-button { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; }

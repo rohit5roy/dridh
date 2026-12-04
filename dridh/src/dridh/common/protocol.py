@@ -274,7 +274,7 @@ def _dispatch(request: BridgeRequest) -> BridgeSuccess:
         if workspace_exists(workspace_root):
             data = health(open_workspace(workspace_root), full=False, live=request.payload.get("live") is True)
         else:
-            data = {"ok": False, "workspace": False, "summary": "No Dridh workspace in this project.", "checks": [], "discovery_ready": False,
+            data = {"healthy": False, "workspace": False, "summary": "No Dridh workspace in this project.", "checks": [], "discovery_ready": False,
                     "problems": ["Workspace: this project is not set up. Run /dridh (or dridh init)."]}
     elif request.operation in ORCHESTRATION_OPERATIONS:
         from dridh.orchestration.bridge_ops import dispatch_orchestration

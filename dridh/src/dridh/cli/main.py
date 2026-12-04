@@ -2739,7 +2739,7 @@ def jev_check(provider: str | None = typer.Option(None, "--provider", help="Test
 
     _workspace_value, chosen = _jev_spec(project, provider)
     results = [providers.probe(spec) for spec in chosen]
-    _emit({"ok": all(item["ok"] for item in results), "results": results}, "jev-check")
+    _emit({"ok": True, "passed": all(item["ok"] for item in results), "results": results}, "jev-check")
 
 
 @jev_app.command("models")
@@ -2812,7 +2812,7 @@ def jev_add(
     spec = providers.ProviderSpec(config.name, config.kind, config.base_url, config.model, config.key_env, config.timeout_seconds)
     result = providers.probe(spec) if (test or test_only) else None
     if test_only:
-        _emit({"ok": bool(result and result["ok"]), "saved": False, "test": result})
+        _emit({"ok": True, "passed": bool(result and result["ok"]), "saved": False, "test": result})
         return
     if result is not None and not result["ok"]:
         raise DridhError(ErrorCode.JEV_UNAVAILABLE, f"Not saved: the test failed. {result['detail']}", recovery="Fix it and run the command again, or add --no-test.")

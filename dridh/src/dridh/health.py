@@ -178,5 +178,5 @@ def health(info: WorkspaceInfo, *, full: bool = False, live: bool = False) -> di
         summary = "Dridh is ready."
     else:
         summary = f"{len(problems)} thing{'s' if len(problems) != 1 else ''} need{'s' if len(problems) == 1 else ''} attention."
-    return {"ok": all(c["state"] != FAIL for c in checks), "summary": summary, "problems": problems, "checks": checks,
+    return {"healthy": all(c["state"] != FAIL for c in checks), "summary": summary, "problems": problems, "checks": checks,
             "discovery_ready": discovery_ready, "live": live, "full": full}

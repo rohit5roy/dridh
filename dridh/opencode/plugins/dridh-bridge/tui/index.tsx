@@ -470,8 +470,9 @@ export default Plugin.define({
       const view = await dridhJson(["ui", "jev"], root()).catch((e) => { fail(e); return undefined })
       if (!view) return
       const keyNote = (key: string, name?: string) => key === "found" ? "key found" : key === "missing" ? `key missing${name ? ` (${name})` : ""}` : "no key needed"
-      const others = (view.providers ?? []).slice(1)
-      const first = (view.providers ?? [])[0]
+      const configured = (view.providers ?? []).filter((p: Json) => p.base_url)  // the built-in default has no address until it has a key
+      const others = configured.slice(1)
+      const first = configured[0]
       const choice = await ctx.ui.dialog.select<string>({
         title: "Jev evaluator",
         options: [
@@ -520,7 +521,7 @@ export default Plugin.define({
       try { listed = await busyWith("loading models", () => dridhJson(["jev", "models", ...base], root())) } catch (e) { fail(e) }
       if (listed?.listed && (listed.models ?? []).length) {
         model = await ctx.ui.dialog.select<string>({
-          title: `${preset.label}: pick a model (${listed.models.length}; type to filter)`,
+          title: `Pick a model (${listed.models.length})`,
           options: listed.models.slice(0, 400).map((m: Json) => ({ title: m.id, value: m.id, description: [m.context ? `${Math.round(m.context / 1000)}k context` : "", m.prompt_price ? `$${(Number(m.prompt_price) * 1e6).toFixed(2)} / 1M in` : ""].filter(Boolean).join(" · ") })),
         })
       } else {
@@ -531,7 +532,7 @@ export default Plugin.define({
       let tested = false
       try {
         const result = await busyWith("testing with sample text", () => dridhJson([...args, "--test-only"], root()))
-        tested = Boolean(result.ok)
+        tested = Boolean(result.passed)
         ctx.ui.toast.show({ title: `${preset.label} · ${model}`, message: tested ? `Answered in ${(result.test.latency_ms / 1000).toFixed(1)} s.${result.test.self_reported ? " Scores are the model's own confidence, not probabilities." : ""}` : String(result.test?.detail ?? "No answer."), variant: tested ? "success" : "warning" })
       } catch (e) { fail(e) }
       if (!tested) {

@@ -128,6 +128,9 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
   )
 }
 
+/** The stages where discovery is what a person is waiting on: the status card shows in full. */
+const EARLY_STAGES = new Set(["INITIALISED", "CODEBASE_INDEXING", "IDEATION", "USE_CASE_REVIEW"])
+
 function Overview(props: { env: Env; project: string; state: Json; refresh: () => Promise<void>; onOpen: (stage: string) => void; onJourneys: () => void }) {
   const ui = props.env.ctx.ui
   const feature = () => props.state.feature
@@ -138,14 +141,13 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
   return (
     <div class="dridh-pad dridh-stack">
       <header class="dridh-head">
+        <StatusBadges env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
         <div class="dridh-eyebrow">Dridh</div>
         <h1 class="dridh-title">{feature()?.name ?? "No feature yet"}</h1>
         <Show when={feature()}>
           <p class="dridh-muted">{feature().stage_label} · stage {current() + 1} of {timeline().length}</p>
         </Show>
       </header>
-
-      <StatusCard env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
 
       <Show when={timeline().length}>
         <ol class="dridh-track" aria-label="Feature stages">
@@ -165,6 +167,10 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
             </ui.Button></div>
           </Show>
         </section>
+      </Show>
+
+      <Show when={!feature() || EARLY_STAGES.has(feature().stage)}>
+        <StatusCard env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
       </Show>
 
       <section class="dridh-stack dridh-stack--tight">
@@ -220,6 +226,31 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
       </Show>
 
       <Repositories env={props.env} project={props.project} />
+    </div>
+  )
+}
+
+/** Where Dridh stands, in the header's corner: it floats over the header, so it moves nothing. A click opens the details. */
+function StatusBadges(props: { env: Env; project: string; state: Json; refresh: () => Promise<void> }) {
+  const { ctx } = props.env
+  const ui = ctx.ui
+  const problems = () => (props.state.health?.problems ?? []).length
+  const open = () => ctx.dialogs.open((dialog) => (
+    <ui.Dialog title="Dridh status" description="Is Dridh ready, is it working, and where discovery stands." size="fit"
+      footer={<ui.Button variant="ghost" onClick={() => dialog.close()}>Close</ui.Button>}>
+      <div class="dridh-dialog"><StatusCard env={props.env} project={props.project} state={props.state} refresh={props.refresh} /></div>
+    </ui.Dialog>
+  ))
+  return (
+    <div class="dridh-badges">
+      <Show when={props.state.activity?.state === "working"}>
+        <span class="dridh-pill dridh-pill--success" role="status"><ui.Loader size="small" /> Working</span>
+      </Show>
+      <Show when={props.state.health}>
+        <button type="button" class="dridh-badge-button" onClick={open} title="Dridh status: health, activity and discovery">
+          <span class={`dridh-pill dridh-pill--${problems() ? "attention" : "success"}`}>{problems() ? `${problems()} need${problems() === 1 ? "s" : ""} attention` : "Ready"}</span>
+        </button>
+      </Show>
     </div>
   )
 }
@@ -417,7 +448,7 @@ function EvaluatorDialog(props: { env: Env; project: string; close: () => void; 
     if (reply.ok) setView(reply.data); else setError(reply.error)
   })()
   const keyNote = (p: Json) => p.key === "found" ? "key found" : p.key === "missing" ? `key missing (${p.key_env})` : "no key needed"
-  const first = () => (view()?.providers ?? [])[0]
+  const first = () => (view()?.providers ?? []).find((p: Json) => p.base_url)
   const flags = () => ["--preset", preset()!.id, "--base-url", address().trim(), ...(keyEnv().trim() ? ["--key-env", keyEnv().trim()] : []), ...(preset()!.id === "custom" && name().trim() ? ["--name", name().trim()] : [])]
   const choose = async (p: Json) => {
     setPreset(p); setAddress(p.base_url ?? ""); setKeyEnv(p.key_env ?? ""); setName(p.id === "custom" ? "custom" : ""); setModel(p.model ?? ""); setModels(undefined); setTest(undefined); setError(undefined)

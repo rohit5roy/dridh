@@ -129,7 +129,7 @@ def test_changing_providers_is_refused_inside_an_agent_session(project: Path, se
 def test_check_and_models(project: Path, server: Server) -> None:
     jev(project, "add", "--preset", "custom", "--name", "gateway", "--base-url", server.url, "--model", "acme/fast-small", "--no-test")
     checked = json.loads(jev(project, "check").stdout)
-    assert checked["ok"] is True and checked["results"][0]["name"] == "gateway"
+    assert checked["ok"] is True and checked["passed"] is True and checked["results"][0]["name"] == "gateway"
     models = json.loads(jev(project, "models", "--contains", "acme").stdout)
     assert [m["id"] for m in models["models"]] == ["acme/fast-small", "acme/slow-large"]
 
@@ -193,11 +193,11 @@ def test_models_and_test_only_work_for_a_provider_that_is_not_saved_yet(project:
     models = json.loads(jev(project, "models", "--preset", "custom", "--base-url", server.url, "--contains", "slow").stdout)
     assert [m["id"] for m in models["models"]] == ["acme/slow-large"]
     tested = json.loads(jev(project, "add", "--preset", "custom", "--base-url", server.url, "--model", "acme/fast-small", "--test-only").stdout)
-    assert tested["ok"] is True and tested["saved"] is False and tested["test"]["self_reported"] is True
+    assert tested["ok"] is True and tested["passed"] is True and tested["saved"] is False and tested["test"]["self_reported"] is True
     assert listed(project) == []  # testing saved nothing
     server.broken = True
     failed = json.loads(jev(project, "add", "--preset", "custom", "--base-url", server.url, "--model", "acme/fast-small", "--test-only").stdout)
-    assert failed["ok"] is False and failed["test"]["status"] == "MALFORMED"
+    assert failed["ok"] is True and failed["passed"] is False and failed["test"]["status"] == "MALFORMED"  # a failed test is a result, not a command error
 
 
 def test_the_panel_state_carries_the_evaluator_and_asks_only_after_repeated_failures(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
