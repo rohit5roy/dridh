@@ -24,7 +24,7 @@ pytestmark = [
     pytest.mark.opencode,
     pytest.mark.skipif(
         not OPENCODE or not Path(OPENCODE).is_file(),
-        reason="Category A prerequisite missing: set DRIDH_OPENCODE_BIN to the pinned OpenCode CLI to run these tests",
+        reason="Category A prerequisite missing: set DRIDH_OPENCODE_BIN to an OpenCode CLI (CI uses the newest) to run these tests",
     ),
 ]
 

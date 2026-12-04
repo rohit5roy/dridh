@@ -47,7 +47,7 @@ DISPLAY = ":97"
 REVIEWER = "CI Reviewer"
 FEATURE = "order-intake"
 
-# Screen positions in a 1280x800 window of OpenCode 2.4.2 (the app fills the screen; there is no window manager).
+# Screen positions in a 1280x800 window of the OpenCode desktop app (checked on 2.4.2 and 2.4.4; the app fills the screen; there is no window manager).
 SESSIONS = (67, 21)            # the sessions list button
 FIRST_SESSION = (518, 215)     # the first session in the list
 SIDE_PANEL = (1245, 67)        # toggles the side panel; the Dridh tab opens by itself

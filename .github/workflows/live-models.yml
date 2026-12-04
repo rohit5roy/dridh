@@ -52,7 +52,7 @@ jobs:
           REQUIRE_LIVE: ${{ inputs.require_live }}
         run: python3 .github/scripts/live_model_preflight.py
 
-      - name: Set up the toolchain, the pinned OpenCode CLI and the locked Python dependencies
+      - name: Set up the toolchain, the newest OpenCode CLI and the locked Python dependencies
         if: steps.preflight.outputs.available == 'true'
         uses: ./.github/actions/setup
         with:

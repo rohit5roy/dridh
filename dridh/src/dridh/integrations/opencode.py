@@ -27,9 +27,10 @@ from dridh.common.subprocess import ProcessExecutionError, run_process
 from dridh.observability.usage import record_usage, usage_from_stdout
 from dridh.workspace.paths import validate_workspace_root
 
-# The OpenCode CLI version Dridh is tested against and pinned to (CI, Docker E2E, the desktop E2E). Bumping it is a
-# release change: tests/unit/test_automation_runtime.py keeps it equal to .github/scripts/opencode-cli/package.json.
-PINNED_OPENCODE_VERSION = "2.4.2"
+# The newest OpenCode version this Dridh release was verified on, recorded in the automation qualification fingerprint.
+# CI itself always tests the newest release (.github/scripts/opencode-cli resolves it when a job runs); move this when a
+# release is cut. tests/integration/test_automation_runtime.py keeps it at or above the supported minimum.
+PINNED_OPENCODE_VERSION = "2.4.4"
 
 _SESSION_ID = re.compile(r"^ses_[A-Za-z0-9_-]{8,}$")
 _QUOTA_MARKERS = (

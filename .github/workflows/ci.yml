@@ -8,12 +8,13 @@
 #      plugin-tests   TypeScript bridge client and TUI                                    }
 #      packaging      the built wheel installed into a clean environment                  }
 #   3  docker-e2e     full-system E2E, including real OpenCode TUI screenshots (Category C)        } in parallel
-#      desktop-e2e    the real OpenCode desktop app (2.4.2) with Dridh: review, approve, repositories, merge  }
+#      desktop-e2e    the real OpenCode desktop app (newest release) with Dridh: review, approve, repositories, merge  }
 #      opencode-compat the oldest supported OpenCode (2.2.5, 2.2.6): OpenCode tests and the terminal panel     }
 #      gate           the one required check for branch protection
 #
 # Toolchain versions and caches live in .github/actions/setup. Third-party actions are pinned to commit SHAs (kept
-# current by Dependabot). OpenCode is lock-pinned to 2.4.2 (the newest) in .github/scripts/opencode-cli; Dridh supports 2.2.5 or later (job opencode-compat,
+# current by Dependabot). OpenCode is always the newest release (CLI and plugin SDK from npm, desktop app from GitHub), resolved when a job runs;
+# Dridh supports 2.2.5 or later (job opencode-compat,
 # see the README). Live model tests are a separate opt-in workflow (live-models.yml). Releases: release.yml.
 # Skipped tests are inventoried in each job summary and never counted as passed.
 
@@ -261,7 +262,12 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
-          npm run build
+          # The tests build against the newest plugin SDK; the shipped wheel keeps the locked one (packaging job).
+          sdk=$(npm view @opencode/plugin version)
+          npm install --no-audit --no-fund --no-save "@opencode/plugin@$sdk"
+          (cd gui && npm ci --no-audit --no-fund && npm install --no-audit --no-fund --no-save "@opencode/plugin@$sdk")
+          echo "Plugin SDK under test: $sdk (the newest on npm)" >> "$GITHUB_STEP_SUMMARY"
+          npx tsc -p tsconfig.json && npm --prefix gui run build  # not `npm run build`: it would reinstall the locked SDK in gui/
           node --test --test-reporter=spec tests/*.test.mjs | tee "$RUNNER_TEMP/plugin-node.log"
           # The desktop panel: what its main process may run (repositories, merge, approvals) and the clone folder rules.
           npm --prefix gui run typecheck
@@ -359,14 +365,15 @@ jobs:
           retention-days: 90
 
   desktop-e2e:
-    name: "3 · OpenCode desktop app E2E (2.4.2, screenshots)"
+    name: "3 · OpenCode desktop app E2E (newest release, screenshots)"
     needs: [python-tests, plugin-tests, packaging]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      # The desktop app release the desktop part is tested on, pinned by checksum.
-      DESKTOP_URL: https://github.com/anomalyco/opencode/releases/download/v2.4.2/opencode-desktop-linux-x86_64.AppImage
-      DESKTOP_SHA256: b42c238487bdd08ee551d08053e6a5a765bd7bec65f7ca899fec66464bd0fb2b
+      # Always the newest desktop app release, verified against the SHA-256 digest GitHub publishes for the asset.
+      DESKTOP_REPO: anomalyco/opencode
+      DESKTOP_ASSET: opencode-desktop-linux-x86_64.AppImage
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -392,8 +399,18 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet "$RUNNER_TEMP"/dist/dridh-*.whl
           sudo apt-get update -q
           sudo apt-get install -y -q xvfb xdotool imagemagick ffmpeg libnss3 libgbm1 libasound2t64 libgtk-3-0t64 libxss1 >/dev/null
-          curl -fsSL -o "$RUNNER_TEMP/opencode.AppImage" "$DESKTOP_URL"
-          echo "$DESKTOP_SHA256  $RUNNER_TEMP/opencode.AppImage" | sha256sum --check
+          release=$(gh api "repos/$DESKTOP_REPO/releases/latest")
+          tag=$(jq -r '.tag_name' <<<"$release")
+          url=$(jq -r --arg name "$DESKTOP_ASSET" '.assets[] | select(.name == $name) | .browser_download_url' <<<"$release")
+          digest=$(jq -r --arg name "$DESKTOP_ASSET" '.assets[] | select(.name == $name) | .digest // ""' <<<"$release")
+          test -n "$url" || { echo "::error::$DESKTOP_ASSET is missing from $DESKTOP_REPO $tag"; exit 1; }
+          curl -fsSL -o "$RUNNER_TEMP/opencode.AppImage" "$url"
+          if [[ "$digest" == sha256:* ]]; then
+            echo "${digest#sha256:}  $RUNNER_TEMP/opencode.AppImage" | sha256sum --check
+          else
+            echo "::warning::GitHub published no digest for $DESKTOP_ASSET in $tag; downloaded over HTTPS without a checksum"
+          fi
+          echo "OpenCode desktop app under test: $tag ($(sha256sum "$RUNNER_TEMP/opencode.AppImage" | cut -c1-16)…)" >> "$GITHUB_STEP_SUMMARY"
           chmod +x "$RUNNER_TEMP/opencode.AppImage"
           (cd "$RUNNER_TEMP" && ./opencode.AppImage --appimage-extract >/dev/null)
 

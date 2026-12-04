@@ -1,15 +1,15 @@
 # Compatibility with the newest OpenCode release, every week.
 #
-# Dridh supports OpenCode 2.2.5 or later while ci.yml tests the lock-pinned release (.github/scripts/opencode-cli). This
-# workflow installs the newest @opencode/cli (and, for the plugin build, @opencode/plugin) from npm and runs, against it:
+# Dridh supports OpenCode 2.2.5 or later. ci.yml tests the newest release on every pull request; this weekly run catches a
+# release that comes out between pull requests. It installs the newest @opencode/cli (and, for the plugin build, @opencode/plugin) from npm and runs, against it:
 #   - the plugin tests (all of tests/*.test.mjs) built with the newest plugin SDK,
 #   - the whole Category A suite (as ci.yml, including the real Docker container tests),
 #   - a first-run TUI smoke journey on the newest CLI, whose screenshots are checked against the contract in
 #     dridh/tests/e2e/tui_smoke_contract.py (every required step, in .txt, .ansi and 16:9 .png) (non-gating).
 #
 # It is never a merge gate. A failure means the newest OpenCode breaks Dridh: GitHub emails the repository owner about a
-# failed scheduled run, and the job summary names the versions. When it passes on a release newer than the pin, move the
-# pin in .github/scripts/opencode-cli (and the plugin's @opencode/plugin) in a normal pull request.
+# failed scheduled run, and the job summary names the versions. When it passes on a release newer than
+# PINNED_OPENCODE_VERSION, record that release there (and the plugin's locked @opencode/plugin) in a normal pull request.
 #
 # The weekly schedule runs only in the public repository (Actions minutes are free there); anywhere else, run it by hand.
 
@@ -42,14 +42,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Look up the newest and the pinned versions
+      - name: Look up the newest versions
         id: npm
         shell: bash
         run: |
           set -euo pipefail
           cli=$(npm view @opencode/cli version)
           plugin=$(npm view @opencode/plugin version)
-          pinned=$(node -p "require('./.github/scripts/opencode-cli/package.json').dependencies['@opencode/cli']")
+          recorded=$(sed -n 's/^PINNED_OPENCODE_VERSION = "\(.*\)"$/\1/p' dridh/src/dridh/integrations/opencode.py)
           { echo "cli=$cli"; echo "plugin=$plugin"; } >> "$GITHUB_OUTPUT"
           {
             echo "## OpenCode under test"
@@ -58,10 +58,10 @@ jobs:
             echo "|---|---|"
             echo "| newest @opencode/cli | $cli |"
             echo "| newest @opencode/plugin | $plugin |"
-            echo "| pinned in CI | $pinned |"
+            echo "| last verified (qualification fingerprint) | $recorded |"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$cli" != "$pinned" ]; then
-            echo "A newer OpenCode than the CI pin is out. If this run passes, move the pin in a pull request." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$cli" != "$recorded" ]; then
+            echo "OpenCode $cli is out. If this run passes, record it in PINNED_OPENCODE_VERSION at the next release." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   tests:
