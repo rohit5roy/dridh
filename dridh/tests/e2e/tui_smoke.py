@@ -472,6 +472,8 @@ def main() -> int:
             if indexed is None or indexed[0] != "SUCCEEDED" or indexed[1] < OTHER_FILES:
                 raise StepFailed(f"7-indexed: setup completed without a successful index of {OTHER_FILES} files; latest run={indexed!r}")
             smoke.steps.append({"step": "7a-index-database-verified", "saw": f"SUCCEEDED index with {indexed[1]} files"})
+            # Keep the required setup-step screenshot as a separate, stable piece of evidence.
+            smoke.wait("7a-setup-step-3", "Setup · step 3 of 3", timeout=30, forbid=raw_json)
             workspace = json.loads((other / ".opencode" / "dridh" / "workspace.json").read_text())
             if workspace.get("mode") != "existing":
                 raise StepFailed(f"7-indexed: workspace mode is {workspace.get('mode')!r}, expected 'existing'")
