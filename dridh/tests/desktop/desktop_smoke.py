@@ -291,6 +291,10 @@ def main() -> int:
         step("13-repository-cloned", notifications["state"] == "ready" and notifications["path"] == str(clone_into) and (clone_into / ".git").is_dir(),
              f"notifications {notifications['state']} in {notifications['path']}")
 
+        # The clone success toast and the initial health warning can stack over the Add button.
+        # Close the top-right toast twice (the remaining toast takes its place) before clicking underneath.
+        click((1224, 545), 0.5)
+        click((1224, 545), 0.5)
         click(ADD_REPOSITORY, 3)
         into_dialog("14-add-repository-dialog")
         type_text("inventory")
