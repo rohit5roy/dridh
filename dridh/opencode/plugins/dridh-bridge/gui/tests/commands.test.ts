@@ -72,3 +72,12 @@ test("the evaluator picker may read the provider list, test and save, but never 
   }
   assert.ok(!permitted(RECORD, ["jev", "add", "--project", "/elsewhere", "--preset", "custom", "--model", "m"]))
 })
+
+test("the status card may run the full health check, and start a feature or discovery, but nothing else new", () => {
+  assert.ok(permitted(READ, ["ui", "health", "--live"]))
+  assert.ok(permitted(RECORD, ["feature", "create", "Order cancellation"]))
+  assert.ok(permitted(RECORD, ["ideator", "start", "Let customers cancel an order", "--feature", "order-cancellation"]))
+  for (const args of [["feature", "complete", "x"], ["ideator", "approve", "s"], ["ideator", "generate", "s"], ["health"], ["doctor"]]) {
+    assert.ok(![READ, RECORD].some((list) => permitted(list, args)), args.join(" "))
+  }
+})

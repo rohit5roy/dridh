@@ -168,6 +168,12 @@ export default Plugin.define({
           void ctx.attention.notify({ title: "Dridh", message: next.human_action.text, notification: { when: "blurred" }, sound: { name: "question", when: "blurred" } })
         }
         lastAction = action ?? ""
+        const problems: string[] = next?.health?.problems ?? []
+        const signature = problems.join("|")
+        if (signature && signature !== healthSeen.get(folder)) {
+          healthSeen.set(folder, signature)
+          ctx.ui.toast.show({ title: `Dridh: ${next.health.summary}`, message: `${problems[0].slice(0, 140)}${problems.length > 1 ? ` (and ${problems.length - 1} more)` : ""}  /dridh-health shows all.`, variant: "warning", duration: 9000 })
+        } else if (!signature) healthSeen.delete(folder)
         setState(next)
         setUnset(false)
         setError(undefined)
@@ -239,6 +245,7 @@ export default Plugin.define({
     type Indexing = { folder: string; phase: "files" | "embeddings"; done: number; total: number }
     /** Folders re-indexed this session because their vectors were stale (never retried in a loop). */
     const reindexed = new Set<string>()
+    const healthSeen = new Map<string, string>()  // the problems already announced for a folder, so a toast is not repeated
     /** The change fingerprint seen at the previous refresh (re-index once it holds still), and one whose update failed. */
     const changeSeen = new Map<string, string>()
     const failedFingerprint = new Map<string, string>()
@@ -421,6 +428,38 @@ export default Plugin.define({
         await busyWith(`cloning ${repo.name}`, () => dridhJson(["repo", "clone", repo.name, "--into", folder], root(), 30 * 60_000))
         await refresh()
         ctx.ui.toast.show({ title: "Dridh", message: `${repo.name} cloned into ${folder}.`, variant: "success" })
+      } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+    }
+
+    /** The full health report with Jev tested: what is wrong and what to do about it. */
+    async function showHealth() {
+      quiet()
+      try {
+        const report = await busyWith("checking health", () => dridhJson(["ui", "health", "--live"], root(), 60_000))
+        const mark: Record<string, string> = { ok: "✓", warn: "⚠", fail: "✗", info: "·" }
+        const lines = (report.checks ?? []).map((x: Json) => `${mark[x.state] ?? "?"} ${x.label}: ${x.detail}${(x.state === "warn" || x.state === "fail") && x.fix ? `\n    → ${x.fix}` : ""}`)
+        await ctx.ui.dialog.confirm({ title: `Dridh health: ${report.summary}`, message: lines.join("\n"), label: { confirm: "OK", cancel: "Close" } })
+      } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+    }
+
+    /** Start a feature, or discovery for a feature that has none yet, on purpose: nothing starts by itself. */
+    async function startFeature() {
+      quiet()
+      const start = state()?.trigger?.start
+      if (!start?.available) return void ctx.ui.toast.show({ message: start?.blocked ?? "Dridh has nothing to start right now.", variant: "warning" })
+      let slug: string | undefined = start.feature ?? undefined
+      if (start.kind === "feature") {
+        const name = (await ctx.ui.dialog.prompt({ title: "Start a feature", description: "Its name, a few words.", placeholder: "Order cancellation" }))?.trim()
+        if (!name) return
+        slug = await busyWith("creating the feature", () => dridhJson(["feature", "create", name], root())).then((r) => r.feature?.slug as string).catch((e) => { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }); return undefined })
+        if (!slug) return
+      }
+      const objective = (await ctx.ui.dialog.prompt({ title: "What do you want to build?", description: "A sentence or two. The Coordinator then asks about the rest, one question at a time.", placeholder: "Let customers cancel an order before it ships" }))?.trim()
+      if (!objective) return
+      try {
+        await busyWith("starting discovery", () => dridhJson(["ideator", "start", objective, "--feature", slug!], root()))
+        await refresh()
+        ctx.ui.toast.show({ title: "Dridh", message: "Discovery is ready. Say anything to the Dridh Coordinator (Shift+Tab selects it) and it asks the first question.", variant: "success", duration: 9000 })
       } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
     }
 
@@ -670,6 +709,34 @@ export default Plugin.define({
       return ["use_cases", "design", "plan"].find((k) => docs[k]?.review && docs[k].review.status !== "APPROVED")
     }
 
+    const ago = (seconds: number) => (seconds < 5 ? "just now" : seconds < 90 ? `${Math.round(seconds)} s ago` : seconds < 5400 ? `${Math.round(seconds / 60)} min ago` : `${Math.round(seconds / 3600)} h ago`)
+    /** Is Dridh active, is it ready, where discovery stands, and when the Ideator starts. */
+    const StatusBlock = () => (
+      <Show when={state()?.health || state()?.activity}>
+        <box flexDirection="column">
+          <text fg={c.muted}>DRIDH</text>
+          <Show when={state()?.activity && (state().activity.state === "working" || state().activity.state === "idle")}>
+            <text><span style={{ fg: state().activity.state === "working" ? c.ok : c.muted }}>{state().activity.state === "working" ? "● working" : "○ idle"}</span>
+              <span style={{ fg: c.muted }}>{`  ${state().activity.label ? state().activity.label + " · " : ""}${ago(state().activity.seconds_ago)}`}</span></text>
+          </Show>
+          <Show when={state()?.health}>
+            <Show when={(state().health.problems ?? []).length} fallback={<text fg={c.ok}>✓ Dridh is ready</text>}>
+              <For each={(state().health.checks ?? []).filter((x: Json) => x.state === "warn" || x.state === "fail")}>
+                {(x: Json) => <text><span style={{ fg: x.state === "fail" ? c.bad : c.warn }}>{`⚠ ${x.label}  `}</span>{String(x.detail).slice(0, 100)}<span style={{ fg: c.muted }}>{x.fix ? `  → ${String(x.fix).slice(0, 60)}` : ""}</span></text>}
+              </For>
+            </Show>
+          </Show>
+          <Show when={state()?.discovery}>
+            <text>{`Discovery ${state().discovery.answered}/${state().discovery.total}  `}<span style={{ fg: c.ok }}>{"█".repeat(state().discovery.answered)}</span><span style={{ fg: c.muted }}>{"░".repeat(state().discovery.total - state().discovery.answered)}</span>
+              <span style={{ fg: c.muted }}>{state().discovery.next_label ? `  next: ${state().discovery.next_label}` : ""}</span></text>
+          </Show>
+          <Show when={state()?.trigger?.text}><text fg={c.muted}>{state().trigger.text}</text></Show>
+          <Show when={state()?.trigger?.start?.available}><text fg={c.accent}>{state().trigger.start.kind === "feature" ? "/dridh-feature starts a feature now." : "/dridh-feature starts discovery now."}</text></Show>
+          <Show when={state()?.trigger?.start && !state().trigger.start.available && state().trigger.start.blocked}><text fg={c.warn}>{state().trigger.start.blocked}</text></Show>
+        </box>
+      </Show>
+    )
+
     /** Before the first feature: where setup stands, the step in progress and the one thing to do next. */
     const SetupSteps = () => (
       <Show when={!error() && !unset() && state()?.setup} fallback={<text fg={c.muted}>{error() ?? (unset() ? "Type /dridh to set up Dridh here." : "")}</text>}>
@@ -690,6 +757,7 @@ export default Plugin.define({
               }}
             </For>
           </box>
+          <StatusBlock />
           <WorkingLine />
           <Show when={!indexingHere()}>
             <text fg={c.accent}>{state()?.human_action?.kind === "index" ? "Next: /dridh-index to index the code." : `Next: ${START_FEATURE}`}</text>
@@ -723,6 +791,7 @@ export default Plugin.define({
               <Timeline />
             </box>
             <box flexDirection="column" flexGrow={1} gap={1}>
+              <StatusBlock />
               <box flexDirection="column">
                 <text fg={c.muted}>DOCUMENTS</text>
                 <For each={DOCS}>
@@ -1507,6 +1576,10 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-merge" }, run: () => void mergeInOrder() },
         { id: "dridh.repo.add", title: "Dridh: add a repository", description: "Another repository a feature may change, by folder or URL",
           group: "Dridh", palette: true, slash: { name: "dridh-repo-add" }, run: () => void addRepository() },
+        { id: "dridh.health", title: "Dridh: health check", description: "Workspace, model credentials, Jev, the code index: what is wrong and how to fix it",
+          group: "Dridh", palette: true, slash: { name: "dridh-health" }, run: () => void showHealth() },
+        { id: "dridh.feature", title: "Dridh: start a feature", description: "Start discovery now, on purpose (nothing starts by itself)",
+          group: "Dridh", palette: true, slash: { name: "dridh-feature" }, run: () => void startFeature() },
         { id: "dridh.jev", title: "Dridh: choose the Jev evaluator", description: "Which provider and model give Jev's advice: pick, test, save",
           group: "Dridh", palette: true, slash: { name: "dridh-evaluator" }, run: () => void chooseEvaluator() },
         { id: "dridh.repo.clone", title: "Dridh: clone a missing repository", description: "Into a folder you confirm",

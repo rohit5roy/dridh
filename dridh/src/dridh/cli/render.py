@@ -187,6 +187,20 @@ def _jev_status(doc: dict[str, Any]) -> list[str]:
     return lines
 
 
+_HEALTH_MARK = {"ok": "✓", "warn": "⚠", "fail": "✗", "info": "·"}
+
+
+def _health(doc: dict[str, Any]) -> list[str]:
+    lines = [f"Dridh health: {doc['summary']}"]
+    for item in doc["checks"]:
+        lines.append(f"  {_HEALTH_MARK.get(item['state'], '?')} {item['label']:<15} {item['detail']}")
+        if item["state"] in ("warn", "fail") and item.get("fix"):
+            lines.append(f"    {'':<15} → {item['fix']}")
+    if doc.get("live") is False:
+        lines.append("Add --live to also test Jev with a tiny sample question.")
+    return lines
+
+
 def _jev_check(doc: dict[str, Any]) -> list[str]:
     lines = []
     for item in doc["results"]:
@@ -197,6 +211,7 @@ def _jev_check(doc: dict[str, Any]) -> list[str]:
 
 
 VIEWS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
+    "health": _health,
     "jev-status": _jev_status,
     "jev-check": _jev_check,
     "repositories": _repositories,

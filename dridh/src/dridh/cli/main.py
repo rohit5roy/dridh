@@ -2589,6 +2589,14 @@ def ui_repositories(project: str = PROJECT_OPTION) -> None:
     typer.echo(dump(repos.describe(_workspace(project))))
 
 
+@ui_app.command("health")
+def ui_health(live: bool = typer.Option(False, "--live"), project: str = PROJECT_OPTION) -> None:
+    """The health report for the panels' Check again button: everything, with Jev tested when asked."""
+    from dridh.health import health
+
+    _emit(health(_workspace(project), full=True, live=live))
+
+
 @ui_app.command("jev")
 def ui_jev(project: str = PROJECT_OPTION) -> None:
     """The Jev evaluator list, and the presets a picker offers."""
@@ -2674,6 +2682,18 @@ def recovery_restore(
 
     path = WorktreeManager(_workspace(project).project_root).restore_snapshot(ref, Path(directory).resolve())
     _emit({"restored": ref, "directory": str(path)})
+
+
+@app.command("health")
+def health_command(
+    live: bool = typer.Option(False, "--live", help="Also send Jev's first provider one tiny sample question (no project data)."),
+    quick: bool = typer.Option(False, "--quick", help="Local checks only: skip git, Docker and OpenCode."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """Is Dridh ready here? Workspace, agent model credentials, Jev, the code index, repositories, automation, and (unless --quick) git, Docker and OpenCode."""
+    from dridh.health import health
+
+    _emit(health(_workspace(project), full=not quick, live=live), "health")
 
 
 jev_app = typer.Typer(

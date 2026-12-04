@@ -315,3 +315,13 @@ button.dridh-jlink:hover, button.dridh-jlink:focus-visible { color: var(--dridh-
 .dridh-evaluator__row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid var(--dridh-line); border-radius: 10px; background: var(--dridh-surface); flex-wrap: wrap; }
 .dridh-evaluator__body { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .dridh-evaluator__side { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+
+/* Status card: activity, health, discovery and the Start button */
+.dridh-status { display: flex; flex-direction: column; gap: 10px; }
+.dridh-status__line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dridh-topics { display: flex; flex-wrap: wrap; gap: 6px; }
+.dridh-topic { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--dridh-line); color: var(--dridh-muted); }
+.dridh-topic--answered { color: var(--dridh-success); border-color: color-mix(in srgb, var(--dridh-success) 45%, transparent); }
+.dridh-topic--unresolved { color: var(--dridh-attention); border-color: color-mix(in srgb, var(--dridh-attention) 45%, transparent); }
+.dridh-topic--next { color: var(--dridh-text); border-color: var(--dridh-text); font-weight: 600; }
+.dridh-health { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }

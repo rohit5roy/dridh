@@ -82,7 +82,7 @@ Every operation name is listed in `protocol.py`. The bridge dispatches a request
 
 | Group | Operations |
 |---|---|
-| runtime | `runtime.ping`, `runtime.info` |
+| runtime | `runtime.ping`, `runtime.info`, `runtime.health` (read-only: whether Dridh is ready in this project, see [Health check](HEALTH-AND-ACTIVITY.md)) |
 | jev | `jev.decide`, `jev.status` (read-only), `jev.select` (Coordinator only; reorders already-configured providers, see [Jev providers](JEV-PROVIDERS.md)) |
 | workspace | `workspace.init`, `workspace.status` (the workspace and the verdict of its hash-chained event ledger) |
 | ideator | `ideator.start`, `ideator.answer`, `ideator.status`, `ideator.generate`, `ideator.parity`, `ideator.gate` |

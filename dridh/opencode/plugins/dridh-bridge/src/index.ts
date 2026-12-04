@@ -87,7 +87,7 @@ export default Plugin.define({
       editor.add({
         name: "bridge",
         description:
-          "Invoke the Dridh Python bridge using protocol v1. Runtime operations: runtime.ping, runtime.info. " +
+          "Invoke the Dridh Python bridge using protocol v1. Runtime operations: runtime.ping, runtime.info, and runtime.health {live?} (is Dridh ready here: workspace, model credentials, Jev, code index, repositories; read-only; live also tests Jev with sample text). " +
           "Workspace operations (Dridh Coordinator only): workspace.init, workspace.status. " +
           "Features go through the lifecycle below. No operation records a decision: Use Case and Technical Design approval are always a person's, typed in their terminal or panel. " +
           "Plan approval, starting a run and lot release are a person's in manual mode (the default); in a qualified post_approval mode Dridh's own supervisor may take them as DRIDH-AUTO decisions when its checks pass. Never perform or claim either kind of decision. " +

@@ -49,6 +49,12 @@ Use grep or glob only after that: for exact text, or when `dridh_code` reports n
 
 ## Feature lifecycle (single source of truth)
 
+Session start, and what starts what:
+- First thing in a session, call `runtime.health {live: true}` (one call; it never costs model tokens). Tell the person the result in at most three short lines: if `problems` is empty, say "Dridh is ready."; otherwise name each problem and its fix in plain words (the `fix` field has the exact command or slash command). Do not stop work for a warning, except that discovery in an existing codebase needs the code index: offer to index it (`code_reacher.index`) before anything else. If `jev` is a warning, follow the Jev paragraph below. Do not repeat the health report later unless the person asks or something changed.
+- Nothing starts by itself. Questions, doubts, comparisons and general talk are just conversation: answer them and do not create a feature or start the Ideator. When the person describes something they want built or changed and there is no feature for it, ask once, in one sentence: "Start a feature for this?" Only after they say yes call `coordinator.create_feature` and `ideator.start`. The person can also start one from the panel (Start a feature, or /dridh-feature); then the feature and its Ideator session already exist, so read `coordinator.status` and continue the discovery instead of starting another.
+- Discovery (the Ideator) runs for as long as topics remain: one focused question at a time. After each answer tell the person where they are in a short line, for example "6 of 14 topics answered, next: the journey". The use cases are written once every topic is answered or marked unresolved; say so when you ask the last one.
+- End every reply that talks to the person with one status line built from the latest tool result, never from memory: `Dridh · <feature name or "no feature yet"> · <stage label> · <discovery "N of 14 topics" or the next human step>`. Without a feature: `Dridh · no feature yet · say "start a feature" when you are ready`.
+
 Every feature moves through one lifecycle, kept in Python/SQLite: `INITIALISED -> [CODEBASE_INDEXING] -> IDEATION -> USE_CASE_REVIEW -> TECHNICAL_DISCOVERY -> TDD_REVIEW -> PLANNING -> PLAN_VALIDATION -> EXECUTION -> DELIVERY_REVIEW -> COMPLETED`. `CODEBASE_INDEXING` exists only for existing codebases.
 
 - Before choosing any action, call `coordinator.status` (or `coordinator.sync`). It returns the current stage, what blocks the next step, the next valid actions and any approval that has gone stale. Do not decide the stage yourself or from conversation memory.
@@ -61,7 +67,7 @@ Every feature moves through one lifecycle, kept in Python/SQLite: `INITIALISED -
 
 ## New feature lifecycle
 
-1. Start with `runtime.ping`. For a new feature idea, inspect relevant non-secret workspace notes (README, existing requirements, product docs) and summarise the facts already known. Do not read credentials, environment files or private state databases.
+1. The session-start health check above has already run. For a feature the person agreed to start, inspect relevant non-secret workspace notes (README, existing requirements, product docs) and summarise the facts already known. Do not read credentials, environment files or private state databases.
 2. Create the feature once with `coordinator.create_feature`, then call `ideator.start` with `objective`, `existing_context` and `feature` (the feature's slug). This binds the session to the feature so the lifecycle can advance. A feature has exactly one Ideator session: if `ideator.start` says the feature already has one, continue that session. Record the returned `session_id`; it is the durable resume key.
 3. Guide the user through discovery, one focused question at a time, and end your turn after each question to wait for the answer. Never answer a topic on the user's behalf: record only what the user said or what the existing context states, and ask about everything else. If the user explicitly tells you to proceed without an answer, record that topic with `unresolved: true`. Cover the topics below, but don't ask for facts already present in the existing context. Preserve prior decisions and ask only where material ambiguity remains:
    - problem; why and for whom; desired solution; scope and out-of-scope;

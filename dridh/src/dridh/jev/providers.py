@@ -232,15 +232,19 @@ SAMPLE_QUESTIONS = [
 ]
 
 
-def probe(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None) -> dict[str, Any]:
-    """One real round trip with sample text only. Never raises; says what happened in words a person can act on."""
+def probe(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None, timeout: float | None = None) -> dict[str, Any]:
+    """One real round trip with sample text only. Never raises; says what happened in words a person can act on.
+    ``timeout`` caps each attempt (a health check should not wait the full default)."""
     started = time.monotonic()
     if not spec.base_url:
         return {"ok": False, "status": "NOT_CONFIGURED", "latency_ms": 0, "detail": "No address is set for this provider.", **spec.public()}
     if spec.key_status() == "missing":
         return {"ok": False, "status": "KEY_MISSING", "latency_ms": 0,
                 "detail": f"The key is not set. Export {spec.key_env or 'OPENCODE_PROVIDER_CREDENTIAL'} and try again.", **spec.public()}
-    outcome = client_for(spec, opener=opener).evaluate(SAMPLE_STATE, SAMPLE_QUESTIONS, lambda question: {"type": question.type, "fallback": True})
+    client = client_for(spec, opener=opener)
+    if timeout is not None:
+        client.timeout_seconds = min(client.timeout_seconds, timeout)
+    outcome = client.evaluate(SAMPLE_STATE, SAMPLE_QUESTIONS, lambda question: {"type": question.type, "fallback": True})
     return {"ok": outcome.decided_by_jev, "status": outcome.status.value, "latency_ms": int((time.monotonic() - started) * 1000),
             "detail": outcome.detail, "self_reported": outcome.self_reported, **spec.public()}
 

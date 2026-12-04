@@ -15,6 +15,7 @@ export const READ: readonly (readonly string[])[] = [
   ["ui", "repositories"],
   ["ui", "journeys"],
   ["ui", "jev"],
+  ["ui", "health"],
   ["jev", "models"],
   ["jev", "check"],
 ]
@@ -28,6 +29,8 @@ export const RECORD: readonly (readonly string[])[] = [
   ["repo", "move"],
   ["jev", "add"],
   ["jev", "use"],
+  ["feature", "create"],
+  ["ideator", "start"],
 ]
 
 /** Records that may take long (a clone); every other command must answer within a minute. */

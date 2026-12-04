@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto"
 import { existsSync, statSync } from "node:fs"
 import { resolveDridhExecutable } from "./executable.js"
 
-export const RUNTIME_OPERATIONS = ["runtime.info", "runtime.ping"] as const
+export const RUNTIME_OPERATIONS = ["runtime.health", "runtime.info", "runtime.ping"] as const
 
 export const JEV_OPERATIONS = ["jev.decide", "jev.status", "jev.select"] as const
 
