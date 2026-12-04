@@ -106,8 +106,13 @@ def dispatch_jev(request: BridgeRequest) -> dict[str, Any]:
 def _status(request: BridgeRequest) -> dict[str, Any]:
     """Which evaluator answers, whether the person should be asked to choose another, and what they can choose from."""
     from dridh.jev import providers
+    from dridh.workspace.layout import workspace_exists
 
-    workspace = open_workspace(validate_workspace_root(request.workspace_root))
+    root = validate_workspace_root(request.workspace_root)
+    if not workspace_exists(root):  # nothing to evaluate yet: a plain answer, not an error, so the agent moves on
+        return {"workspace": False, "configured": False, "needs_choice": False, "providers": [], "ask": None, "presets": [],
+                "reason": "Dridh is not set up in this project yet; set the project up first."}
+    workspace = open_workspace(root)
     state = providers.status(workspace)
     state["presets"] = [{"id": key, "label": value["label"], "kind": value["kind"]} for key, value in providers.PRESETS.items()]
     state["ask"] = ("Ask the person which evaluator to use: offer the configured providers and their models, or the fixed fallback. "

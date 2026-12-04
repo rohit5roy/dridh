@@ -109,11 +109,7 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
           <div class="dridh-center"><ui.Loader size="large" /><span>Reading Dridh…</span></div>
         </Match>
         <Match when={live.error()?.code === "WORKSPACE_NOT_FOUND"}>
-          <div class="dridh-empty">
-            <div class="dridh-eyebrow">Dridh</div>
-            <h1 class="dridh-title">Dridh is not set up in this project</h1>
-            <p class="dridh-muted">Set it up from the terminal with <code>dridh init</code>, or type <code>/dridh</code> in the OpenCode terminal.</p>
-          </div>
+          <SetUpProject env={props.env} project={project()} done={live.refresh} />
         </Match>
         <Match when={!live.state() && live.error()}>
           <div class="dridh-pad"><Problem error={live.error()!} /></div>
@@ -236,6 +232,37 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
   )
 }
 
+/** A project Dridh does not know yet: one question (new or existing, never guessed), then the workspace is created. */
+function SetUpProject(props: { env: Env; project: string; done: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [busy, setBusy] = createSignal<string>()
+  const [error, setError] = createSignal<Failure>()
+  const choose = async (mode: "new" | "existing") => {
+    setBusy(mode)
+    setError(undefined)
+    const reply = readReply(await desk.record({ project: props.project, args: ["init", "--mode", mode] }).catch((e: unknown) => failure(e)))
+    setBusy(undefined)
+    if (!reply.ok) return setError(reply.error)
+    ctx.toast.show({ title: "Dridh is set up", variant: "success",
+      description: mode === "existing" ? "Next the code is indexed: ask the Dridh Coordinator, or type /dridh-index in the terminal." : "Select Dridh/Coordinator and describe what you want to build." })
+    await props.done()
+  }
+  return (
+    <div class="dridh-empty">
+      <div class="dridh-eyebrow">Dridh</div>
+      <h1 class="dridh-title">Set up Dridh in this project</h1>
+      <p class="dridh-muted">Is this a new codebase or an existing repository? Dridh asks rather than guesses: an existing one is indexed first.</p>
+      <Show when={error()}><Problem error={error()!} /></Show>
+      <div class="dridh-status__line">
+        <ui.Button variant="contrast" busy={busy() === "new"} disabled={Boolean(busy())} onClick={() => void choose("new")}>New codebase</ui.Button>
+        <ui.Button variant="neutral" busy={busy() === "existing"} disabled={Boolean(busy())} onClick={() => void choose("existing")}>Existing repository</ui.Button>
+      </div>
+      <p class="dridh-muted dridh-small">Or select Dridh/Coordinator and say anything: it asks the same question.</p>
+    </div>
+  )
+}
+
 /** Where Dridh stands, in the header's corner: it floats over the header, so it moves nothing. A click opens the details. */
 function StatusBadges(props: { env: Env; project: string; state: Json; refresh: () => Promise<void> }) {
   const { ctx } = props.env
@@ -297,7 +324,7 @@ function StatusCard(props: { env: Env; project: string; state: Json; refresh: ()
         </div>
       </Show>
       <Show when={health()}>
-        <Show when={problems().length} fallback={<p class="dridh-small"><span class="dridh-pill dridh-pill--success">Ready</span> <span class="dridh-muted">Workspace, model credentials, Jev and the code index are in order{full()?.live ? " (Jev tested just now)" : ""}.</span></p>}>
+        <Show when={problems().length} fallback={<p class="dridh-small"><span class="dridh-pill dridh-pill--success">Ready</span> <span class="dridh-muted">Nothing needs attention{full()?.live ? " (Jev tested just now)" : ""}.</span></p>}>
           <div class="dridh-callout dridh-callout--attention" role="alert">
             <strong>{health().summary}</strong>
             <ul class="dridh-health">

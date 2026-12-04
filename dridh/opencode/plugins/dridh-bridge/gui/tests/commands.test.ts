@@ -73,6 +73,11 @@ test("the evaluator picker may read the provider list, test and save, but never 
   assert.ok(!permitted(RECORD, ["jev", "add", "--project", "/elsewhere", "--preset", "custom", "--model", "m"]))
 })
 
+test("setting a project up needs the mode the person chose; a bare init (which would guess) is not listed", () => {
+  assert.ok(permitted(RECORD, ["init", "--mode", "new"]) && permitted(RECORD, ["init", "--mode", "existing"]))
+  assert.ok(![READ, RECORD, CONFIRM].some((list) => permitted(list, ["init"])))
+})
+
 test("the status card may run the full health check, and start a feature or discovery, but nothing else new", () => {
   assert.ok(permitted(READ, ["ui", "health", "--live"]))
   assert.ok(permitted(RECORD, ["feature", "create", "Order cancellation"]))

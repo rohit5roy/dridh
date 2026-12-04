@@ -3,11 +3,11 @@
 
 The scenario is a person's first run in a project:
 
-  1. home screen of a project with no Dridh workspace: "dridh · type /dridh to set up"
+  1. home screen of a project with no Dridh workspace: "dridh · not set up · type /dridh"
   2. /dridh: "Set up Dridh" (new or existing codebase)
   3. choosing "New codebase": the overview shows the setup steps (step 2 of 2: start a feature)
   4. back on the home screen: "dridh · setup 2/2"
-  5. /cd into another folder (code, no workspace): the TUI follows OpenCode there: "type /dridh to set up"
+  5. /cd into another folder (code, no workspace): the TUI follows OpenCode there: "not set up · type /dridh"
   6. /dridh there, "Existing codebase": indexing starts in the background, its progress in the status line
      behind the working spinner, and the spinner below the setup steps in the panel
   7. "Code indexed (N files)": the setup moves to step 3 of 3, OpenCode stays in that folder; then, as after an upgrade
@@ -394,7 +394,7 @@ def main() -> int:
                 capture_multi_repository_merge(smoke, Path(args.multi_project).resolve(), args.merge_phrase or "", dridh)
                 return 0
             if args.first_run_only:
-                smoke.wait("1-first-run", "dridh · type /dridh to set up", timeout=120)
+                smoke.wait("1-first-run", "dridh · not set up · type /dridh", timeout=120)
                 keys("/dridh")
                 time.sleep(1)
                 keys("Enter")
@@ -407,7 +407,7 @@ def main() -> int:
                 keys(f"/cd {other}")
                 time.sleep(1)
                 keys("Enter", "Enter")
-                smoke.wait("5-cd-status", "dridh · type /dridh to set up", capture=False)
+                smoke.wait("5-cd-status", "dridh · not set up · type /dridh", capture=False)
                 keys("/dridh")
                 time.sleep(1)
                 keys("Enter")

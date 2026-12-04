@@ -1232,7 +1232,7 @@ export default Plugin.define({
       <Show when={feature()} fallback={
         <Show when={!error()} fallback={<text fg={c.bad}>dridh · {error()!.slice(0, 72)}</text>}>
           <Show when={unset()} fallback={<Show when={state()} fallback={<Show when={working()}><text fg={c.muted}>{spin()}dridh · {working()}</text></Show>}><text fg={c.muted}>{setupLine(sessionID)}</text></Show>}>
-            <text fg={c.muted}>{working() ? `${spin()}dridh · ${working()}` : short ? "dridh · not set up" : "dridh · type /dridh to set up"}</text>
+            <text fg={c.muted}>{working() ? `${spin()}dridh · ${working()}` : short ? "dridh · not set up · /dridh, or ask Dridh/Coordinator" : "dridh · not set up · type /dridh, or select Dridh/Coordinator and say anything"}</text>
           </Show>
         </Show>}>
         <text fg={c.accent}>{spin()}dridh <span style={{ fg: c.muted }}>·</span> {feature().slug} <span style={{ fg: c.muted }}>·</span> {feature().stage_label}

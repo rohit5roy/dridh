@@ -223,3 +223,48 @@ def test_discovery_is_over_once_the_use_cases_are_written(tmp_path: Path, clean_
     state = workspace_state(info)
     assert state["discovery"] is None
     assert state["trigger"]["text"] == "" and state["trigger"]["start"]["available"] is False
+
+
+# --- a folder Dridh does not know yet ----------------------------------------------------------------------------------
+
+def _bridge(root: Path, operation: str, payload: dict, caller: dict | None = None) -> dict:
+    import os
+    import uuid
+
+    request = {"protocol_version": 1, "request_id": str(uuid.uuid4()), "workspace_root": str(root), "operation": operation, "payload": payload}
+    if caller:
+        request["caller"] = caller
+    out = subprocess.run([sys.executable, "-m", "dridh", "bridge"], input=json.dumps(request), capture_output=True, text=True, timeout=60, env=dict(os.environ))
+    return json.loads(out.stdout)
+
+
+def test_in_an_unset_folder_the_coordinator_is_told_to_set_it_up_itself_after_one_question(tmp_path: Path) -> None:
+    caller = {"source": "plugin", "agent": "dridh/coordinator", "session_id": "ses_setup"}
+    context = _bridge(tmp_path, "hook.context", {"agent": "dridh/coordinator", "session_id": "ses_setup"}, caller)["data"]["text"]
+    assert "not set up" in context and "new codebase or an existing repository" in context and "workspace.init" in context
+    assert "never guess the mode" in context and "never send them to /dridh" in context
+
+    health = _bridge(tmp_path, "runtime.health", {})["data"]
+    assert health["workspace"] is False and health["setup"]["needed"] is True and health["setup"]["modes"] == ["new", "existing"]
+    assert health["setup"]["then"] == "workspace.init {mode}" and not any("/dridh" in p for p in health["problems"])
+
+
+def test_the_coordinator_sets_up_with_the_mode_it_was_given_and_the_context_then_changes(tmp_path: Path) -> None:
+    caller = {"source": "plugin", "agent": "dridh/coordinator", "session_id": "ses_setup"}
+    made = _bridge(tmp_path, "workspace.init", {"mode": "existing"}, caller)
+    assert made["ok"] is True and made["data"]["created"] is True and made["data"]["workspace"]["mode"] == "existing"
+    context = _bridge(tmp_path, "hook.context", {"agent": "dridh/coordinator", "session_id": "ses_setup"}, caller)["data"]["text"]
+    assert "not set up" not in context and "no feature yet" in context
+
+
+def test_the_instructions_agree_with_what_the_bridge_says() -> None:
+    """The inconsistency that was fixed: health used to send the person to /dridh while the instructions said set up yourself."""
+    text = (Path(__file__).resolve().parents[2] / "opencode" / "agents" / "dridh" / "coordinator.md").read_text()
+    assert "never send the person to `/dridh` or `dridh init` for this" in text
+    assert "The one exception is a project that is not set up (`workspace: false`)" in text
+    assert "pass that answer as `mode` to `workspace.init`; never guess it" in text  # the older rule, still in agreement
+
+
+def test_jev_status_in_an_unset_folder_is_a_plain_answer_not_an_error(tmp_path: Path) -> None:
+    reply = _bridge(tmp_path, "jev.status", {}, {"source": "plugin", "agent": "dridh/coordinator", "session_id": "ses_setup"})
+    assert reply["ok"] is True and reply["data"]["workspace"] is False and reply["data"]["needs_choice"] is False

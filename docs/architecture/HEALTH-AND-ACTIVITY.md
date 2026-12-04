@@ -8,6 +8,9 @@ Nothing starts by itself. The Ideator (discovery) runs only inside a feature, an
 
 | You | What happens |
 |---|---|
+| Open OpenCode in a project Dridh is not set up in | The status line says "not set up". Nothing is created. OpenCode gives plugins no signal when you switch agents, so selecting Dridh/Coordinator by itself does nothing. |
+| Say anything to Dridh/Coordinator there | Before anything else it asks once: "Set up Dridh here: is this a new codebase or an existing repository?" (or Not now). On your answer it creates the workspace (`workspace.init`) and, for an existing repository, indexes the code. It never guesses the mode. |
+| `/dridh` in the terminal, or **New codebase** / **Existing repository** in the desktop panel (Dridh: Open panel) | The same question answered directly; the workspace is created at once. |
 | Ask questions, raise doubts, compare options in Dridh/Coordinator | The Coordinator answers. No feature, no Ideator. |
 | Describe something you want built, and there is no feature for it | The Coordinator asks once: "Start a feature for this?" Only on your yes does it create the feature and start the Ideator. |
 | Press **Start a feature** (desktop panel), or type `/dridh-feature` (terminal panel), or run `dridh feature create` then `dridh ideator start` | The feature and its Ideator session are created. The Coordinator sees them on its next turn and asks the first question. |

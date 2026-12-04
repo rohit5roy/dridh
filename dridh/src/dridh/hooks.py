@@ -25,6 +25,14 @@ from dridh.common.errors import DridhError, ErrorCode
 
 HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event"})
 MAX_CONTEXT_CHARS = 1400
+SETUP_QUESTION = "Set up Dridh here: is this a new codebase or an existing repository?"
+SETUP_CONTEXT = (
+    "Dridh is not set up in this project yet. Unless workspace.init already succeeded in this conversation, set it up "
+    f"yourself before anything else: ask the person once, with the question tool, \"{SETUP_QUESTION}\" (options: New codebase, "
+    "Existing repository, Not now). On their answer call workspace.init with mode new or existing; never guess the mode and "
+    "never send them to /dridh or dridh init for this. For an existing repository, then index the code (code_reacher.index) "
+    "and say it can take a few minutes. If they say not now, answer what they asked and do not ask again in this session."
+)
 _NAME = re.compile(r"^[A-Za-z0-9_.:/-]{1,120}$")
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 
@@ -105,7 +113,7 @@ def dispatch_hook(request: Any) -> dict[str, Any]:
         if request.operation == "hook.context":
             info = _workspace(request)
             if info is None:
-                return {"text": ""}
+                return {"text": SETUP_CONTEXT}
             from dridh.ui.state import workspace_state
 
             return {"text": context_text(workspace_state(info))}
