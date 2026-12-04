@@ -170,7 +170,35 @@ def _repositories(doc: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _jev_status(doc: dict[str, Any]) -> list[str]:
+    lines = ["Jev, the advisory evaluator. The first provider that answers is used; if none does, a fixed fallback is."]
+    for item in doc["providers"]:
+        key = {"found": "key found", "missing": f"key missing ({item.get('key_env') or 'OPENCODE_PROVIDER_CREDENTIAL'})", "not_needed": "no key needed"}[item["key"]]
+        health = item.get("last") or "not used yet"
+        lines.append(f"  {item['priority']}. {item['name']:<12} {item['kind']:<18} {item['model']:<28} {key:<34} last: {health}")
+        if item.get("base_url"):
+            lines.append(f"     {item['base_url']}")
+    if not doc.get("configured"):
+        lines.append("Not set up: reviews use the fixed fallback. Set one up with `dridh jev setup`.")
+    elif doc.get("needs_choice"):
+        lines.append(f"! {doc['reason']} Test with `dridh jev check`; choose another with `dridh jev setup` or `dridh jev use <name>`.")
+    else:
+        lines.append("Change with `dridh jev setup`; test with `dridh jev check`.")
+    return lines
+
+
+def _jev_check(doc: dict[str, Any]) -> list[str]:
+    lines = []
+    for item in doc["results"]:
+        mark = "OK  " if item["ok"] else "FAIL"
+        timing = f" {item['latency_ms'] / 1000:.1f} s" if item.get("latency_ms") else ""
+        lines.append(f"{mark} {item['name']:<12} {item['model']:<28}{timing}  {item['detail']}")
+    return lines
+
+
 VIEWS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
+    "jev-status": _jev_status,
+    "jev-check": _jev_check,
     "repositories": _repositories,
     "feature-status": _feature_status,
     "feature-list": _feature_list,

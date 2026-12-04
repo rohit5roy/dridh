@@ -62,7 +62,13 @@ def fingerprint_fields(workspace: WorkspaceInfo) -> dict[str, Any]:
         models = config.models.model_dump()
     except (OSError, ValueError):
         models = {}
-    return {"dridh": __version__, "opencode": PINNED_OPENCODE_VERSION, "models": models,
+    try:
+        from dridh.jev import providers
+
+        evaluators = [{"name": spec.name, "kind": spec.kind, "model": spec.model, "base_url": spec.base_url} for spec in providers.specs(workspace)]
+    except Exception:  # noqa: BLE001 - an unreadable setting must not break the fingerprint's other fields
+        evaluators = []
+    return {"dridh": __version__, "opencode": PINNED_OPENCODE_VERSION, "models": models, "jev": evaluators,
             "agent_instructions": _agent_instruction_digest(), "standards": DEFAULT_CONTRACT_VERSION,
             "risk_policy": RISK_POLICY_VERSION, "automation_policy": AUTOMATION_POLICY_VERSION}
 

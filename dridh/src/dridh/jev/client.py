@@ -28,6 +28,9 @@ from dridh.common.errors import DridhError, ErrorCode
 from dridh.common.redaction import redact
 
 ENDPOINT_PATH = "/inference/systemone/v1/systemone"
+CHAT_PATH = "/chat/completions"
+DEFAULT_PROVIDER_NAME = "opencode"
+MAX_OPENAI_ANSWER_CHARS = 20_000
 DEFAULT_BASE_URL = "https://opencode.ai"
 DEFAULT_MODEL = "jev-1.13-free"
 QUESTION_TYPES = frozenset({"noul", "choice", "score"})
@@ -72,6 +75,10 @@ class JevOutcome:
     attempts: int
     detail: str = ""
     details: tuple[str, ...] = field(default_factory=tuple)
+    provider: str = ""  # which provider produced (or last failed to produce) the answer
+    model: str = ""
+    kind: str = ""
+    self_reported: bool = False  # the confidence came from the model's own statement, not from SystemOne probabilities
 
     @property
     def decided_by_jev(self) -> bool:
@@ -163,9 +170,15 @@ class JevClient:
         timeout_seconds: float | None = None,
         opener: Callable[..., Any] | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        kind: str = "systemone",
+        name: str = DEFAULT_PROVIDER_NAME,
     ) -> None:
+        if kind not in ("systemone", "openai_compatible"):
+            raise DridhError(ErrorCode.CONFIGURATION_ERROR, f"Unknown Jev provider kind '{kind}'.")
+        self.kind = kind
+        self.name = name
         configured = base_url if base_url is not None else os.environ.get("DRIDH_JEV_URL")
-        if not configured and (api_key or os.environ.get("DRIDH_JEV_API_KEY") or os.environ.get("OPENCODE_PROVIDER_CREDENTIAL")):
+        if not configured and kind == "systemone" and (api_key or os.environ.get("DRIDH_JEV_API_KEY") or os.environ.get("OPENCODE_PROVIDER_CREDENTIAL")):
             configured = DEFAULT_BASE_URL
         self.base_url = (configured or "").rstrip("/") or None
         self.model = model
@@ -190,23 +203,17 @@ class JevClient:
         if not self.enabled:
             return JevOutcome(JevStatus.DISABLED, fallback_answers, True, 0, "Jev is not configured; the deterministic fallback was used.")
 
-        body = json.dumps(
-            {
-                "model": self.model,
-                "state": state,
-                "questions": {question.key: question.to_wire() for question in questions},
-            }
-        ).encode("utf-8")
+        url, body = self._request(state, questions)
         status = JevStatus.UNAVAILABLE
         detail = "Jev did not answer."
         attempts = 0
         for attempt in range(1, MAX_ATTEMPTS + 1):
             attempts = attempt
-            outcome = self._attempt(body)
+            outcome = self._attempt(url, body)
             if isinstance(outcome, dict):
                 parsed = self._parse(outcome, questions)
                 if parsed is not None:
-                    return JevOutcome(JevStatus.ANSWERED, parsed, False, attempts, "Jev answered.")
+                    return self._labelled(JevOutcome(JevStatus.ANSWERED, parsed, False, attempts, "Jev answered."))
                 status, detail = JevStatus.MALFORMED, "Jev returned a response that does not match the contract."
                 break
             status, detail, retry_after, retryable = outcome
@@ -214,13 +221,30 @@ class JevClient:
                 break
             if attempt < MAX_ATTEMPTS:
                 self._sleep(min(retry_after if retry_after is not None else RETRY_BACKOFF_SECONDS, MAX_RETRY_AFTER_SECONDS))
-        return JevOutcome(status, fallback_answers, True, attempts, detail)
+        return self._labelled(JevOutcome(status, fallback_answers, True, attempts, detail))
 
-    def _attempt(self, body: bytes) -> dict[str, Any] | tuple[JevStatus, str, float | None, bool]:
+    def _labelled(self, outcome: JevOutcome) -> JevOutcome:
+        from dataclasses import replace
+
+        return replace(outcome, provider=self.name, model=self.model, kind=self.kind,
+                       self_reported=self.kind == "openai_compatible" and outcome.status is JevStatus.ANSWERED)
+
+    def _request(self, state: str, questions: list[JevQuestion]) -> tuple[str, bytes]:
+        if self.kind == "systemone":
+            body = {"model": self.model, "state": state, "questions": {question.key: question.to_wire() for question in questions}}
+            return f"{self.base_url}{ENDPOINT_PATH}", json.dumps(body).encode("utf-8")
+        body = {
+            "model": self.model, "temperature": 0, "max_tokens": 1200, "response_format": {"type": "json_object"},
+            "messages": [{"role": "system", "content": _EVALUATOR_SYSTEM_PROMPT},
+                         {"role": "user", "content": _evaluator_user_prompt(state, questions)}],
+        }
+        return f"{self.base_url}{CHAT_PATH}", json.dumps(body).encode("utf-8")
+
+    def _attempt(self, url: str, body: bytes) -> dict[str, Any] | tuple[JevStatus, str, float | None, bool]:
         headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "dridh-jev-client/1.0"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        request = urllib.request.Request(f"{self.base_url}{ENDPOINT_PATH}", data=body, headers=headers, method="POST")
+        request = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
             with self._opener(request, timeout=self.timeout_seconds) as response:
                 raw = response.read(1_000_000)
@@ -261,8 +285,13 @@ class JevClient:
             return JevStatus.MALFORMED, "Jev returned a body that is not an object.", None, False
         return parsed
 
+    def _parse(self, document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any] | None:
+        if self.kind == "openai_compatible":
+            return _parse_chat_completion(document, questions)
+        return self._parse_systemone(document, questions)
+
     @staticmethod
-    def _parse(document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any] | None:
+    def _parse_systemone(document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any] | None:
         if set(document) - {"model", "answers", "usage"}:
             return None
         answers = document.get("answers")
@@ -286,3 +315,88 @@ def _retry_after(headers: Mapping[str, str] | None) -> float | None:
         return max(0.0, float(raw)) if raw is not None else None
     except ValueError:
         return None
+
+
+_EVALUATOR_SYSTEM_PROMPT = (
+    "You are a careful evaluator that advises a human review process. Judge only the evidence in the supplied state. "
+    "Reply with one JSON object and nothing else."
+)
+
+
+def _evaluator_user_prompt(state: str, questions: list[JevQuestion]) -> str:
+    lines = ["State to evaluate:", state, "", 'Answer every question. Reply as {"answers": {"<key>": <answer>, ...}} where:']
+    for question in questions:
+        if question.type == "noul":
+            shape = '{"type": "noul", "noul": <number from 0 to 1>}'
+        elif question.type == "choice":
+            options = ", ".join(f'"{key}" ({text})' for key, text in (question.criteria or {}).items())
+            shape = f'{{"type": "choice", "choice": <one of: {options}>, "confidence": <number from 0 to 1>}}'
+        else:
+            labels = "; ".join(f"{index} = {label}" for index, label in enumerate(question.criteria or []))
+            shape = f'{{"type": "score", "score": <whole number: {labels}>, "confidence": <number from 0 to 1>}}'
+        lines.append(f'- "{question.key}": {question.instructions} Answer shape: {shape}')
+    return "\n".join(lines)
+
+
+def _strip_fences(text: str) -> str:
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.rsplit("```", 1)[0]
+    return text.strip()
+
+
+def _spread(chosen: str, keys: list[str], confidence: float) -> dict[str, float]:
+    """Probabilities that sum to one from a single self-reported confidence: the choice gets it, the rest share the remainder."""
+    others = [key for key in keys if key != chosen]
+    rest = (1.0 - confidence) / len(others) if others else 0.0
+    return {key: (confidence if key == chosen else rest) for key in keys} if others else {chosen: 1.0}
+
+
+def _parse_chat_completion(document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any] | None:
+    """Turn a chat-completions reply into the same strict typed answers SystemOne returns. Anything off is MALFORMED."""
+    try:
+        content = document["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    if not isinstance(content, str) or len(content) > MAX_OPENAI_ANSWER_CHARS:
+        return None
+    try:
+        reply = json.loads(_strip_fences(content))
+    except ValueError:
+        return None
+    raw = reply.get("answers") if isinstance(reply, dict) else None
+    if not isinstance(raw, dict) or set(raw) != {question.key for question in questions}:
+        return None
+    parsed: dict[str, Any] = {}
+    for question in questions:
+        item = raw[question.key]
+        if not isinstance(item, dict) or item.get("type", question.type) != question.type:
+            return None
+        if question.type == "noul":
+            answer: dict[str, Any] = {"type": "noul", "noul": item.get("noul")}
+        else:
+            confidence = item.get("confidence")
+            if not isinstance(confidence, int | float) or isinstance(confidence, bool) or not 0.0 <= float(confidence) <= 1.0:
+                return None
+            confidence = float(confidence)
+            if question.type == "choice":
+                criteria = question.criteria if isinstance(question.criteria, dict) else {}
+                choice = item.get("choice")
+                if not isinstance(choice, str) or choice not in criteria:
+                    return None
+                answer = {"type": "choice", "choice": choice, "confidence": confidence,
+                          "probabilities": _spread(choice, list(criteria), confidence)}
+            else:
+                labels = question.criteria if isinstance(question.criteria, list) else []
+                score = item.get("score")
+                if not isinstance(score, int | float) or isinstance(score, bool) or int(score) != score or not 0 <= int(score) < max(1, len(labels)):
+                    return None
+                keys = [str(index) for index in range(len(labels))]
+                answer = {"type": "score", "score": int(score), "confidence": confidence,
+                          "legend": {str(index): label for index, label in enumerate(labels)},
+                          "probabilities": _spread(str(int(score)), keys, confidence)}
+        if not _answer_is_well_formed(question, answer):
+            return None
+        parsed[question.key] = answer
+    return parsed
