@@ -213,3 +213,13 @@ def test_runtime_health_through_the_bridge_and_dridh_health_on_the_command_line(
 
     text = render(json.loads(cli.stdout), "health")
     assert text.startswith("Dridh health:") and "✓ Workspace" in text and "Add --live" in text
+
+
+def test_discovery_is_over_once_the_use_cases_are_written(tmp_path: Path, clean_env) -> None:
+    """A feature past discovery must not show '0 of 14 topics' (seen in the desktop app with an approved fixture)."""
+    from tests.e2e.planner_test_helpers import seed_approved_baseline
+
+    info, _ = seed_approved_baseline(tmp_path / "proj", feature="Order intake")
+    state = workspace_state(info)
+    assert state["discovery"] is None
+    assert state["trigger"]["text"] == "" and state["trigger"]["start"]["available"] is False

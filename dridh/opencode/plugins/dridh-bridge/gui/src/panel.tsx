@@ -78,6 +78,10 @@ function useDridhState(env: Env, project: () => string) {
   return { state, error, loading, refresh: load }
 }
 
+/** Health problems already announced, per project, for as long as the app runs: the panel is re-created when dialogs and
+ *  views change, and a problem that was there before must not pop up again over what the person is doing. */
+const ANNOUNCED = new Map<string, Set<string>>()
+
 export function DridhPanel(props: { env: Env; session: MountedSession; screen: SessionScreen }) {
   const ui = props.env.ctx.ui
   const project = () => props.session.directory
@@ -85,15 +89,17 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
   const [open, setOpen] = createSignal<string>() // the document being read, by stage key, or "journeys"
   const [focus, setFocus] = createSignal<string>() // a heading to scroll to when the document opens (a UC ID)
   createEffect(on(project, () => setOpen(undefined)))
-  let announced = ""
   createEffect(() => {
     const health = live.state()?.health
-    const problems: string[] = health?.problems ?? []
-    const signature = problems.join("|")
-    if (signature && signature !== announced) {
-      announced = signature
-      props.env.ctx.toast.show({ title: `Dridh: ${health.summary}`, description: `${problems[0].slice(0, 140)}${problems.length > 1 ? ` (and ${problems.length - 1} more)` : ""}`, variant: "default" })
-    } else if (!signature) announced = ""
+    if (!health) return
+    const announced = ANNOUNCED.get(project()) ?? new Set<string>()
+    // A problem is known by the check that raised it, not its wording (details such as file counts change as work goes on).
+    const problems: Json[] = (health.checks ?? []).filter((c: Json) => c.state === "warn" || c.state === "fail")
+    const fresh = problems.filter((c) => !announced.has(`${c.id}:${c.state}`))
+    ANNOUNCED.set(project(), new Set(problems.map((c) => `${c.id}:${c.state}`)))
+    if (fresh.length) {
+      props.env.ctx.toast.show({ title: `Dridh: ${health.summary}`, description: `${`${fresh[0].label}: ${fresh[0].detail}`.slice(0, 140)}${fresh.length > 1 ? ` (and ${fresh.length - 1} more)` : ""}`, variant: "default" })
+    }
   })
   const openDocument = (stage: string, heading?: string) => { setFocus(heading); setOpen(stage) }
   return (
@@ -304,7 +310,7 @@ function StatusCard(props: { env: Env; project: string; state: Json; refresh: ()
       </Show>
       <Show when={found()}>
         <div class="dridh-status__line"><strong class="dridh-small">Discovery</strong><span class="dridh-muted dridh-small">{found().answered} of {found().total} topics{found().next_label ? ` · next: ${found().next_label}` : ""}</span></div>
-        <Meter done={found().answered} total={found().total} />
+        <Meter done={found().answered} total={found().total} unit="answered" />
         <div class="dridh-topics" aria-label="Discovery topics">
           <For each={found().topics}>{(t: Json) => <span class={`dridh-topic dridh-topic--${t.state}`}>{t.label}</span>}</For>
         </div>
@@ -958,11 +964,11 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
   )
 }
 
-function Meter(props: { done: number; total: number }) {
+function Meter(props: { done: number; total: number; unit?: string }) {
   return (
     <span class="dridh-meter" role="progressbar" aria-valuemin={0} aria-valuemax={props.total} aria-valuenow={props.done}>
       <span class="dridh-meter__bar"><span style={{ width: `${props.total ? (100 * props.done) / props.total : 0}%` }} /></span>
-      <span class="dridh-meter__text">{props.done} of {props.total} checked</span>
+      <span class="dridh-meter__text">{props.done} of {props.total} {props.unit ?? "checked"}</span>
     </span>
   )
 }

@@ -168,12 +168,16 @@ export default Plugin.define({
           void ctx.attention.notify({ title: "Dridh", message: next.human_action.text, notification: { when: "blurred" }, sound: { name: "question", when: "blurred" } })
         }
         lastAction = action ?? ""
-        const problems: string[] = next?.health?.problems ?? []
-        const signature = problems.join("|")
-        if (signature && signature !== healthSeen.get(folder)) {
-          healthSeen.set(folder, signature)
-          ctx.ui.toast.show({ title: `Dridh: ${next.health.summary}`, message: `${problems[0].slice(0, 140)}${problems.length > 1 ? ` (and ${problems.length - 1} more)` : ""}  /dridh-health shows all.`, variant: "warning", duration: 9000 })
-        } else if (!signature) healthSeen.delete(folder)
+        if (next?.health) {  // announce a problem only when it is new: one that goes away brings no notification
+          // known by the check that raised it, not its wording (details such as file counts change as work goes on)
+          const problems: Json[] = (next.health.checks ?? []).filter((c: Json) => c.state === "warn" || c.state === "fail")
+          const seen = healthSeen.get(folder) ?? new Set<string>()
+          const fresh = problems.filter((c) => !seen.has(`${c.id}:${c.state}`))
+          healthSeen.set(folder, new Set(problems.map((c) => `${c.id}:${c.state}`)))
+          if (fresh.length) {
+            ctx.ui.toast.show({ title: `Dridh: ${next.health.summary}`, message: `${`${fresh[0].label}: ${fresh[0].detail}`.slice(0, 140)}${fresh.length > 1 ? ` (and ${fresh.length - 1} more)` : ""}  /dridh-health shows all.`, variant: "warning", duration: 9000 })
+          }
+        }
         setState(next)
         setUnset(false)
         setError(undefined)
@@ -245,7 +249,7 @@ export default Plugin.define({
     type Indexing = { folder: string; phase: "files" | "embeddings"; done: number; total: number }
     /** Folders re-indexed this session because their vectors were stale (never retried in a loop). */
     const reindexed = new Set<string>()
-    const healthSeen = new Map<string, string>()  // the problems already announced for a folder, so a toast is not repeated
+    const healthSeen = new Map<string, Set<string>>()  // the problems already announced per folder, so a toast is not repeated
     /** The change fingerprint seen at the previous refresh (re-index once it holds still), and one whose update failed. */
     const changeSeen = new Map<string, string>()
     const failedFingerprint = new Map<string, string>()

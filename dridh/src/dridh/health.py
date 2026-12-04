@@ -56,7 +56,9 @@ def _models(info: WorkspaceInfo) -> dict[str, str]:
     headline = _models_headline(info)
     if found.status == "PASS":
         return _check("models", "Agent models", OK, f"{headline or 'Models configured.'} Credentials found; the model itself is not called by this check.")
-    return _check("models", "Agent models", WARN, f"{headline} {found.detail}".strip(), found.remedy or "Log in to a model provider in OpenCode, or export its key before starting OpenCode.")
+    configured = f"{headline.removeprefix('Models: ')}. " if headline else ""
+    return _check("models", "Agent models", WARN, f"{configured}No provider credential or OpenCode login was found.",
+                  found.remedy or "Log in to a model provider in OpenCode, or export its key before starting OpenCode.")
 
 
 def _jev(info: WorkspaceInfo, live: bool) -> dict[str, str]:

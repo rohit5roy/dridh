@@ -122,6 +122,8 @@ def discovery(info: WorkspaceInfo, feature: dict[str, Any]) -> dict[str, Any] | 
         payload = service._load(session_id)  # noqa: SLF001 - read-only view over the session file
     except DridhError:
         return None
+    if payload.get("generated"):
+        return None  # the use cases are written; discovery is over even if some topics were never asked
     missing = service._missing_topics(payload)  # noqa: SLF001
     unresolved = {item["topic"] for item in payload["questions"] if item.get("unresolved")}
     topics = [{"topic": topic, "label": TOPIC_LABELS.get(topic, topic),
@@ -147,6 +149,8 @@ def trigger(info: WorkspaceInfo, feature: dict[str, Any] | None, found: dict[str
         else:
             text = f"Discovery is {str(found['status']).lower()}."
         return {"text": text, "start": {"available": False, "kind": None, "feature": feature["slug"], "blocked": None}}
+    if feature.get("ideator_session_id"):
+        return {"text": "", "start": {"available": False, "kind": None, "feature": feature["slug"], "blocked": None}}
     if feature["stage"] in ("INITIALISED", "CODEBASE_INDEXING"):
         text = ("The feature exists but discovery has not started. It starts with the Coordinator's first question"
                 + (" once the code is indexed." if not ready else ". Press Start discovery to begin now."))
