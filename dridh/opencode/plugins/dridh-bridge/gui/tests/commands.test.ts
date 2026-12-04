@@ -59,3 +59,16 @@ test("a clone is proposed next to the anchor, and URLs are told apart from folde
   for (const url of ["git@github.com:acme/payments.git", "https://github.com/acme/payments", "ssh://git@host/x.git", "file:///srv/x.git"]) assert.ok(isRepositoryUrl(url), url)
   for (const folder of ["/work/payments", "../payments", "C:\\work\\payments", "payments"]) assert.ok(!isRepositoryUrl(folder), folder)
 })
+
+test("the evaluator picker may read the provider list, test and save, but never remove or run anything else", () => {
+  assert.ok(permitted(READ, ["ui", "jev"]))
+  assert.ok(permitted(READ, ["jev", "models", "--preset", "openrouter", "--base-url", "https://openrouter.ai/api/v1", "--key-env", "OPENROUTER_API_KEY"]))
+  assert.ok(permitted(READ, ["jev", "check"]))
+  assert.ok(permitted(RECORD, ["jev", "add", "--preset", "openrouter", "--model", "vendor/model", "--test-only"]))
+  assert.ok(permitted(RECORD, ["jev", "add", "--preset", "openrouter", "--model", "vendor/model", "--no-test", "--fallback"]))
+  assert.ok(permitted(RECORD, ["jev", "use", "openrouter"]))
+  for (const args of [["jev", "remove", "openrouter"], ["jev", "setup"], ["jev", "status"]]) {
+    assert.ok(![READ, RECORD, CONFIRM].some((list) => permitted(list, args)), args.join(" "))
+  }
+  assert.ok(!permitted(RECORD, ["jev", "add", "--project", "/elsewhere", "--preset", "custom", "--model", "m"]))
+})

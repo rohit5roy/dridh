@@ -424,6 +424,96 @@ export default Plugin.define({
       } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
     }
 
+    /** Choose where Jev's advice comes from: a provider, a model, a test, and whether it goes first. Saves only after a test the person has seen. */
+    async function chooseEvaluator() {
+      quiet()
+      const fail = (e: unknown) => ctx.ui.toast.show({ message: (e as Error).message, variant: "error" })
+      const view = await dridhJson(["ui", "jev"], root()).catch((e) => { fail(e); return undefined })
+      if (!view) return
+      const keyNote = (key: string, name?: string) => key === "found" ? "key found" : key === "missing" ? `key missing${name ? ` (${name})` : ""}` : "no key needed"
+      const others = (view.providers ?? []).slice(1)
+      const first = (view.providers ?? [])[0]
+      const choice = await ctx.ui.dialog.select<string>({
+        title: "Jev evaluator",
+        options: [
+          ...(view.needs_choice ? [{ title: `${first.name} did not answer: choose another`, value: "add", description: view.reason ?? "" }] : []),
+          ...others.map((p: Json) => ({ title: `Use ${p.name}`, value: `use:${p.name}`, description: `${p.model} · ${keyNote(p.key, p.key_env)}` })),
+          { title: "Add or change a provider…", value: "add", description: "OpenRouter, LiteLLM, a local server, or OpenCode SystemOne" },
+          { title: "Test the current one", value: "check", description: first ? `${first.name} · ${first.model}` : "" },
+        ].filter((o, i, all) => all.findIndex((x) => x.value === o.value) === i),
+      })
+      if (!choice) return
+      if (choice === "check") {
+        try {
+          const result = await busyWith("testing Jev", () => dridhJson(["jev", "check"], root()))
+          for (const r of result.results ?? []) ctx.ui.toast.show({ title: `${r.name} · ${r.model}`, message: r.ok ? `answered in ${(r.latency_ms / 1000).toFixed(1)} s` : r.detail, variant: r.ok ? "success" : "warning" })
+        } catch (e) { fail(e) }
+        return
+      }
+      if (choice.startsWith("use:")) {
+        try {
+          await busyWith("switching Jev", () => dridhJson(["jev", "use", choice.slice(4)], root()))
+          await refresh()
+          ctx.ui.toast.show({ title: "Dridh", message: `Jev now asks ${choice.slice(4)} first.`, variant: "success" })
+        } catch (e) { fail(e) }
+        return
+      }
+      const preset = await ctx.ui.dialog.select<Json>({
+        title: "Where should Jev's advice come from?",
+        options: (view.presets ?? []).map((p: Json) => ({ title: p.label, value: p, description: `${p.about} ${keyNote(p.key, p.key_env)}.` })),
+      })
+      if (!preset) return
+      let address: string = preset.base_url
+      if (!address || preset.id === "litellm" || preset.id === "ollama" || preset.id === "custom") {
+        address = (await ctx.ui.dialog.prompt({ title: `${preset.label}: address`, description: "The server's base address, ending where /models and /chat/completions begin.", value: preset.base_url || "", placeholder: "https://gateway.example.com/v1" }))?.trim() ?? ""
+        if (!address) return
+      }
+      let keyEnv: string | undefined = preset.key_env ?? undefined
+      if (preset.id === "custom" || preset.id === "litellm") {
+        const named = await ctx.ui.dialog.prompt({ title: "Key variable", description: "The NAME of the environment variable that holds the key, never the key. Leave empty if none is needed.", value: keyEnv ?? "", placeholder: "MY_GATEWAY_KEY" })
+        if (named === undefined) return
+        keyEnv = named.trim() || undefined
+      }
+      if (keyEnv && !process.env[keyEnv]) ctx.ui.toast.show({ title: "Dridh", message: `${keyEnv} is not set in this terminal. Export it and restart OpenCode; the test will say so.`, variant: "warning" })
+      const base = ["--preset", preset.id, "--base-url", address, ...(keyEnv ? ["--key-env", keyEnv] : [])]
+      let model: string | undefined = preset.model ?? undefined
+      let listed: Json | undefined
+      try { listed = await busyWith("loading models", () => dridhJson(["jev", "models", ...base], root())) } catch (e) { fail(e) }
+      if (listed?.listed && (listed.models ?? []).length) {
+        model = await ctx.ui.dialog.select<string>({
+          title: `${preset.label}: pick a model (${listed.models.length}; type to filter)`,
+          options: listed.models.slice(0, 400).map((m: Json) => ({ title: m.id, value: m.id, description: [m.context ? `${Math.round(m.context / 1000)}k context` : "", m.prompt_price ? `$${(Number(m.prompt_price) * 1e6).toFixed(2)} / 1M in` : ""].filter(Boolean).join(" · ") })),
+        })
+      } else {
+        model = (await ctx.ui.dialog.prompt({ title: `${preset.label}: model`, description: listed?.note ?? "The model name to ask.", value: model ?? "", placeholder: "model-name" }))?.trim()
+      }
+      if (!model) return
+      const args = ["jev", "add", ...base, "--model", model]
+      let tested = false
+      try {
+        const result = await busyWith("testing with sample text", () => dridhJson([...args, "--test-only"], root()))
+        tested = Boolean(result.ok)
+        ctx.ui.toast.show({ title: `${preset.label} · ${model}`, message: tested ? `Answered in ${(result.test.latency_ms / 1000).toFixed(1)} s.${result.test.self_reported ? " Scores are the model's own confidence, not probabilities." : ""}` : String(result.test?.detail ?? "No answer."), variant: tested ? "success" : "warning" })
+      } catch (e) { fail(e) }
+      if (!tested) {
+        const keep = await ctx.ui.dialog.confirm({ title: "The test did not pass", message: "Save it anyway? Jev will keep using the next provider until this one answers.", label: { confirm: "Save anyway", cancel: "Don't save" } })
+        if (!keep) return
+      }
+      const position = await ctx.ui.dialog.select<string>({
+        title: "How should it be used?",
+        options: [
+          { title: "Make it the first choice", value: "first", description: first ? `${first.name} becomes the fallback` : "" },
+          { title: "Add it as a fallback only", value: "fallback", description: first ? `${first.name} stays first` : "" },
+        ],
+      })
+      if (!position) return
+      try {
+        await busyWith("saving", () => dridhJson([...args, "--no-test", ...(position === "fallback" ? ["--fallback"] : [])], root()))
+        await refresh()
+        ctx.ui.toast.show({ title: "Dridh", message: `Saved. Jev ${position === "first" ? "asks" : "falls back to"} ${preset.label} · ${model}.`, variant: "success" })
+      } catch (e) { fail(e) }
+    }
+
     /** Add a repository by its folder, or by its URL and a folder to clone it into. */
     async function addRepository() {
       quiet()
@@ -696,6 +786,18 @@ export default Plugin.define({
                         <span style={{ fg: c.muted }}>{r.anchor ? "anchor, keeps the documents" : r.state === "missing" ? "/dridh-repo-clone" : `pull requests to ${r.base_branch}`}</span></text>
                     )}
                   </For>
+                </box>
+              </Show>
+              <Show when={state()?.jev && (state().jev.needs_choice || state().jev.configured || state().jev.providers.length > 1)}>
+                <box flexDirection="column">
+                  <text fg={c.muted}>EVALUATOR (JEV)</text>
+                  <For each={state().jev.providers}>
+                    {(p: Json) => (
+                      <text>{`${p.priority}  `}{String(p.name).padEnd(14)}{String(p.model).slice(0, 26).padEnd(28)}
+                        <span style={{ fg: p.unreachable ? c.bad : p.last === "HEALTHY" ? c.ok : p.key === "missing" ? c.warn : c.muted }}>{p.unreachable ? "not reachable" : p.last === "HEALTHY" ? "reachable" : p.key === "missing" ? "key missing" : "not used yet"}</span></text>
+                    )}
+                  </For>
+                  <Show when={state().jev.needs_choice}><text fg={c.warn}>{`⚠ ${state().jev.reason} Choose another: /dridh-evaluator`}</text></Show>
                 </box>
               </Show>
               <Show when={state()?.coverage}>
@@ -1405,6 +1507,8 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-merge" }, run: () => void mergeInOrder() },
         { id: "dridh.repo.add", title: "Dridh: add a repository", description: "Another repository a feature may change, by folder or URL",
           group: "Dridh", palette: true, slash: { name: "dridh-repo-add" }, run: () => void addRepository() },
+        { id: "dridh.jev", title: "Dridh: choose the Jev evaluator", description: "Which provider and model give Jev's advice: pick, test, save",
+          group: "Dridh", palette: true, slash: { name: "dridh-evaluator" }, run: () => void chooseEvaluator() },
         { id: "dridh.repo.clone", title: "Dridh: clone a missing repository", description: "Into a folder you confirm",
           group: "Dridh", palette: true, slash: { name: "dridh-repo-clone" }, run: () => void cloneRepository() },
         { id: "dridh.metrics", title: "Dridh: metrics", description: "Stories, repairs, model usage and cost, reviews, deviations and the code index, as tables",

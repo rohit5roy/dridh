@@ -176,3 +176,43 @@ def test_doctor_reports_the_evaluator(project: Path) -> None:
 
     check = check_jev(project)
     assert check is not None and check.status == "WARN" and "not set up" in check.detail
+
+
+def test_the_picker_data_lists_presets_and_never_a_key(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = subprocess.run([sys.executable, "-m", "dridh", "ui", "jev", "--workspace", str(project), "--json"], capture_output=True, text=True, timeout=120,
+                         env={**os.environ, "OPENROUTER_API_KEY": "synthetic-secret-value", "OPENCODE_PROVIDER_CREDENTIAL": ""})
+    assert out.returncode == 0, out.stderr
+    data = json.loads(out.stdout)
+    presets = {p["id"]: p for p in data["presets"]}
+    assert list(presets) == ["opencode", "openrouter", "litellm", "ollama", "custom"]
+    assert presets["openrouter"]["key"] == "found" and presets["litellm"]["key"] == "missing" and presets["ollama"]["key"] == "not_needed"
+    assert "synthetic-secret-value" not in out.stdout
+
+
+def test_models_and_test_only_work_for_a_provider_that_is_not_saved_yet(project: Path, server: Server) -> None:
+    models = json.loads(jev(project, "models", "--preset", "custom", "--base-url", server.url, "--contains", "slow").stdout)
+    assert [m["id"] for m in models["models"]] == ["acme/slow-large"]
+    tested = json.loads(jev(project, "add", "--preset", "custom", "--base-url", server.url, "--model", "acme/fast-small", "--test-only").stdout)
+    assert tested["ok"] is True and tested["saved"] is False and tested["test"]["self_reported"] is True
+    assert listed(project) == []  # testing saved nothing
+    server.broken = True
+    failed = json.loads(jev(project, "add", "--preset", "custom", "--base-url", server.url, "--model", "acme/fast-small", "--test-only").stdout)
+    assert failed["ok"] is False and failed["test"]["status"] == "MALFORMED"
+
+
+def test_the_panel_state_carries_the_evaluator_and_asks_only_after_repeated_failures(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dridh.state.execution import JevRepository
+    from dridh.state.store import StateStore
+    from dridh.ui.state import workspace_state
+    from dridh.workspace.layout import open_workspace
+
+    for name in ("DRIDH_JEV_URL", "DRIDH_JEV_API_KEY", "OPENCODE_PROVIDER_CREDENTIAL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENCODE_PROVIDER_CREDENTIAL", "synthetic")
+    info = open_workspace(project)
+    assert workspace_state(info)["jev"]["needs_choice"] is False
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as conn:
+        for i in range(3):
+            JevRepository(conn, info.workspace_id).provider_health(health_id=f"h{i}", provider="opencode", status="UNAVAILABLE", model="jev-1.13-free")
+    state = workspace_state(info)["jev"]
+    assert state["needs_choice"] is True and state["providers"][0]["unreachable"] is True and "did not answer" in state["reason"]

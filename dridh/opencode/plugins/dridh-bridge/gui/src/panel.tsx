@@ -111,14 +111,14 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
             onBack={() => setOpen(undefined)} refresh={live.refresh} onJourneys={() => setOpen("journeys")} />
         </Match>
         <Match when={live.state()}>
-          <Overview env={props.env} project={project()} state={live.state()} onOpen={(stage) => openDocument(stage)} onJourneys={() => setOpen("journeys")} />
+          <Overview env={props.env} project={project()} state={live.state()} refresh={live.refresh} onOpen={(stage) => openDocument(stage)} onJourneys={() => setOpen("journeys")} />
         </Match>
       </Switch>
     </div>
   )
 }
 
-function Overview(props: { env: Env; project: string; state: Json; onOpen: (stage: string) => void; onJourneys: () => void }) {
+function Overview(props: { env: Env; project: string; state: Json; refresh: () => Promise<void>; onOpen: (stage: string) => void; onJourneys: () => void }) {
   const ui = props.env.ctx.ui
   const feature = () => props.state.feature
   const timeline = (): Json[] => props.state.timeline ?? []
@@ -203,8 +203,219 @@ function Overview(props: { env: Env; project: string; state: Json; onOpen: (stag
         <Automation automation={props.state.automation} />
       </Show>
 
+      <Show when={props.state.jev && (props.state.jev.needs_choice || props.state.jev.configured || props.state.jev.providers.length > 1)}>
+        <Evaluator env={props.env} project={props.project} jev={props.state.jev} refresh={props.refresh} />
+      </Show>
+
       <Repositories env={props.env} project={props.project} />
     </div>
+  )
+}
+
+/** Jev, the advisory evaluator: which provider and model answer, whether they do, and a way to choose another. */
+function Evaluator(props: { env: Env; project: string; jev: Json; refresh: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const jev = () => props.jev
+  const choose = () => ctx.dialogs.open((dialog) => (
+    <EvaluatorDialog env={props.env} project={props.project} close={() => dialog.close()} done={props.refresh} />
+  ))
+  const status = (p: Json): Status =>
+    p.unreachable ? { label: "Not reachable", tone: "danger" }
+    : p.last === "HEALTHY" ? { label: "Answering", tone: "success" }
+    : p.key === "missing" ? { label: "Key missing", tone: "attention" }
+    : { label: "Not used yet", tone: "neutral" }
+  const makeFirst = async (name: string) => {
+    const reply = readReply(await desk.record({ project: props.project, args: ["jev", "use", name] }).catch((e: unknown) => failure(e)))
+    if (!reply.ok) return ctx.toast.show({ title: "Could not switch", description: reply.error.message, variant: "error" })
+    ctx.toast.show({ title: "Dridh", description: `Jev now asks ${name} first.`, variant: "success" })
+    await props.refresh()
+  }
+  return (
+    <section class="dridh-stack dridh-stack--tight" aria-labelledby="dridh-evaluator">
+      <div class="dridh-card__head">
+        <h2 class="dridh-h2" id="dridh-evaluator">Evaluator (Jev)</h2>
+        <ui.Button variant="ghost" size="small" icon="plus" onClick={choose}>Change…</ui.Button>
+      </div>
+      <p class="dridh-muted dridh-small">Jev advises at each checkpoint. It never approves anything: people and Dridh's own checks decide.</p>
+      <Show when={jev().needs_choice}>
+        <div class="dridh-callout dridh-callout--attention" role="alert">
+          <strong>Jev is not answering</strong>
+          <span>{jev().reason} Reviews still work, without Jev's advice.</span>
+          <div><ui.Button variant="contrast" size="small" onClick={choose}>Choose another evaluator</ui.Button></div>
+        </div>
+      </Show>
+      <Show when={!jev().configured}>
+        <p class="dridh-muted dridh-small">Not set up, so reviews use the fixed fallback. Choose an evaluator to get Jev's advice.</p>
+      </Show>
+      <ul class="dridh-repos">
+        <For each={jev().providers}>
+          {(p: Json) => (
+            <li class="dridh-evaluator__row">
+              <span class="dridh-evaluator__body">
+                <span class="dridh-repo__name">{p.name}<span class="dridh-muted dridh-small">{p.priority === 1 ? " · first choice" : " · fallback"}</span></span>
+                <span class="dridh-mono dridh-muted dridh-small">{p.model}{p.base_url ? ` · ${p.base_url}` : ""}</span>
+                <Show when={p.key === "missing"}><span class="dridh-small dridh-repo__reason">{`Set ${p.key_env ?? "OPENCODE_PROVIDER_CREDENTIAL"} in the environment OpenCode starts from.`}</span></Show>
+              </span>
+              <span class="dridh-evaluator__side">
+                <Pill status={status(p)} env={props.env} />
+                <Show when={p.priority > 1}><ui.Button variant="neutral" size="small" onClick={() => void makeFirst(p.name)}>Use first</ui.Button></Show>
+              </span>
+            </li>
+          )}
+        </For>
+      </ul>
+    </section>
+  )
+}
+
+/** Choose an evaluator in two steps: where Jev's advice comes from, then the model, a test with sample text, and whether it goes first. */
+function EvaluatorDialog(props: { env: Env; project: string; close: () => void; done: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [view, setView] = createSignal<Json>()
+  const [preset, setPreset] = createSignal<Json>()
+  const [address, setAddress] = createSignal("")
+  const [keyEnv, setKeyEnv] = createSignal("")
+  const [name, setName] = createSignal("")
+  const [models, setModels] = createSignal<Json>()
+  const [model, setModel] = createSignal("")
+  const [filter, setFilter] = createSignal("")
+  const [test, setTest] = createSignal<Json>()
+  const [position, setPosition] = createSignal<"first" | "fallback">("first")
+  const [busy, setBusy] = createSignal("")
+  const [error, setError] = createSignal<Failure>()
+  void (async () => {
+    const reply = readReply<Json>(await desk.read({ project: props.project, args: ["ui", "jev"] }).catch((e: unknown) => failure(e)))
+    if (reply.ok) setView(reply.data); else setError(reply.error)
+  })()
+  const keyNote = (p: Json) => p.key === "found" ? "key found" : p.key === "missing" ? `key missing (${p.key_env})` : "no key needed"
+  const first = () => (view()?.providers ?? [])[0]
+  const flags = () => ["--preset", preset()!.id, "--base-url", address().trim(), ...(keyEnv().trim() ? ["--key-env", keyEnv().trim()] : []), ...(preset()!.id === "custom" && name().trim() ? ["--name", name().trim()] : [])]
+  const choose = async (p: Json) => {
+    setPreset(p); setAddress(p.base_url ?? ""); setKeyEnv(p.key_env ?? ""); setName(p.id === "custom" ? "custom" : ""); setModel(p.model ?? ""); setModels(undefined); setTest(undefined); setError(undefined)
+    if (p.base_url) await loadModels()
+  }
+  const loadModels = async () => {
+    setBusy("Loading models…"); setError(undefined); setTest(undefined)
+    const reply = readReply<Json>(await desk.read({ project: props.project, args: ["jev", "models", ...flags()] }).catch((e: unknown) => failure(e)))
+    setBusy("")
+    if (reply.ok) setModels(reply.data); else { setModels(undefined); setError(reply.error) }
+  }
+  const matches = () => (models()?.models ?? []).filter((m: Json) => m.id.toLowerCase().includes(filter().trim().toLowerCase())).slice(0, 40)
+  const run = async () => {
+    if (!model().trim() || busy()) return
+    setBusy("Testing with sample text…"); setError(undefined)
+    const reply = readReply<Json>(await desk.record({ project: props.project, args: ["jev", "add", ...flags(), "--model", model().trim(), "--test-only"] }).catch((e: unknown) => failure(e)))
+    setBusy("")
+    if (reply.ok) setTest(reply.data.test); else setError(reply.error)
+  }
+  const save = async () => {
+    if (!model().trim() || busy()) return
+    setBusy("Saving…"); setError(undefined)
+    const reply = readReply<Json>(await desk.record({ project: props.project, args: ["jev", "add", ...flags(), "--model", model().trim(), "--no-test", ...(position() === "fallback" ? ["--fallback"] : [])] }).catch((e: unknown) => failure(e)))
+    setBusy("")
+    if (!reply.ok) return setError(reply.error)
+    ctx.toast.show({ title: "Dridh", description: `Jev ${position() === "first" ? "asks" : "falls back to"} ${preset()!.label} · ${model().trim()}.`, variant: "success" })
+    await props.done()
+    props.close()
+  }
+  return (
+    <ui.Dialog title={preset() ? `${preset()!.label}: pick a model` : "Choose the evaluator"}
+      description={preset() ? "Loaded from the provider. Nothing from your project is sent while testing." : "Where should Jev's advice come from? You can change this any time."} size="fit"
+      footer={<>
+        <ui.Button variant="ghost" onClick={preset() ? () => setPreset(undefined) : props.close}>{preset() ? "Back" : "Cancel"}</ui.Button>
+        <Show when={preset()}>
+          <ui.Button variant="neutral" busy={busy().startsWith("Testing")} disabled={!model().trim() || Boolean(busy())} onClick={() => void run()}>Test</ui.Button>
+          <ui.Button variant="contrast" busy={busy() === "Saving…"} disabled={!model().trim() || Boolean(busy())} onClick={() => void save()}>{test() && !test().ok ? "Save anyway" : "Save"}</ui.Button>
+        </Show>
+      </>}>
+      <div class="dridh-dialog">
+        <Show when={error()}><Problem error={error()!} /></Show>
+        <Show when={!view() && !error()}><div class="dridh-muted"><ui.Loader size="small" /></div></Show>
+        <Show when={view() && !preset()}>
+          <div class="dridh-choices" role="list">
+            <For each={view().presets}>
+              {(p: Json) => (
+                <button type="button" class="dridh-choice" onClick={() => void choose(p)}>
+                  <span class="dridh-choice__title">{p.label}<span class={`dridh-pill dridh-pill--${p.key === "missing" ? "attention" : "success"}`}>{keyNote(p)}</span></span>
+                  <span class="dridh-muted dridh-small">{p.about}</span>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={preset()}>
+          <Show when={!preset()!.base_url || ["litellm", "ollama", "custom"].includes(preset()!.id)}>
+            <label class="dridh-field">
+              <span class="dridh-field__label">Address</span>
+              <ui.TextInput value={address()} onInput={setAddress} onSubmit={() => void loadModels()} label="Address" placeholder="https://gateway.example.com/v1" size="large" class="dridh-wide dridh-mono" />
+              <span class="dridh-field__hint">The base address, ending where /models and /chat/completions begin. Plain http is accepted only for localhost.</span>
+            </label>
+          </Show>
+          <Show when={["litellm", "custom"].includes(preset()!.id)}>
+            <label class="dridh-field">
+              <span class="dridh-field__label">Key variable</span>
+              <ui.TextInput value={keyEnv()} onInput={setKeyEnv} label="Key variable" placeholder="MY_GATEWAY_KEY" size="large" class="dridh-wide dridh-mono" />
+              <span class="dridh-field__hint">The NAME of the environment variable that holds the key, never the key itself. Empty if none is needed.</span>
+            </label>
+          </Show>
+          <Show when={preset()!.id === "custom"}>
+            <label class="dridh-field">
+              <span class="dridh-field__label">Name</span>
+              <ui.TextInput value={name()} onInput={(v: string) => setName(v.toLowerCase().replace(/[^a-z0-9_-]/g, "-"))} label="Name" size="large" class="dridh-wide" />
+            </label>
+          </Show>
+          <Show when={preset()!.key === "missing" && preset()!.key_env}>
+            <div class="dridh-callout dridh-callout--attention"><span>{preset()!.key_env} is not set in the environment OpenCode started from. Set it and restart OpenCode; the test will say so.</span></div>
+          </Show>
+          <Show when={!models() && !busy() && !preset()!.base_url}>
+            <div><ui.Button variant="neutral" size="small" onClick={() => void loadModels()}>Load models</ui.Button></div>
+          </Show>
+          <Show when={busy().startsWith("Loading")}><div class="dridh-muted dridh-small"><ui.Loader size="small" /> {busy()}</div></Show>
+          <Show when={models()?.listed}>
+            <label class="dridh-field">
+              <span class="dridh-field__label">{`Model (${models().models.length} available)`}</span>
+              <ui.TextInput value={filter()} onInput={setFilter} label="Filter models" placeholder="Type to filter" size="large" class="dridh-wide" autofocus />
+            </label>
+            <div class="dridh-models" role="list">
+              <For each={matches()}>
+                {(m: Json) => (
+                  <button type="button" class={`dridh-choice ${model() === m.id ? "dridh-choice--on" : ""}`} onClick={() => { setModel(m.id); setTest(undefined) }}>
+                    <span class="dridh-mono">{m.id}</span>
+                    <span class="dridh-muted dridh-small">{[m.context ? `${Math.round(m.context / 1000)}k context` : "", m.prompt_price ? `$${(Number(m.prompt_price) * 1e6).toFixed(2)} / 1M in` : ""].filter(Boolean).join(" · ")}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+          <Show when={models() && !models()!.listed}>
+            <label class="dridh-field">
+              <span class="dridh-field__label">Model</span>
+              <ui.TextInput value={model()} onInput={(v: string) => { setModel(v); setTest(undefined) }} label="Model" size="large" class="dridh-wide dridh-mono" />
+              <span class="dridh-field__hint">{models()!.note}</span>
+            </label>
+          </Show>
+          <Show when={model()}><p class="dridh-small">Selected: <span class="dridh-mono">{model()}</span></p></Show>
+          <Show when={preset()!.kind === "openai_compatible"}>
+            <div class="dridh-callout dridh-callout--attention"><span>These models report their own confidence, not true probabilities. Jev stays advisory, but its readiness thresholds were tuned for SystemOne, so expect different flagging. Dridh records the provider, model and "self-reported" on every evaluation.</span></div>
+          </Show>
+          <Show when={busy().startsWith("Testing")}><div class="dridh-muted dridh-small"><ui.Loader size="small" /> {busy()}</div></Show>
+          <Show when={test()}>
+            <div class={`dridh-callout dridh-callout--${test()!.ok ? "success" : "danger"}`} role="status">
+              <strong>{test()!.ok ? `Answered in ${(test()!.latency_ms / 1000).toFixed(1)} s.` : "The test did not pass."}</strong>
+              <span>{test()!.ok ? "The model returned valid typed answers for the sample questions. Nothing from your project was sent." : test()!.detail}</span>
+            </div>
+          </Show>
+          <fieldset class="dridh-field" style={{ border: "0", padding: "0", margin: "0" }}>
+            <legend class="dridh-field__label">How should it be used?</legend>
+            <label><input type="radio" name="jev-position" checked={position() === "first"} onChange={() => setPosition("first")} /> Make it the first choice{first() ? ` (${first().name} becomes the fallback)` : ""}</label>
+            <label><input type="radio" name="jev-position" checked={position() === "fallback"} onChange={() => setPosition("fallback")} /> Add it as a fallback only{first() ? ` (${first().name} stays first)` : ""}</label>
+          </fieldset>
+          <span class="dridh-field__hint">Saved to dridh.yaml. The key is never stored, only its name.</span>
+        </Show>
+      </div>
+    </ui.Dialog>
   )
 }
 

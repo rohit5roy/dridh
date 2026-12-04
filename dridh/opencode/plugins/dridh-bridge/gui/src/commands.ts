@@ -14,6 +14,9 @@ export const READ: readonly (readonly string[])[] = [
   ["ui", "documents"],
   ["ui", "repositories"],
   ["ui", "journeys"],
+  ["ui", "jev"],
+  ["jev", "models"],
+  ["jev", "check"],
 ]
 
 /** Records a person makes without a typed confirmation, as in the terminal panel: ticking a checklist item, and the
@@ -23,6 +26,8 @@ export const RECORD: readonly (readonly string[])[] = [
   ["repo", "add"],
   ["repo", "clone"],
   ["repo", "move"],
+  ["jev", "add"],
+  ["jev", "use"],
 ]
 
 /** Records that may take long (a clone); every other command must answer within a minute. */

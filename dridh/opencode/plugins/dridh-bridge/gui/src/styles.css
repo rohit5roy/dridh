@@ -303,3 +303,15 @@ button.dridh-jlink:hover, button.dridh-jlink:focus-visible { color: var(--dridh-
 .dridh-actor__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dridh-actor--person { color: var(--dridh-success); border-color: var(--dridh-success); }
 .dridh-actor--auto { color: var(--dridh-focus); border-color: var(--dridh-focus); }
+
+/* Jev evaluator: the list in the overview and the choose-a-provider dialog */
+.dridh-choices { display: flex; flex-direction: column; gap: 8px; }
+.dridh-choice { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 10px 12px; border: 1px solid var(--dridh-line); border-radius: 10px; background: var(--dridh-surface); color: inherit; cursor: pointer; font: inherit; }
+.dridh-choice:hover, .dridh-choice:focus-visible { border-color: var(--dridh-muted); outline: none; }
+.dridh-choice--on { border-color: var(--dridh-success); background: color-mix(in srgb, var(--dridh-success) 8%, transparent); }
+.dridh-choice__title { font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dridh-models { max-height: 230px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+.dridh-models .dridh-choice { flex-direction: row; justify-content: space-between; align-items: center; padding: 7px 10px; }
+.dridh-evaluator__row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid var(--dridh-line); border-radius: 10px; background: var(--dridh-surface); flex-wrap: wrap; }
+.dridh-evaluator__body { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dridh-evaluator__side { display: flex; align-items: center; gap: 8px; margin-left: auto; }

@@ -1,0 +1,77 @@
+# Jev providers
+
+Jev is Dridh's advisory evaluator. At each checkpoint (use cases, design, plan, each story) Dridh sends it a short summary and a few typed questions, and records what it says. Jev never approves, releases or blocks anything: people and Dridh's own checks decide. If Jev does not answer, Dridh uses a fixed fallback and carries on.
+
+Which service answers is configurable, per project, in `dridh.yaml`.
+
+## Providers
+
+`jev.providers` is a priority list. The first provider that answers is used; if it does not, the next one is tried; if none does, the fixed fallback is used and the evaluation records why.
+
+```yaml
+jev:
+  providers:
+    - name: openrouter
+      kind: openai_compatible
+      base_url: https://openrouter.ai/api/v1
+      model: vendor/model-name
+      key_env: OPENROUTER_API_KEY
+    - name: opencode
+      kind: systemone
+      base_url: https://opencode.ai
+      model: jev-1.13-free
+      key_env: OPENCODE_PROVIDER_CREDENTIAL
+  thresholds: {}        # unchanged: per-checkpoint readiness thresholds
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | 1-32 lowercase letters, digits, `-` or `_`. Unique in the list. |
+| `kind` | `systemone` (the native typed-answer API) or `openai_compatible` (any chat-completions endpoint: OpenRouter, a LiteLLM proxy, Ollama, ...). |
+| `base_url` | `https` only; plain `http` is accepted for `localhost`, `127.0.0.1`, `::1` and `host.docker.internal`. No credentials, query or fragment. For `openai_compatible` it ends where `/models` and `/chat/completions` begin. |
+| `model` | The model name, 1-120 characters, no spaces. |
+| `key_env` | The **name** of the environment variable that holds the key. A key pasted here is refused. Dridh never stores or prints a key. |
+| `timeout_seconds` | Optional, up to 30. |
+
+With no list at all, the built-in default is used: OpenCode SystemOne, configured by the `DRIDH_JEV_URL`, `DRIDH_JEV_MODEL`, `DRIDH_JEV_API_KEY` and `OPENCODE_PROVIDER_CREDENTIAL` environment variables, as in earlier releases. Without a key it is off and the fixed fallback is used.
+
+## The two kinds
+
+**`systemone`** returns typed answers with real probabilities. Jev's readiness thresholds were tuned on it. SystemOne publishes no model list, so the model is typed or the known one is offered.
+
+**`openai_compatible`** gets the same questions as a chat completion with `response_format: json_object` and `temperature: 0`. The model answers with a value and a confidence for each question. Dridh turns that into the same strict typed answers and validates them with the same code as SystemOne's; anything that does not fit is reported as `MALFORMED` and the next provider is tried. These confidences are the model's own statement, not probabilities, so:
+
+- each evaluation records `confidence_basis: self_reported` (SystemOne records `model_probabilities`), and
+- the readiness thresholds, which were calibrated on SystemOne, may flag differently. Jev stays advisory either way.
+
+## Changing it
+
+| Where | What |
+|---|---|
+| `dridh jev status` | The list in priority order, whether each key is set, and how each last answered. |
+| `dridh jev setup` | Guided: choose a provider, pick a model from the provider's list, test it, choose first choice or fallback, save. |
+| `dridh jev add --preset openrouter --model <name>` | The same without prompts. `--test-only` tests and saves nothing; `--no-test` skips the test; `--fallback` adds it after the current first choice. |
+| `dridh jev models --preset openrouter` | The models a provider offers (`--contains` filters). |
+| `dridh jev check` | Sends each provider a tiny sample question. No project data is sent. |
+| `dridh jev use <name> [--model <m>]`, `dridh jev remove <name>` | Reorder or remove. |
+| Desktop app | Overview → Evaluator (Jev) → **Change...**: a two-step dialog with a model filter, a test and the first-choice or fallback choice. |
+| Terminal panel | `/dridh-evaluator` (or the command palette): the same steps as dialogs. |
+
+`dridh doctor` reports the first choice and warns when it has not been answering.
+
+## When the first choice is not reachable
+
+After three evaluations in a row where the first provider did not answer, the panels show a warning and `jev.status` reports `needs_choice`. The Coordinator then asks the person once which evaluator to use (one option per configured provider, plus "keep the fixed fallback") and applies the answer with `jev.select`. Reviews keep working in the meantime, without Jev's advice.
+
+## Who may change what
+
+Changing the list changes where project summaries are sent, so it is a person's action:
+
+- `dridh jev setup|add|use|remove` refuse to run inside an agent session (`DRIDH_AGENT_SESSION`).
+- The bridge has two operations. `jev.status` is read-only. `jev.select {provider, model?}` is Coordinator-only and can only move a provider a person already configured to the first place, optionally with another model name. It cannot add a provider, an address or a key, and each use is recorded in the ledger as `JEV_PROVIDER_SELECTED`.
+- The desktop panel may run `jev add`, `jev use` and the read-only views; it cannot run `jev remove` or `jev setup`.
+- A test sends fixed sample text only.
+
+## What is recorded
+
+Every evaluation stores the provider, the model and the confidence basis in its record and in the provider-health table. The default keeps its historical label `opencode-system-one` so earlier records stay comparable. The configured evaluators (name, kind, model, address) are part of the automation qualification fingerprint: changing the evaluator makes `post_approval` mode require a new pilot and sign-off.

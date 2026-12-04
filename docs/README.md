@@ -13,6 +13,7 @@ Design notes and reference for the parts of Dridh that are not obvious from the 
 - [Code summaries](architecture/CODE-SUMMARIES.md): `dridh code summarize`, model-written one-sentence summaries that make code with few doc comments findable by what it does.
 - [Features across several repositories](architecture/MULTI-REPOSITORY.md): the repository list, per-repository planning, execution and delivery, and the ordered merge.
 - [Post-approval automation](architecture/POST-APPROVAL-AUTOMATION.md): the `manual` and `post_approval` modes, the human and `DRIDH-AUTO` decision paths, the risk rules, dependency and ownership pauses, budgets, the shipped qualification pilot, running the supervisor, and what this mode does not do.
+- [Jev providers](architecture/JEV-PROVIDERS.md): which service gives Jev's advice (SystemOne, OpenRouter, LiteLLM, a local server), how to choose and test one from the CLI, the terminal panel or the desktop app, and what an agent may and may not change.
 - [Recovery scenarios](architecture/RECOVERY-SCENARIOS.md): seventeen failure scenarios, how Dridh recovers from each, and the tests that cover them.
 
 ## Benchmarks
