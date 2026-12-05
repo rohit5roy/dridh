@@ -27,7 +27,7 @@ from dridh.common.redaction import redact
 
 # The database version this Dridh writes. An older database from MIN_MIGRATABLE_SCHEMA onwards is upgraded the first
 # time it is opened (dridh.state.migrations); anything else is refused before anything writes to it.
-STATE_SCHEMA_VERSION = 20
+STATE_SCHEMA_VERSION = 21
 GENESIS_HASH = "0" * 64
 
 # execution/Git, Code Reacher and Jev canonical records.
@@ -950,9 +950,7 @@ class StateStore:
             for statement in (*RUN_STATEMENTS, *STORY_STATUS_STATEMENTS, *INVOCATION_STATEMENTS, *LEDGER_ENTRY_STATEMENTS,
                               *JOURNEY_LINK_STATEMENTS, *DECISION_STATEMENTS):
                 connection.execute(statement)
-            from dridh.state.migrations import MIN_MIGRATABLE_SCHEMA, SCHEMA_MIGRATION_DDL, created_schema_statements
-            if STATE_SCHEMA_VERSION > MIN_MIGRATABLE_SCHEMA:  # an upgraded database has the log, so a new one does too
-                connection.execute(SCHEMA_MIGRATION_DDL)
+            from dridh.state.migrations import created_schema_statements
             for statement in created_schema_statements():
                 connection.execute(statement)
             connection.execute("INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(STATE_SCHEMA_VERSION),))
