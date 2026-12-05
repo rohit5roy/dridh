@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 6.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 7.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -14,7 +14,9 @@
 > evidence search strategy (§16.2). Revision 6 holds workspace locks through the whole rollback and blocks every
 > entry point while one is unfinished (§2.3), specifies the stable hash completely (§2.1), makes
 > `dridh recovery migration --continue` a fully checked, audited operation (§2.1), and adds interruption tests for
-> every rollback sub-step (§14).
+> every rollback sub-step (§14). Revision 7 keeps the lock file out of backups and restores (§2.4), sorts row hashes
+> on disk so memory does not grow with table size (§2.1), and treats `foreign_keys` as a connection invariant rather
+> than part of the fingerprint (§2.1).
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -89,15 +91,30 @@ one read transaction (so the WAL is included) and covers:
 2. **Every table's rows,** in declared column order, including `sqlite_sequence` (it decides future
    `AUTOINCREMENT` values) and the shadow tables behind virtual tables such as FTS5 (they hold the virtual table's
    content). `sqlite_stat*` tables are excluded: they are optimiser statistics, not content.
-3. **Database settings that change behaviour:** `user_version`, `application_id`, `foreign_keys`, `encoding`.
+3. **Persistent database settings:** `user_version`, `application_id`, `encoding`. These are stored in the database
+   file. `foreign_keys` is **not** part of the fingerprint: it is a per-connection setting, so the same database would
+   otherwise fingerprint differently depending on which connection computed it. It is a **connection invariant**
+   instead: every connection Dridh opens for migration, checks, recovery or rollback turns it on and confirms it reads
+   back as on before doing anything, and refuses to continue otherwise.
 
 **Encoding.** Each value as a type tag and its bytes: NULL `N`; INTEGER `I` and its decimal digits; REAL `R` and its
 8-byte IEEE 754 big-endian bits (exact, no formatting); TEXT `T`, its UTF-8 length and bytes; BLOB `B`, its length and
 bytes. A row is the concatenation of its values; a table is its name, its column list and its rows.
 
 **Row order.** Each row's encoding is hashed with SHA-256, a table's row hashes are **sorted** and then hashed
-together. This needs no primary key, keeps duplicate rows (a multiset: two identical rows differ from one), and holds
-only 32 bytes per row in memory, so large tables are fine. The database fingerprint is SHA-256 over the schema part,
+together. This needs no primary key and keeps duplicate rows (a multiset: two identical rows differ from one).
+
+**Memory does not grow with table size.** The row hashes are never collected in memory: they are written into a
+temporary SQLite table (a 32-byte blob per row) on a separate connection with `temp_store = FILE`, in a temporary
+directory outside the workspace, and read back with `ORDER BY`. SQLite's own sorter merges on disk when the data does
+not fit its cache, so memory stays bounded by the cache size whatever the row count; disk use is about 32 bytes per row
+of the largest table, plus index overhead, checked against free space before starting. The sorted hashes are streamed
+into the table digest, and the temporary table and its files are removed afterwards, also after a failure.
+
+(An order-independent sum of row hashes would avoid sorting altogether, but additive multiset hashes are weaker
+against crafted collisions; a sort keeps the fingerprint as strong as SHA-256.)
+
+The database fingerprint is SHA-256 over the schema part,
 the settings and every table hash in name order, with a version tag (`dridh-db-fingerprint-v1`) so the definition
 itself can change later.
 
@@ -216,6 +233,18 @@ One lock per workspace, a file at `.opencode/dridh/workspace.lock`: **outside `s
 state folder during rollback. Held shared by ordinary Dridh processes and exclusively by migration, `--continue` and
 rollback. It is an advisory OS lock (released automatically if the process dies), so a crash never leaves a project
 locked forever; the intent records and the marker carry the state across crashes instead.
+
+**The lock file is never replaced.** Advisory locks belong to the open file (its inode), not to its name: if the file
+were replaced, a second process could open the new file and lock it while the first still holds the old one. So:
+
+- Backups never contain `workspace.lock`, the rollback marker or the intent records (the backup routine excludes them
+  by name, as it already excludes the live database files).
+- Rollback restores install **only** `state/`, and refuse any archive entry outside it. (`dridh restore` already
+  writes a whole workspace to a new destination folder, never over a live one, so it cannot replace a held lock; with
+  the lock excluded from backups, the restored copy simply creates its own lock on first use.)
+- Nothing renames, deletes or recreates `workspace.lock` while a workspace exists; it is created once, if missing,
+  with an exclusive create.
+
 
 
 ## 3. How research is performed
@@ -635,8 +664,17 @@ it:
 - [ ] Rollback cannot take one project's lock: it stops before changing anything and releases the locks it held
 - [ ] Two rollbacks or a rollback and a migration started together: no deadlock (fixed lock order), one waits
 - [ ] The fingerprint changes when only a trigger, index or view definition changes, when a duplicate row is added or
-      removed, and when `sqlite_sequence` or `user_version` changes; it does not change with `sqlite_stat*`, `VACUUM`
-      or the WAL state
+      removed, and when `sqlite_sequence` or `user_version` changes; it does not change with `sqlite_stat*`, `VACUUM`,
+      the WAL state or the connection's `foreign_keys` setting
+- [ ] A large synthetic table (millions of rows, no primary key, many duplicates) fingerprints with memory bounded by
+      the configured cache, not by the row count, gives the same result as the in-memory reference on a small sample,
+      and leaves no temporary files behind, including after an injected failure
+- [ ] Every connection used by migration, checks, recovery and rollback has `foreign_keys` on, and the operation
+      refuses to start when it cannot be turned on
+- [ ] The lock stays held across state restoration: while rollback restores a project, another process cannot take
+      the workspace lock, and the lock file's inode is unchanged afterwards
+- [ ] Backups contain no `workspace.lock`, marker or intent record, and rollback restores refuse archive entries
+      outside `state/`
 - [ ] `--continue` refuses on each failed check (integrity, foreign keys, ledger, schema version, workspace identity,
       original backup), keeps the original backup, and records the new backup and accepted fingerprint
 
