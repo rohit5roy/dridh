@@ -1593,6 +1593,7 @@ export default Plugin.define({
               <text><span style={{ fg: c.heading }}><b>{`Research ${props.session} · revision ${view().dossier.revision}`}</b></span>
                 <span style={{ fg: view().dossier.status === "APPROVED" ? c.ok : view().dossier.status === "REJECTED" ? c.bad : c.warn }}>{`  ${String(view().dossier.status).replace("_", " ").toLowerCase()}`}</span>
                 <span style={{ fg: c.warn }}>{view().dossier.stale ? "  · stale: its evidence changed" : ""}</span></text>
+              <text fg={c.muted}>{`j/k scroll · r refresh${inReview() ? " · a approve… · c request changes… · x reject…" : ""}`}</text>
               <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} border borderColor={c.border} paddingLeft={1}>
                 <box flexDirection="column">
                   <Show when={rendered()} fallback={<For each={String(view().text).split("\n")}>{(line: string) => <text fg={/^#{1,3}\s/.test(line) ? c.heading : c.text}>{line || " "}</text>}</For>}>
@@ -1608,7 +1609,6 @@ export default Plugin.define({
                   </Show>
                 </box>
               </scrollbox>
-              <text fg={c.muted}>{`j/k scroll · r refresh${inReview() ? " · a approve… · c request changes… · x reject…" : ""}`}</text>
             </box>
           </Show>
         </Show>
@@ -1692,6 +1692,7 @@ export default Plugin.define({
     ctx.ui.router.register({ name: "metrics", render: () => <Page title="metrics"><MetricsBody active={always} /></Page> })
     ctx.ui.router.register({ name: "coverage", render: () => <Page title="coverage"><CoverageBody active={always} /></Page> })
     ctx.ui.router.register({ name: "files", render: () => <Page title="documents"><FilesBody active={always} /></Page> })
+    ctx.ui.router.register({ name: "research", render: (input) => <Page title="research"><ResearchBody session={input.data?.session} active={always} width={() => (ctx.renderer.width ?? 160) - 4} /></Page> })
 
     /** A view in the home-screen dialog: the same bodies as the pages, closed with esc or q. */
     function homeView(view: View): Json {
@@ -1703,6 +1704,7 @@ export default Plugin.define({
       if (view.name === "metrics") return <Page title="metrics" close={close}><MetricsBody active={always} /></Page>
       if (view.name === "coverage") return <Page title="coverage" close={close}><CoverageBody active={always} /></Page>
       if (view.name === "files") return <Page title="documents" close={close}><FilesBody active={always} /></Page>
+      if (view.name === "research") return <Page title="research" close={close}><ResearchBody session={view.data?.session} active={always} width={width} /></Page>
       return <Page title="overview" close={close}><OverviewBody active={always} /></Page>
     }
 

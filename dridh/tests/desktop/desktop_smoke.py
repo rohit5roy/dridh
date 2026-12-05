@@ -365,6 +365,23 @@ def main() -> int:
         click(JOURNEY_IN_DOCUMENT, 5)
         step("22-journey-to-document")
 
+        # Research (RESEARCH.md §8.4): the Research card reads the same status payload as the terminal panel. Seeded:
+        # one open session and one the person stopped; the card's text and controls come from `research.sessions`.
+        keys("Escape", wait=2)
+        seeded = run([str(dridh.with_name("python")), str(repo / "tests" / "e2e" / "research_fixture.py"), "seed", str(home)], env=env)
+        if seeded.returncode != 0:
+            raise Failed(f"research seeding failed: {seeded.stderr[-1200:]}")
+        time.sleep(7)  # the panel refreshes every 5 seconds
+        run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+        for _ in range(30):
+            run(["xdotool", "click", "4"], env=env)
+        time.sleep(2)
+        research = (state().get("research") or {}).get("sessions") or []
+        shown = {r["session_id"]: (r["shown_as"], r["controls"]) for r in research}
+        stopped = json.loads(seeded.stdout)["stopped"]
+        step("23-research-card", shown.get(stopped) == ("Stopped by you", ["resume", "close"])
+             and any(v == ("Open", ["stop", "close"]) for v in shown.values()), f"research sessions {shown}")
+
         code = 0
     except Failed as failure:
         print(f"FAIL {failure}", file=sys.stderr)
