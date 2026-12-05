@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 27.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 28.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -58,7 +58,9 @@
 > outcome from the session's pause reason (`awaiting_resume`, §3.2), completes the update rules (§2.2), and makes the
 > R1 retention and R2 independence tests consistent with §6 and §5.4 (§14). Revision 27 adds the user-interface
 > contract for the OpenCode desktop app and the terminal panel (§8.4), says where approval happens (§9), places the UI
-> work in the existing increments (§12), and adds real-app end-to-end tests (§14).
+> work in the existing increments (§12), and adds real-app end-to-end tests (§14). Revision 28 fixes the §3.2 state
+table and the `awaiting_resume` wording, adds `vendored_from` and `copied_from` and separates a web publisher's owner
+from its domain, with unknown ownership never counting as independent (§5.1, §5.4), and adds UI recovery tests (§14).
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -501,12 +503,13 @@ Dridh backs this up: `research.start` lists the open sessions and creates anothe
 | `PAUSED` | `interrupted` | Interrupted (with OpenCode's reason: user, shutdown, superseded, inactivity) | Yes |
 | `PAUSED` | `failed` | Failed (with the error, kept for diagnosis) | Yes |
 | `PAUSED` | `outcome_unknown` | Turn outcome unknown (an event was missed and could not be recovered) | Yes |
-| `PAUSED` | `awaiting_resume` | The last turn's outcome is now known (recovered after the session paused) and the session waits for you | Yes |
+| `PAUSED` | `awaiting_resume` | Recovered successful turn; waiting for you to resume | Yes |
+| `CLOSED` | Closed by the person | Closed | No |
 
 The session's pause reason and an execution's outcome are recorded separately: every execution has its own outcome
 (`succeeded`, `failed`, `interrupted` or `unknown`), kept with the execution; the pause reason says why the session is
-not running now.
-| `CLOSED` | Closed by the person | Closed | No |
+not running now. `awaiting_resume` is used only when a recovered outcome is `succeeded`; a recovered failure or
+interruption sets the reason `failed` or `interrupted` instead.
 
 (`IN_REVIEW`, `APPROVED` and `REJECTED` describe the dossier under review, §3, §8.3; they are not activity states.)
 
@@ -720,8 +723,9 @@ Dridh reads the file and binds what it read to Git, so the record proves which c
   mark the evidence **uncommitted**, and it is listed under limitations. Uncommitted code may be cited; it is never
   presented as committed.
 
-Web evidence (R8) records the URL, the final URL after redirects, publisher, publication date when stated, retrieval
-time, content type, and the hash of the **normalised captured text**, never of the live page.
+Web evidence (R8) records the URL, the final URL after redirects, the publisher's **registered domain**, the
+publisher's **owner** when it can be established (with how: §5.4) or `unknown`, publication date when stated,
+retrieval time, content type, and the hash of the **normalised captured text**, never of the live page.
 
 ### 5.2 Identity, succession and freshness
 
@@ -780,18 +784,28 @@ records its **relationships** to evidence already in the session, from Git and C
 | `same_source` | Same file, or another revision of the same source |
 | `same_change` | The cited lines were introduced by the same commit (`git blame` at the captured commit) |
 | `generated_from` | A generated file (a generated-code header, or `linguist-generated` in `.gitattributes`) and its source |
+| `vendored_from` | A vendored copy of another project (a vendor directory, `linguist-vendored` in `.gitattributes`, a Git submodule or subtree) and that project |
+| `copied_from` | Code copied from another source without being marked as vendored: identical Git blobs, or a near-identical file found by Code Reacher's duplicate check, or a header or comment naming its origin |
 | `tests_symbol` | A test whose code exercises the symbol the other evidence defines (Code Reacher's call graph) |
 | `documents_symbol` | Documentation that names the symbol the other evidence defines |
 
 **Rules for CORROBORATED:**
 
-- Two excerpts related by `same_source`, `same_change` or `generated_from` are **never** independent of each other.
+- Two excerpts related by `same_source`, `same_change`, `generated_from`, `vendored_from` or `copied_from` are
+  **never** independent of each other.
 - Implementation and its test (`tests_symbol`) are independent only for claims about **what the code does**: the
   behaviour the test executes and asserts. Never for claims about what the code **should** do (intent or correctness),
   since a test written from the implementation's assumptions confirms only agreement.
 - Implementation and documentation (`documents_symbol`) are independent when not `same_change`.
-- Two repositories are independent unless one is generated from or vendors the other.
-- Web (later): different publishers by registered domain, and not a copy of each other.
+- Two repositories are independent unless one is generated from, vendors or copies the other (the three
+  relationships above, checked across the repositories).
+- Web (R8): two sources are independent only when their publishers have **different owners**, and neither is a copy
+  or syndication of the other. A different registered domain is necessary but not sufficient: one company can own many
+  domains. The owner is established only from a recorded basis: the same organisation named in both pages' legal
+  notice or "about" page, a known ownership list bundled with Dridh, or the person's confirmation. When ownership cannot
+  be established for either source, independence is **unknown**, and unknown never counts towards CORROBORATED; the
+  finding stays VERIFIED or is reported with the limitation.
+- Copied or syndicated text counts as **one** source, whoever publishes it.
 
 Text similarity (RapidFuzz, web only) can only **disqualify**: excerpts that are near copies of each other are treated
 as one source. A low similarity score never establishes independence; independence comes only from the relationship
@@ -1387,12 +1401,14 @@ it:
   - [ ] Each classification with its required fields: VERIFIED (the excerpt exists verbatim in its capture),
         CORROBORATED (the independence rules of §5.4 hold), INFERRED (evidence and reasoning present), CONTESTED (a
         contradiction record naming the opposing evidence), UNVERIFIED (a reason given)
-  - [ ] Related sources (same source, same change, generated) are never counted as independent
+  - [ ] Related sources (same source, same change, generated, vendored, copied) are never counted as independent
   - [ ] Implementation and its test corroborate a behavioural claim, but never a claim about intent or correctness
   - [ ] Implementation and documentation are independent when not introduced by the same change, and not when they are
-  - [ ] Two repositories are independent unless one vendors or generates the other
-  - [ ] (R8) Web sources: different publishers by registered domain are independent; near-copied excerpts are treated
-        as one source, and low similarity alone never establishes independence
+  - [ ] Two repositories are independent unless one generates, vendors or copies the other; a copy that is not
+        marked as vendored (identical blobs, or a near-identical file) is detected and not counted as independent
+  - [ ] (R8) Web sources: two domains with the same recorded owner are not independent; different owners on different
+        domains are; when ownership is unknown, independence is unknown and does not count towards CORROBORATED;
+        copied or syndicated text is one source, and low similarity alone never establishes independence
   - [ ] Unknown or unresolvable evidence references are rejected
   - [ ] Stale or superseded evidence marks the dossier revision stale as specified (§5.2)
 - **R3, calculator**
@@ -1442,8 +1458,11 @@ it:
     - [ ] All documents shows the Research group; a dossier opens in the reading view with status and stale markers
     - [ ] No approve, reject or request-changes control exists for research in the first release; the panel shows
           the command instead
-  - Both:
+  - Both (the real OpenCode desktop app and terminal, with the model simulated by the existing deterministic stub
+    provider, `dridh/tests/e2e/stub_provider.py`, as the current smokes do):
     - [ ] Given the same stored state, both panels show the same status, step, reason and document status
+    - [ ] After an interruption, a failed turn, a budget pause and a recovered outcome (`outcome_unknown`, then
+          `awaiting_resume`), each panel shows the correct state and reason, and offers only the allowed controls
 
 **Tests M must ship with** (CI, every pull request, successful and failing paths):
 
