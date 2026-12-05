@@ -16,6 +16,7 @@ Design notes and reference for the parts of Dridh that are not obvious from the 
 - [Jev providers](architecture/JEV-PROVIDERS.md): which service gives Jev's advice (SystemOne, OpenRouter, LiteLLM, a local server), how to choose and test one from the CLI, the terminal panel or the desktop app, and what an agent may and may not change.
 - [Health check, activity and discovery status](architecture/HEALTH-AND-ACTIVITY.md): what Dridh checks when it becomes active (workspace, model credentials, Jev, the code index), how the panels show what it is doing, and what starts discovery (nothing, until you say so).
 - [Updates](architecture/UPDATES.md): how Dridh keeps itself up to date: safe releases install by themselves, one that cannot open your current projects waits for you, the off switch and rollback.
+- [Research (proposed)](architecture/RESEARCH.md): the proposed design for evidence-first research: forward-only migrations first, Dridh captures the evidence, a read-only Researcher analyses it through its own restricted tool, every quote and number is checked, and a person approves the dossier. Not built yet.
 - [Recovery scenarios](architecture/RECOVERY-SCENARIOS.md): seventeen failure scenarios, how Dridh recovers from each, and the tests that cover them.
 
 ## Benchmarks
