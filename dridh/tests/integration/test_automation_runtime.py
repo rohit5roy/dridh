@@ -42,11 +42,14 @@ def _post_approval(info, extra: str = "") -> None:
 # ---------------------------------------------------------------- configuration and pins
 
 
-def test_the_pinned_opencode_version_matches_the_ci_lockfile():
+def test_ci_always_tests_the_newest_opencode_and_the_recorded_version_is_supported():
+    from dridh.diagnostics import OPENCODE_MINIMUM
     from dridh.integrations.opencode import PINNED_OPENCODE_VERSION
 
-    locked = json.loads((ROOT.parent / ".github/scripts/opencode-cli/package.json").read_text())["dependencies"]["@opencode/cli"]
-    assert PINNED_OPENCODE_VERSION == locked
+    ci = ROOT.parent / ".github/scripts/opencode-cli"
+    assert "@opencode/cli" not in json.loads((ci / "package.json").read_text()).get("dependencies", {})
+    assert not (ci / "package-lock.json").exists()  # resolved from npm when a job runs, never locked
+    assert tuple(int(part) for part in PINNED_OPENCODE_VERSION.split(".")) >= OPENCODE_MINIMUM
 
 
 def test_post_approval_is_off_by_default_and_requires_docker_verification(workspace):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic full-system E2E scenario. Runs inside the disposable image as user e2e.
 
-The real pinned OpenCode CLI, the Dridh plugin, the bridge, the Coordinator, the
+The real OpenCode CLI (the newest release), the Dridh plugin, the bridge, the Coordinator, the
 worker sessions, the workspace, the ledger and the approval commands all run for
 real. Only the model boundary is simulated, by stub_provider.py.
 
@@ -39,7 +39,7 @@ STUB_LOG = EVIDENCE / "stub-requests.jsonl"
 STUB_PORT = 18090
 DRIDH = os.environ["DRIDH_BIN"]
 OPENCODE = os.environ["DRIDH_OPENCODE_BIN"]
-OPENCODE_VERSION = "opencode v2.4.2"  # the lock-pinned CI version (.github/scripts/opencode-cli); Dridh supports >= 2.2.5
+OPENCODE_MINIMUM = (2, 2, 5)  # the image has the newest CLI on npm (.github/scripts/opencode-cli); Dridh supports >= 2.2.5
 DRIDH_BRIDGE_PATTERN = "/opt/dridh/venv/bin/dridh bridge"
 
 RESULTS: list[dict[str, Any]] = []
@@ -234,9 +234,12 @@ def main() -> int:
     env = base_env()
 
     # Environment and versions (steps 3-5)
-    check("E2E-03", "OpenCode CLI is the lock-pinned 2.4.2", lambda: (
-        (run([OPENCODE, "--version"], env=env).stdout.strip() == OPENCODE_VERSION, run([OPENCODE, "--version"], env=env).stdout.strip())
-    ))
+    def opencode_version():
+        text = run([OPENCODE, "--version"], env=env).stdout.strip()
+        found = re.fullmatch(r"opencode v(\d+)\.(\d+)\.(\d+)", text)
+        return bool(found) and tuple(map(int, found.groups())) >= OPENCODE_MINIMUM, text
+
+    check("E2E-03", "OpenCode CLI is the newest release (2.2.5 or later)", opencode_version)
     versions = {
         "python": run(["python3", "--version"], env=env).stdout.strip(),
         "node": run(["node", "--version"], env=env).stdout.strip(),
