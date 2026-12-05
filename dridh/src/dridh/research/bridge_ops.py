@@ -38,6 +38,9 @@ ALLOWED: dict[str, frozenset[str]] = {
     "research.comparison.define": frozenset({RESEARCHER}),
     "research.comparison.map": frozenset({RESEARCHER}),
     "research.comparison.score": frozenset({RESEARCHER, COORDINATOR}),
+    "research.evidence.view": frozenset({RESEARCHER, COORDINATOR}),
+    "research.handoff.link": frozenset({COORDINATOR}),
+    "research.handoff.context": frozenset({COORDINATOR, "dridh/ideator", "dridh/technical-designer"}),
     "research.validate": frozenset({RESEARCHER, COORDINATOR}),
     "research.generate": frozenset({RESEARCHER, COORDINATOR}),
 }
@@ -130,7 +133,19 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
             ref = str(payload.get("evidence_id", ""))
             revision = payload.get("revision")
             return evidence.get(connection, workspace, ref, int(revision) if revision else None, with_text=True)
+        if operation == "research.handoff.context":
+            from dridh.research import handoff
+
+            return handoff.context(connection, str(payload.get("feature", "")))
         session_id = _session_id(payload)
+        if operation == "research.handoff.link":
+            from dridh.research import handoff
+
+            return handoff.link(connection, feature=str(payload.get("feature", "")), session_id=session_id, actor=actor)
+        if operation == "research.evidence.view":
+            from dridh.research import handoff
+
+            return handoff.evidence_view(connection, workspace, session_id)
         if operation == "research.status":
             return sessions.status(connection, session_id)
         if operation == "research.validate":

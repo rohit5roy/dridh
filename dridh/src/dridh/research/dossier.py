@@ -225,6 +225,14 @@ def render(dossier: dict[str, Any]) -> str:
                            for n in finding["numbers"]]]
         body.append("")
     section("Findings", body or ["(no findings)"])
+    if dossier["findings"]:
+        graph = ["```mermaid", "graph LR"]
+        for finding in dossier["findings"]:
+            node = finding["finding_id"].replace("-", "")
+            graph.append(f'  {node}["{finding["finding_id"]} {finding["classification"]}"]')
+            graph += [f'  {node} --> {e["evidence_id"].replace("-", "")}_{e["revision"]}["{e["evidence_id"]}@{e["revision"]}"]'
+                      for e in finding["evidence"]]
+        section("Evidence graph", [*graph, "```"])
     section("Analysis", _block(sections.get("analysis", "")))
     if dossier["calculations"]:
         calc = []
@@ -346,6 +354,14 @@ def dossier_revisions(connection: sqlite3.Connection, session_id: str) -> list[d
                     "decision": None if decided is None else {"decision": decided["decision"], "by": decided["actor_name"],
                                                               "at": decided["created_at"], "reason": decided["reason"]}})
     return out
+
+
+def dossier_json(connection: sqlite3.Connection, session_id: str, revision: int) -> dict[str, Any]:
+    row = connection.execute("SELECT dossier_json FROM research_dossier WHERE session_id=? AND revision=?",
+                             (session_id, revision)).fetchone()
+    if row is None:
+        raise _error("No such dossier revision.", f"{session_id} revision {revision}")
+    return json.loads(row[0])
 
 
 def latest_dossier(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
