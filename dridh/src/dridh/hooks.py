@@ -189,6 +189,10 @@ def _research_hook(request: Any, payload: dict[str, Any], session_id: str | None
                 connection, opencode_session_id=session_id, idle=_idle(payload.get("idle")),
                 busy=busy if isinstance(busy, int) and not isinstance(busy, bool) else None)}
         event = _name(payload.get("type"), "type")
+        if event == "tool.abort":  # the abort signal of a dridh_research call: its operation was rolled back
+            research_session = _name(payload.get("research_session"), "research_session")
+            executions.on_tool_abort(connection, research_session, session_id)
+            return {"recorded": True, "conclusion": "paused: interrupted"}
         seq, continuous = payload.get("seq"), payload.get("continuous_from")
         if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
             raise DridhError(ErrorCode.VALIDATION_FAILED, "seq must be the event's durable sequence number.")
