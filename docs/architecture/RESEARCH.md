@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 11.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 12.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -25,7 +25,8 @@
 > ranges carried through the calculator, defines the scoring boundaries, and states how prices in different currencies
 > are handled (§5.5, §5.7). Revision 11 completes the range contract for every calculator function, defines score
 > ranges for both scoring directions, binds `dridh research confirm` to a hash of what was confirmed (§5.7), and removes
-> an outdated currency remark (§16.2).
+> an outdated currency remark (§16.2). Revision 12 makes declared fixed bounds take precedence over the equal-values
+> rule, and has the person confirm the exact option set together with everything else (§5.7).
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -507,15 +508,16 @@ A comparison is more than a calculation. It has six parts, all recorded in the s
 
 | Part | What it is | Who decides |
 |---|---|---|
-| **Options** | What is compared, for example vendors that sell STO on its own, platforms that include it, open-source projects, building in house | Proposed by the Researcher in the plan |
+| **Options** | What is compared, for example vendors that sell STO on its own, platforms that include it, open-source projects, building in house | Proposed by the Researcher in the plan; **the exact set is confirmed by the person** |
 | **Criteria** | Each with a definition, what counts as evidence for it, a direction (higher or lower is better), a scoring rule and, for numbers, a unit (one currency for prices). For STO, for example: channels covered (email, SMS, push), optimisation target (opens, clicks, conversions), per-person or per-segment timing, API availability, fit with the existing sending code, data required, price at our volume, data location, lock-in | Proposed by the Researcher; **confirmed by the person** |
 | **Weights** | One per criterion, summing to 100 | **Confirmed by the person** |
 | **Evidence map** | For every option and criterion, one cell in one of three states (below) | The Researcher records it; the validator checks every cell |
 | **Scoring rules** | Fixed per criterion type (below), applied by Dridh | Declared with the criterion |
 | **Result** | Each option's weighted score, as a range when any input is uncertain, computed by Dridh, never by the model | Dridh |
 
-**Confirmation.** Criteria, weights and assumptions are confirmed together by the person with
-`dridh research confirm RS-NNN`. It is human-only, like every Dridh decision: refused in agent sessions and without an
+**Confirmation.** The person confirms the **exact option set, criteria, scoring rules, weights and assumptions
+together**, with `dridh research confirm RS-NNN`. An option the Researcher proposed becomes part of the comparison only
+through this confirmation. It is human-only, like every Dridh decision: refused in agent sessions and without an
 interactive terminal, and never available as a bridge operation.
 
 - What is confirmed is bound by hash: SHA-256 over a canonical JSON of the options, criteria (with rules, units and
@@ -559,14 +561,17 @@ Researcher should write each uncertain input once where the formula allows. A ca
 marked as such in its record and in the dossier, and so is every score that depends on it.
 
 **Numeric scoring.** For a criterion, Dridh takes every option's value that is `SUPPORTED` or `ASSUMPTION` (both
-ends of ranges included) and scales linearly between the best and the worst of them to 0..1, following the direction.
+ends of ranges included) and scales linearly between the best and the worst of them to 0..1, following the direction,
+unless the criterion declares fixed bounds (for example price from 0 to a stated budget), which then always define the
+scale, so scores do not move when options change. For every option that has a value, fixed bounds take precedence
+over the equal-values rule; a `MISSING` cell is always handled as missing, bounds or not.
 
 | Case | Rule |
 |---|---|
-| All scored values are equal (or only one option has one) | The criterion does not separate the options: every scored option gets 1 for it, and the dossier says the criterion did not separate them |
+| The criterion declares fixed bounds | **Always** the fixed-bound formula, whatever the values found: also when all values are equal and when only one option has a value. Values outside the bounds are clipped and reported. Example: budget 0 to INR 500,000, lower is better, two vendors both at INR 800,000: both score 0, not 1 |
+| No fixed bounds, and all scored values are equal (or only one option has one) | The criterion does not separate the options: every scored option gets 1 for it, and the dossier says the criterion did not separate them |
 | Every option is `MISSING` for the criterion | The criterion is not scored for anyone; its weight is reported as **unscored**, and totals are shown out of the scored weight (for example "62 of 80"), never silently re-weighted |
-| A criterion declares fixed bounds (for example price from 0 to a stated budget) | Scaling uses those bounds instead of the values found, so scores do not move when options change; values outside are clipped and reported |
-| An option is added or removed | The scale can move, so every score is recomputed. A scorecard records the exact option set it was computed over; a changed set is a new scorecard in a new dossier revision |
+| An option is added or removed | Without fixed bounds the scale can move, so every score is recomputed. A scorecard records the exact option set it was computed over; a changed set is a new scorecard in a new dossier revision |
 
 **Score ranges.** The numeric scoring rule is monotonic, so a value range maps to a score range through its
 endpoints. With `best` and `worst` the scale's ends for the criterion (from the values found, or from declared bounds):
@@ -825,7 +830,10 @@ it:
 - [ ] (R8) Score ranges for both directions (higher and lower is better), with fixed bounds and with clipping
 - [ ] (R8) `dridh research confirm` is refused to agents and without a terminal; scoring refuses when the current hash
       differs from the confirmed one; changing any option, criterion, rule, weight or assumption invalidates the
-      confirmation
+      confirmation; an option not in the confirmed set cannot be scored
+- [ ] (R8) Fixed bounds take precedence: equal values inside the bounds, equal values outside them (both clipped, for
+      example both 0 for lower-is-better above budget), and a single scored option with bounds all use the fixed-bound
+      formula; without bounds, equal values all score 1
 - [ ] (R8) Every scorecard re-computes identically from its recorded inputs, criteria, rules and weights; changing a
       weight or an assumption requires a new plan revision confirmed by the person
 
