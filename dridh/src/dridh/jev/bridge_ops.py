@@ -23,6 +23,10 @@ def dispatch_jev(request: BridgeRequest) -> dict[str, Any]:
             "The Jev decision tool is available only to Dridh OpenCode agents.",
             recovery="Call jev_decide from a Dridh agent session.",
         )
+    if request.operation == "jev.status":
+        return _status(request)
+    if request.operation == "jev.select":
+        return _select(request)
     # O-01 remains configurable; default access is restricted to the Coordinator.
     # Operators may opt in all Dridh agents or a named allowlist explicitly.
     access = os.environ.get("DRIDH_JEV_AGENT_ACCESS", "coordinator").strip().lower()
@@ -97,3 +101,41 @@ def dispatch_jev(request: BridgeRequest) -> dict[str, Any]:
         metadata={"request_id": request.request_id},
     )
     return evaluation.to_dict()
+
+
+def _status(request: BridgeRequest) -> dict[str, Any]:
+    """Which evaluator answers, whether the person should be asked to choose another, and what they can choose from."""
+    from dridh.jev import providers
+    from dridh.workspace.layout import workspace_exists
+
+    root = validate_workspace_root(request.workspace_root)
+    if not workspace_exists(root):  # nothing to evaluate yet: a plain answer, not an error, so the agent moves on
+        return {"workspace": False, "configured": False, "needs_choice": False, "providers": [], "ask": None, "presets": [],
+                "reason": "Dridh is not set up in this project yet; set the project up first."}
+    workspace = open_workspace(root)
+    state = providers.status(workspace)
+    state["presets"] = [{"id": key, "label": value["label"], "kind": value["kind"]} for key, value in providers.PRESETS.items()]
+    state["ask"] = ("Ask the person which evaluator to use: offer the configured providers and their models, or the fixed fallback. "
+                    "Apply their answer with jev.select; to add a new provider they must run `dridh jev setup` or use Settings in the panel."
+                    if state["needs_choice"] else None)
+    return state
+
+
+def _select(request: BridgeRequest) -> dict[str, Any]:
+    """Coordinator only. Moves an already-configured provider to first place, optionally with another model name."""
+    from dridh.jev import providers
+    from dridh.state.store import StateStore, append_ledger
+
+    caller = request.caller
+    if caller is None or caller.agent != "dridh/coordinator":
+        raise DridhError(ErrorCode.AUTHORIZATION_DENIED, "Only the Coordinator can select the evaluator, and only on the person's say-so.")
+    name, model = request.payload.get("provider"), request.payload.get("model")
+    if not isinstance(name, str) or not name:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "provider must be the name of a configured provider.")
+    if model is not None and (not isinstance(model, str) or not model.strip() or len(model) > 120):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "model must be a model name of at most 120 characters.")
+    workspace = open_workspace(validate_workspace_root(request.workspace_root))
+    chosen = providers.select(workspace, name, model=model)
+    with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
+        append_ledger(connection, "JEV_PROVIDER_SELECTED", f"agent:{caller.agent}", {"provider": name, "model": chosen[0].model})
+    return providers.status(workspace)

@@ -163,6 +163,28 @@ def check_workspace(project: Path | None) -> Check | None:
     return Check("workspace", "Project workspace", PASS, f"state schema version {version}, integrity ok")
 
 
+def check_jev(project: Path | None) -> Check | None:
+    """Which evaluator answers Jev's questions, from the settings and recorded health (no network call)."""
+    if project is None or not (project / ".opencode" / "dridh" / "workspace.json").is_file():
+        return None
+    try:
+        from dridh.jev import providers
+        from dridh.workspace.layout import open_workspace
+
+        state = providers.status(open_workspace(project))
+    except Exception as exc:  # noqa: BLE001 - a diagnostic must report, never raise
+        return Check("jev", "Jev evaluator", WARN, f"could not read the Jev settings: {type(exc).__name__}.", "Check dridh.yaml.")
+    first = state["providers"][0]
+    summary = f"{first['name']} · {first['model']} ({first['kind']}), key {first['key'].replace('_', ' ')}"
+    if state["needs_choice"]:
+        return Check("jev", "Jev evaluator", WARN, f"{summary}; it did not answer the last few times.", "Run `dridh jev check`, then `dridh jev setup` to choose another.")
+    if not state["configured"]:
+        return Check("jev", "Jev evaluator", WARN, "not set up; reviews use the fixed fallback without Jev's advice.", "Run `dridh jev setup` (optional).")
+    if first["key"] == "missing":
+        return Check("jev", "Jev evaluator", WARN, f"{summary}.", f"Export {first['key_env'] or 'OPENCODE_PROVIDER_CREDENTIAL'} or run `dridh jev setup`.")
+    return Check("jev", "Jev evaluator", PASS, summary)
+
+
 def check_sqlite() -> list[Check]:
     checks: list[Check] = []
     try:
@@ -246,6 +268,9 @@ def run_checks(
     workspace = check_workspace(project)
     if workspace is not None:
         checks.append(workspace)
+    jev = check_jev(project)
+    if jev is not None:
+        checks.append(jev)
     checks += [*check_sqlite(), *check_optional_packages(), check_git(run), check_glow(env, run), check_docker(run), check_credentials(env)]
     return checks
 

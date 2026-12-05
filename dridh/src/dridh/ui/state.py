@@ -16,6 +16,7 @@ from typing import Any
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.state.lifecycle import STAGES
 from dridh.state.store import StateStore
+from dridh.ui.activity import activity, discovery, trigger
 from dridh.workspace.layout import WorkspaceInfo
 
 STAGE_LABELS = {
@@ -261,6 +262,9 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
 
     lifecycle = FeatureLifecycle(info)
     features = lifecycle.list_features()
+    health = _health_summary(info)
+    ready = bool(health and health["discovery_ready"])
+    why_not = None if ready else "Index the code first." if info.mode == "existing" else "Dridh is not ready yet: see the health checks."
     if not features:
         setup = _setup(info)
         current = next((step for step in setup["steps"] if step["state"] == "current"), None)
@@ -268,7 +272,8 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
                   else {"kind": "create", "text": "Select Dridh/Coordinator (Shift+Tab) and describe a feature."})
         return {"workspace": str(info.project_root), "mode": info.mode, "feature": None, "features": [],
                 "setup": setup, "human_action": action, "code_index": _code_index(info), "metrics": _metrics_summary(info), "models": _models_headline(info),
-                "repositories": _repositories_summary(info), "automation": _automation_summary(info)}
+                "repositories": _repositories_summary(info), "automation": _automation_summary(info), "jev": _jev_summary(info),
+                "health": health, "activity": activity(info), "discovery": None, "trigger": trigger(info, None, None, ready, why_not)}
     active = [f for f in features if f["stage"] != "COMPLETED"]
     chosen = next((f for f in features if f["slug"] == feature_ref), None) if feature_ref else (active or features)[-1]
     if chosen is None:
@@ -280,6 +285,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
     runs = _runs(info, feature["id"])
     current = STAGES.index(feature["stage"])
     automation = _automation_summary(info)
+    found = discovery(info, feature)
     timeline = [{"stage": s, "label": STAGE_LABELS.get(s, s),
                  "state": "done" if i < current or feature["stage"] == "COMPLETED" else "current" if i == current else "todo"}
                 for i, s in enumerate(STAGES) if not (s == "CODEBASE_INDEXING" and feature.get("mode") != "existing")]
@@ -297,6 +303,11 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
         "repositories": _repositories_summary(info),
         "delivery": _delivery_summary(info, runs),
         "automation": automation,
+        "jev": _jev_summary(info),
+        "health": health,
+        "activity": activity(info),
+        "discovery": found,
+        "trigger": trigger(info, feature, found, ready, why_not),
     }
 
 
@@ -307,6 +318,27 @@ def _automation_action(automation: dict[str, Any]) -> dict[str, Any] | None:
     first = automation["notifications"][0]
     more = automation["open"] - 1
     return {"kind": "automation", "text": f"{first['title']}{f' (and {more} more)' if more else ''}: dridh automation notifications."}
+
+
+def _health_summary(info: WorkspaceInfo) -> dict[str, Any] | None:
+    """The quick health report (local state only) for the panel's status card and its toast."""
+    try:
+        from dridh.health import health
+
+        return health(info)
+    except Exception:  # noqa: BLE001 - a status card must never break the panel
+        return None
+
+
+def _jev_summary(info: WorkspaceInfo) -> dict[str, Any] | None:
+    """Which evaluator answers Jev's questions and whether the person should be asked to choose another."""
+    try:
+        from dridh.jev import providers
+
+        state = providers.status(info)
+    except Exception:  # noqa: BLE001 - a settings problem must not stop the panel from showing the feature
+        return None
+    return {key: state[key] for key in ("providers", "active", "model", "configured", "needs_choice", "covered_by_fallback", "reason")}
 
 
 def _automation_summary(info: WorkspaceInfo) -> dict[str, Any]:

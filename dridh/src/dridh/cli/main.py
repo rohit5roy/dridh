@@ -2589,6 +2589,22 @@ def ui_repositories(project: str = PROJECT_OPTION) -> None:
     typer.echo(dump(repos.describe(_workspace(project))))
 
 
+@ui_app.command("health")
+def ui_health(live: bool = typer.Option(False, "--live"), project: str = PROJECT_OPTION) -> None:
+    """The health report for the panels' Check again button: everything, with Jev tested when asked."""
+    from dridh.health import health
+
+    _emit(health(_workspace(project), full=True, live=live))
+
+
+@ui_app.command("jev")
+def ui_jev(project: str = PROJECT_OPTION) -> None:
+    """The Jev evaluator list, and the presets a picker offers."""
+    from dridh.jev import providers
+
+    _emit({**providers.status(_workspace(project)), "presets": providers.preset_list()})
+
+
 @ui_app.command("state")
 def ui_state(feature: str | None = typer.Option(None, "--feature"), project: str = PROJECT_OPTION) -> None:
     """Feature, stages, documents, reviews, runs and the next human action."""
@@ -2666,6 +2682,162 @@ def recovery_restore(
 
     path = WorktreeManager(_workspace(project).project_root).restore_snapshot(ref, Path(directory).resolve())
     _emit({"restored": ref, "directory": str(path)})
+
+
+@app.command("health")
+def health_command(
+    live: bool = typer.Option(False, "--live", help="Also send Jev's first provider one tiny sample question (no project data)."),
+    quick: bool = typer.Option(False, "--quick", help="Local checks only: skip git, Docker and OpenCode."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """Is Dridh ready here? Workspace, agent model credentials, Jev, the code index, repositories, automation, and (unless --quick) git, Docker and OpenCode."""
+    from dridh.health import health
+
+    _emit(health(_workspace(project), full=not quick, live=live), "health")
+
+
+jev_app = typer.Typer(
+    help="Jev, the advisory evaluator: see which provider and model answer, test them, and switch. Jev only advises; "
+         "people and Dridh's own checks decide.",
+    no_args_is_help=True)
+app.add_typer(jev_app, name="jev")
+
+
+def _jev_human_only() -> None:
+    """Changing the provider changes where project summaries are sent, so only a person at a terminal does it."""
+    from dridh.approvals.human_approval import refuse_agent_session
+
+    refuse_agent_session()
+
+
+def _jev_spec(project: str, name: str | None):  # type: ignore[no-untyped-def]
+    from dridh.jev import providers
+
+    workspace = _workspace(project)
+    listed = providers.specs(workspace)
+    if name is None:
+        return workspace, listed
+    chosen = [spec for spec in listed if spec.name == name]
+    if not chosen:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"'{name}' is not a configured Jev provider.",
+                         details=(f"configured: {', '.join(spec.name for spec in listed)}",))
+    return workspace, chosen
+
+
+@jev_app.command("status")
+def jev_status(project: str = PROJECT_OPTION) -> None:
+    """The providers in priority order, whether each one's key is set, and how each last answered."""
+    from dridh.jev import providers
+
+    _emit(providers.status(_workspace(project)), "jev-status")
+
+
+@jev_app.command("check")
+def jev_check(provider: str | None = typer.Option(None, "--provider", help="Test only this one."), project: str = PROJECT_OPTION) -> None:
+    """Send each provider a tiny sample question (no project data) and say whether it answers."""
+    from dridh.jev import providers
+
+    _workspace_value, chosen = _jev_spec(project, provider)
+    results = [providers.probe(spec) for spec in chosen]
+    _emit({"ok": True, "passed": all(item["ok"] for item in results), "results": results}, "jev-check")
+
+
+@jev_app.command("models")
+def jev_models(
+    provider: str | None = typer.Option(None, "--provider", help="A configured provider."),
+    preset: str | None = typer.Option(None, "--preset", help="Or a provider not saved yet: opencode, openrouter, litellm, ollama or custom."),
+    base_url: str | None = typer.Option(None, "--base-url"),
+    key_env: str | None = typer.Option(None, "--key-env", help="NAME of the environment variable that holds the key."),
+    contains: str = typer.Option("", "--contains", help="Only models whose name has this text."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """The models a provider offers (OpenRouter, LiteLLM, Ollama...). SystemOne publishes no list."""
+    from pydantic import ValidationError
+
+    from dridh.jev import providers
+
+    if preset:
+        try:
+            spec = providers.draft_spec(preset, base_url=base_url, key_env=key_env)
+        except ValidationError as exc:
+            raise DridhError(ErrorCode.CONFIGURATION_ERROR, "That provider setting is not valid.", details=(providers.describe(exc)[:300],)) from None
+    else:
+        spec = _jev_spec(project, provider)[1][0]
+    listing = providers.list_models(spec)
+    listing["models"] = [m for m in listing["models"] if contains.lower() in m["id"].lower()]
+    _emit({"provider": spec.name, **listing})
+
+
+@jev_app.command("setup")
+def jev_setup(project: str = PROJECT_OPTION) -> None:
+    """Guided setup: choose where Jev's advice comes from, pick a model, test it and save. Asks for the NAME of the key's variable, never the key."""
+    from dridh.jev import wizard
+
+    _jev_human_only()
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "Guided setup needs a terminal.",
+                         recovery="Use `dridh jev add --preset openrouter --model <name>` in scripts.")
+    io = wizard.IO(say=typer.echo, ask=lambda prompt, default: typer.prompt(prompt, default=default if default is not None else "", show_default=bool(default)))
+    _emit(wizard.run(_workspace(project), io))
+
+
+@jev_app.command("add")
+def jev_add(
+    preset: str = typer.Option(..., "--preset", help="opencode, openrouter, litellm, ollama or custom."),
+    model: str = typer.Option(..., "--model", help="The model name (`dridh jev models` lists them)."),
+    name: str | None = typer.Option(None, "--name", help="Default: the preset's name."),
+    base_url: str | None = typer.Option(None, "--base-url", help="Required for custom; optional for the others."),
+    key_env: str | None = typer.Option(None, "--key-env", help="NAME of the environment variable that holds the key."),
+    fallback: bool = typer.Option(False, "--fallback", help="Add as a fallback instead of the first choice."),
+    test: bool = typer.Option(True, "--test/--no-test", help="Test before saving (sample text only)."),
+    test_only: bool = typer.Option(False, "--test-only", help="Test and report; save nothing."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """Add or replace a provider without prompts (for scripts)."""
+    from dridh.config.dridh_yaml import JevProviderConfig
+    from dridh.jev import providers
+
+    _jev_human_only()
+    if preset not in providers.PRESETS:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"Unknown preset '{preset}'.", details=(f"choose from: {', '.join(providers.PRESETS)}",))
+    chosen = providers.PRESETS[preset]
+    address = base_url or chosen["base_url"]
+    if not address:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "A custom provider needs --base-url.")
+    try:
+        config = JevProviderConfig(name=name or preset, kind=chosen["kind"], base_url=address, model=model, key_env=key_env or chosen["key_env"])
+    except ValueError as exc:
+        raise DridhError(ErrorCode.CONFIGURATION_ERROR, "That provider setting is not valid.", details=(providers.describe(exc)[:300],)) from None
+    workspace = _workspace(project)
+    spec = providers.ProviderSpec(config.name, config.kind, config.base_url, config.model, config.key_env, config.timeout_seconds)
+    result = providers.probe(spec) if (test or test_only) else None
+    if test_only:
+        _emit({"ok": True, "passed": bool(result and result["ok"]), "saved": False, "test": result})
+        return
+    if result is not None and not result["ok"]:
+        raise DridhError(ErrorCode.JEV_UNAVAILABLE, f"Not saved: the test failed. {result['detail']}", recovery="Fix it and run the command again, or add --no-test.")
+    saved = providers.upsert(workspace, config, first=not fallback)
+    _emit({"ok": True, "test": result, "providers": [item.public() for item in saved]})
+
+
+@jev_app.command("use")
+def jev_use(name: str, model: str | None = typer.Option(None, "--model", help="Switch to this model too."), project: str = PROJECT_OPTION) -> None:
+    """Make an already-configured provider the first choice."""
+    from dridh.jev import providers
+
+    _jev_human_only()
+    providers.select(_workspace(project), name, model=model)
+    _emit(providers.status(_workspace(project)), "jev-status")
+
+
+@jev_app.command("remove")
+def jev_remove(name: str, project: str = PROJECT_OPTION) -> None:
+    """Remove a provider from the list."""
+    from dridh.jev import providers
+
+    _jev_human_only()
+    providers.remove(_workspace(project), name)
+    _emit(providers.status(_workspace(project)), "jev-status")
 
 
 automation_app = typer.Typer(

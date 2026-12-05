@@ -17,8 +17,9 @@ from dridh.common.redaction import redact
 from dridh.workspace.paths import validate_workspace_root
 
 PROTOCOL_VERSION = dridh.BRIDGE_PROTOCOL_VERSION
-RUNTIME_OPERATIONS = frozenset({"runtime.ping", "runtime.info"})
-JEV_OPERATIONS = frozenset({"jev.decide"})
+RUNTIME_OPERATIONS = frozenset({"runtime.ping", "runtime.info", "runtime.health"})
+# jev.status reads; jev.select reorders providers a person already configured (it can never add an address or a key).
+JEV_OPERATIONS = frozenset({"jev.decide", "jev.status", "jev.select"})
 IDEATOR_OPERATIONS = frozenset({"ideator.start", "ideator.answer", "ideator.status", "ideator.generate", "ideator.parity", "ideator.gate"})
 DESIGNER_OPERATIONS = frozenset({"designer.start", "designer.answer", "designer.status", "designer.generate", "designer.parity", "designer.gate"})
 PLANNER_OPERATIONS = frozenset({"planner.start", "planner.clarify", "planner.status", "planner.generate", "planner.sync", "planner.gate"})
@@ -266,6 +267,19 @@ def _dispatch(request: BridgeRequest) -> BridgeSuccess:
         }
     elif request.operation == "runtime.info":
         data = _runtime_info(workspace_root)
+    elif request.operation == "runtime.health":
+        from dridh.health import health
+        from dridh.workspace.layout import open_workspace, workspace_exists
+
+        if workspace_exists(workspace_root):
+            data = health(open_workspace(workspace_root), full=False, live=request.payload.get("live") is True)
+        else:
+            from dridh.hooks import SETUP_QUESTION
+
+            data = {"healthy": False, "workspace": False, "summary": "Dridh is not set up in this project yet.", "checks": [], "discovery_ready": False,
+                    "problems": ["Workspace: this project is not set up yet."],
+                    "setup": {"needed": True, "ask": SETUP_QUESTION, "modes": ["new", "existing"], "then": "workspace.init {mode}",
+                              "existing_then": "code_reacher.index"}}
     elif request.operation in ORCHESTRATION_OPERATIONS:
         from dridh.orchestration.bridge_ops import dispatch_orchestration
 

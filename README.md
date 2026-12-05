@@ -206,6 +206,8 @@ The plugin adds Dridh to OpenCode's terminal interface without modifying OpenCod
   OpenCode shows either its sidebar or a panel, not both.
 - **Reviewer**: documents rendered with glow; Mermaid flowcharts, sequence and ER diagrams drawn as text; `r` shows the
   stored source.
+- `/dridh-evaluator` chooses which provider and model give Jev's advice: pick, test, save. The overview warns when the first choice has stopped answering.
+- `/dridh-health` shows what is wrong and how to fix it. `/dridh-feature` starts a feature or its discovery on purpose: nothing starts by itself, and the panel says what Dridh is doing and how far discovery is.
 - `/dridh-next` does the next human step. Approvals still use the typed confirmation, in Dridh's own terminal prompt.
 
 ![The document reviewer in OpenCode's session panel, rendered by glow](docs/site/assets/img/opencode-panel-reviewer.png)
@@ -236,6 +238,8 @@ follows the app's light and dark themes. OpenCode's browser version does not loa
 | Deviations | `dridh ledger approve LDG-NN --reviewer <name>`, `dridh ledger reject`, `dridh ledger draft --story <blocked story>` |
 | Other repositories | `dridh repo list`, `dridh repo add <name> <folder or URL>`, `dridh repo clone <name>`, `dridh repo move <name> <folder>`, `dridh code search "<query>" --repository <name>` |
 | Merge | `dridh deliver merge <run_id>` (with `delivery.merge: true`): dependency order across repositories, documents last |
+| Which evaluator gives Jev's advice | `dridh jev status`; `dridh jev setup` picks a provider (OpenCode SystemOne, OpenRouter, LiteLLM, a local server) and a model, tests it and saves it. `/dridh-evaluator` in OpenCode, or **Evaluator (Jev) → Change...** in the desktop panel, does the same. See [Jev providers](docs/architecture/JEV-PROVIDERS.md) |
+| Is Dridh ready here? | `dridh health` (add `--live` to test Jev). The panels show the same, and warn once when something needs attention. See [Health and activity](docs/architecture/HEALTH-AND-ACTIVITY.md) |
 | Check the setup | `dridh doctor` |
 | Safety | `dridh backup`, `dridh restore`, `dridh integrity`, `dridh recovery` |
 | Upgrade | run the install command again (or `dridh upgrade` after installing a newer wheel) |

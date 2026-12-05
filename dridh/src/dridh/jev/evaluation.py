@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from dridh.common.redaction import redact
-from dridh.jev import JevClient, JevQuestion, JevStatus
+from dridh.jev import JevClient, JevQuestion, JevStatus  # noqa: F401  (JevClient is re-exported for callers)
 from dridh.state.execution import JevRepository
 from dridh.state.store import StateStore, utc_now
 from dridh.workspace.layout import WorkspaceInfo
@@ -92,10 +92,28 @@ def default_evaluation_questions(task_type: str = "agent_turn") -> list[JevQuest
     ]
 
 
+def _health_status(status: str) -> str:
+    if status == JevStatus.ANSWERED.value:
+        return "HEALTHY"
+    if status in {JevStatus.UNAVAILABLE.value, JevStatus.TIMEOUT.value, JevStatus.QUOTA_EXHAUSTED.value}:
+        return "UNAVAILABLE"
+    return "DEGRADED"
+
+
+def _provider_label(outcome: Any, client: Any) -> str:
+    """The provider recorded with an evaluation. The default keeps its historical label so earlier records stay comparable."""
+    name = getattr(outcome, "provider", "") or getattr(client, "name", "opencode")
+    return "opencode-system-one" if name == "opencode" else name
+
+
 class JevEvaluationService:
     def __init__(self, workspace: WorkspaceInfo, *, client: JevClient | None = None) -> None:
         self.workspace = workspace
-        self.client = client or JevClient()
+        if client is None:
+            from dridh.jev.providers import build_chain
+
+            client = build_chain(workspace)
+        self.client = client
 
     def evaluate(
         self,
@@ -150,11 +168,6 @@ class JevEvaluationService:
             decision = "FALLBACK_DETERMINISTIC"
 
         status = "SUCCEEDED" if outcome.decided_by_jev else "FALLBACK"
-        provider_status = (
-            "HEALTHY" if outcome.status is JevStatus.ANSWERED
-            else "UNAVAILABLE" if outcome.status in {JevStatus.UNAVAILABLE, JevStatus.TIMEOUT, JevStatus.QUOTA_EXHAUSTED}
-            else "DEGRADED"
-        )
         detail = str(redact(outcome.detail))[:500]
         rationale = detail
         if deterministic_findings:
@@ -180,6 +193,9 @@ class JevEvaluationService:
                 }
                 for question in questions
             ],
+            "provider": outcome.provider or getattr(self.client, "name", "opencode"),
+            "provider_kind": outcome.kind or "systemone",
+            "confidence_basis": "self_reported" if outcome.self_reported else "model_probabilities",
             "attempts": outcome.attempts,
             "used_fallback": outcome.used_fallback,
             "answers": answers,
@@ -195,8 +211,8 @@ class JevEvaluationService:
                     evaluation_id=evaluation_id,
                     subject_type=subject_type,
                     subject_id=subject_id,
-                    provider="opencode-system-one",
-                    model=self.client.model,
+                    provider=_provider_label(outcome, self.client),
+                    model=outcome.model or self.client.model,
                     input_sha=input_sha,
                     status=status,
                     decision=decision,
@@ -229,15 +245,17 @@ class JevEvaluationService:
                         rationale=question.instructions[:500],
                         evidence={"answer": answer} if isinstance(answer, dict) else {},
                     )
-                repository.provider_health(
-                    health_id=str(uuid.uuid4()),
-                    provider="opencode-system-one",
-                    model=self.client.model,
-                    status=provider_status,
-                    latency_ms=latency_ms,
-                    error_code=None if outcome.decided_by_jev else outcome.status.value,
-                    metadata={"evaluation_id": evaluation_id, "evaluation_level": evaluation_level},
-                )
+                trail = outcome.trail or ((outcome.provider or getattr(self.client, "name", "opencode"), outcome.model or self.client.model, outcome.status.value),)
+                for index, (asked, asked_model, asked_status) in enumerate(trail):
+                    repository.provider_health(
+                        health_id=str(uuid.uuid4()),
+                        provider=asked,
+                        model=asked_model,
+                        status=_health_status(asked_status),
+                        latency_ms=latency_ms if index == len(trail) - 1 else None,
+                        error_code=None if asked_status == JevStatus.ANSWERED.value else asked_status,
+                        metadata={"evaluation_id": evaluation_id, "evaluation_level": evaluation_level},
+                    )
 
         return JevEvaluationResult(
             evaluation_id=evaluation_id,

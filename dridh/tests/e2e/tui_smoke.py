@@ -3,11 +3,11 @@
 
 The scenario is a person's first run in a project:
 
-  1. home screen of a project with no Dridh workspace: "dridh · type /dridh to set up"
+  1. home screen of a project with no Dridh workspace: "dridh · not set up · type /dridh"
   2. /dridh: "Set up Dridh" (new or existing codebase)
   3. choosing "New codebase": the overview shows the setup steps (step 2 of 2: start a feature)
   4. back on the home screen: "dridh · setup 2/2"
-  5. /cd into another folder (code, no workspace): the TUI follows OpenCode there: "type /dridh to set up"
+  5. /cd into another folder (code, no workspace): the TUI follows OpenCode there: "not set up · type /dridh"
   6. /dridh there, "Existing codebase": indexing starts in the background, its progress in the status line
      behind the working spinner, and the spinner below the setup steps in the panel
   7. "Code indexed (N files)": the setup moves to step 3 of 3, OpenCode stays in that folder; then, as after an upgrade
@@ -394,7 +394,7 @@ def main() -> int:
                 capture_multi_repository_merge(smoke, Path(args.multi_project).resolve(), args.merge_phrase or "", dridh)
                 return 0
             if args.first_run_only:
-                smoke.wait("1-first-run", "dridh · type /dridh to set up", timeout=120)
+                smoke.wait("1-first-run", "dridh · not set up · type /dridh", timeout=120)
                 keys("/dridh")
                 time.sleep(1)
                 keys("Enter")
@@ -407,7 +407,7 @@ def main() -> int:
                 keys(f"/cd {other}")
                 time.sleep(1)
                 keys("Enter", "Enter")
-                smoke.wait("5-cd-status", "dridh · type /dridh to set up", capture=False)
+                smoke.wait("5-cd-status", "dridh · not set up · type /dridh", capture=False)
                 keys("/dridh")
                 time.sleep(1)
                 keys("Enter")
@@ -460,8 +460,20 @@ def main() -> int:
             keys("Down", "Enter")  # the second option: Existing codebase
             smoke.glimpse("6b-indexing-in-the-background", rf"[\u2800-\u28ff] .*indexing \d+/{OTHER_FILES} files")  # spinner + progress
             smoke.glimpse("6c-working-in-the-panel", r"[\u2800-\u28ff] indexing the code", timeout=5)  # the panel's spinner, below the steps
-            smoke.wait("7-indexed", f"Code indexed ({OTHER_FILES} files)", timeout=240, forbid=raw_json)
-            smoke.wait("7a-setup-step-3", "Setup · step 3 of 3")
+            # The success toast is transient and may be replaced by a health notification. The setup
+            # checklist is durable UI state; verify it first, then assert the completed index in SQLite.
+            smoke.wait("7-indexed", "Setup · step 3 of 3", timeout=240, forbid=raw_json)
+            database = other / ".opencode" / "dridh" / "state" / "dridh.sqlite"
+            with closing(sqlite3.connect(database)) as connection:
+                indexed = connection.execute(
+                    "SELECT status, files_seen FROM code_index_run WHERE status='SUCCEEDED' "
+                    "ORDER BY started_at DESC, rowid DESC LIMIT 1"
+                ).fetchone()
+            if indexed is None or indexed[0] != "SUCCEEDED" or indexed[1] < OTHER_FILES:
+                raise StepFailed(f"7-indexed: setup completed without a successful index of {OTHER_FILES} files; latest run={indexed!r}")
+            smoke.steps.append({"step": "7a-index-database-verified", "saw": f"SUCCEEDED index with {indexed[1]} files"})
+            # Keep the required setup-step screenshot as a separate, stable piece of evidence.
+            smoke.wait("7a-setup-step-3", "Setup · step 3 of 3", timeout=30, forbid=raw_json)
             workspace = json.loads((other / ".opencode" / "dridh" / "workspace.json").read_text())
             if workspace.get("mode") != "existing":
                 raise StepFailed(f"7-indexed: workspace mode is {workspace.get('mode')!r}, expected 'existing'")
@@ -473,7 +485,6 @@ def main() -> int:
 
             # An upgrade changes the search model or the embedded text: the stored vectors are then stale (made as an
             # older release made them), and the panel re-indexes in the background on its own.
-            database = other / ".opencode" / "dridh" / "state" / "dridh.sqlite"
             with closing(sqlite3.connect(database)) as connection, connection:
                 connection.execute("UPDATE code_embedding SET model='BAAI/bge-small-en-v1.5'")
             smoke.wait("7c-search-model-changed", "Code search was improved", forbid=raw_json)

@@ -24,7 +24,15 @@ from typing import Any
 from dridh.common.errors import DridhError, ErrorCode
 
 HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event"})
-MAX_CONTEXT_CHARS = 900
+MAX_CONTEXT_CHARS = 1400
+SETUP_QUESTION = "Set up Dridh here: is this a new codebase or an existing repository?"
+SETUP_CONTEXT = (
+    "Dridh is not set up in this project yet. Unless workspace.init already succeeded in this conversation, set it up "
+    f"yourself before anything else: ask the person once, with the question tool, \"{SETUP_QUESTION}\" (options: New codebase, "
+    "Existing repository, Not now). On their answer call workspace.init with mode new or existing; never guess the mode and "
+    "never send them to /dridh or dridh init for this. For an existing repository, then index the code (code_reacher.index) "
+    "and say it can take a few minutes. If they say not now, answer what they asked and do not ask again in this session."
+)
 _NAME = re.compile(r"^[A-Za-z0-9_.:/-]{1,120}$")
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 
@@ -50,18 +58,27 @@ def _workspace(request: Any):  # type: ignore[no-untyped-def]
 def context_text(state: dict[str, Any]) -> str:
     """The compact context block a Dridh agent sees at the top of its request."""
 
+    lines: list[str] = []
     feature = state.get("feature")
     if not feature:
-        return ("Dridh workspace: no feature yet. Ask the person what they want to build, then create the feature "
-                "(coordinator.create_feature). Approvals are human-only.")
-    lines = [f"Dridh workspace ({state.get('mode') or 'unknown'} codebase). Feature '{feature['slug']}': stage "
-             f"{feature['stage']} ({feature.get('stage_label') or feature['stage']}), status {feature['status']}."]
-    action = state.get("human_action")
-    if action:
-        lines.append(f"Next human step: {action['text']}")
-    blockers = [b for b in feature.get("blockers") or [] if b != "The feature is complete."]
-    if blockers:
-        lines.append("Blockers: " + "; ".join(blockers[:3]))
+        lines.append("Dridh workspace: no feature yet. Nothing starts by itself: if the person describes something to build, "
+                     "ask 'Start a feature for this?' and only then create it (coordinator.create_feature). Questions are just questions.")
+    else:
+        lines.append(f"Dridh workspace ({state.get('mode') or 'unknown'} codebase). Feature '{feature['slug']}': stage "
+                     f"{feature['stage']} ({feature.get('stage_label') or feature['stage']}), status {feature['status']}.")
+        action = state.get("human_action")
+        if action:
+            lines.append(f"Next human step: {action['text']}")
+        blockers = [b for b in feature.get("blockers") or [] if b != "The feature is complete."]
+        if blockers:
+            lines.append("Blockers: " + "; ".join(blockers[:3]))
+        found = state.get("discovery")
+        if found:
+            lines.append(f"Discovery: {found['answered']} of {found['total']} topics answered"
+                         + (f"; next topic: {found['next']}." if found.get("next") else "; generate the use cases next." if found.get("ready_to_generate") else "."))
+    problems = (state.get("health") or {}).get("problems") or []
+    if problems:
+        lines.append("Dridh health: " + " | ".join(p[:110] for p in problems[:3]) + ". Mention this to the person once, briefly.")
     lines.append("Dridh's state is authoritative: read it with coordinator.get_context before acting. Approvals, checklist "
                  "ticks, starting execution and completing a feature are human-only; never claim them.")
     return "\n".join(lines)[:MAX_CONTEXT_CHARS]
@@ -96,7 +113,7 @@ def dispatch_hook(request: Any) -> dict[str, Any]:
         if request.operation == "hook.context":
             info = _workspace(request)
             if info is None:
-                return {"text": ""}
+                return {"text": SETUP_CONTEXT}
             from dridh.ui.state import workspace_state
 
             return {"text": context_text(workspace_state(info))}

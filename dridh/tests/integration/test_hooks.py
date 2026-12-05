@@ -42,12 +42,14 @@ def test_context_for_a_dridh_agent_summarises_feature_stage_and_rules(project: P
     assert "Feature 'add-farewell'" in text and "Approvals, checklist ticks" in text and len(text) <= 900
 
 
-def test_context_is_empty_for_ordinary_agents_and_for_projects_without_dridh(project: Path, tmp_path: Path) -> None:
+def test_ordinary_agents_get_no_context_and_a_project_without_dridh_gets_only_the_set_up_instruction(project: Path, tmp_path: Path) -> None:
     assert _call(project, "hook.context", {"agent": "build", "session_id": "ses_1"})["text"] == ""
     plain = tmp_path / "plain"
     plain.mkdir()
-    assert _call(plain, "hook.context", {"agent": "dridh/coordinator", "session_id": "ses_1"})["text"] == ""
-    assert not (plain / ".opencode").exists()
+    assert _call(plain, "hook.context", {"agent": "build", "session_id": "ses_1"})["text"] == ""  # not a Dridh agent: nothing
+    text = _call(plain, "hook.context", {"agent": "dridh/coordinator", "session_id": "ses_1"})["text"]
+    assert "not set up" in text and "workspace.init" in text and "never guess the mode" in text
+    assert not (plain / ".opencode").exists()  # telling the agent writes nothing: only workspace.init, after the answer, does
 
 
 def test_tool_call_metadata_is_recorded_without_the_input(project: Path) -> None:

@@ -58,7 +58,7 @@ test("a project without a workspace is a first run: /dridh offers setup instead 
   assert.match(source, /if \(unset\(\)\) void setUp\(\)/)
   assert.ok(source.includes('dridhJson(["init", "--mode", mode], root())'), "setup runs dridh init with the chosen mode")
   assert.ok(source.includes('value: "new"') && source.includes('value: "existing"'), "the person chooses; the mode is never guessed")
-  assert.ok(source.includes("dridh · type /dridh to set up"), "the status line explains how to start")
+  assert.ok(source.includes("dridh · not set up · type /dridh, or select Dridh/Coordinator and say anything"), "the status line explains how to start")
 })
 
 test("the TUI follows OpenCode to another folder (/cd) instead of keeping the one it started in", () => {
