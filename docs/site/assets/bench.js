@@ -82,7 +82,7 @@ const SCRIPTED = ["documents validated", "contracts matched", "file ownership ch
 const GATES = ["document valid", "contract matches", "tests pass", "flow proven", "approved, never by an agent"];
 const SMALL_VS_BIG = [ // [measure, gte-small share, gte-modernbert-base share, labels, note]
   ["search quality", 0.895, 0.912, "gte-small 0.895", "4.5× larger 0.912", "within 0.017"],
-  ["speed", 1, 0.336, "gte-small 1.13×", "0.38×", "3× faster"],
+  ["indexing speed", 1, 0.336, "gte-small 1.13×", "4.5× larger 0.38×", "3× faster"],
   ["download", 0.223, 1, "134 MB", "600 MB", "a quarter of the size"],
 ];
 const ACCURACY_STATS = [
@@ -363,7 +363,7 @@ function valuePanel(host) {
   });
   // small beats big: the shipped search model against one 4.5 times its size
   const vs = el("div", "versus");
-  vs.append(el("div", "scripted-title", "small beats big: the shipped search model vs one 4.5× its size"));
+  vs.append(el("div", "scripted-title", "small beats big: the shipped search model vs one 4.5× its size (speed × the previous model, bge-small)"));
   for (const [label, small, big, smallText, bigText, better] of SMALL_VS_BIG) {
     const row = el("div", "vs-row");
     const pair = el("div", "vs-pair");
