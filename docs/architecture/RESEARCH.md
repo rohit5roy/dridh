@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 7.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 8.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -16,7 +16,9 @@
 > `dridh recovery migration --continue` a fully checked, audited operation (§2.1), and adds interruption tests for
 > every rollback sub-step (§14). Revision 7 keeps the lock file out of backups and restores (§2.4), sorts row hashes
 > on disk so memory does not grow with table size (§2.1), and treats `foreign_keys` as a connection invariant rather
-> than part of the fingerprint (§2.1).
+> than part of the fingerprint (§2.1). Revision 8 makes the backup wording consistent with the exclusions of §2.4
+> (§2.1, §6) and guarantees that the fingerprint's temporary storage really is on disk and outside the workspace,
+> whatever the SQLite build or environment (§2.1).
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -72,7 +74,7 @@ recovery:
 | Step | What | If it fails or the process dies here |
 |---|---|---|
 | 1. Lock | Take the workspace lock (§2.4) exclusively, so no other Dridh process uses the workspace and two OpenCode windows never migrate the same database | Nothing changed |
-| 2. Back up | The existing backup routine (`dridh backup`): an SQLite online snapshot plus every file under `.opencode/dridh/`, written atomically. It refuses destinations inside the workspace, so pre-migration backups go to `$XDG_DATA_HOME/dridh/backups/<workspace-id>/pre-migration-20-to-21-<time>.zip` (default `~/.local/share/dridh/…`). | No backup, no migration; the database is untouched |
+| 2. Back up | The existing backup routine (`dridh backup`): an SQLite online snapshot plus every eligible file under `.opencode/dridh/` (all except the exclusions in §2.4: the lock file, rollback markers and intent records), written atomically. It refuses destinations inside the workspace, so pre-migration backups go to `$XDG_DATA_HOME/dridh/backups/<workspace-id>/pre-migration-20-to-21-<time>.zip` (default `~/.local/share/dridh/…`). | No backup, no migration; the database is untouched |
 | 3. Verify the backup | Re-open the archive: the snapshot passes `integrity_check`, reports the source schema version, its ledger chain verifies, and the archive's file list and hashes match what was written | The migration does not start; the bad archive is removed |
 | 4. Intent record | Write `state/migration-intent.json` atomically: from, to, backup path and hash, and the database's **stable hash** (below) before migration | Recovery (below) finds no intent, or an intent whose database still has its recorded hash |
 | 5. Migrate and check, in one transaction | `BEGIN IMMEDIATE`; every step; then inside the same transaction `PRAGMA integrity_check`, `PRAGMA foreign_key_check` and the ledger chain verification; then the new `schema_version` in `meta` and the `schema_migration` log row (from, to, Dridh version, time, backup path); then `COMMIT` | Any failure rolls back: the version and log row were never visible, the database is exactly as before |
@@ -110,6 +112,21 @@ directory outside the workspace, and read back with `ORDER BY`. SQLite's own sor
 not fit its cache, so memory stays bounded by the cache size whatever the row count; disk use is about 32 bytes per row
 of the largest table, plus index overhead, checked against free space before starting. The sorted hashes are streamed
 into the table digest, and the temporary table and its files are removed afterwards, also after a failure.
+
+**The on-disk guarantee holds on every SQLite build and environment:**
+
+- **Effective mode, not requested mode.** SQLite's compile-time `SQLITE_TEMP_STORE` can override
+  `PRAGMA temp_store`: a build with `TEMP_STORE=3` always keeps temporary data in memory. Before fingerprinting, Dridh
+  reads `PRAGMA compile_options`, refuses to proceed when `TEMP_STORE=3`, sets `PRAGMA temp_store = FILE` and reads it
+  back, refusing unless it reports file storage. The refusal says why and names the SQLite build.
+- **Directory outside the workspace.** On Unix-like systems SQLite chooses its temporary directory from
+  `SQLITE_TMPDIR`, then `TMPDIR`, then `/var/tmp`, `/usr/tmp`, `/tmp`, and finally the **current directory**, and it
+  reads that choice once per process. So the fingerprint runs in a **separate subprocess** started with
+  `SQLITE_TMPDIR` set to a fresh directory Dridh created under its cache folder (`$XDG_CACHE_HOME/dridh/tmp/<id>/`,
+  never inside any workspace) and with that same directory as its **working directory**, so even SQLite's last
+  fallback stays outside the workspace. Dridh checks the directory exists, is writable, and resolves (symbolic links
+  followed) to a path outside every workspace involved, before starting the subprocess, and removes it afterwards.
+- The subprocess returns only the fingerprint, or an error; it opens the database read-only.
 
 (An order-independent sum of row hashes would avoid sorting altogether, but additive multiset hashes are weaker
 against crafted collisions; a sort keeps the fingerprint as strong as SHA-256.)
@@ -475,7 +492,8 @@ it in its method section.
 
 - The workspace `.gitignore` written by `dridh init` ignores `state/` and `logs/` only, so captures live under
   `state/`.
-- **Backup and restore:** `dridh backup` already archives every file under `.opencode/dridh/`, so `state/research/` is
+- **Backup and restore:** `dridh backup` archives every eligible file under `.opencode/dridh/` (all except the
+  exclusions in §2.4), so `state/research/` is
   included; `dridh restore` puts it back, and `dridh integrity` checks every capture against its `content_sha256`.
 - **Retention:** evidence cited by any dossier revision is kept for as long as the workspace exists. Captures never
   cited become eligible **30 days after their session is closed**, and are removed only by `dridh research prune`: a
@@ -669,6 +687,11 @@ it:
 - [ ] A large synthetic table (millions of rows, no primary key, many duplicates) fingerprints with memory bounded by
       the configured cache, not by the row count, gives the same result as the in-memory reference on a small sample,
       and leaves no temporary files behind, including after an injected failure
+- [ ] Fingerprinting refuses when the effective temporary storage is memory: a build reporting `TEMP_STORE=3`, or
+      `temp_store` not reading back as file storage
+- [ ] The fingerprint subprocess's temporary files are created only in its own directory outside the workspace, even
+      when `TMPDIR` points into the workspace and the parent process's working directory is the workspace; the
+      directory is removed afterwards, also after an injected failure
 - [ ] Every connection used by migration, checks, recovery and rollback has `foreign_keys` on, and the operation
       refuses to start when it cannot be turned on
 - [ ] The lock stays held across state restoration: while rollback restores a project, another process cannot take
