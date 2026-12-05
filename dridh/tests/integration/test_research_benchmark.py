@@ -1,0 +1,87 @@
+"""R11: the known-answer research corpus and accuracy benchmark, with a scripted Researcher."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from dridh.research import benchmark, dossier, evidence, findings, sessions
+from dridh.state.store import StateStore
+from dridh.workspace.layout import init_workspace
+
+ACTOR = "agent:dridh/researcher"
+
+
+def run(info, fn, *args, **kwargs):
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        return fn(connection, *args, **kwargs)
+
+
+def investigate(tmp_path: Path, case_id: str, script: list[tuple]) -> dict:
+    """A scripted Researcher: capture the given lines and record each claim, then generate the dossier."""
+    item = benchmark.case(case_id)
+    root = benchmark.build(case_id, tmp_path / case_id)
+    info, _ = init_workspace(root, mode="existing")
+    run(info, sessions.start, info, question=item["question"], mode=item["mode"], actor=ACTOR)
+    run(info, sessions.record_plan, "RS-001", {"questions": [item["question"]], "method": "read the code"}, ACTOR)
+    for path, lines, claim, classification, *numbers in script:
+        record = run(info, evidence.capture_code, info, session_id="RS-001", repository=root.name, root=root, path=path,
+                     lines=lines, actor=ACTOR)
+        extra = {"reasoning": "from the captured lines"} if classification == "INFERRED" else {}
+        ref = f"{record['evidence_id']}.1"
+        observed = [{**n, "observation": ref} for n in (numbers[0] if numbers else [])]  # numbers cite the excerpt
+        run(info, findings.record_finding, info, session_id="RS-001", claim=claim, classification=classification,
+            evidence=[ref], actor=ACTOR, numbers=observed, **extra)
+    sections = {"brief": "b", "method": "m", "analysis": "a", "conclusions": ["c"], "code_locations": ["see findings"],
+                "symptoms": ["s"], "hypotheses": ["h"], "observations": ["o"], "verified_cause": "v"}
+    result = run(info, dossier.generate, info, session_id="RS-001", sections=sections, actor=ACTOR)
+    return json.loads((root / result["path"]).with_suffix(".json").read_text())
+
+
+def test_the_corpus_is_packaged_and_each_case_builds(tmp_path: Path) -> None:
+    ids = [c["id"] for c in benchmark.cases()]
+    assert ids == ["double-refund", "fee-rounding"]
+    for case_id in ids:
+        root = benchmark.build(case_id, tmp_path / case_id)
+        assert all((root / path).is_file() for path in benchmark.case(case_id)["files"])
+    with pytest.raises(Exception, match="empty"):
+        benchmark.build("fee-rounding", tmp_path / "fee-rounding")
+
+
+def test_a_correct_investigation_passes(tmp_path: Path) -> None:
+    card = investigate(tmp_path, "double-refund", [
+        ("orders/payments.py", (1, 3), "refund() appends every call to the ledger, with no idempotency key.", "VERIFIED"),
+        ("orders/webhooks.py", (4, 6), "Every refund.requested event calls refund().", "VERIFIED"),
+        ("orders/client.py", (1, 8), "Events are delivered up to three times.", "INFERRED"),
+    ])
+    result = benchmark.score(card, "double-refund")
+    assert result["passed"] and result["recall"] == 1.0 and result["precision"] == 1.0 and result["mechanical_validation"]
+
+
+def test_missed_answers_wrong_locations_and_traps_are_caught(tmp_path: Path) -> None:
+    card = investigate(tmp_path, "double-refund", [
+        ("orders/payments.py", (1, 3), "refund() has no idempotency key.", "VERIFIED"),
+        ("orders/payments.py", (6, 6), "The payment provider retries on timeout.", "VERIFIED"),  # a trap, and no answer
+    ])
+    result = benchmark.score(card, "double-refund")
+    assert not result["passed"] and result["recall"] == round(1 / 3, 3) and result["precision"] == 0.5
+    assert result["missed"] == ["K2", "K3"]
+    assert result["traps_triggered"] == [{"trap": "T1", "finding": "F-002", "classification": "VERIFIED"}]
+
+
+def test_the_cli_scores_a_dossier(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    card = investigate(tmp_path, "fee-rounding", [
+        ("billing/fees.py", (4, 5), "Fees are 2.9 percent rounded half up to the cent.", "VERIFIED",
+         [{"value": "2.9", "unit": "%"}]),
+        ("tests/test_fees.py", (5, 6), "A test asserts the fee is rounded half up.", "VERIFIED"),
+    ])
+    path = tmp_path / "dossier.json"
+    path.write_text(json.dumps(card))
+    dridh = Path(sys.executable).with_name("dridh")
+    result = subprocess.run([str(dridh), "research", "benchmark", "score", "fee-rounding", str(path), "--json"],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0 and json.loads(result.stdout)["passed"] is True

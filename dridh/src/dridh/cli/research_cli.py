@@ -296,3 +296,44 @@ def research_evidence_view(session: str = typer.Argument(...), project: str | No
     info, store = _store(project)
     with store:
         _cli()._emit(handoff.evidence_view(store.read(), info, session))
+
+
+benchmark_app = typer.Typer(help="The known-answer research corpus: build a case, then score the dossier a Researcher wrote.",
+                            no_args_is_help=True)
+research_app.add_typer(benchmark_app, name="benchmark")
+
+
+@benchmark_app.command("list")
+def benchmark_list() -> None:
+    """The cases in the corpus, with their questions."""
+    from dridh.research import benchmark
+
+    _cli()._emit({"corpus": benchmark.CORPUS_VERSION,
+                  "cases": [{"id": c["id"], "question": c["question"], "mode": c["mode"], "known_answers": len(c["expected"])}
+                            for c in benchmark.cases()]})
+
+
+@benchmark_app.command("build")
+def benchmark_build(case_id: str = typer.Argument(...), into: str = typer.Argument(..., help="An empty folder")) -> None:
+    """Write a case's repository into a folder and commit it; then run research on its question there."""
+    from pathlib import Path as _Path
+
+    from dridh.research import benchmark
+
+    path = benchmark.build(case_id, _Path(into).expanduser().resolve())
+    _cli()._emit({"case": case_id, "path": str(path), "question": benchmark.case(case_id)["question"],
+                  "next": f"cd {path} && dridh init --mode existing, then ask the Coordinator to research the question"})
+
+
+@benchmark_app.command("score")
+def benchmark_score(case_id: str = typer.Argument(...), dossier_json: str = typer.Argument(..., help="001-RESEARCH-DOSSIER.json")) -> None:
+    """Score a dossier against the case's known answers and traps."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    from dridh.research import benchmark
+
+    result = benchmark.score(_json.loads(_Path(dossier_json).read_text(encoding="utf-8")), case_id)
+    _cli()._emit(result)
+    if not result["passed"]:
+        raise typer.Exit(code=1)
