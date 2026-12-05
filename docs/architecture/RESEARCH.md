@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 8.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 9.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -18,7 +18,10 @@
 > on disk so memory does not grow with table size (§2.1), and treats `foreign_keys` as a connection invariant rather
 > than part of the fingerprint (§2.1). Revision 8 makes the backup wording consistent with the exclusions of §2.4
 > (§2.1, §6) and guarantees that the fingerprint's temporary storage really is on disk and outside the workspace,
-> whatever the SQLite build or environment (§2.1).
+> whatever the SQLite build or environment (§2.1). Revision 9 brings a minimum build-versus-buy comparison into R8
+> (§5.7) and lists every increment after R7 (§12), classifies search snippets as untrusted discovery data (§3, §16.3),
+> states the Researcher's exact permissions and where each is enforced (§7), and separates request-changes revisions
+> from new sessions (§3).
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -270,8 +273,8 @@ were replaced, a second process could open the new file and lock it while the fi
 |---|---|---|
 | 1. Ask | Person | A question, problem or objective, for example "Why do refunds sometimes post twice?" |
 | 2. Open a session | Researcher → `research.start` | A research session `RS-NNN` opens (or an existing one resumes) |
-| 3. Plan | Researcher → `research.plan` | Mode, questions, method, source criteria, exclusions. A new plan is a new plan revision. |
-| 4a. Search (web, R8) | Researcher proposes queries, Dridh runs them (`research.search`) | Through the one search provider configured (§16.2). Dridh records the query, provider, time, filters and returned links as a **discovery record**. Links are not evidence. |
+| 3. Plan | Researcher → `research.plan` | Mode, questions, method, source criteria, exclusions. A new plan is a new plan revision. For a comparison, also the options, criteria, scoring rules and proposed weights (§5.7), which **the person confirms** before scoring. |
+| 4a. Search (web, R8) | Researcher proposes queries, Dridh runs them (`research.search`) | Through the one search provider configured (§16.2). Dridh records the query, provider, time, filters and the returned links, titles and snippets as a **discovery record**. A discovery record is untrusted discovery data: it helps choose what to capture, and is never evidence (§16.3). |
 | 4b. Capture evidence | Researcher asks, Dridh does (`research.capture_code`; web from R8: `research.capture`) | Dridh reads the code or downloads the chosen page, stores the text, records provenance (§5.1) and returns `EV-NNN`. The agent can cite only IDs Dridh issued. |
 | 5. Record findings | Researcher → `research.finding.record` | One claim, a classification (§5.3), the evidence with the exact excerpt. Checked on write. |
 | 6. Calculate | Researcher → `research.calculate` | Inputs and a formula; Dridh computes (§5.5) |
@@ -282,8 +285,18 @@ were replaced, a second process could open the new file and lock it while the fi
 
 **Session states:** `OPEN` → `PAUSED` (a budget limit, §11, or `dridh research pause`) → `OPEN` again on resume →
 `IN_REVIEW` (dossier generated) → `APPROVED`, `REJECTED` or back to `OPEN` on request-changes → `CLOSED` (by the
-person; read-only afterwards). One session answers one question; a follow-up question is a new session that may cite
-the earlier one's evidence.
+person; read-only afterwards).
+
+**Request changes or a new session?**
+
+- **Request changes** applies only to a dossier revision that is **in review and not approved**. The session reopens;
+  the next dossier is a **new revision** that needs its own decision. The revision under review stays exactly as it
+  was, with the request recorded against it.
+- **An approved dossier is never changed.** More work on the same subject after approval, or a genuinely new question
+  (for example "also check SMS-only vendors" once the STO dossier is approved), is a **new session**.
+- **A new session can reuse earlier evidence** by citing its existing IDs and revisions. Reused evidence keeps its
+  original provenance (the session and time it was captured, its hashes); its freshness is checked again (§5.2), and
+  the new dossier lists which evidence was reused.
 
 ## 4. Modes
 
@@ -294,7 +307,8 @@ its own mandatory ones, enforced by the validator. The first release has the fir
 |---|---|
 | Codebase | The code locations and revisions behind each finding; call paths from Code Reacher |
 | Problem investigation | Symptoms, hypotheses, observations, experiments, the verified cause |
-| Comparison (later) | Criteria, weights, evidence per criterion, a scorecard computed by Dridh |
+| Build-versus-buy comparison (R8) | The minimum comparison of §5.7: options (including building in house), criteria, confirmed weights, evidence per option and criterion, a reproducible scorecard |
+| Comparison, general (R9) | The reusable comparison mode: any set of options, criteria templates, sensitivity analysis |
 | Technology, feasibility (later) | Compatibility, limitations, maintenance; effort, dependencies, cost assumptions, risks |
 | Market, competitive (later, after web capture) | Segments, demand indicators, growth assumptions |
 
@@ -483,6 +497,30 @@ Validation therefore has two separate parts, reported separately and never merge
 The person's review and approval decide. Research Standards v1.0 states this distinction, and every dossier repeats
 it in its method section.
 
+### 5.7 Comparisons (build versus buy)
+
+A comparison is more than a calculation. It has six parts, all recorded in the session and reproduced in the dossier:
+
+| Part | What it is | Who decides |
+|---|---|---|
+| **Options** | What is compared, for example vendors that sell STO on its own, platforms that include it, open-source projects, building in house | Proposed by the Researcher in the plan |
+| **Criteria** | Each with a definition, what counts as evidence for it, a direction (higher or lower is better) and a scoring rule. For STO, for example: channels covered (email, SMS, push), optimisation target (opens, clicks, conversions), per-person or per-segment timing, API availability, fit with the existing sending code, data required, price at our volume, data location, lock-in | Proposed by the Researcher; **confirmed by the person** |
+| **Weights** | One per criterion, summing to 100 | **Confirmed by the person**, with `dridh research criteria RS-NNN` in the terminal (refused in agent sessions), recorded with the plan revision. Changing a weight is a new plan revision. |
+| **Evidence map** | For every option and criterion: the findings that support its value, each citing evidence | The Researcher records it; the validator checks every cell is either supported or marked missing |
+| **Scoring rules** | Fixed per criterion type. A **numeric** value (a price, a count) is scaled linearly between the best and worst values found, through the calculator (§5.5), with units checked. A **categorical** value maps through a table set in the criterion (for example yes = 1, partial = 0.5, no = 0). | Declared with the criterion; applied by Dridh |
+| **Result** | Each option's weighted score, computed by Dridh, never by the model | Dridh |
+
+**Missing data is never guessed.** When an option has no supported value for a criterion (for example pricing only
+"on request"), the cell is `MISSING` with the reason. The scorecard then shows, for that option, the score range from
+counting every missing cell as worst to counting it as best, and the dossier lists every missing cell. An option whose
+range overlaps the leader's is reported as **not separable on the evidence**, rather than ranked.
+
+**Building in house** is an option like the others. Its values come from findings about the existing code (§5.1) and
+from stated estimates; an estimate is an assumption, listed as such, never a finding.
+
+**Reproducible.** The scorecard records the options, criteria, rules, weights (with the plan revision that confirmed
+them), every input value with its finding and evidence, and the engine version. Re-running it gives the same result.
+
 ## 6. Storage, backup and retention
 
 | What | Where | In Git |
@@ -504,14 +542,27 @@ it in its method section.
 Captured content is untrusted data. Instructions inside it never change the agent's permissions, objective or
 behaviour.
 
-**The `dridh_research` tool** offers only the operations in §8.2. The plugin's generic `dridh_bridge` tool is not in
-the Researcher's profile, and its profile denies everything else: no file edits, no shell (`bash`, `execute`), no
-`webfetch` or `websearch`, no reading `.opencode/dridh/state/` directly, no `dridh_jev_decide`. It may use read-only
-`dridh_code` lookups and `read`, `glob`, `grep` on the project, like the Ideator.
+**The Researcher's permissions.** It has no direct or unrestricted access to the internet or to Dridh's research
+storage. It reaches information through Dridh-controlled research operations and approved read-only code tools, and
+everything it cites must have been captured and registered by Dridh.
 
-**Checked twice.** The OpenCode profile is one boundary; Dridh is the second. Every research operation checks the
-calling agent from the bridge request (as `jev.select` already does) against an allow list per operation, and refuses
-workspace administration, approvals and every non-research operation regardless of which tool sent it.
+| Allowed | Forbidden |
+|---|---|
+| `dridh_research`: only the operations in §8.2 | The generic `dridh_bridge` tool |
+| `dridh_code`: read-only Code Reacher lookups | Code Reacher indexing and every other write |
+| `read`, `glob`, `grep` on the project | Reading `.opencode/dridh/` (state, captures, intent records), `.git/` and files outside the project |
+| | Editing or creating files, `bash`, `execute`, `webfetch`, `websearch`, `dridh_jev_decide`, approvals, workspace administration |
+
+**Where each rule is enforced:**
+
+- **The agent profile** (OpenCode) enforces all of the table: deny everything, allow the listed tools, deny the listed
+  paths. This is the only boundary for OpenCode's own tools (`read`, `glob`, `grep`, `bash`, `webfetch`), which do not
+  pass through Dridh.
+- **Dridh's runtime** enforces everything that reaches Dridh, a second time: every research operation checks the
+  calling agent from the bridge request (as `jev.select` already does) against an allow list per operation; Code
+  Reacher write operations refuse the Researcher; approvals and workspace administration refuse every agent; and a
+  non-research operation arriving through the research tool is refused, whichever tool sent it.
+- The acceptance tests (§14) cover both levels.
 
 **The capture service** (web, from R8):
 
@@ -565,6 +616,8 @@ workspace administration, approvals and every non-research operation regardless 
 | `research.evidence.get` | Researcher, Coordinator, other agents later (read-only) | Captured evidence, returned as data |
 | `research.finding.record`, `research.contradiction.record` | Researcher | Checked on write |
 | `research.calculate` | Researcher | §5.5 |
+| `research.comparison.define`, `research.comparison.map` | Researcher | Options, criteria and scoring rules; the evidence map (§5.7, R8). Weights are confirmed only by the person, with `dridh research criteria` |
+| `research.comparison.score` | Researcher, Coordinator | Dridh computes the scorecard (§5.7, R8) |
 | `research.validate`, `research.generate` | Researcher, Coordinator | Deterministic |
 
 ### 8.3 Document tree
@@ -611,12 +664,26 @@ number of research operations. Usage is recorded the way agent runs are today. A
 | R5 | Dossier: JSON, generated Markdown, document registration, tree group, `dridh research approve` |
 | R6 | The `dridh/researcher` agent and the `dridh_research` tool with Dridh-side caller checks |
 | R7 | Higher-level codebase research: Code Reacher call paths, Git history search, the Codebase and Problem investigation modes, all producing R1 evidence |
+| R8 | Internet research: the search adapter and discovery records (§16.3), web capture (§7), external evidence and its validation, GitHub metadata, **and the minimum build-versus-buy comparison (§5.7)** |
+| R9 | The general research modes: reusable comparison, technology, feasibility, market and competitive |
+| R10 | Evidence views and the Ideator and Technical Designer hand-off |
+| R11 | A known-answer research corpus and accuracy benchmark |
+
+**What each release can answer,** for a question like "build or buy send-time optimisation for email, SMS and push":
+
+- After the **first release** (M, R1–R7): the current notification code and data (how each channel sends, whether
+  sends can be scheduled, whether opens, clicks and conversions are stored), as code evidence and findings. Not the
+  market, and not a comparison.
+- After **R8**: also the providers and open-source projects found on the web, and a reproducible build-versus-buy
+  scorecard with confirmed weights and missing data shown. Discovery is broad but never guaranteed complete.
+- After **R9**: the same comparison machinery for any kind of options, plus the technology, feasibility and market
+  modes.
 
 **First release (M, R1–R7), in scope:** migrations; sessions; code capture with commit and working-tree provenance;
 the evidence registry; findings and contradictions; safe calculations; the dossier; deterministic validation;
 terminal approval; Code Reacher integration.
 
-**Out of scope at first:** web search and capture (R8), market and competitive research, external data integrations, approval
+**Out of scope at first:** web search and capture and the build-versus-buy comparison (R8), the general research modes (R9), market and competitive research, external data integrations, approval
 from the desktop panel, automated research-to-feature hand-off, evidence views (R10), the accuracy benchmark (R11).
 
 ## 13. Release and compatibility
@@ -646,6 +713,8 @@ it:
 - [ ] Non-overlapping increments, R1 versus R7 (§12)
 - [ ] A codebase-only, terminal-approval first release (§12)
 - [ ] What mechanical validation proves, kept separate from Jev's advisory review (§5.6)
+- [ ] The Researcher's exact permissions and where each is enforced (§7)
+- [ ] Request changes versus new sessions, and evidence reuse with original provenance (§3)
 - [ ] The three layers and the component tools, first release with no new dependency (§16.1, §16.2)
 
 **Agreed before R8 starts** (not needed for the first release):
@@ -655,6 +724,23 @@ it:
       only, never logged, proxy use marked in evidence and dossier), and their security tests (§7)
 - [ ] Text similarity only disqualifies copies, never establishes independence (§5.4)
 - [ ] Public-only GitHub access by default; authenticated access as an explicit setting (§16.2)
+- [ ] The minimum build-versus-buy comparison: options, criteria, confirmed weights, scoring rules, missing data, and
+      reproducibility (§5.7)
+
+**Tests the research increments must ship with:**
+
+- [ ] The Researcher is refused at both levels: by its profile for OpenCode tools (`bash`, `webfetch`, edits, reading
+      `.opencode/dridh/`), and by Dridh for every non-allowed operation even when called through the research tool
+- [ ] Request changes on an unapproved revision creates a new revision and leaves the reviewed one unchanged; an
+      approved revision can never be changed; a new question opens a new session
+- [ ] A new session reusing earlier evidence keeps its original session, capture time and hashes, and re-checks
+      freshness
+- [ ] (R8) Search snippets and other discovery data cannot be registered as evidence, and findings cannot cite a
+      discovery record
+- [ ] (R8) A comparison with missing values shows the score range and lists every missing cell; an overlapping option
+      is reported as not separable
+- [ ] (R8) Every scorecard re-computes identically from its recorded inputs, criteria, rules and weights; changing a
+      weight requires a new plan revision confirmed by the person
 
 **Tests M must ship with** (CI, every pull request, successful and failing paths):
 
@@ -759,9 +845,13 @@ research:
 - **No silent fallback.** A query can reveal commercially sensitive plans, so by default only the first provider ever
   receives it. Trying the next provider when one fails needs `fallback: true`.
 - Keys are never stored, only the name of the variable that holds one, as with Jev.
-- **Discovery records** (not evidence): query, provider, time, filters, the returned links and titles in order, and
-  whether a fallback was used. They appear in the dossier's method section, so a reader can see how sources were
-  found and repeat the search.
+- **Discovery records** (not evidence): query, provider, time, filters, the returned links, titles and snippets in
+  order, and whether a fallback was used. They appear in the dossier's method section, so a reader can see how sources
+  were found and repeat the search.
+- **Snippets are untrusted discovery data.** They are text written by the search service, possibly outdated or out of
+  context. They help the Researcher choose what to capture, and nothing else: a snippet can never be registered as
+  evidence, quoted in a finding, or support a conclusion. Findings cannot cite a discovery record at all; only the
+  captured source can be cited.
 - Provider prices, free allowances and terms change often; they are checked when a provider is chosen, not recorded
   here.
 
@@ -776,5 +866,6 @@ research:
 | Validator | Build | Extend (domains, copied text) |
 | Dossier generator | Build | Extend (discovery records) |
 | Web search adapter | — | Add |
+| Build-versus-buy comparison (§5.7) | — | Add |
 | Evidence capture service, web | — | Add |
 | GitHub external metadata | — | Add |
