@@ -330,3 +330,7 @@ button.dridh-jlink:hover, button.dridh-jlink:focus-visible { color: var(--dridh-
 .dridh-head { position: relative; }
 .dridh-badges { position: absolute; right: 0; top: 0; display: flex; align-items: center; gap: 6px; }
 .dridh-badge-button { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; }
+
+/* Research card: one research session in the status card */
+.dridh-research { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--dridh-border, rgba(127,127,127,.25)); }
+.dridh-research .dridh-actions { display: flex; gap: 6px; flex-wrap: wrap; padding: 0; border: 0; background: none; }

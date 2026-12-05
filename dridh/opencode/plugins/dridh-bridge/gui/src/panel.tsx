@@ -342,6 +342,9 @@ function StatusCard(props: { env: Env; project: string; state: Json; refresh: ()
           <For each={found().topics}>{(t: Json) => <span class={`dridh-topic dridh-topic--${t.state}`}>{t.label}</span>}</For>
         </div>
       </Show>
+      <For each={props.state.research?.sessions ?? []}>
+        {(r: Json) => <ResearchCard env={props.env} project={props.project} session={r} refresh={props.refresh} />}
+      </For>
       <Show when={trigger()?.text}><p class="dridh-muted dridh-small">{trigger().text}</p></Show>
       <Show when={trigger()?.start?.available}>
         <div><ui.Button variant="contrast" icon="plus" onClick={start}>{trigger().start.kind === "feature" ? "Start a feature" : "Start discovery"}</ui.Button></div>
@@ -350,6 +353,64 @@ function StatusCard(props: { env: Env; project: string; state: Json; refresh: ()
         <p class="dridh-small dridh-repo__reason">{trigger().start.blocked}</p>
       </Show>
     </section>
+  )
+}
+
+/** One research session (RESEARCH.md §8.4): its state and reason in plain words, step, budget bars, what to do next,
+ *  and only the controls its state allows. Stop is stored first, then OpenCode is asked to interrupt the turn. Research
+ *  decisions are not made here in the first release: the panel shows the command instead. */
+function ResearchCard(props: { env: Env; project: string; session: Json; refresh: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [busy, setBusy] = createSignal<string>()
+  const r = () => props.session
+  const tone = () => (r().state === "PAUSED" ? (["failed", "outcome_unknown"].includes(r().pause_reason) ? "danger" : "attention") : r().running ? "success" : "neutral")
+  const bar = (key: string, label: string) => {
+    const b = r().budget?.[key]
+    return b && b.limit ? <Meter done={Math.min(Number(b.used), Number(b.limit))} total={Number(b.limit)} unit={label} /> : null
+  }
+  const run = async (action: "stop" | "resume" | "close") => {
+    setBusy(action)
+    const reply = readReply<Json>(await desk.record({ project: props.project, args: ["research", action, r().session_id, ...(action === "close" ? ["--yes"] : [])] })
+      .catch((e: unknown) => failure(e)))
+    if (reply.ok && action === "stop" && r().conversation) {
+      try { await (ctx as any).client.session.interrupt({ sessionID: r().conversation }) } catch { /* the stored stop already refuses every research call */ }
+    }
+    setBusy(undefined)
+    if (!reply.ok) return ctx.toast.show({ title: `Could not ${action} ${r().session_id}`, description: reply.error.message, variant: "error" })
+    ctx.toast.show({ title: `${r().session_id} ${action === "stop" ? "stopped" : action === "resume" ? "resumed" : "closed"}`, variant: "success" })
+    await props.refresh()
+  }
+  const close = () => ctx.dialogs.open((dialog) => (
+    <ui.Dialog title={`Close ${r().session_id}?`} description="It becomes read-only and cannot be resumed. Its evidence, findings and any dossier are kept." size="fit"
+      footer={<><ui.Button variant="ghost" onClick={() => dialog.close()}>Keep it</ui.Button>
+        <ui.Button variant="contrast" onClick={() => { dialog.close(); void run("close") }}>Close it</ui.Button></>}>
+      <p class="dridh-small">{r().question}</p>
+    </ui.Dialog>
+  ))
+  return (
+    <div class="dridh-research" role="group" aria-label={`Research ${r().session_id}`}>
+      <div class="dridh-status__line">
+        <strong class="dridh-small">Research {r().session_id}</strong>
+        <span class={`dridh-pill dridh-pill--${tone()}`}>{r().running ? "Running" : r().shown_as}</span>
+        <span class="dridh-muted dridh-small">{r().step}</span>
+      </div>
+      <p class="dridh-small">{r().question}</p>
+      <p class="dridh-muted dridh-small">{r().counts?.captures ?? 0} captures · {r().counts?.findings ?? 0} findings · {r().counts?.open_questions ?? 0} open questions</p>
+      {bar("operations", "operations")}
+      {bar("duration_minutes", "minutes")}
+      {bar("total_tokens", "tokens")}
+      <Show when={r().pause_detail}><p class="dridh-muted dridh-small">{r().pause_detail}</p></Show>
+      <Show when={r().next}><p class="dridh-small">{r().next}</p></Show>
+      <Show when={r().dossier?.status === "IN_REVIEW"}>
+        <p class="dridh-small">Decide in a terminal: <code>dridh research approve {r().session_id}</code> (or reject, request-changes).</p>
+      </Show>
+      <div class="dridh-actions">
+        <Show when={(r().controls ?? []).includes("stop")}><ui.Button variant="ghost" size="small" busy={busy() === "stop"} onClick={() => void run("stop")}>Stop</ui.Button></Show>
+        <Show when={(r().controls ?? []).includes("resume")}><ui.Button variant="contrast" size="small" busy={busy() === "resume"} onClick={() => void run("resume")}>Resume</ui.Button></Show>
+        <Show when={(r().controls ?? []).includes("close")}><ui.Button variant="ghost" size="small" busy={busy() === "close"} onClick={close}>Close…</ui.Button></Show>
+      </div>
+    </div>
   )
 }
 

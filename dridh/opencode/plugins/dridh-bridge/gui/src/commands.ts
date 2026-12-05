@@ -32,6 +32,9 @@ export const RECORD: readonly (readonly string[])[] = [
   ["feature", "create"],
   ["ideator", "start"],
   ["init", "--mode"],
+  ["research", "stop"],
+  ["research", "resume"],
+  ["research", "close"],
 ]
 
 /** Records that may take long (a clone); every other command must answer within a minute. */
