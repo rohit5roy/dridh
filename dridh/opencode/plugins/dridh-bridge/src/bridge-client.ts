@@ -51,7 +51,7 @@ export const COORDINATOR_OPERATIONS = ["coordinator.create_feature", "coordinato
 export const WORKSPACE_OPERATIONS = ["workspace.init", "workspace.status"] as const
 
 // Called by the plugin's own OpenCode hooks, never offered to agents through the dridh.bridge tool.
-export const HOOK_OPERATIONS = ["hook.context", "hook.tool_call", "hook.session_event"] as const
+export const HOOK_OPERATIONS = ["hook.context", "hook.tool_call", "hook.session_event", "hook.research_event", "hook.research_reconcile"] as const
 
 export type BridgeOperation = (typeof HOOK_OPERATIONS)[number] | (typeof RUNTIME_OPERATIONS)[number] | (typeof JEV_OPERATIONS)[number] | (typeof IDEATOR_OPERATIONS)[number] | (typeof DESIGNER_OPERATIONS)[number] | (typeof PLANNER_OPERATIONS)[number] | (typeof COORDINATOR_OPERATIONS)[number] | (typeof CODE_REACHER_OPERATIONS)[number] | (typeof WORKSPACE_OPERATIONS)[number]
 

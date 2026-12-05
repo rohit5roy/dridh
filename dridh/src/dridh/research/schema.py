@@ -17,6 +17,8 @@ CLAIM_KINDS = ("BEHAVIOUR", "INTENT", "FACT")
 RELATIONSHIPS = ("same_source", "same_change", "generated_from", "vendored_from", "copied_from", "tests_symbol",
                  "documents_symbol")
 FRESHNESS = ("FRESH", "STALE", "UNCHECKED")
+PAUSE_REASONS = ("budget", "stopped", "interrupted", "failed", "outcome_unknown", "awaiting_resume")
+EXECUTION_OUTCOMES = ("succeeded", "failed", "interrupted", "unknown")
 
 
 def _in(values: tuple[str, ...]) -> str:
@@ -42,8 +44,11 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
       mode TEXT NOT NULL,
       folder TEXT NOT NULL UNIQUE,
       state TEXT NOT NULL DEFAULT 'OPEN' CHECK (state IN {_in(SESSION_STATES)}),
-      pause_reason TEXT,
+      pause_reason TEXT CHECK (pause_reason IS NULL OR pause_reason IN {_in(PAUSE_REASONS)}),
+      pause_detail TEXT,
+      paused_execution_id INTEGER,
       budget_json TEXT NOT NULL DEFAULT '{{}}',
+      model_json TEXT NOT NULL DEFAULT '{{}}',
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
@@ -66,6 +71,69 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
       created_at TEXT NOT NULL
     )""",
     *_immutable("research_session_event", "research session events"),
+    # ------------------------------------------------------------------ plans, executions and usage (R4)
+    """CREATE TABLE IF NOT EXISTS research_plan (
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      revision INTEGER NOT NULL CHECK (revision >= 1),
+      plan_json TEXT NOT NULL,
+      plan_sha256 TEXT NOT NULL CHECK (length(plan_sha256) = 64),
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, revision)
+    )""",
+    *_immutable("research_plan", "plan revisions"),
+    """CREATE TABLE IF NOT EXISTS research_binding (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      opencode_session_id TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      bound_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS research_binding_by_opencode ON research_binding(opencode_session_id, id)",
+    *_immutable("research_binding", "session bindings"),
+    f"""CREATE TABLE IF NOT EXISTS research_execution (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      opencode_session_id TEXT NOT NULL,
+      started_event_id TEXT,
+      started_seq INTEGER,
+      idle_first_state TEXT CHECK (idle_first_state IS NULL OR idle_first_state IN ('value','unset','unavailable')),
+      idle_first_value INTEGER,
+      busy_first INTEGER,
+      active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+      outcome TEXT CHECK (outcome IS NULL OR outcome IN {_in(EXECUTION_OUTCOMES)}),
+      outcome_detail TEXT,
+      outcome_source TEXT,
+      paired_seq INTEGER,
+      created_at TEXT NOT NULL,
+      settled_at TEXT
+    )""",
+    "CREATE TRIGGER IF NOT EXISTS research_execution_no_delete BEFORE DELETE ON research_execution "
+    "BEGIN SELECT RAISE(ABORT,'executions are retained'); END",
+    """CREATE TABLE IF NOT EXISTS research_signal (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT,
+      opencode_session_id TEXT NOT NULL,
+      seq INTEGER,
+      event_id TEXT,
+      type TEXT NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('live','replay','read','tool','operation','person','runner')),
+      continuous_from INTEGER,
+      detail_json TEXT NOT NULL DEFAULT '{}',
+      conclusion TEXT NOT NULL,
+      received_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS research_signal_by_session ON research_signal(opencode_session_id, seq)",
+    *_immutable("research_signal", "research signals"),
+    """CREATE TABLE IF NOT EXISTS research_usage (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      kind TEXT NOT NULL CHECK (kind IN ('tokens','cost_usd','operation')),
+      amount REAL NOT NULL CHECK (amount >= 0),
+      detail TEXT NOT NULL DEFAULT '',
+      recorded_at TEXT NOT NULL
+    )""",
+    *_immutable("research_usage", "usage records"),
     # ------------------------------------------------------------------ evidence (R1)
     """CREATE TABLE IF NOT EXISTS research_evidence (
       id TEXT PRIMARY KEY CHECK (id GLOB 'EV-[0-9][0-9][0-9]*'),

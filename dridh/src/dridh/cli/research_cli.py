@@ -1,0 +1,168 @@
+"""`dridh research`: the person's commands for research sessions (RESEARCH.md §3.2, §6, §8, §9).
+
+Stop, resume and close are human-only: refused in an agent session. Approval, rejection, change requests and the
+comparison confirmation need a typed confirmation on an interactive terminal. Agents reach research only through the
+restricted ``dridh_research`` tool, never these commands.
+"""
+
+from __future__ import annotations
+
+import sys
+from typing import Any
+
+import typer
+
+research_app = typer.Typer(help="Research sessions: evidence-first investigation before deciding what to build.",
+                           no_args_is_help=True)
+
+
+def _cli() -> Any:
+    from dridh.cli import main
+
+    return main
+
+
+def _human_only() -> None:
+    from dridh.approvals.human_approval import refuse_agent_session
+
+    refuse_agent_session()
+
+
+def _store(project: str | None):  # type: ignore[no-untyped-def]
+    from dridh.state.store import StateStore
+
+    info = _cli()._workspace(project)
+    return info, StateStore(info.state_db, info.workspace_id)
+
+
+def _roots(info: Any) -> dict[str, Any]:
+    from dridh.workspace import repositories
+
+    return {repo.name: repo.root for repo in repositories.repositories(info)}
+
+
+PROJECT = typer.Option(None, "--project", "--workspace", help="The project folder (default: the current one).")
+
+
+@research_app.command("start")
+def research_start(question: str = typer.Argument(..., help="What to investigate."),
+                   mode: str = typer.Option("codebase", "--mode", help="codebase or problem (more modes when configured)."),
+                   new: bool = typer.Option(False, "--new", help="Open another session even if one is open."),
+                   project: str | None = PROJECT) -> None:
+    """Open a research session (or list the open ones first). The Researcher then works in OpenCode."""
+    from dridh.research import sessions
+
+    info, store = _store(project)
+    with store, store.transaction() as connection:
+        result = sessions.start(connection, info, question=question, mode=mode, actor=_cli()._operator(), new=new)
+    _cli()._emit(result)
+
+
+@research_app.command("status")
+def research_status(session: str | None = typer.Argument(None, help="RS-NNN; all sessions when omitted."),
+                    check: bool = typer.Option(False, "--check", help="Re-check every capture's freshness first."),
+                    project: str | None = PROJECT) -> None:
+    """A session's state, budget, counts, current step and dossier, the same payload the panels show."""
+    from dridh.research import evidence, sessions
+
+    info, store = _store(project)
+    with store:
+        if check:
+            with store.transaction() as connection:
+                evidence.check_freshness(connection, info, _roots(info))
+        connection = store.read()
+        payload = sessions.status(connection, session) if session else {"sessions": sessions.list_sessions(connection),
+                                                                         "capabilities": sessions.capabilities(info)}
+    _cli()._emit(payload)
+
+
+def _lifecycle(action: str, session: str, project: str | None, confirm_close: bool = False) -> None:
+    from dridh.research import sessions
+
+    _human_only()
+    info, store = _store(project)
+    if confirm_close and not (sys.stdin.isatty() and typer.confirm(
+            f"Close {session} for good? It becomes read-only and cannot be resumed.", default=False)):
+        _cli()._emit({"ok": False, "action": "cancelled", "session_id": session, "reason": "nothing was changed"})
+        return
+    with store, store.transaction() as connection:
+        result = getattr(sessions, action)(connection, session, _cli()._operator())
+    _cli()._emit(result)
+
+
+@research_app.command("stop")
+def research_stop(session: str = typer.Argument(...), project: str | None = PROJECT) -> None:
+    """Stop a session now: every research operation is refused from this moment, whichever agent sends it."""
+    _lifecycle("stop", session, project)
+
+
+@research_app.command("resume")
+def research_resume(session: str = typer.Argument(...), project: str | None = PROJECT) -> None:
+    """Reopen a paused session where it stopped, whatever the reason."""
+    _lifecycle("resume", session, project)
+
+
+@research_app.command("close")
+def research_close(session: str = typer.Argument(...), yes: bool = typer.Option(False, "--yes", "-y"),
+                   project: str | None = PROJECT) -> None:
+    """End a session for good: read-only afterwards, never resumable."""
+    _lifecycle("close", session, project, confirm_close=not yes)
+
+
+@research_app.command("evidence")
+def research_evidence(evidence_id: str = typer.Argument(..., help="EV-NNN, or EV-NNN@revision."),
+                      project: str | None = PROJECT) -> None:
+    """Show one captured source, re-checked against its hash, with its excerpts, succession and freshness."""
+    from dridh.research import evidence
+
+    info, store = _store(project)
+    base, _, revision = evidence_id.partition("@")
+    with store:
+        _cli()._emit(evidence.get(store.read(), info, base, int(revision) if revision else None, with_text=True))
+
+
+@research_app.command("findings")
+def research_findings(session: str = typer.Argument(...), project: str | None = PROJECT) -> None:
+    """A session's findings and contradictions."""
+    from dridh.research import findings
+
+    _, store = _store(project)
+    with store:
+        connection = store.read()
+        _cli()._emit({"findings": findings.list_findings(connection, session),
+                      "contradictions": findings.list_contradictions(connection, session)})
+
+
+@research_app.command("validate")
+def research_validate(session: str = typer.Argument(...), project: str | None = PROJECT) -> None:
+    """Mechanical validation (what Dridh can prove); the person's review decides the rest."""
+    from dridh.research import evidence, findings
+
+    info, store = _store(project)
+    with store, store.transaction() as connection:
+        evidence.check_freshness(connection, info, _roots(info))
+        report = findings.validate(connection, info, session)
+    _cli()._emit(report)
+    if not report["ok"]:
+        raise typer.Exit(code=1)
+
+
+@research_app.command("prune")
+def research_prune(project: str | None = PROJECT) -> None:
+    """Remove captures never cited by any finding whose session closed over 30 days ago. Lists them first and asks."""
+    from dridh.research import findings
+
+    _human_only()
+    info, store = _store(project)
+    with store:
+        candidates = findings.prune_candidates(store.read())
+    if not candidates:
+        _cli()._emit({"removed": [], "reason": "nothing is eligible"})
+        return
+    listing = "\n".join(f"  {c['content_sha256'][:16]}  {', '.join(c['revisions'])}" for c in candidates)
+    _cli()._confirm(f"prune {len(candidates)}", f"These captures were never cited and their sessions closed over 30 days "
+                    f"ago. Their stored text is removed; the evidence records stay:\n{listing}")
+    with store, store.transaction() as connection:
+        removed = findings.prune(connection, info, candidates, _cli()._operator())["removed"]
+    findings.remove_pruned(info, removed)
+    _cli()._emit({"removed": removed})
