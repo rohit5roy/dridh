@@ -50,12 +50,16 @@ def research_start(question: str = typer.Argument(..., help="What to investigate
                    new: bool = typer.Option(False, "--new", help="Open another session even if one is open."),
                    project: str | None = PROJECT) -> None:
     """Open a research session (or list the open ones first). The Researcher then works in OpenCode."""
-    from dridh.research import sessions
+    from dridh.research import disclosure, sessions
 
     info, store = _store(project)
+    shown = disclosure.disclosure(info)
     with store, store.transaction() as connection:
-        result = sessions.start(connection, info, question=question, mode=mode, actor=_cli()._operator(), new=new)
-    _cli()._emit(result)
+        result = sessions.start(connection, info, question=question, mode=mode, actor=_cli()._operator(), new=new,
+                                model=shown)
+        if result.get("created"):
+            sessions._event(connection, result["session_id"], "disclosed", _cli()._operator(), detail={"disclosure": shown})
+    _cli()._emit({**result, "disclosure": shown})
 
 
 @research_app.command("status")

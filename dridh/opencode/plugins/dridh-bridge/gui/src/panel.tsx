@@ -346,6 +346,9 @@ function StatusCard(props: { env: Env; project: string; state: Json; refresh: ()
         {(r: Json) => <ResearchCard env={props.env} project={props.project} session={r} refresh={props.refresh} />}
       </For>
       <Show when={trigger()?.text}><p class="dridh-muted dridh-small">{trigger().text}</p></Show>
+      <div><ui.Button variant="ghost" icon="file-document" onClick={() => ctx.dialogs.open((dialog) => (
+        <ResearchStartDialog env={props.env} project={props.project} close={() => dialog.close()} done={props.refresh} />
+      ))}>Start research</ui.Button></div>
       <Show when={trigger()?.start?.available}>
         <div><ui.Button variant="contrast" icon="plus" onClick={start}>{trigger().start.kind === "feature" ? "Start a feature" : "Start discovery"}</ui.Button></div>
       </Show>
@@ -411,6 +414,55 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
         <Show when={(r().controls ?? []).includes("close")}><ui.Button variant="ghost" size="small" busy={busy() === "close"} onClick={close}>Close…</ui.Button></Show>
       </div>
     </div>
+  )
+}
+
+/** Start research on purpose: the question, then what will receive the research, shown before the Researcher runs. */
+function ResearchStartDialog(props: { env: Env; project: string; close: () => void; done: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [question, setQuestion] = createSignal("")
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal<Failure>()
+  const [started, setStarted] = createSignal<Json>()
+  const submit = async (fresh = false) => {
+    if (!question().trim() || busy()) return
+    setBusy(true)
+    setError(undefined)
+    const reply = readReply<Json>(await desk.record({ project: props.project, args: ["research", "start", question().trim(), "--mode", "codebase", ...(fresh ? ["--new"] : [])] })
+      .catch((e: unknown) => failure(e)))
+    setBusy(false)
+    if (!reply.ok) return setError(reply.error)
+    setStarted(reply.data)
+    await props.done()
+  }
+  return (
+    <ui.Dialog title="Start research" description="Dridh captures the evidence, the Researcher records checked findings, and you decide on the dossier." size="fit"
+      footer={<Show when={started()?.created} fallback={<><ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
+        <Show when={started() && !started().created}><ui.Button variant="ghost" busy={busy()} onClick={() => void submit(true)}>Open another session</ui.Button></Show>
+        <ui.Button variant="contrast" busy={busy()} onClick={() => void submit()}>Start</ui.Button></>}>
+        <ui.Button variant="contrast" onClick={props.close}>Done</ui.Button></Show>}>
+      <div class="dridh-dialog dridh-stack">
+        <Show when={!started()?.created}>
+          <ui.TextInput value={question()} onInput={setQuestion} onSubmit={() => void submit()} label="Question"
+            placeholder="Why do refunds sometimes post twice?" size="large" class="dridh-wide" />
+        </Show>
+        <Show when={started() && !started().created}>
+          <div class="dridh-callout">Research is already open: <For each={started().open_sessions}>{(s: Json) => <div class="dridh-small">{s.session_id}: {s.question}</div>}</For></div>
+        </Show>
+        <Show when={started()?.created}>
+          <p><strong>Research {started().session_id} is open.</strong> Say anything to the Dridh Coordinator and the Researcher starts.</p>
+          <div class="dridh-callout" role="note">
+            <strong class="dridh-small">What receives the research</strong>
+            <For each={started().disclosure?.recipients ?? []}>
+              {(r: Json) => <p class="dridh-small">{r.role === "jev" ? "Jev" : "Researcher"}: {r.model} via {r.provider} · {r.label}<br /><span class="dridh-muted">receives {r.evidence_scope}</span></p>}
+            </For>
+            <p class="dridh-muted dridh-small">{started().disclosure?.leaves_the_machine}</p>
+          </div>
+        </Show>
+        <Show when={error()}><Problem error={error()!} /></Show>
+      </div>
+    </ui.Dialog>
   )
 }
 

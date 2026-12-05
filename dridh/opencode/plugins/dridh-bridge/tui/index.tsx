@@ -467,6 +467,28 @@ export default Plugin.define({
       } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
     }
 
+    /** /dridh-research: open a research session on purpose, show what will receive the research before the Researcher
+     *  runs, then the Coordinator continues it (no routing question). */
+    async function startResearch(raw?: string) {
+      quiet()
+      let question = String(raw ?? "").replace(/^\/?dridh-research\s*/, "").trim()
+      if (!question) question = (await ctx.ui.dialog.prompt({ title: "Research", description: "The question to investigate, in a sentence.", placeholder: "Why do refunds sometimes post twice?" }))?.trim() ?? ""
+      if (!question) return
+      try {
+        const started = await busyWith("opening a research session", () => dridhJson(["research", "start", question, "--mode", "codebase"], root()))
+        if (!started.created) {
+          const open = (started.open_sessions ?? []).map((s: Json) => `${s.session_id} (${String(s.state).toLowerCase()}): ${s.question}`).join("\n")
+          const fresh = await ctx.ui.dialog.confirm({ title: "Research is already open", message: `${open}\n\nOpen another session for this question anyway?`, label: { confirm: "Open another", cancel: "Keep the open one" } })
+          if (!fresh) return
+          Object.assign(started, await busyWith("opening a research session", () => dridhJson(["research", "start", question, "--mode", "codebase", "--new"], root())))
+        }
+        const lines = (started.disclosure?.recipients ?? []).map((r: Json) => `${r.role === "jev" ? "Jev" : "Researcher"}: ${r.model} via ${r.provider} · ${r.label}\n  receives ${r.evidence_scope}`)
+        await ctx.ui.dialog.confirm({ title: `Research ${started.session_id} is open`, message: [...lines, "", started.disclosure?.leaves_the_machine ?? "", "",
+          "Say anything to the Dridh Coordinator (Shift+Tab selects it) and the Researcher starts."].join("\n"), label: { confirm: "OK", cancel: "Close" } })
+        await refresh()
+      } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+    }
+
     /** Choose where Jev's advice comes from: a provider, a model, a test, and whether it goes first. Saves only after a test the person has seen. */
     async function chooseEvaluator() {
       quiet()
@@ -1731,6 +1753,8 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-evaluator" }, run: () => void chooseEvaluator() },
         { id: "dridh.repo.clone", title: "Dridh: clone a missing repository", description: "Into a folder you confirm",
           group: "Dridh", palette: true, slash: { name: "dridh-repo-clone" }, run: () => void cloneRepository() },
+        { id: "dridh.research.start", title: "Dridh: start research", description: "Investigate a question with evidence before deciding what to build",
+          group: "Dridh", palette: true, slash: { name: "dridh-research", arguments: true }, run: (raw?: string) => void startResearch(raw) },
         { id: "dridh.research.stop", title: "Dridh: stop research", description: "Stop a research session now; every research call is refused from this moment",
           group: "Dridh", palette: true, slash: { name: "dridh-research-stop", arguments: true }, run: (raw?: string) => void researchControl("stop", raw) },
         { id: "dridh.research.resume", title: "Dridh: resume research", description: "Reopen a paused research session where it stopped",

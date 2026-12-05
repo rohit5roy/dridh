@@ -48,7 +48,12 @@ def test_plugin_never_exposes_approval_or_rejection() -> None:
     from dridh.common.protocol import CODE_REACHER_OPERATIONS, HOOK_OPERATIONS
 
     assert not {op for op in _array("HOOK_OPERATIONS") if "approve" in op or "reject" in op or "waive" in op or "complete" in op}
-    assert ALLOWED_OPERATIONS == set(RUNTIME_OPERATIONS) | set(JEV_OPERATIONS) | set(ORCHESTRATION_OPERATIONS) | set(CODE_REACHER_OPERATIONS) | set(HOOK_OPERATIONS)
+    from dridh.research.bridge_ops import RESEARCH_OPERATIONS
+
+    assert not {op for op in _array("RESEARCH_OPERATIONS") if "approve" in op or "reject" in op or "confirm" in op
+                or op.endswith((".stop", ".resume", ".close"))}
+    assert ALLOWED_OPERATIONS == (set(RUNTIME_OPERATIONS) | set(JEV_OPERATIONS) | set(ORCHESTRATION_OPERATIONS)
+                                  | set(CODE_REACHER_OPERATIONS) | set(HOOK_OPERATIONS) | set(RESEARCH_OPERATIONS))
 
 
 

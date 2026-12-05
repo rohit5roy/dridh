@@ -23,6 +23,7 @@ import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { ResearchEvents, backoff } from "./research-events.js"
+import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
 const DEFAULT_RUNTIME_TIMEOUT_MS = 30_000
@@ -54,7 +55,7 @@ export const SEARCH_FIRST_MESSAGE =
 // would record one is refused before it runs; Dridh's commands also refuse when DRIDH_AGENT_SESSION is set.
 export const SHELL_TOOLS = ["bash", "shell"] as const
 export const DECISION_COMMAND =
-  /\bdridh\b[^\n;&|]*\b(?:approve|signoff|review-lot|release|deliver\s+merge|execute\s+start|feature\s+complete|automation\s+(?:dependency|signoff|qualify|run|resume))\b/i
+  /\bdridh\b[^\n;&|]*\b(?:approve|signoff|review-lot|release|deliver\s+merge|execute\s+start|feature\s+complete|automation\s+(?:dependency|signoff|qualify|run|resume)|research\s+(?:reject|request-changes|confirm|stop|resume|close|prune))\b/i
 export const DECISION_REFUSED_MESSAGE =
   "Agents cannot record approvals, releases or other decisions. Tell the person which Dridh command to run in their terminal."
 
@@ -175,6 +176,62 @@ export default Plugin.define({
               const payload = error.toJSON()
               const surfaced = new Error(`${error.code}: ${error.message}`) as Error & Record<string, unknown>
               Object.assign(surfaced, payload)
+              throw surfaced
+            }
+            throw error
+          }
+        },
+      })
+
+      editor.add({
+        name: "research",
+        description:
+          "Dridh research: the only way to research. Dridh captures the evidence and checks every finding; you plan, " +
+          "capture code lines you will cite, record findings citing the excerpt IDs Dridh returns, calculate, validate " +
+          "and generate the dossier. Operations: " + RESEARCH_OPERATIONS.join(", ") + ". Payload fields go in `payload`. " +
+          "Stop, resume, close and every decision belong to the person, not to this tool.",
+        input: {
+          type: "object",
+          properties: {
+            operation: { type: "string", enum: RESEARCH_OPERATIONS, description: "One research operation" },
+            payload: { type: "object", description: "The operation's fields, e.g. {session_id, path, lines, excerpts}" },
+          },
+          required: ["operation"],
+          additionalProperties: false,
+        },
+        options: { namespace: "dridh" },
+        execute: async (input, context: ToolContext) => {
+          const { operation, payload = {} } = input as { operation: string; payload?: Record<string, unknown> }
+          if (!(RESEARCH_OPERATIONS as readonly string[]).includes(operation)) throw new Error(`Not a research operation: ${operation}`)
+          const sessionID = context.sessionID
+          // The time.idle observation comes from OpenCode, never from the model: anything the model put there is dropped.
+          const { observation: _ignored, ...fields } = payload as Record<string, unknown>
+          let observation: unknown = { state: "unavailable" }
+          if (sessionID && context.agent === "dridh/researcher") {
+            markDridh(sessionID, context.agent)
+            try {
+              const info = await Promise.race([ctx.session.get({ sessionID } as never),
+                new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 5_000))])
+              observation = research.classify(sessionID, { ok: true, version: ctx.app?.version, info })
+            } catch {
+              observation = research.classify(sessionID, { ok: false })
+            }
+          }
+          try {
+            const data = await client.call(operation, { ...fields, observation }, {
+              signal: context.signal, timeoutMs: workflowTimeoutMs,
+              caller: { source: "plugin", agent: context.agent, session_id: sessionID },
+            })
+            return { content: [{ type: "text", text: JSON.stringify(data) }], metadata: { operation, protocol_version: 1 } }
+          } catch (error) {
+            if (context.signal?.aborted && sessionID && typeof fields.session_id === "string") {
+              // OpenCode's native interrupt during a research call: the operation was rolled back; pause the session.
+              quietly(client.call("hook.research_event", { agent: "dridh/researcher", session_id: sessionID, type: "tool.abort",
+                research_session: fields.session_id }, { caller: hookCaller("dridh/researcher", sessionID), timeoutMs: 10_000 }))
+            }
+            if (error instanceof BridgeError) {
+              const surfaced = new Error(`${error.code}: ${error.message}`) as Error & Record<string, unknown>
+              Object.assign(surfaced, error.toJSON())
               throw surfaced
             }
             throw error
