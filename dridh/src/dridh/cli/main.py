@@ -2352,10 +2352,15 @@ def restore_command(backup: Path = typer.Option(..., "--backup", help="Dridh bac
 
 @app.command("integrity")
 def integrity_command(project: str = PROJECT_OPTION) -> None:
-    """Check SQLite, foreign-key and event-ledger integrity for a workspace."""
+    """Check SQLite, foreign-key and event-ledger integrity for a workspace, and every research capture against its hash."""
+    from dridh.research.evidence import verify_store
     from dridh.state.backup import integrity_check
     info = _workspace(project)
     verdict = integrity_check(info.state_db)
+    if verdict["ok"]:
+        with StateStore(info.state_db, info.workspace_id) as store:
+            research = verify_store(store.read(), info)
+        verdict = {**verdict, "research": research, "ok": research["ok"]}
     _emit(verdict)
     if not verdict["ok"]:
         raise typer.Exit(code=1)

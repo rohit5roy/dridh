@@ -380,3 +380,12 @@ def continue_after_changed_hash(db_path: Path, workspace_id: str, descriptor_wor
     result = migrate(db_path, workspace_id, reason="continue_after_changed_hash", original_backup=original,
                      accepted_by=operator)
     return {**result, "accepted_by": operator, "original_backup": original["path"]}
+
+
+def _register() -> None:
+    from dridh.research.schema import RESEARCH_STATEMENTS
+
+    ADDITIVE[20] = (SCHEMA_MIGRATION_DDL, *RESEARCH_STATEMENTS)  # 20 → 21: the migration log and research
+
+
+_register()

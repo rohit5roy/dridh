@@ -1,0 +1,119 @@
+"""The research tables (RESEARCH.md §3, §5, §6), added by the 20 → 21 migration and by every new workspace.
+
+Records are immutable: triggers refuse updates and deletes, as for human decisions. What changes over time is kept
+as new rows: a new evidence revision (succession is derived: a revision is SUPERSEDED when a later revision of the same
+evidence exists), a new freshness check (the latest one is the revision's freshness), a new session event.
+
+The evidence registry is a Dridh capability of its own: evidence rows name the session that captured them, but any
+session (and later other agents) may cite or read them.
+"""
+
+from __future__ import annotations
+
+SESSION_STATES = ("OPEN", "PAUSED", "IN_REVIEW", "APPROVED", "REJECTED", "CLOSED")
+EVIDENCE_TYPES = ("CODE", "WEB")
+FRESHNESS = ("FRESH", "STALE", "UNCHECKED")
+
+
+def _in(values: tuple[str, ...]) -> str:
+    return "(" + ",".join(f"'{value}'" for value in values) + ")"
+
+
+def _immutable(table: str, what: str) -> tuple[str, str]:
+    return (
+        f"CREATE TRIGGER IF NOT EXISTS {table}_no_update BEFORE UPDATE ON {table} "
+        f"BEGIN SELECT RAISE(ABORT,'{what} are immutable'); END",
+        f"CREATE TRIGGER IF NOT EXISTS {table}_no_delete BEFORE DELETE ON {table} "
+        f"BEGIN SELECT RAISE(ABORT,'{what} are immutable'); END",
+    )
+
+
+RESEARCH_STATEMENTS: tuple[str, ...] = (
+    # ------------------------------------------------------------------ sessions (lifecycle in R4)
+    f"""CREATE TABLE IF NOT EXISTS research_session (
+      id TEXT PRIMARY KEY CHECK (id GLOB 'RS-[0-9][0-9][0-9]*'),
+      workspace_id TEXT NOT NULL,
+      number INTEGER NOT NULL UNIQUE CHECK (number >= 1),
+      question TEXT NOT NULL CHECK (length(trim(question)) > 0),
+      mode TEXT NOT NULL,
+      folder TEXT NOT NULL UNIQUE,
+      state TEXT NOT NULL DEFAULT 'OPEN' CHECK (state IN {_in(SESSION_STATES)}),
+      pause_reason TEXT,
+      budget_json TEXT NOT NULL DEFAULT '{{}}',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      closed_at TEXT,
+      CHECK ((state = 'PAUSED') = (pause_reason IS NOT NULL))
+    )""",
+    "CREATE TRIGGER IF NOT EXISTS research_session_no_delete BEFORE DELETE ON research_session "
+    "BEGIN SELECT RAISE(ABORT,'research sessions are retained'); END",
+    "CREATE TRIGGER IF NOT EXISTS research_session_closed_is_final BEFORE UPDATE ON research_session "
+    "WHEN OLD.state = 'CLOSED' BEGIN SELECT RAISE(ABORT,'a closed research session is read-only'); END",
+    """CREATE TABLE IF NOT EXISTS research_session_event (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      event TEXT NOT NULL,
+      from_state TEXT,
+      to_state TEXT,
+      reason TEXT,
+      actor TEXT NOT NULL,
+      detail_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    )""",
+    *_immutable("research_session_event", "research session events"),
+    # ------------------------------------------------------------------ evidence (R1)
+    """CREATE TABLE IF NOT EXISTS research_evidence (
+      id TEXT PRIMARY KEY CHECK (id GLOB 'EV-[0-9][0-9][0-9]*'),
+      workspace_id TEXT NOT NULL,
+      number INTEGER NOT NULL UNIQUE CHECK (number >= 1),
+      type TEXT NOT NULL,
+      source_key TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL
+    )""",
+    *_immutable("research_evidence", "evidence identities"),
+    f"""CREATE TABLE IF NOT EXISTS research_evidence_revision (
+      evidence_id TEXT NOT NULL REFERENCES research_evidence(id),
+      revision INTEGER NOT NULL CHECK (revision >= 1),
+      type TEXT NOT NULL CHECK (type IN {_in(EVIDENCE_TYPES)}),
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      source_json TEXT NOT NULL,
+      content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'),
+      byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+      uncommitted INTEGER NOT NULL DEFAULT 0 CHECK (uncommitted IN (0, 1)),
+      captured_by TEXT NOT NULL,
+      captured_at TEXT NOT NULL,
+      PRIMARY KEY (evidence_id, revision)
+    )""",
+    *_immutable("research_evidence_revision", "evidence revisions"),
+    """CREATE TABLE IF NOT EXISTS research_excerpt (
+      id TEXT NOT NULL,
+      evidence_id TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      ordinal INTEGER NOT NULL CHECK (ordinal >= 1),
+      locator_json TEXT NOT NULL,
+      text TEXT NOT NULL CHECK (length(text) > 0),
+      sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+      PRIMARY KEY (evidence_id, revision, ordinal),
+      FOREIGN KEY (evidence_id, revision) REFERENCES research_evidence_revision(evidence_id, revision)
+    )""",
+    "CREATE INDEX IF NOT EXISTS research_excerpt_id ON research_excerpt(id, revision)",
+    *_immutable("research_excerpt", "evidence excerpts"),
+    f"""CREATE TABLE IF NOT EXISTS research_freshness_check (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      evidence_id TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      freshness TEXT NOT NULL CHECK (freshness IN {_in(FRESHNESS)}),
+      detail TEXT NOT NULL DEFAULT '',
+      checked_at TEXT NOT NULL,
+      FOREIGN KEY (evidence_id, revision) REFERENCES research_evidence_revision(evidence_id, revision)
+    )""",
+    "CREATE INDEX IF NOT EXISTS research_freshness_latest ON research_freshness_check(evidence_id, revision, id)",
+    *_immutable("research_freshness_check", "freshness checks"),
+    """CREATE TABLE IF NOT EXISTS research_capture_pruned (
+      content_sha256 TEXT PRIMARY KEY,
+      pruned_by TEXT NOT NULL,
+      pruned_at TEXT NOT NULL
+    )""",
+    *_immutable("research_capture_pruned", "prune records"),
+)

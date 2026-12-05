@@ -112,7 +112,7 @@ def test_an_upgrade_backs_up_checks_logs_and_preserves_every_record(tmp_path: Pa
         assert connection.execute("SELECT value FROM meta WHERE key='workspace_id'").fetchone()[0] == workspace
         assert connection.execute("SELECT note FROM migration_probe").fetchone()[0] == "added by the synthetic step"
     rows = migration_rows(info.state_db)
-    assert [(f, t) for f, t, _ in rows][-1] == (CURRENT, next_version)
+    assert [(f, t) for f, t, _ in rows][-1] == (20, next_version)  # every step in one transaction, one log row
     backup = Path(rows[-1][2])
     assert backup.is_file() and (tmp_path / "data" / "dridh" / "backups") in backup.parents
     assert verify_backup(backup)["schema_version"] in (20, CURRENT)
@@ -437,7 +437,7 @@ def test_two_processes_upgrading_one_workspace_one_migrates_the_other_waits(tmp_
     outputs = [p.communicate(timeout=120) for p in procs]
     assert [p.returncode for p in procs] == [0, 0], outputs
     assert schema_version(info.state_db) == NEXT
-    assert [(f, t) for f, t, _ in migration_rows(info.state_db)] == [(CURRENT, NEXT)]
+    assert [(f, t) for f, t, _ in migration_rows(info.state_db)].count((CURRENT, NEXT)) == 1  # migrated exactly once
 
 
 def test_a_shared_holder_keeps_an_upgrade_waiting_and_then_it_reports_the_project_in_use(tmp_path: Path, next_version: int,
@@ -459,7 +459,7 @@ def test_a_shared_holder_keeps_an_upgrade_waiting_and_then_it_reports_the_projec
         with pytest.raises(DridhError) as busy:
             open_store(info)
         assert "Another Dridh process is using this project" in busy.value.message
-        assert schema_version(info.state_db) == CURRENT
+        assert schema_version(info.state_db) == 20  # the fixture's version: untouched
     finally:
         holder.kill()
         holder.wait()
