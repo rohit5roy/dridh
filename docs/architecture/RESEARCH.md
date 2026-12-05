@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 25.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 26.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -54,7 +54,9 @@
 > (§3.2), aligns the acceptance criteria with the pairing rules, and makes execution correlation an explicit R0 gate
 > (§14). Revision 25 removes the last reference to stored outcomes as evidence and keeps the future execution-identifier
 > capability out of R0 (§3.2), states that an operation after an unknown outcome is refused and writes nothing, and
-> adds acceptance tests per increment and the update decision matrix (§14).
+> adds acceptance tests per increment and the update decision matrix (§14). Revision 26 separates an execution's
+> outcome from the session's pause reason (`awaiting_resume`, §3.2), completes the update rules (§2.2), and makes the
+> R1 retention and R2 independence tests consistent with §6 and §5.4 (§14).
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -216,9 +218,18 @@ injection at every step above, in CI on every pull request.
 {"version": "0.14.0", "schema_version": 21, "min_migratable_schema": 20, "bridge_protocol": 1, "migrations": "automatic"}
 ```
 
-The updater's rule becomes: **safe** when the installed `schema_version` is between `min_migratable_schema` and the
-release's `schema_version`, `migrations` is `automatic` and the bridge protocol matches. Otherwise it waits for the
-person, as today. A release without `min_migratable_schema` keeps today's exact-match rule.
+`version`, `schema_version` and `bridge_protocol` are **required** (as today). `min_migratable_schema` and
+`migrations` are **optional together**: a release has both or neither. The updater decides:
+
+| Manifest | Decision |
+|---|---|
+| No `release.json` | Wait for the person |
+| A required field missing or invalid | Wait |
+| Installed `schema_version` newer than the release's | Wait (never a downgrade) |
+| Neither optional field (a legacy release) | Today's exact-match rule: automatic only when `schema_version` **and** `bridge_protocol` both equal the installed ones |
+| Both optional fields valid, installed `schema_version` within `min_migratable_schema`..`schema_version`, `migrations` = `automatic`, `bridge_protocol` equal | Automatic |
+| Both optional fields valid, but any of those conditions fails | Wait |
+| Only one optional field, or either invalid (not an integer, a range the wrong way round, an unknown `migrations` value) | Wait: the migration metadata is incomplete or invalid |
 
 ### 2.3 Rollback after a migration
 
@@ -488,6 +499,11 @@ Dridh backs this up: `research.start` lists the open sessions and creates anothe
 | `PAUSED` | `interrupted` | Interrupted (with OpenCode's reason: user, shutdown, superseded, inactivity) | Yes |
 | `PAUSED` | `failed` | Failed (with the error, kept for diagnosis) | Yes |
 | `PAUSED` | `outcome_unknown` | Turn outcome unknown (an event was missed and could not be recovered) | Yes |
+| `PAUSED` | `awaiting_resume` | The last turn's outcome is now known (recovered after the session paused) and the session waits for you | Yes |
+
+The session's pause reason and an execution's outcome are recorded separately: every execution has its own outcome
+(`succeeded`, `failed`, `interrupted` or `unknown`), kept with the execution; the pause reason says why the session is
+not running now.
 | `CLOSED` | Closed by the person | Closed | No |
 
 (`IN_REVIEW`, `APPROVED` and `REJECTED` describe the dossier under review, §3, §8.3; they are not activity states.)
@@ -567,11 +583,20 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
   are recorded in its event log but never change the stored reason: a late `interrupted` after the person's `stopped`
   stays `stopped`, and a tool abort followed by the turn's `interrupted` event is one transition. OpenCode's durable
   events carry a sequence number, and Dridh ignores an event it has already applied.
-- **One refinement only.** `outcome_unknown` records missing knowledge, not an outcome, so it is the single reason that
-  can be refined: when replay later recovers a terminal event correctly paired with **that same execution**, its
-  `interrupted` or `failed` replaces `outcome_unknown` (a recovered `succeeded` records the execution as ended normally;
-  the session stays `PAUSED` until the person resumes it). The refinement is logged with the replayed event. No other
-  reason is ever replaced; `stopped` in particular never is.
+- **One refinement only.** `outcome_unknown` records missing knowledge, not an outcome, so it is the single pause
+  reason that can be refined: when replay later recovers a terminal event correctly paired with **that same
+  execution**, the execution's outcome is set from it, and the session stays `PAUSED` until the person resumes it, with
+  its reason refined to match:
+
+  | Recovered terminal | Execution outcome | Session |
+  |---|---|---|
+  | `interrupted` | `interrupted` | `PAUSED`, reason `interrupted` |
+  | `failed` | `failed` (with the error) | `PAUSED`, reason `failed` |
+  | `succeeded` | `succeeded` | `PAUSED`, reason **`awaiting_resume`**: the outcome is known and nothing went wrong, but resuming stays the person's decision |
+
+  The refinement is logged with the replayed event. No other reason is ever replaced; `stopped` in particular never
+  is. Once the session has been resumed, a late terminal can refine only that old execution's own outcome in its
+  history, never the session's current state.
 - **Background runs** (the agent runner) are covered by the runner itself: cancellation terminates the process group,
   and the run's exit status stores `interrupted` or `failed` the same way.
 - **Sequence continuity over all durable events.** A session's sequence numbers count **every** durable event in it
@@ -1253,7 +1278,8 @@ it:
 
       | Scenario | Expected |
       |---|---|
-      | `outcome_unknown`, then a correctly paired replayed terminal for the same execution | Refined to that outcome |
+      | `outcome_unknown`, then a correctly paired replayed `interrupted` or `failed` for the same execution | Execution outcome set; session reason refined to `interrupted` or `failed` |
+      | `outcome_unknown`, then a correctly paired replayed `succeeded` for the same execution | Execution outcome `succeeded`; session stays `PAUSED` with reason `awaiting_resume`, never still showing `outcome_unknown` |
       | `outcome_unknown`, then an unpaired terminal event | Remains `outcome_unknown` |
       | A terminal event of a different execution | No refinement |
       | A duplicate replayed terminal event | No additional transition |
@@ -1312,7 +1338,11 @@ it:
 - **R1, evidence capture and integrity**
   - [ ] Clean and uncommitted captures record the correct full commit, blob ID and captured-content hash
   - [ ] An uncommitted capture is never represented as the committed blob's content
-  - [ ] Evidence records and captured content cannot be modified or deleted (triggers, content addressing)
+  - [ ] Evidence records cannot be modified or deleted through any Dridh operation (database triggers refuse it)
+  - [ ] Captured content is re-hashed on every read; missing or corrupted content (for example changed outside Dridh)
+        is detected and refused, never used
+  - [ ] `dridh research prune` removes only captures that are eligible (never cited, session closed more than 30 days)
+        after listing them; cited evidence is always kept
   - [ ] Re-capturing a source creates a new revision and keeps the history
   - [ ] A hash mismatch is detected on every read
   - [ ] An interrupted capture leaves no record and no temporary file
@@ -1322,6 +1352,11 @@ it:
         CORROBORATED (the independence rules of §5.4 hold), INFERRED (evidence and reasoning present), CONTESTED (a
         contradiction record naming the opposing evidence), UNVERIFIED (a reason given)
   - [ ] Related sources (same source, same change, generated) are never counted as independent
+  - [ ] Implementation and its test corroborate a behavioural claim, but never a claim about intent or correctness
+  - [ ] Implementation and documentation are independent when not introduced by the same change, and not when they are
+  - [ ] Two repositories are independent unless one vendors or generates the other
+  - [ ] (R8) Web sources: different publishers by registered domain are independent; near-copied excerpts are treated
+        as one source, and low similarity alone never establishes independence
   - [ ] Unknown or unresolvable evidence references are rejected
   - [ ] Stale or superseded evidence marks the dossier revision stale as specified (§5.2)
 - **R3, calculator**
@@ -1370,12 +1405,15 @@ it:
 
       | Installed and release | Decision |
       |---|---|
-      | Installed schema within the release's `min_migratable_schema`..`schema_version`, migrations automatic, bridge protocol equal | Automatic update |
-      | Installed schema below `min_migratable_schema` | Waits for the person |
-      | Bridge protocol different | Waits for the person |
-      | `migrations` not `automatic` | Waits for the person |
-      | No `min_migratable_schema` in the release | Today's exact-match rule: automatic only when the schema version is equal |
-      | No `release.json`, or fields missing | Waits for the person |
+      | No `release.json` | Waits for the person |
+      | `version`, `schema_version` or `bridge_protocol` missing or invalid | Waits |
+      | Installed schema newer than the release's | Waits (no downgrade) |
+      | Neither `min_migratable_schema` nor `migrations` (legacy) | Exact match: automatic only when schema and bridge protocol both equal |
+      | Installed schema within the range, `migrations` automatic, bridge protocol equal | Automatic update |
+      | Installed schema below `min_migratable_schema` | Waits |
+      | Bridge protocol different | Waits |
+      | `migrations` not `automatic` | Waits |
+      | Only one of the two optional fields, or either invalid | Waits |
 - [ ] Several migrated projects with only one changed: rollback refuses and **no** project is restored
 - [ ] A missing or corrupt backup for one project: preflight refuses, nothing is restored
 - [ ] Rollback interrupted after some projects: the next run resumes and completes, none left half-restored
