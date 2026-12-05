@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 12.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 13.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -26,7 +26,10 @@
 > are handled (§5.5, §5.7). Revision 11 completes the range contract for every calculator function, defines score
 > ranges for both scoring directions, binds `dridh research confirm` to a hash of what was confirmed (§5.7), and removes
 > an outdated currency remark (§16.2). Revision 12 makes declared fixed bounds take precedence over the equal-values
-> rule, and has the person confirm the exact option set together with everything else (§5.7).
+> rule, and has the person confirm the exact option set together with everything else (§5.7). Revision 13 adds how
+> the Coordinator chooses between a plain answer, research and a feature, what counts as consent, research needed in
+> the middle of a feature, resuming instead of duplicating, the entry points, and how routing is tested (§3.1). It
+> amends the R0 agreed at revision 12, so §14 needs a re-check.
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -51,6 +54,7 @@ mechanically, and a person decides.
 | Checking | Deterministic wherever possible (§5); whether an excerpt supports a claim is a person's review |
 | Approval | Human only, `dridh research approve`, a research-specific decision type bound to the dossier revision (§9). No bridge operation approves. |
 | Hand-off | Only findings a person explicitly accepts reach the Ideator or Technical Designer |
+| Routing | The Coordinator suggests a plain answer, research or a feature; the person chooses; the Coordinator orchestrates; Dridh enforces (§3.1) |
 | First release | Codebase research only, terminal approval only (§12) |
 
 Research never becomes an approved requirement or design by itself. Jev may advise on a dossier; it never declares
@@ -302,6 +306,94 @@ person; read-only afterwards).
 - **A new session can reuse earlier evidence** by citing its existing IDs and revisions. Reused evidence keeps its
   original provenance (the session and time it was captured, its hashes); its freshness is checked again (§5.2), and
   the new dossier lists which evidence was reused.
+
+### 3.1 Coordinator intake and workflow routing
+
+**The Coordinator suggests. The person chooses. The Coordinator orchestrates. Dridh enforces.** Starting research or a
+feature has lasting consequences (records, documents, model cost, and from R8 search queries leaving the machine), so a
+model's reading of the person's intent is never permission to start either.
+
+**Three outcomes.** The deciding question is: *does this need a formal, evidence-backed investigation, or a defined
+thing to build, or can it be answered with what is already available?*
+
+| What is unknown | Outcome | Examples |
+|---|---|---|
+| Nothing that needs a formal activity: the answer is available or the person supplied the data | **Answer** directly. Nothing starts. | "What is STO?" · "Explain how our SMS integration works." · "Compare these two options using the data below." · "Why does SMS fail?" when the cause is already evident |
+| **What exists or is possible:** facts, existing code, vendors, market options, technology, feasibility, a root cause that needs investigating | Suggest **research** | "Find STO providers in the market." · "Compare building STO versus buying it." · "Investigate why notifications are delivered twice." |
+| **What to build:** the problem, users, workflows or expected behaviour of something the person has decided to build | Suggest a **feature** (the Ideator) | "Build STO using our own prediction model." · "Users should be able to reschedule a push." · "Help me define the requirements of our notification system." |
+| Both | Suggest **research first**, then a feature once the person has chosen a direction | "I want STO. Compare build versus buy first, then help me define it." |
+| Unclear | **Ask** one or two clarifying questions; never guess | "I want to improve conversions but don't know how." · "Should we add STO?" (discussion, or an evidence-backed investigation?) |
+
+The Coordinator classifies the **outcome wanted and the kind of missing information**, never keywords: "compare" or
+"research" in a sentence does not by itself mean a research session.
+
+**Consent.**
+
+| The person | Counts as consent? | The Coordinator |
+|---|---|---|
+| Expresses an idea or interest ("I want to understand STO", "I want to add STO") | No | Discusses, or asks once: "Research this first, or start a feature?" / "Start a feature for this?" |
+| Makes an unambiguous request to start the activity ("Research STO providers and open-source options", "Compare build versus buy first") | Yes | Starts it, and states in one line what was started: the question, the mode, the budget, and whether the web is used. The person can stop it at once. |
+| Answers yes to the Coordinator's question | Yes | Starts it, with the same one-line statement |
+| Runs `/dridh-research` or `/dridh-feature` (or presses Start a feature) | Yes, verifiably | Starts it without a routing question |
+| Declines | — | Nothing starts. The Coordinator does not ask again for the same request. |
+
+**What Dridh can and cannot verify.** A command or button is consent Dridh records itself. Consent given in
+conversation is the Coordinator's reading of the person's words and cannot be verified mechanically. Dridh limits the
+consequences instead: every start is announced in the panels and can be paused or closed at once, budgets cap the cost
+(§11), and before R8 research uses no external service.
+
+**Capability first.** The Coordinator suggests only what Dridh can do now. Before R8, or with no search provider
+configured, it says so: "I can research your current code; web and market research is not available yet", and offers
+codebase research for the part it can answer.
+
+**Existing state first.** Before suggesting anything new, the Coordinator reads the current state:
+
+| Found | Then |
+|---|---|
+| An active feature for this subject | Resume its discovery |
+| An open or paused research session on the same question | Offer to resume it |
+| A dossier in review | Continue that review |
+| An approved dossier on the subject | Ask whether this is further research (a new session, §3) or a feature built on it |
+
+Dridh backs this up: `research.start` lists the open sessions and creates another only when the call says it is new.
+
+**Sequences.**
+
+- **Research, then a feature.** After the person approves a dossier, the Coordinator may ask "Start a feature from
+  this?". An approval never creates a feature by itself. In the first release the hand-off is manual and
+  Coordinator-mediated: the new feature records the approved dossier revision and its hash, and the Ideator reads the
+  dossier (a document in the repository) to propose answers, each confirmed by the person. Automated hand-off remains
+  R10.
+- **A feature that needs research midway.** The Ideator cannot start research (Dridh refuses `research.*` to it). When
+  a discovery answer needs investigation, it reports the open question to the Coordinator; the topic stays open and
+  discovery does not proceed past it with an invented answer. The Coordinator explains why research is needed and asks.
+  On yes, a separate research session runs; once its dossier is approved, the Coordinator resumes discovery and the
+  Ideator asks the person to confirm the answer using the accepted findings. On no, the topic is recorded as
+  **unresolved** (the Ideator already supports unresolved answers), with the question kept, never an invented answer.
+
+**Entry points,** all leading to the same Coordinator-controlled workflow:
+
+| Entry | Starts | Status |
+|---|---|---|
+| `/dridh-feature`, Start a feature (desktop) | A feature and its Ideator session | Exists today |
+| `/dridh-research` (terminal panel) | A research session for the question typed | Proposed (R6) |
+| `dridh research start "<question>"` (CLI) | The same | Proposed (R4) |
+
+`research.start` is the internal operation behind them (§8.2); none of these exists until built.
+
+**Testing routing.**
+
+- **Dridh-enforced rules (CI, every pull request):** the Ideator and every agent other than the Coordinator and the
+  Researcher are refused `research.start`; an approved dossier never creates a feature; `/dridh-research` and
+  `/dridh-feature` each start exactly one activity; `research.start` refuses to create a duplicate unless told it is
+  new; declined mid-feature research leaves the topic unresolved, not answered.
+- **Workflow plumbing (CI, with the scripted model used by the end-to-end tests):** for each scenario in §14, given the
+  Coordinator's scripted choices, the **persisted state** (sessions, features, inquiry records), not what the
+  Coordinator says, is exactly as expected.
+- **Routing judgement (live evaluation, not a CI gate):** a fixed set of requests (the examples above, among them the
+  STO request, which must suggest research first, and "define the requirements of our notification system", which
+  must suggest a feature) run against real models, with a target pass rate, like the existing live-model tests. A
+  model's judgement cannot be a deterministic test.
 
 ## 4. Modes
 
@@ -740,9 +832,9 @@ number of research operations. Usage is recorded the way agent runs are today. A
 | R1 | Low-level code evidence capture: reading, Git binding (§5.1), the evidence store, immutable records, lifecycle states |
 | R2 | Validation: references, classifications, excerpt checks, independence rules, contradictions |
 | R3 | Calculations: the grammar, units, numeric-claim checks |
-| R4 | Sessions: start, resume, pause, close, budgets |
+| R4 | Sessions: start, resume, pause, close, budgets; duplicate prevention in `research.start`; `dridh research start` |
 | R5 | Dossier: JSON, generated Markdown, document registration, tree group, `dridh research approve` |
-| R6 | The `dridh/researcher` agent and the `dridh_research` tool with Dridh-side caller checks |
+| R6 | The `dridh/researcher` agent and the `dridh_research` tool with Dridh-side caller checks; the Coordinator's intake and routing (§3.1), `/dridh-research`, the manual research-to-feature and mid-feature hand-offs, and the routing live evaluation |
 | R7 | Higher-level codebase research: Code Reacher call paths, Git history search, the Codebase and Problem investigation modes, all producing R1 evidence |
 | R8 | Internet research: the search adapter and discovery records (§16.3), web capture (§7), external evidence and its validation, GitHub metadata, **and the minimum build-versus-buy comparison (§5.7)** |
 | R9 | The general research modes: reusable comparison, technology, feasibility, market and competitive |
@@ -795,6 +887,8 @@ it:
 - [ ] What mechanical validation proves, kept separate from Jev's advisory review (§5.6)
 - [ ] The Researcher's exact permissions and where each is enforced (§7)
 - [ ] Request changes versus new sessions, and evidence reuse with original provenance (§3)
+- [ ] Coordinator intake and routing: three outcomes, consent, capability first, existing state first, sequences,
+      entry points, and the three kinds of routing tests (§3.1)
 - [ ] The three layers and the component tools, first release with no new dependency (§16.1, §16.2)
 
 **Agreed before R8 starts** (not needed for the first release):
@@ -808,6 +902,28 @@ it:
       reproducibility (§5.7)
 
 **Tests the research increments must ship with:**
+
+- [ ] Routing scenarios, checked on persisted state with the scripted model:
+
+      | Scenario | Expected |
+      |---|---|
+      | A simple question | No research session, no feature |
+      | A potential feature described | The Coordinator asks; nothing created |
+      | Yes to a feature | Feature created and the Ideator started |
+      | A research problem described | The Coordinator asks; nothing created |
+      | Yes to research | A research session only |
+      | Research then implementation asked for | Research first; the feature only after a separate yes |
+      | A dossier approved | No feature created |
+      | A suggestion declined | Nothing starts, and it is not asked again |
+      | `/dridh-research` | A research session, no routing question |
+      | `/dridh-feature` | A feature, no routing question |
+      | The Ideator meets a question needing investigation | The Coordinator proposes research; the Ideator's own `research.start` is refused |
+      | Mid-feature research declined | The topic recorded as unresolved, no answer invented |
+      | A matching session already open | Resumed; no duplicate |
+      | An ambiguous request | A clarifying question; nothing created |
+      | Web research wanted before R8 or with no provider | Codebase research offered; no web session started |
+
+- [ ] The routing live evaluation exists, with its request set and target pass rate recorded
 
 - [ ] The Researcher is refused at both levels: by its profile for OpenCode tools (`bash`, `webfetch`, edits, reading
       `.opencode/dridh/`), and by Dridh for every non-allowed operation even when called through the research tool
