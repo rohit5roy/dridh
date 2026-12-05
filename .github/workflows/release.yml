@@ -9,7 +9,8 @@
 #   1 plan     the person who started it is an approver (repository variable RELEASE_APPROVERS, default: the owner);
 #              CI passed ("CI gate") for that exact commit; the version is newer than every earlier release
 #   2 build    wheel with the plugin inside, checksum, smoke test through install.sh against a scratch OpenCode setup,
-#              and release.json (version, project database version, bridge protocol: what installs read to update)
+#              and release.json (version, project database version, the oldest it upgrades, bridge protocol: what
+#              installs read to update)
 #   3 publish  waits for approval (environment "release": add yourself as a required reviewer in Settings ->
 #              Environments), then tags, publishes the GitHub Release (a pre-release for rc) and moves main to the
 #              next version (scripts/version.py: 0.7.9 -> 0.8.0rc1 -> 0.8.0rc2 ... -> 0.8.0 -> 0.9.0rc1)
