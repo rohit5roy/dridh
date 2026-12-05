@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 5.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 6.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -11,7 +11,10 @@
 > and what validation can and cannot prove (§5.6). Revision 5 uses the recorded database hash in crash recovery and
 > defines a stable database hash (§2.1), preflights multi-project rollback and makes it resumable (§2.3), adds proxy
 > credential and destination requirements (§7), limits text similarity to flagging copies (§5.4) and states the
-> evidence search strategy (§16.2).
+> evidence search strategy (§16.2). Revision 6 holds workspace locks through the whole rollback and blocks every
+> entry point while one is unfinished (§2.3), specifies the stable hash completely (§2.1), makes
+> `dridh recovery migration --continue` a fully checked, audited operation (§2.1), and adds interruption tests for
+> every rollback sub-step (§14).
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -66,7 +69,7 @@ recovery:
 
 | Step | What | If it fails or the process dies here |
 |---|---|---|
-| 1. Lock | Take the workspace migration lock (two OpenCode windows never migrate the same database) | Nothing changed |
+| 1. Lock | Take the workspace lock (§2.4) exclusively, so no other Dridh process uses the workspace and two OpenCode windows never migrate the same database | Nothing changed |
 | 2. Back up | The existing backup routine (`dridh backup`): an SQLite online snapshot plus every file under `.opencode/dridh/`, written atomically. It refuses destinations inside the workspace, so pre-migration backups go to `$XDG_DATA_HOME/dridh/backups/<workspace-id>/pre-migration-20-to-21-<time>.zip` (default `~/.local/share/dridh/…`). | No backup, no migration; the database is untouched |
 | 3. Verify the backup | Re-open the archive: the snapshot passes `integrity_check`, reports the source schema version, its ledger chain verifies, and the archive's file list and hashes match what was written | The migration does not start; the bad archive is removed |
 | 4. Intent record | Write `state/migration-intent.json` atomically: from, to, backup path and hash, and the database's **stable hash** (below) before migration | Recovery (below) finds no intent, or an intent whose database still has its recorded hash |
@@ -76,21 +79,57 @@ recovery:
 The schema version and the migration log row become visible only at `COMMIT`, and only after every check has passed
 inside the transaction. SQLite's atomic commit guarantees that a crash leaves either the old database or the new one.
 
-**Stable database hash.** Hashing the live database file is unreliable: recent writes may still sit in the WAL file,
-and SQLite may lay out identical content differently. Dridh therefore hashes the database's **content**: SHA-256 over
-a canonical dump (every table's schema, then its rows in primary-key order, values in a fixed encoding), read inside
-one read transaction so the WAL is included. The same hash is used in the intent record, crash recovery and the
-rollback manifest (§2.3).
+**Stable database hash.** A fingerprint of the database's **logical content and behaviour**, never of the file:
+recent writes may still sit in the WAL file, and SQLite may lay out identical content differently. It is read inside
+one read transaction (so the WAL is included) and covers:
+
+1. **Every schema object** from `sqlite_schema`: tables, indexes, triggers, views and virtual tables, each as
+   (type, name, table name, the SQL text with whitespace normalised), sorted by type then name. A changed trigger or
+   index therefore changes the hash, even when no row changed.
+2. **Every table's rows,** in declared column order, including `sqlite_sequence` (it decides future
+   `AUTOINCREMENT` values) and the shadow tables behind virtual tables such as FTS5 (they hold the virtual table's
+   content). `sqlite_stat*` tables are excluded: they are optimiser statistics, not content.
+3. **Database settings that change behaviour:** `user_version`, `application_id`, `foreign_keys`, `encoding`.
+
+**Encoding.** Each value as a type tag and its bytes: NULL `N`; INTEGER `I` and its decimal digits; REAL `R` and its
+8-byte IEEE 754 big-endian bits (exact, no formatting); TEXT `T`, its UTF-8 length and bytes; BLOB `B`, its length and
+bytes. A row is the concatenation of its values; a table is its name, its column list and its rows.
+
+**Row order.** Each row's encoding is hashed with SHA-256, a table's row hashes are **sorted** and then hashed
+together. This needs no primary key, keeps duplicate rows (a multiset: two identical rows differ from one), and holds
+only 32 bytes per row in memory, so large tables are fine. The database fingerprint is SHA-256 over the schema part,
+the settings and every table hash in name order, with a version tag (`dridh-db-fingerprint-v1`) so the definition
+itself can change later.
+
+The same fingerprint is used in the intent record, crash recovery and the rollback manifest (§2.3).
 
 **Crash recovery,** run whenever Dridh opens a workspace that has an intent record, before anything else reads or
-writes it (the migration lock keeps other processes waiting):
+writes it (the workspace lock, §2.4, keeps other processes waiting):
 
 | Found | Meaning | Action |
 |---|---|---|
 | Version `from`, stable hash equals the recorded one | The commit never happened, and nothing touched the database | It is the original: delete the intent and migrate afresh (a new backup is taken) |
-| Version `from`, stable hash differs | The database changed after the intent was written, which a correct run cannot produce | **Refuse to open.** Keep the intent, name the verified backup, explain the choice: `dridh restore` the backup, or `dridh recovery migration --continue`, which after a typed confirmation and a passing integrity check treats the current database as the original and migrates it afresh with a new backup |
+| Version `from`, stable hash differs | The database changed after the intent was written, which a correct run cannot produce | **Refuse to open.** Keep the intent, name the verified backup, and explain the two ways on: `dridh restore` the backup, or `dridh recovery migration --continue` (below) |
 | Version `to`, integrity, foreign-key and ledger checks pass | The commit happened; step 6 did not finish | Complete step 6 |
 | Anything else (another version, or a failed check) | Not a state a migration can produce | Refuse to open; name the verified backup and `dridh restore` |
+
+**`dridh recovery migration --continue`** accepts the changed database as the new starting point, only after every
+check passes:
+
+1. Take the workspace lock exclusively (§2.4).
+2. Check the current database: `integrity_check`, `foreign_key_check`, the ledger hash chain, schema version equal to
+   the intent's `from`, and workspace identity (the database's workspace ID equals the workspace descriptor's).
+3. Verify the original backup named in the intent (§2.1 step 3). It is **kept**, never replaced or deleted.
+4. Show what is being accepted: the workspace, the database path, the recorded and current fingerprints, the time of
+   the last change, and the original backup. The typed confirmation names this database and states that its current
+   contents become the migration's starting point.
+5. Take a **new** backup of the current database and verify it.
+6. Update the intent record atomically: the accepted fingerprint, the new backup, the original backup, who confirmed
+   and when, and the reason `continue_after_changed_hash`. The `schema_migration` row written by the migration carries
+   both backups, so the decision stays auditable.
+7. Restart the migration from step 4 of the sequence with the new record.
+
+Any failed check stops it, changes nothing and says which check failed.
 
 **Tested** (see §14): a fixture database for every supported source version migrated to the newest, plus failure
 injection at every step above, in CI on every pull request.
@@ -118,33 +157,66 @@ hash (§2.1) and the SHA-256 of every file under `.opencode/dridh/state/`, inclu
 logs and the intent record. The updater keeps the list of projects this Dridh version migrated, with their manifests
 and backup paths.
 
-**Phase 1: preflight. Nothing is changed.** For every project on the list:
+**Locks first.** Rollback takes the workspace lock (§2.4) of **every** affected project exclusively, in a fixed order
+(sorted by the workspace's canonical path, so two processes can never deadlock), and **holds all of them** through
+preflight, restoration and the reinstall of the previous Dridh version. If any lock cannot be taken within a short
+timeout, rollback releases the ones it holds and stops: nothing has changed, and it names the project in use.
+Checking that a lock is free is not enough, since another process could start right after the check.
+
+**Phase 1: preflight. Nothing is changed.** With every lock held, for every project:
 
 1. Recompute the manifest and compare it with the recorded one: unchanged, or the exact files and database that
    changed, appeared or disappeared.
 2. Verify the pre-migration backup as in §2.1 step 3.
-3. Check the project is not in use (the workspace lock is free) and there is room to move its state aside.
+3. Check there is room to extract the backup beside the state folder.
 
 Rollback is allowed only when **every** project is unchanged and **every** backup verifies (or, with
-`--discard-changes`, when every backup verifies). Otherwise it refuses and reports every project's result. Nothing has
-been touched.
+`--discard-changes`, when every backup verifies). Otherwise it releases the locks, refuses and reports every project's
+result. Nothing has been touched.
 
-**Phase 2: restore,** only after the preflight passed:
+**Phase 2: restore,** still holding every lock:
 
-1. Write a rollback intent record in the updater's state (`<OpenCode config>/dridh/rollback-intent.json`): the
-   projects, their backups and the order.
-2. Per project: move `.opencode/dridh/state/` aside (`state-discarded-<version>-<time>/`, or `state-pre-rollback-…`
-   when unchanged), extract the backup into a temporary folder beside it, check it, then rename it into place. Each
-   project switches in one rename, never half-restored.
-3. Mark each project done in the intent record; when all are done, reinstall the previous Dridh version and delete the
-   intent.
+1. Write the rollback intent record in the updater's state (`<OpenCode config>/dridh/rollback-intent.json`): the
+   projects, their backups and the order. Write a **rollback marker** in each affected workspace
+   (`.opencode/dridh/ROLLBACK-IN-PROGRESS`, outside `state/`).
+2. Per project, each sub-step recorded in the intent before the next one starts:
+   a. Extract the backup into a temporary folder beside `state/`, and verify it (§2.1 step 3).
+   b. Move `.opencode/dridh/state/` aside (`state-discarded-<version>-<time>/`, or `state-pre-rollback-…` when
+      unchanged).
+   c. Rename the extracted folder to `state/`.
+   d. Mark the project done.
+3. When every project is done, reinstall the previous Dridh version, then remove the markers and the intent, then
+   release the locks.
 
-**If rollback is interrupted,** the next `dridh update rollback` (or any Dridh start) finds the rollback intent and
-resumes it: projects marked done are skipped, a project whose state was moved aside but not replaced is completed from
-its backup. It never ends with some projects on the new version and others on the old one without saying so.
+Between 2b and 2c the `state/` folder briefly does not exist. That is recoverable (below), and no Dridh process uses
+the workspace meanwhile because of the lock and the marker.
+
+**If rollback is interrupted,** the next `dridh update rollback` (any Dridh entry point points there) takes the
+locks again and resumes from the intent, per project, from the last recorded sub-step:
+
+| Interrupted after | Resume |
+|---|---|
+| 2a (backup extracted, not yet moved) | Verify the extracted folder again (or extract again), continue with 2b |
+| 2b (original moved aside, no `state/`) | Continue with 2c from the verified extracted folder |
+| 2c (restored folder in place, not marked done) | Verify `state/` against the backup, mark done |
+| 2d / a project done | Skip it |
+
+It never ends with some projects restored and others not without saying so, and never deletes a moved-aside folder.
 
 **`--discard-changes`:** after a typed confirmation that names every changed project and what changed. The newer state
 is never deleted: it is the folder moved aside in phase 2.
+
+**Every entry point refuses an affected workspace** while a rollback marker or an unfinished rollback intent exists:
+the CLI, the bridge (and with it both panels and every agent), `dridh update --auto` and the automation supervisor.
+They report "a rollback is in progress for this project; run `dridh update rollback` to finish it" and touch nothing.
+
+### 2.4 The workspace lock
+
+One lock per workspace, a file at `.opencode/dridh/workspace.lock`: **outside `state/`**, so it never moves with the
+state folder during rollback. Held shared by ordinary Dridh processes and exclusively by migration, `--continue` and
+rollback. It is an advisory OS lock (released automatically if the process dies), so a crash never leaves a project
+locked forever; the intent records and the marker carry the state across crashes instead.
+
 
 ## 3. How research is performed
 
@@ -513,7 +585,8 @@ it:
 
 - [ ] The forward-only migration design, its sequence, visibility at `COMMIT` and crash recovery (§2.1)
 - [ ] The migration-aware release manifest and update rule (§2.2)
-- [ ] Rollback over all migration-owned state, refusal, and explicit discard (§2.3)
+- [ ] Rollback over all migration-owned state: locks held throughout, preflight, refusal, explicit discard, resume, and every entry point refusing an unfinished rollback (§2.3)
+- [ ] The workspace lock outside `state/` (§2.4), the complete stable fingerprint, and the checked `--continue` (§2.1)
 - [ ] The Researcher cannot reach the generic bridge; the `dridh_research` tool and its permissions (§7)
 - [ ] Dridh-side caller checks per operation (§7, §8.2)
 - [ ] Evidence storage, backup, restore and retention (§6)
@@ -555,6 +628,17 @@ it:
 - [ ] Several migrated projects with only one changed: rollback refuses and **no** project is restored
 - [ ] A missing or corrupt backup for one project: preflight refuses, nothing is restored
 - [ ] Rollback interrupted after some projects: the next run resumes and completes, none left half-restored
+- [ ] Interruption injected after each sub-step (backup extracted; original moved aside; restored folder renamed into
+      place; before marking done): resume reaches the restored state, nothing is lost or deleted
+- [ ] Every entry point (CLI, bridge, `update --auto`, the supervisor) refuses a workspace with a rollback marker or an
+      unfinished intent, and touches nothing
+- [ ] Rollback cannot take one project's lock: it stops before changing anything and releases the locks it held
+- [ ] Two rollbacks or a rollback and a migration started together: no deadlock (fixed lock order), one waits
+- [ ] The fingerprint changes when only a trigger, index or view definition changes, when a duplicate row is added or
+      removed, and when `sqlite_sequence` or `user_version` changes; it does not change with `sqlite_stat*`, `VACUUM`
+      or the WAL state
+- [ ] `--continue` refuses on each failed check (integrity, foreign keys, ledger, schema version, workspace identity,
+      original backup), keeps the original backup, and records the new backup and accepted fingerprint
 
 ## 15. Decisions recorded
 
