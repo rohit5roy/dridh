@@ -265,6 +265,21 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
       PRIMARY KEY (session_id, id)
     )""",
     *_immutable("research_calculation", "calculations"),
+    # ------------------------------------------------------------------ dossiers (R5)
+    """CREATE TABLE IF NOT EXISTS research_dossier (
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      revision INTEGER NOT NULL CHECK (revision >= 1),
+      document_revision_id TEXT NOT NULL REFERENCES document_revision(id),
+      relative_path TEXT NOT NULL,
+      markdown_sha256 TEXT NOT NULL CHECK (length(markdown_sha256) = 64),
+      json_sha256 TEXT NOT NULL CHECK (length(json_sha256) = 64),
+      dossier_json TEXT NOT NULL,
+      plan_revision INTEGER,
+      generated_by TEXT NOT NULL,
+      generated_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, revision)
+    )""",
+    *_immutable("research_dossier", "dossier revisions"),
     """CREATE TABLE IF NOT EXISTS research_capture_pruned (
       content_sha256 TEXT PRIMARY KEY,
       pruned_by TEXT NOT NULL,

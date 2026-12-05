@@ -382,10 +382,35 @@ def continue_after_changed_hash(db_path: Path, workspace_id: str, descriptor_wor
     return {**result, "accepted_by": operator, "original_backup": original["path"]}
 
 
+def _rebuild_human_decision(connection: sqlite3.Connection) -> None:
+    """20 → 21: ``human_decision`` gains the RESEARCH_DECISION type and its check. SQLite cannot change a CHECK in
+    place, so the table is rebuilt with exactly the statement a new workspace runs: the rows are copied aside, the
+    table dropped and created again, the rows copied back unchanged, and its index and the triggers refusing updates
+    and deletes recreated. Foreign keys that point at it (a qualification's sign-off) are checked at the commit, when
+    every row is back; nothing renames the table, so those references never change."""
+    from dridh.state.decisions import DECISION_STATEMENTS
+
+    table, index, no_update, no_delete = (next(s for s in DECISION_STATEMENTS if marker in s) for marker in (
+        "CREATE TABLE IF NOT EXISTS human_decision", "CREATE INDEX IF NOT EXISTS human_decision_subject",
+        "human_decision_no_update", "human_decision_no_delete"))
+    before = connection.execute("SELECT count(*) FROM human_decision").fetchone()[0]
+    connection.execute("PRAGMA defer_foreign_keys = ON")
+    connection.execute("CREATE TEMP TABLE human_decision_copy AS SELECT * FROM human_decision")
+    connection.execute("DROP TABLE human_decision")  # drops its index and triggers with it
+    connection.execute(table)
+    connection.execute("INSERT INTO human_decision SELECT * FROM human_decision_copy")
+    connection.execute("DROP TABLE human_decision_copy")
+    for statement in (index, no_update, no_delete):
+        connection.execute(statement)
+    if connection.execute("SELECT count(*) FROM human_decision").fetchone()[0] != before:
+        raise DridhError(ErrorCode.STATE_CORRUPT, "Human decisions were not all carried over; nothing was changed.")
+
+
 def _register() -> None:
     from dridh.research.schema import RESEARCH_STATEMENTS
 
     ADDITIVE[20] = (SCHEMA_MIGRATION_DDL, *RESEARCH_STATEMENTS)  # 20 → 21: the migration log and research
+    STEPS[20] = _rebuild_human_decision
 
 
 _register()

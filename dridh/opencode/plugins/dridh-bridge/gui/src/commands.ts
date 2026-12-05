@@ -16,6 +16,7 @@ export const READ: readonly (readonly string[])[] = [
   ["ui", "journeys"],
   ["ui", "jev"],
   ["ui", "health"],
+  ["ui", "research-dossier"],
   ["jev", "models"],
   ["jev", "check"],
 ]
