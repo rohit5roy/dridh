@@ -1,0 +1,454 @@
+"""R4: research sessions, budgets, stopping, and OpenCode execution pairing (RESEARCH.md §3.2, §11; tests in §14).
+
+The plugin side (the all-events cursor, gap detection, re-subscription and the three-state ``idle`` classification) is
+tested in the plugin's own suite; these tests drive Dridh with the signals the plugin forwards.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from dridh.common.errors import DridhError
+from dridh.research import evidence, executions, findings, sessions
+from dridh.state.store import StateStore
+from dridh.workspace.layout import init_workspace
+
+AGENT = "dridh/researcher"
+OC = "ses_research_0001"
+OTHER = "ses_research_0002"
+
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=T", "-c", "user.email=t@example.invalid", *args],
+                   check=True, capture_output=True)
+
+
+@pytest.fixture
+def project(tmp_path: Path):
+    root = tmp_path / "orders"
+    (root / "orders").mkdir(parents=True)
+    (root / "orders" / "payments.py").write_text("def refund(order_id, amount):\n    return amount\n")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", ".")
+    git(root, "commit", "-q", "-m", "first")
+    info, _ = init_workspace(root, mode="existing")
+    return info
+
+
+def tx(info):
+    store = StateStore(info.state_db, info.workspace_id)
+    store.open()
+
+    class Tx:
+        def __enter__(self):
+            self.cm = store.transaction()
+            return self.cm.__enter__()
+
+        def __exit__(self, *exc):
+            try:
+                return self.cm.__exit__(*exc)
+            finally:
+                store.close()
+
+    return Tx()
+
+
+def start(info, question: str = "Why do refunds post twice?", **kwargs) -> str:
+    with tx(info) as connection:
+        result = sessions.start(connection, info, question=question, mode=kwargs.pop("mode", "codebase"),
+                                actor="agent:dridh/researcher", **kwargs)
+    return result.get("session_id")
+
+
+def state(info, session_id: str = "RS-001") -> tuple[str, str | None]:
+    with tx(info) as connection:
+        row = sessions.get(connection, session_id)
+        return row["state"], row["pause_reason"]
+
+
+def event(info, type_: str, seq: int, *, continuous_from: int | None = 0, source: str = "live", oc: str = OC,
+          data: dict | None = None) -> dict:
+    with tx(info) as connection:
+        return executions.on_event(connection, opencode_session_id=oc, type_=type_, seq=seq, event_id=f"evt_{seq}",
+                                   continuous_from=continuous_from, source=source, data=data or {})
+
+
+def operation(info, idle: dict, session_id: str = "RS-001", oc: str = OC) -> None:
+    with tx(info) as connection:
+        executions.on_operation(connection, session_id=session_id, opencode_session_id=oc, agent=AGENT, idle=idle)
+
+
+def bind(info, session_id: str = "RS-001", oc: str = OC) -> None:
+    with tx(info) as connection:
+        executions.bind(connection, session_id, oc, AGENT)
+
+
+V = lambda n: {"state": "value", "value": n}  # noqa: E731
+UNSET = {"state": "unset"}
+UNAVAILABLE = {"state": "unavailable"}
+
+
+# --------------------------------------------------------------------------------------------- sessions
+
+
+def test_start_lists_open_sessions_and_creates_another_only_when_told(project) -> None:
+    assert start(project) == "RS-001"
+    with tx(project) as connection:
+        again = sessions.start(connection, project, question="Something else", mode="codebase", actor="a")
+    assert again["created"] is False and again["open_sessions"][0]["session_id"] == "RS-001"
+    assert start(project, "Something else", new=True) == "RS-002"
+    with tx(project) as connection:
+        assert sessions.get(connection, "RS-002")["folder"] == "002-SOMETHING-ELSE"
+
+
+def test_an_unavailable_mode_is_refused(project) -> None:
+    with pytest.raises(DridhError, match="not available"):
+        start(project, mode="build_vs_buy")
+    with pytest.raises(DridhError, match="Unknown research mode"):
+        start(project, mode="astrology")
+    modes = {m["mode"]: m for m in sessions.capabilities(project)["modes"]}
+    assert modes["codebase"]["available"] and modes["problem"]["available"]
+    assert not modes["build_vs_buy"]["available"] and "search provider" in modes["build_vs_buy"]["reason"]
+
+
+def test_status_is_the_one_payload_both_panels_show(project) -> None:
+    start(project)
+    with tx(project) as connection:
+        sessions.record_plan(connection, "RS-001", {"questions": ["Is refund() idempotent?", "Does the provider retry?"],
+                                                    "method": "read the payment code"}, "agent")
+        payload = sessions.status(connection, "RS-001")
+    assert payload["state"] == "OPEN" and payload["shown_as"] == "Open" and payload["step"] == "capturing"
+    assert payload["counts"] == {"captures": 0, "findings": 0, "open_questions": 2}
+    assert set(payload["budget"]) == {"total_tokens", "model_cost_usd", "duration_minutes", "captures", "captured_bytes",
+                                      "operations"}
+    assert payload["controls"] == ["stop", "close"] and payload["plan_revision"] == 1
+
+
+# -------------------------------------------------------------------------------------------- budgets
+
+
+@pytest.mark.parametrize(("limit", "fill"), [
+    ("max_total_tokens", lambda c: sessions.record_usage(c, "RS-001", "tokens", 1000)),
+    ("max_model_cost_usd", lambda c: sessions.record_usage(c, "RS-001", "cost_usd", 0.5)),
+    ("max_operations", lambda c: [sessions.record_usage(c, "RS-001", "operation", 1) for _ in range(10)]),
+])
+def test_each_budget_limit_pauses_at_the_limit_and_refuses_until_resumed(project, limit: str, fill) -> None:
+    start(project)
+    small = {"max_total_tokens": 1000, "max_model_cost_usd": 0.5, "max_operations": 10}
+    with sqlite3.connect(project.state_db) as connection:
+        budget = json.loads(connection.execute("SELECT budget_json FROM research_session").fetchone()[0])
+        connection.execute("UPDATE research_session SET budget_json=?", (json.dumps({**budget, limit: small[limit]}),))
+    with tx(project) as connection:
+        fill(connection)
+    with pytest.raises(DridhError, match="budget limit"):
+        with tx(project) as connection:
+            sessions.require_open(connection, "RS-001", "agent")
+    # the pause is stored even though the operation was refused
+    assert state(project) == ("PAUSED", "budget")
+    with pytest.raises(DridhError, match="not open"):
+        with tx(project) as connection:
+            sessions.require_open(connection, "RS-001", "agent")
+
+
+def test_captures_and_captured_size_and_duration_count_towards_the_budget(project) -> None:
+    start(project)
+    with tx(project) as connection:
+        evidence.capture_code(connection, project, session_id="RS-001", repository="orders", root=project.project_root,
+                              path="orders/payments.py", actor="a")
+        used = sessions.usage(connection, "RS-001", now=datetime.now(UTC) + timedelta(minutes=30))
+    assert used["captures"] == 1 and used["captured_bytes"] > 0 and used["duration_minutes"] >= 30
+
+
+def test_the_researcher_pauses_itself_at_a_budget_and_says_what_is_unanswered(project) -> None:
+    start(project)
+    with tx(project) as connection:
+        result = sessions.agent_pause(connection, "RS-001", "agent", ["Does the provider retry?"])
+    assert result["paused"] and result["pause_reason"] == "budget" and "provider retry" in result["pause_detail"]
+
+
+# ----------------------------------------------------------------------------------- stop, resume, close
+
+
+def test_after_stop_every_operation_is_refused_earlier_work_stays_and_resume_continues(project) -> None:
+    start(project)
+    with tx(project) as connection:
+        record = evidence.capture_code(connection, project, session_id="RS-001", repository="orders",
+                                       root=project.project_root, path="orders/payments.py", actor="a")
+        findings.record_finding(connection, project, session_id="RS-001", claim="refund() returns the amount.",
+                                classification="VERIFIED", evidence=[f"{record['evidence_id']}.1"], actor="a")
+        sessions.stop(connection, "RS-001", "cli:person")
+    assert state(project) == ("PAUSED", "stopped")
+    with pytest.raises(DridhError):
+        with tx(project) as connection:
+            evidence.capture_code(connection, project, session_id="RS-001", repository="orders",
+                                  root=project.project_root, path="orders/payments.py", lines=(1, 1), actor="a")
+    with pytest.raises(DridhError):
+        with tx(project) as connection:
+            findings.record_finding(connection, project, session_id="RS-001", claim="x", classification="UNVERIFIED",
+                                    evidence=[], why_unverified="y", actor="a")
+    with pytest.raises(DridhError):
+        with tx(project) as connection:
+            sessions.require_open(connection, "RS-001", "agent")
+    with tx(project) as connection:
+        assert len(findings.list_findings(connection, "RS-001")) == 1  # earlier work remains
+        sessions.resume(connection, "RS-001", "cli:person")
+    assert state(project) == ("OPEN", None)
+    with tx(project) as connection:
+        sessions.close(connection, "RS-001", "cli:person")
+    with pytest.raises(DridhError):
+        with tx(project) as connection:
+            sessions.resume(connection, "RS-001", "cli:person")
+    with sqlite3.connect(project.state_db) as connection, pytest.raises(sqlite3.DatabaseError, match="read-only"):
+        connection.execute("UPDATE research_session SET state='OPEN'")
+
+
+@pytest.mark.parametrize("command", ["stop", "resume", "close"])
+def test_stop_resume_and_close_are_refused_to_agents(project, command: str) -> None:
+    start(project)
+    dridh = Path(sys.executable).with_name("dridh")
+    result = subprocess.run([str(dridh), "research", command, "RS-001", "--project", str(project.project_root), "--json"],
+                            capture_output=True, text=True, timeout=60, env={**os.environ, "DRIDH_AGENT_SESSION": "1"})
+    assert result.returncode != 0 and "agent" in (result.stdout + result.stderr).lower()
+    assert state(project) == ("OPEN", None)
+
+
+def test_the_cli_stop_and_resume_work_for_a_person(project) -> None:
+    start(project)
+    dridh = Path(sys.executable).with_name("dridh")
+    env = {k: v for k, v in os.environ.items() if k != "DRIDH_AGENT_SESSION"}
+    stopped = subprocess.run([str(dridh), "research", "stop", "RS-001", "--project", str(project.project_root), "--json"],
+                             capture_output=True, text=True, timeout=60, env=env)
+    assert stopped.returncode == 0, stopped.stderr
+    assert json.loads(stopped.stdout)["shown_as"] == "Stopped by you"
+    resumed = subprocess.run([str(dridh), "research", "resume", "RS-001", "--project", str(project.project_root), "--json"],
+                             capture_output=True, text=True, timeout=60, env=env)
+    assert resumed.returncode == 0 and json.loads(resumed.stdout)["state"] == "OPEN"
+
+
+# ----------------------------------------------------------------------------- execution events (§3.2)
+
+
+def test_events_pause_only_the_bound_session_with_the_right_reason(project) -> None:
+    start(project)
+    start(project, "Another question", new=True)
+    bind(project, "RS-001", OC)
+    bind(project, "RS-002", OTHER)
+    event(project, "session.execution.started", 10)
+    event(project, "session.execution.interrupted", 12, data={"reason": "user"})
+    assert state(project, "RS-001") == ("PAUSED", "interrupted") and state(project, "RS-002") == ("OPEN", None)
+    with tx(project) as connection:
+        assert sessions.get(connection, "RS-001")["pause_detail"] == "user"
+
+
+def test_a_failed_turn_pauses_with_the_redacted_error(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 1)
+    event(project, "session.execution.failed", 2, data={"error": {"type": "api", "message": "rate limited sk-ABCDEFGHIJKLMNOPQRSTUVWX"}})
+    assert state(project) == ("PAUSED", "failed")
+    with tx(project) as connection:
+        detail = sessions.get(connection, "RS-001")["pause_detail"]
+    assert "rate limited" in detail and "sk-ABCDEFGHIJKLMNOPQRSTUVWX" not in detail
+
+
+def test_a_late_interrupted_after_stop_does_not_overwrite_stopped(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 1)
+    with tx(project) as connection:
+        sessions.stop(connection, "RS-001", "cli:person")
+    event(project, "session.execution.interrupted", 2, data={"reason": "user"})
+    assert state(project) == ("PAUSED", "stopped")
+
+
+def test_a_tool_abort_then_the_turns_interrupted_and_a_repeated_event_are_one_transition(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 1)
+    with tx(project) as connection:
+        executions.on_tool_abort(connection, "RS-001", OC)
+    event(project, "session.execution.interrupted", 2, data={"reason": "user"})
+    assert event(project, "session.execution.interrupted", 2)["conclusion"] == "ignored: already applied"
+    with tx(project) as connection:
+        paused = connection.execute("SELECT count(*) FROM research_session_event WHERE event='paused'").fetchone()[0]
+    assert paused == 1 and state(project) == ("PAUSED", "interrupted")
+
+
+def test_a_succeeded_turn_keeps_the_session_open_and_pairs_only_once(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 1)
+    assert event(project, "session.execution.succeeded", 5, continuous_from=0)["conclusion"] == "paired: succeeded"
+    assert state(project) == ("OPEN", None)
+    assert event(project, "session.execution.failed", 6)["applied"] is False  # the execution is already paired
+
+
+def test_a_gap_means_the_terminal_is_not_paired_and_the_outcome_is_unknown(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 10)
+    result = event(project, "session.execution.succeeded", 20, continuous_from=15)  # 11..14 were missed
+    assert result["conclusion"].startswith("ignored: not paired") and state(project) == ("PAUSED", "outcome_unknown")
+
+
+def test_b_missed_then_c_live_is_not_paired_with_b_but_replay_recovers_both(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 10)  # B
+    event(project, "session.execution.started", 20, continuous_from=15)  # C (B's terminal was missed)
+    assert state(project) == ("PAUSED", "outcome_unknown")  # B settled unknown
+    event(project, "session.execution.succeeded", 25, continuous_from=15)  # C's terminal, live
+    with tx(project) as connection:
+        history = executions.history(connection, "RS-001")
+    assert history[0]["outcome"] == "unknown" and history[1]["outcome"] == "succeeded"
+    # replay fills the gap: B's own terminal at 12 is paired with B and refines the unknown
+    result = event(project, "session.execution.interrupted", 12, continuous_from=0, source="replay", data={"reason": "shutdown"})
+    assert result["conclusion"].startswith("refined: interrupted")
+    assert state(project) == ("PAUSED", "interrupted")
+
+
+@pytest.mark.parametrize(("terminal", "reason"), [("session.execution.interrupted", "interrupted"),
+                                                  ("session.execution.failed", "failed"),
+                                                  ("session.execution.succeeded", "awaiting_resume")])
+def test_outcome_unknown_is_refined_only_by_a_paired_terminal_of_that_execution(project, terminal: str, reason: str) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 10)
+    with tx(project) as connection:
+        executions.reconcile(connection, opencode_session_id=OC, idle=UNAVAILABLE)
+    assert state(project) == ("PAUSED", "outcome_unknown")
+    event(project, terminal, 30, continuous_from=0, source="replay", data={"reason": "user"})
+    assert state(project) == ("PAUSED", reason)
+    assert event(project, terminal, 30, source="replay")["applied"] is False  # a duplicate changes nothing
+
+
+def test_an_unpaired_terminal_leaves_outcome_unknown(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 10)
+    with tx(project) as connection:
+        executions.reconcile(connection, opencode_session_id=OC, idle=UNAVAILABLE)
+    event(project, "session.execution.succeeded", 30, continuous_from=20, source="replay")
+    assert state(project) == ("PAUSED", "outcome_unknown")
+
+
+def test_after_resume_a_late_terminal_of_the_old_execution_changes_only_its_history(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 10)  # A
+    with tx(project) as connection:
+        executions.reconcile(connection, opencode_session_id=OC, idle=UNAVAILABLE)
+        sessions.resume(connection, "RS-001", "cli:person")
+    event(project, "session.execution.started", 40, continuous_from=0)  # B
+    event(project, "session.execution.failed", 12, continuous_from=0, source="replay")  # A's late terminal
+    assert state(project) == ("OPEN", None)
+    with tx(project) as connection:
+        history = executions.history(connection, "RS-001")
+    assert history[0]["outcome"] == "failed" and history[-1]["outcome"] is None and history[-1]["active"] == 1
+
+
+def test_a_terminal_older_than_the_active_start_is_ignored(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 50)
+    assert event(project, "session.execution.failed", 40)["applied"] is False
+    assert state(project) == ("OPEN", None)
+
+
+def test_events_for_an_unbound_conversation_are_ignored(project) -> None:
+    start(project)
+    bind(project)
+    assert event(project, "session.execution.failed", 3, oc="ses_unrelated_9")["applied"] is False
+    assert state(project) == ("OPEN", None)
+
+
+# ------------------------------------------------------------------------------- operations and idle
+
+
+@pytest.mark.parametrize(("first", "later"), [(V(1000), V(1000)), (UNSET, UNSET)])
+def test_an_operation_with_the_recorded_idle_keeps_the_execution_running(project, first, later) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 1)
+    operation(project, first)
+    operation(project, later)
+    assert state(project) == ("OPEN", None)
+
+
+@pytest.mark.parametrize(("first", "later"), [(V(1000), V(2000)), (UNSET, V(1000)), (V(1000), UNAVAILABLE),
+                                              (UNAVAILABLE, V(1000))])
+def test_a_different_or_unavailable_idle_settles_the_execution_and_refuses_the_operation(project, first, later) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 1)
+    operation(project, first)
+    with pytest.raises(DridhError, match="refused"):
+        operation(project, later)
+    assert state(project) == ("PAUSED", "outcome_unknown")
+
+
+def test_known_unset_then_a_value_then_replay_supplies_the_real_outcome(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 1)
+    operation(project, UNSET)
+    with pytest.raises(DridhError):
+        operation(project, V(500))
+    with tx(project) as connection:
+        assert evidence.list_evidence(connection, project, "RS-001") == []  # nothing was written
+    event(project, "session.execution.succeeded", 4, continuous_from=0, source="replay")
+    assert state(project) == ("PAUSED", "awaiting_resume")
+
+
+# --------------------------------------------------------------------------------------- reconciliation
+
+
+def test_reconcile_with_idle_unchanged_waits_and_with_idle_changed_is_unknown(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 1)
+    operation(project, V(1000))
+    with tx(project) as connection:
+        assert executions.reconcile(connection, opencode_session_id=OC, idle=V(1000))["conclusion"] == "still running"
+    assert state(project) == ("OPEN", None)
+    with tx(project) as connection:
+        result = executions.reconcile(connection, opencode_session_id=OC, idle=V(2000))
+    assert "may belong to a later turn" in result["conclusion"] and state(project) == ("PAUSED", "outcome_unknown")
+
+
+def test_reconcile_past_the_turn_time_limit_is_unknown(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 1)
+    operation(project, V(1000))
+    with tx(project) as connection:
+        result = executions.reconcile(connection, opencode_session_id=OC, idle=V(1000),
+                                      now=datetime.now(UTC) + timedelta(hours=3))
+    assert "turn time limit" in result["conclusion"] and state(project) == ("PAUSED", "outcome_unknown")
+
+
+def test_reconcile_with_a_changed_busy_or_no_recorded_values_is_unknown(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 1)
+    with tx(project) as connection:  # no research operation yet: nothing recorded to compare with
+        assert "no recorded values" in executions.reconcile(connection, opencode_session_id=OC, idle=V(1000))["conclusion"]
+    assert state(project) == ("PAUSED", "outcome_unknown")
+
+
+def test_session_summaries_never_establish_an_outcome(project) -> None:
+    """Only events pair; reconcile never applies a success, failure or interruption from a read."""
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 1)
+    operation(project, V(1000))
+    with tx(project) as connection:
+        executions.reconcile(connection, opencode_session_id=OC, idle=V(1001), busy=999)
+        assert executions.history(connection, "RS-001")[0]["outcome"] == "unknown"

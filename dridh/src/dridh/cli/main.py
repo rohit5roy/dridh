@@ -3136,3 +3136,20 @@ def automation_pilot(
     from dridh.automation.pilot import run_pilot
 
     _emit(run_pilot(_workspace(project), corpus, output))
+
+
+from dridh.cli.research_cli import research_app  # noqa: E402
+
+app.add_typer(research_app, name="research")
+
+
+@ui_app.command("research")
+def ui_research(project: str = PROJECT_OPTION) -> None:
+    """Every research session's status and what this installation can research, for the panels (§8.4)."""
+    from dridh.research import sessions
+    from dridh.state.store import StateStore as _Store
+    from dridh.ui.state import dump
+
+    info = _workspace(project)
+    with _Store(info.state_db, info.workspace_id) as store:
+        typer.echo(dump({"sessions": sessions.list_sessions(store.read()), "capabilities": sessions.capabilities(info)}))

@@ -769,6 +769,12 @@ def busy_error(waited_ms: int) -> DridhError:
     )
 
 
+class RecordedRefusal(DridhError):
+    """A refusal that recorded why before refusing (a research session paused at a budget limit, an execution settled
+    as outcome unknown). Raised only before the refused operation has written anything: the transaction commits the
+    recorded state, then the refusal propagates."""
+
+
 def unsupported_version(found: str | None) -> DridhError:
     if found is not None and str(found).isdigit() and int(found) > STATE_SCHEMA_VERSION:
         from dridh.state.migrations import too_new_error
@@ -995,6 +1001,9 @@ class StateStore:
             raise
         try:
             yield self.connection
+        except RecordedRefusal:
+            self.connection.execute("COMMIT")  # the refusal's own record (a pause, a settled outcome) stays
+            raise
         except BaseException:
             self.connection.execute("ROLLBACK")
             raise

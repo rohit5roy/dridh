@@ -282,6 +282,74 @@ class WorkflowConfig(BaseModel):
     automation: AutomationConfig = Field(default_factory=AutomationConfig)
 
 
+class ResearchBudgetConfig(BaseModel):
+    """Per research session (RESEARCH.md §11). At a limit the session pauses with reason ``budget`` and says which
+    questions remain unanswered; it never continues silently. Tokens and cost are as recorded in Dridh's usage log."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_total_tokens: int = Field(default=400_000, ge=1000)
+    max_model_cost_usd: float = Field(default=5.0, gt=0, le=1000)
+    max_duration_minutes: int = Field(default=120, ge=1, le=24 * 60)
+    max_turn_minutes: int = Field(default=30, ge=1, le=24 * 60)
+    max_captures: int = Field(default=200, ge=1, le=10_000)
+    max_captured_bytes: int = Field(default=20_000_000, ge=10_000, le=2_000_000_000)
+    max_operations: int = Field(default=1000, ge=10, le=100_000)
+
+
+class ResearchSearchProviderConfig(BaseModel):
+    """One web search service (RESEARCH.md §16.3). Keys are never stored, only the variable that holds one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
+    kind: Literal["searxng", "brave", "tavily", "exa"]
+    base_url: str | None = None
+    key_env: str | None = Field(default=None, pattern=r"^[A-Z_][A-Z0-9_]{0,63}$")
+
+
+class ResearchSearchConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    providers: list[ResearchSearchProviderConfig] = Field(default_factory=list)
+    fallback: bool = False  # by default only the first provider ever receives a query
+
+
+class ResearchWebProxyConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str | None = None  # without credentials
+    credentials_env: str | None = Field(default=None, pattern=r"^[A-Z_][A-Z0-9_]{0,63}$")
+
+
+class ResearchWebConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proxy: ResearchWebProxyConfig = Field(default_factory=ResearchWebProxyConfig)
+    max_response_bytes: int = Field(default=5_000_000, ge=10_000, le=50_000_000)
+    timeout_seconds: float = Field(default=20.0, gt=0, le=120)
+    max_redirects: int = Field(default=5, ge=0, le=10)
+    github_token_env: str | None = Field(default=None, pattern=r"^[A-Z_][A-Z0-9_]{0,63}$")
+
+
+class ResearchModelDeclaration(BaseModel):
+    """What the person declares about a model's locality; shown as declared, never as verified (§3.1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    upstream: Literal["local", "remote", "unknown"] = "unknown"
+    proxy: bool | None = None
+
+
+class ResearchConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    budget: ResearchBudgetConfig = Field(default_factory=ResearchBudgetConfig)
+    search: ResearchSearchConfig = Field(default_factory=ResearchSearchConfig)
+    web: ResearchWebConfig = Field(default_factory=ResearchWebConfig)
+    models: dict[str, ResearchModelDeclaration] = Field(default_factory=dict)
+
+
 class DridhConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -295,6 +363,7 @@ class DridhConfig(BaseModel):
     delivery: DeliveryConfig = Field(default_factory=DeliveryConfig)
     workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
     repositories: list[RepositoryConfig] = Field(default_factory=list)
+    research: ResearchConfig = Field(default_factory=ResearchConfig)
 
     @model_validator(mode="after")
     def _automation_requirements(self) -> DridhConfig:

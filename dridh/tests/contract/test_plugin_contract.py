@@ -96,7 +96,8 @@ def test_plugin_code_reacher_operations_match_the_bridge() -> None:
 def test_hook_operations_match_the_bridge_and_are_not_offered_to_agents() -> None:
     from dridh.common.protocol import HOOK_OPERATIONS
 
-    assert _array("HOOK_OPERATIONS") == set(HOOK_OPERATIONS) == {"hook.context", "hook.tool_call", "hook.session_event"}
+    assert _array("HOOK_OPERATIONS") == set(HOOK_OPERATIONS) == {"hook.context", "hook.tool_call", "hook.session_event",
+                                                                 "hook.research_event", "hook.research_reconcile"}
     index = (CLIENT.parent / "index.ts").read_text()
     tool_list = re.search(r"const ALL_OPERATIONS = \[(.*?)\]", index, re.DOTALL)
     assert tool_list and "HOOK_OPERATIONS" not in tool_list.group(1)
