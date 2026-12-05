@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 13.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 14.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -29,7 +29,9 @@
 > rule, and has the person confirm the exact option set together with everything else (§5.7). Revision 13 adds how
 > the Coordinator chooses between a plain answer, research and a feature, what counts as consent, research needed in
 > the middle of a feature, resuming instead of duplicating, the entry points, and how routing is tested (§3.1). It
-> amends the R0 agreed at revision 12, so §14 needs a re-check.
+> amends the R0 agreed at revision 12, so §14 needs a re-check. Revision 14 corrects what leaves the machine before
+> R8 (§3.1), defines stopping a research session (§3.2), makes capability detection depend on what is installed
+> (§3.1), and completes the routing tests (§14).
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -292,7 +294,7 @@ were replaced, a second process could open the new file and lock it while the fi
 | 9. Decide | Person | `dridh research approve`, `reject` or `request-changes` (§9) |
 | 10. Hand off | Person | Accepted findings may seed the Ideator's discovery or a design question (§10) |
 
-**Session states:** `OPEN` → `PAUSED` (a budget limit, §11, or `dridh research pause`) → `OPEN` again on resume →
+**Session states:** `OPEN` → `PAUSED` (a budget limit, §11, or the person's `dridh research stop`, §3.2) → `OPEN` again on resume →
 `IN_REVIEW` (dossier generated) → `APPROVED`, `REJECTED` or back to `OPEN` on request-changes → `CLOSED` (by the
 person; read-only afterwards).
 
@@ -339,18 +341,36 @@ The Coordinator classifies the **outcome wanted and the kind of missing informat
 
 **What Dridh can and cannot verify.** A command or button is consent Dridh records itself. Consent given in
 conversation is the Coordinator's reading of the person's words and cannot be verified mechanically. Dridh limits the
-consequences instead: every start is announced in the panels and can be paused or closed at once, budgets cap the cost
-(§11), and before R8 research uses no external service.
+consequences instead: every start is announced in the panels and can be stopped at once (§3.2), and budgets cap the
+cost (§11).
 
-**Capability first.** The Coordinator suggests only what Dridh can do now. Before R8, or with no search provider
-configured, it says so: "I can research your current code; web and market research is not available yet", and offers
-codebase research for the part it can answer.
+**What leaves the machine.** Before R8, Dridh does not send research queries to external search providers or capture
+external web sources. However, the Researcher and the optional Jev evaluation still use their configured model
+providers. When these are remote, prompts and relevant evidence (including captured code) may leave the machine,
+under the provider's data-handling policies. A fully local research path requires locally hosted models for the
+Researcher and Jev (for example through Ollama). The one-line start statement names the Researcher's model provider,
+and the dossier's reproducibility block records it.
+
+**Capability first.** The Coordinator suggests only what the installed Dridh can do, never what a release number
+implies. It reads `research.capabilities` (read-only), which reports what this installation has and how it is
+configured:
+
+| Reported | The Coordinator can offer |
+|---|---|
+| No research capability | Nothing formal: it explains that formal research is not available in this version, and answers what it can |
+| Code evidence only | Only the supported code-evidence investigation |
+| Codebase research | Codebase and problem-investigation research |
+| Internet research, and a search provider configured | Also web research and the build-versus-buy comparison |
+| Internet research, but no provider configured | Codebase research, and how to configure a provider |
+
+`research.start` refuses a mode the installation does not report, so a wrong suggestion cannot start an unsupported
+session.
 
 **Existing state first.** Before suggesting anything new, the Coordinator reads the current state:
 
 | Found | Then |
 |---|---|
-| An active feature for this subject | Resume its discovery |
+| An active feature for this subject, and the person is continuing that work | Resume its discovery. A question that merely touches the feature's subject is answered; it does not resume discovery. |
 | An open or paused research session on the same question | Offer to resume it |
 | A dossier in review | Continue that review |
 | An approved dossier on the subject | Ask whether this is further research (a new session, §3) or a feature built on it |
@@ -392,8 +412,34 @@ Dridh backs this up: `research.start` lists the open sessions and creates anothe
   Coordinator says, is exactly as expected.
 - **Routing judgement (live evaluation, not a CI gate):** a fixed set of requests (the examples above, among them the
   STO request, which must suggest research first, and "define the requirements of our notification system", which
-  must suggest a feature) run against real models, with a target pass rate, like the existing live-model tests. A
-  model's judgement cannot be a deterministic test.
+  must suggest a feature) run against real models, like the existing live-model tests. A model's judgement cannot be a
+  deterministic test. R6 fixes and records, before the first run: the versioned request set with the expected
+  outcome of each request; the models and providers evaluated; the method (each request run in at least five
+  independent trials, so one lucky answer cannot decide); and the threshold. Proposed: every request gives the expected
+  outcome in at least four of five trials, and at least 90% of all trials are correct. Results are kept per model and
+  Dridh version.
+
+### 3.2 Stopping research
+
+The person can stop a research session at any moment with `dridh research stop RS-NNN` or the panel's **Stop**
+control. Stop is human-only and Dridh-enforced, not a request to the model:
+
+1. Dridh marks the session `PAUSED` with the reason `stopped by <person>`, in one transaction.
+2. From then on **every** `research.*` operation for that session is refused by Dridh, whichever agent sends it, so no
+   further capture, finding, calculation or generation can happen.
+3. A Researcher running as a background run is cancelled through the agent runner's existing cancellation: its whole
+   process group is terminated. A Researcher answering inside the person's OpenCode conversation is stopped with
+   OpenCode's own interrupt; anything it tries afterwards is refused by step 2.
+4. **Partial work:** an evidence capture is registered only when its stored content and record are complete in one
+   transaction, so a capture interrupted midway leaves nothing behind (its temporary file is removed). Evidence and
+   findings recorded before the stop are kept: they are immutable records. A dossier is never generated from a
+   stopped session.
+5. **Resume:** `dridh research resume RS-NNN` (the person) reopens a paused session where it stopped; a budget-paused
+   session resumes the same way. `dridh research close` ends a session for good; a closed session is read-only and
+   cannot resume.
+
+`research.pause` (the Researcher pausing itself at a budget limit), `research.resume` and `research.close` are
+listed in §8.2; `stop`, `resume` and `close` from the person are CLI and panel commands, not agent operations.
 
 ## 4. Modes
 
@@ -780,7 +826,9 @@ everything it cites must have been captured and registered by Dridh.
 
 | Operation | Allowed callers | Notes |
 |---|---|---|
-| `research.start`, `research.status` | Researcher, Coordinator | Open or resume; read state |
+| `research.capabilities` | Coordinator, Researcher | Read-only: what this installation can research and how it is configured (§3.1) |
+| `research.start`, `research.status` | Researcher, Coordinator | Open or resume; read state. `start` lists open sessions, creates another only when told it is new, and refuses an unavailable mode |
+| `research.pause` | Researcher | Pause the session itself at a budget limit (§11). Stopping, resuming and closing are the person's commands (§3.2) |
 | `research.plan` | Researcher | New plan revision |
 | `research.capture_code` | Researcher | §5.1 |
 | `research.search` | Researcher | Web search through the configured provider; returns a discovery record (R8) |
@@ -795,7 +843,12 @@ everything it cites must have been captured and registered by Dridh.
 ### 8.3 Document tree
 
 The tree (`dridh documents tree`, `/dridh-files`, All documents) gains a **Research** group beside the features, one
-entry per session folder, each showing its status: open, in review, approved, rejected, or **stale** (§5.2).
+entry per session folder, each showing its **document** status: in review, approved, rejected, or **stale** (§5.2).
+
+The **activity** of a session is shown separately, in `dridh research status` and in the panels' Dridh status (as
+other work is today): running, paused (with the reason), stopped, or closed, with the **Stop** and **Resume** controls
+of §3.2. A session's document status and its activity are different things: a dossier can be approved while its
+session is closed, and a running session has no dossier yet.
 Delivery's document commit leaves `docs/dridh/research/` alone unless a feature cites the research (§10).
 
 ## 9. Approval
@@ -832,7 +885,7 @@ number of research operations. Usage is recorded the way agent runs are today. A
 | R1 | Low-level code evidence capture: reading, Git binding (§5.1), the evidence store, immutable records, lifecycle states |
 | R2 | Validation: references, classifications, excerpt checks, independence rules, contradictions |
 | R3 | Calculations: the grammar, units, numeric-claim checks |
-| R4 | Sessions: start, resume, pause, close, budgets; duplicate prevention in `research.start`; `dridh research start` |
+| R4 | Sessions: start, resume, pause, close, budgets; stopping (§3.2); `research.capabilities`; duplicate prevention in `research.start`; `dridh research start`, `stop`, `resume`, `close` |
 | R5 | Dossier: JSON, generated Markdown, document registration, tree group, `dridh research approve` |
 | R6 | The `dridh/researcher` agent and the `dridh_research` tool with Dridh-side caller checks; the Coordinator's intake and routing (§3.1), `/dridh-research`, the manual research-to-feature and mid-feature hand-offs, and the routing live evaluation |
 | R7 | Higher-level codebase research: Code Reacher call paths, Git history search, the Codebase and Problem investigation modes, all producing R1 evidence |
@@ -887,8 +940,9 @@ it:
 - [ ] What mechanical validation proves, kept separate from Jev's advisory review (§5.6)
 - [ ] The Researcher's exact permissions and where each is enforced (§7)
 - [ ] Request changes versus new sessions, and evidence reuse with original provenance (§3)
-- [ ] Coordinator intake and routing: three outcomes, consent, capability first, existing state first, sequences,
-      entry points, and the three kinds of routing tests (§3.1)
+- [ ] Coordinator intake and routing: three outcomes, consent, what leaves the machine, capability detection from
+      what is installed, existing state first, sequences, entry points, and the three kinds of routing tests (§3.1)
+- [ ] Stopping, resuming and closing research, and the separation of document status from activity (§3.2, §8.3)
 - [ ] The three layers and the component tools, first release with no new dependency (§16.1, §16.2)
 
 **Agreed before R8 starts** (not needed for the first release):
@@ -922,8 +976,22 @@ it:
       | A matching session already open | Resumed; no duplicate |
       | An ambiguous request | A clarifying question; nothing created |
       | Web research wanted before R8 or with no provider | Codebase research offered; no web session started |
+      | "I want to understand STO." | Nothing starts; the Coordinator discusses or asks |
+      | "Research STO providers and open-source options." | A research session starts, announced in one line (question, mode, budget, model provider, web or not) |
+      | A matching active feature, and the person continues it | Its Ideator discovery resumes; no new feature |
+      | A question that only touches an active feature's subject | Answered; discovery does not resume |
+      | A matching research session is paused | The Coordinator offers to resume it; no new session |
+      | A matching dossier is in review | The review continues; no new session |
+      | A matching dossier is approved | The Coordinator asks: new research session or a feature; nothing created until answered |
+      | `research.capabilities` reports no research | Nothing formal is offered; `research.start` refuses |
 
-- [ ] The routing live evaluation exists, with its request set and target pass rate recorded
+- [ ] The routing live evaluation exists, with its versioned request set, models and providers, method (at least five
+      trials per request) and threshold recorded before the first run
+- [ ] Stopping (§3.2): after `dridh research stop`, every `research.*` operation for the session is refused; a
+      background Researcher's process group is terminated; an interrupted capture leaves no record and no temporary
+      file; earlier evidence and findings remain; no dossier is generated; `resume` continues and a closed session
+      cannot resume; stop, resume and close are refused to agents
+- [ ] The start statement and the dossier name the Researcher's model provider
 
 - [ ] The Researcher is refused at both levels: by its profile for OpenCode tools (`bash`, `webfetch`, edits, reading
       `.opencode/dridh/`), and by Dridh for every non-allowed operation even when called through the research tool
