@@ -185,6 +185,18 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
     )""",
     "CREATE INDEX IF NOT EXISTS research_finding_evidence_by_source ON research_finding_evidence(evidence_id, revision)",
     *_immutable("research_finding_evidence", "finding citations"),
+    # ------------------------------------------------------------------ calculations (R3)
+    """CREATE TABLE IF NOT EXISTS research_calculation (
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      id TEXT NOT NULL CHECK (id GLOB 'CAL-[0-9][0-9][0-9]*'),
+      record_json TEXT NOT NULL,
+      uses_assumption INTEGER NOT NULL CHECK (uses_assumption IN (0, 1)),
+      engine_version TEXT NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, id)
+    )""",
+    *_immutable("research_calculation", "calculations"),
     """CREATE TABLE IF NOT EXISTS research_capture_pruned (
       content_sha256 TEXT PRIMARY KEY,
       pruned_by TEXT NOT NULL,

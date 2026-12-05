@@ -290,3 +290,33 @@ def test_prune_removes_only_uncited_captures_of_sessions_closed_over_30_days(pro
         assert evidence.get(store.read(), project, "EV-001", with_text=True)["text"]  # cited evidence kept
         assert evidence.verify_store(store.read(), project)["ok"]  # a pruned capture is not a problem
         assert findings.prune_candidates(store.read()) == []
+
+
+# ---------------------------------------------------------------------------------------- numbers (R3)
+
+
+def test_a_finding_number_must_match_a_stored_calculation(project) -> None:
+    from dridh.research import calculator
+
+    ref = cap(project, "orders/payments.py")
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        with pytest.raises(DridhError, match="Do not supply the result"):
+            calculator.record_calculation(connection, project, session_id="RS-001", actor=ACTOR, record={
+                "formula": "a", "unit": "1", "output": "5", "inputs": [{"name": "a", "value": "5", "unit": "1", "evidence_ref": ref}]})
+        calc = calculator.record_calculation(connection, project, session_id="RS-001", actor=ACTOR, record={
+            "metric": "refunds per day", "formula": "per_hour * hours", "unit": "refund/day", "inputs": [
+                {"name": "per_hour", "value": "40", "unit": "refund/h", "evidence_ref": ref},
+                {"name": "hours", "value": "24", "unit": "h/day", "assumption": True, "rationale": "the service runs all day"}]})
+        assert calc["calculation_id"] == "CAL-001" and calc["output"] == {"value": "960", "unit": "refund/day"}
+        assert calc["uses_assumption"] and calculator.reproduce(connection, "RS-001", "CAL-001")
+    good = find(project, claim="About 960 refunds a day.", classification="INFERRED", evidence=[ref],
+                reasoning="the hourly rate over a full day", numbers=[{"value": "960", "unit": "refund/day", "calculation": "CAL-001"}])
+    assert good["numbers"][0]["calculation"] == "CAL-001"
+    with pytest.raises(DridhError, match="does not match"):
+        find(project, claim="About 1000 refunds a day.", classification="INFERRED", evidence=[ref], reasoning="r",
+             numbers=[{"value": "1000", "unit": "refund/day", "calculation": "CAL-001"}])
+    with pytest.raises(DridhError, match="exactly one source"):
+        find(project, claim="Refunds take 300 ms.", classification="VERIFIED", evidence=[ref],
+             numbers=[{"value": "300", "unit": "ms"}])
+    with StateStore(project.state_db, project.workspace_id) as store:
+        assert findings.validate(store.read(), project, "RS-001")["ok"]
