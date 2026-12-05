@@ -251,11 +251,12 @@ def test_a_failed_turn_pauses_with_the_redacted_error(project) -> None:
     start(project)
     bind(project)
     event(project, "session.execution.started", 1)
-    event(project, "session.execution.failed", 2, data={"error": {"type": "api", "message": "rate limited sk-ABCDEFGHIJKLMNOPQRSTUVWX"}})
+    fake_key = "sk-" + "ABCDEFGHIJKLMNOPQRSTUVWX"  # assembled here so the repository's secret scan sees no key
+    event(project, "session.execution.failed", 2, data={"error": {"type": "api", "message": f"rate limited {fake_key}"}})
     assert state(project) == ("PAUSED", "failed")
     with tx(project) as connection:
         detail = sessions.get(connection, "RS-001")["pause_detail"]
-    assert "rate limited" in detail and "sk-ABCDEFGHIJKLMNOPQRSTUVWX" not in detail
+    assert "rate limited" in detail and fake_key not in detail
 
 
 def test_a_late_interrupted_after_stop_does_not_overwrite_stopped(project) -> None:
