@@ -735,12 +735,69 @@ export default Plugin.define({
             <text>{`Discovery ${state().discovery.answered}/${state().discovery.total}  `}<span style={{ fg: c.ok }}>{"█".repeat(state().discovery.answered)}</span><span style={{ fg: c.muted }}>{"░".repeat(state().discovery.total - state().discovery.answered)}</span>
               <span style={{ fg: c.muted }}>{state().discovery.next_label ? `  next: ${state().discovery.next_label}` : ""}</span></text>
           </Show>
+          <For each={state()?.research?.sessions ?? []}>
+            {(r: Json) => <ResearchLines session={r} />}
+          </For>
           <Show when={state()?.trigger?.text}><text fg={c.muted}>{state().trigger.text}</text></Show>
           <Show when={state()?.trigger?.start?.available}><text fg={c.accent}>{state().trigger.start.kind === "feature" ? "/dridh-feature starts a feature now." : "/dridh-feature starts discovery now."}</text></Show>
           <Show when={state()?.trigger?.start && !state().trigger.start.available && state().trigger.start.blocked}><text fg={c.warn}>{state().trigger.start.blocked}</text></Show>
         </box>
       </Show>
     )
+
+    /** One research session in the status block (RESEARCH.md §8.4): state with its reason in plain words, step, budget,
+     *  what to do next, and only the controls the state allows. */
+    function ResearchLines(props: { session: Json }) {
+      const r = () => props.session
+      const colour = () => (r().state === "PAUSED" ? (["failed", "outcome_unknown"].includes(r().pause_reason) ? c.bad : c.warn) : r().running ? c.ok : c.muted)
+      const used = (k: string) => {
+        const b = r().budget?.[k]
+        return b && b.limit ? `${Math.round(Number(b.used) * 100) / 100}/${b.limit}` : "?"
+      }
+      const hint = () => (r().controls ?? []).map((x: string) => `/dridh-research-${x}`).join(" · ")
+      return (
+        <box flexDirection="column">
+          <text><span style={{ fg: colour() }}>{`${r().running ? "●" : r().state === "PAUSED" ? "⏸" : "○"} Research ${r().session_id}`}</span>
+            <span style={{ fg: c.muted }}>{`  ${r().shown_as} · ${r().step}`}</span></text>
+          <text fg={c.muted}>{`  ${String(r().question).slice(0, 80)}`}</text>
+          <text fg={c.muted}>{`  captures ${r().counts?.captures ?? 0} · findings ${r().counts?.findings ?? 0} · open questions ${r().counts?.open_questions ?? 0} · operations ${used("operations")} · minutes ${used("duration_minutes")} · tokens ${used("total_tokens")}`}</text>
+          <Show when={r().pause_detail}><text fg={c.muted}>{`  ${String(r().pause_detail).slice(0, 120)}`}</text></Show>
+          <Show when={r().next}><text fg={c.accent}>{`  ${r().next}`}</text></Show>
+          <Show when={hint()}><text fg={c.muted}>{`  ${hint()}`}</text></Show>
+        </box>
+      )
+    }
+
+    /** Stop, resume or close a research session. Stop is stored first, then OpenCode is asked to interrupt the turn. */
+    async function researchControl(action: "stop" | "resume" | "close", raw?: string) {
+      const wanted = String(raw ?? "").replace(/^\/?dridh-research-\w+\s*/, "").trim().toUpperCase()
+      const sessions: Json[] = state()?.research?.sessions ?? []
+      const target = (wanted ? sessions.find((s) => s.session_id === wanted) : sessions.find((s) => (s.controls ?? []).includes(action)))
+      if (!target) {
+        ctx.ui.toast.show({ message: wanted ? `No open research session ${wanted}.` : `No research session can be ${action === "stop" ? "stopped" : action === "resume" ? "resumed" : "closed"} now.`, variant: "warning" })
+        return
+      }
+      if (!(target.controls ?? []).includes(action)) {
+        ctx.ui.toast.show({ message: `${target.session_id} is ${String(target.shown_as).toLowerCase()}: it cannot be ${action === "stop" ? "stopped" : action === "resume" ? "resumed" : "closed"}.`, variant: "warning" })
+        return
+      }
+      if (action === "close") {
+        const ok = await ctx.ui.dialog.confirm({ title: `Close ${target.session_id}?`, message: "It becomes read-only and cannot be resumed. Its evidence, findings and any dossier are kept.", label: { confirm: "Close it", cancel: "Keep it" } })
+        if (!ok) return
+      }
+      try {
+        quiet()
+        await busyWith(`${action === "stop" ? "stopping" : action === "resume" ? "resuming" : "closing"} ${target.session_id}`,
+          () => dridhJson(["research", action, target.session_id, ...(action === "close" ? ["--yes"] : [])], root()))
+        if (action === "stop" && target.conversation) {
+          try { await (ctx.client as any).session.interrupt({ sessionID: target.conversation }) } catch { /* the stored stop already refuses every research call */ }
+        }
+        await refresh()
+        ctx.ui.toast.show({ message: `${target.session_id} ${action === "stop" ? "stopped" : action === "resume" ? "resumed" : "closed"}.`, variant: "success" })
+      } catch (e) {
+        ctx.ui.toast.show({ message: (e as Error).message, variant: "error" })
+      }
+    }
 
     /** Before the first feature: where setup stands, the step in progress and the one thing to do next. */
     const SetupSteps = () => (
@@ -1589,6 +1646,12 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-evaluator" }, run: () => void chooseEvaluator() },
         { id: "dridh.repo.clone", title: "Dridh: clone a missing repository", description: "Into a folder you confirm",
           group: "Dridh", palette: true, slash: { name: "dridh-repo-clone" }, run: () => void cloneRepository() },
+        { id: "dridh.research.stop", title: "Dridh: stop research", description: "Stop a research session now; every research call is refused from this moment",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-stop", arguments: true }, run: (raw?: string) => void researchControl("stop", raw) },
+        { id: "dridh.research.resume", title: "Dridh: resume research", description: "Reopen a paused research session where it stopped",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-resume", arguments: true }, run: (raw?: string) => void researchControl("resume", raw) },
+        { id: "dridh.research.close", title: "Dridh: close research", description: "End a research session for good (asks first)",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-close", arguments: true }, run: (raw?: string) => void researchControl("close", raw) },
         { id: "dridh.metrics", title: "Dridh: metrics", description: "Stories, repairs, model usage and cost, reviews, deviations and the code index, as tables",
           group: "Dridh", palette: true, slash: { name: "dridh-metrics" }, run: () => show({ name: "metrics" }) },
       ],

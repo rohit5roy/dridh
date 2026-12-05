@@ -452,3 +452,23 @@ def test_session_summaries_never_establish_an_outcome(project) -> None:
     with tx(project) as connection:
         executions.reconcile(connection, opencode_session_id=OC, idle=V(1001), busy=999)
         assert executions.history(connection, "RS-001")[0]["outcome"] == "unknown"
+
+
+# ------------------------------------------------------------------------------------------- panels (§8.4)
+
+
+def test_both_panels_read_the_same_research_status_from_ui_state(project) -> None:
+    from dridh.ui.state import research_summary, workspace_state
+
+    start(project)
+    with tx(project) as connection:
+        sessions.stop(connection, "RS-001", "cli:person")
+    summary = workspace_state(project)["research"]
+    assert summary == research_summary(project)
+    shown = summary["sessions"][0]
+    assert (shown["session_id"], shown["shown_as"], shown["controls"]) == ("RS-001", "Stopped by you", ["resume", "close"])
+    assert shown["next"].startswith("Resume")
+    with tx(project) as connection:
+        sessions.close(connection, "RS-001", "cli:person")
+    after = research_summary(project)
+    assert after["sessions"] == [] and after["closed"]["controls"] == []  # no control a closed session cannot use

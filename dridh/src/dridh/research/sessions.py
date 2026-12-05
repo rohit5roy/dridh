@@ -358,6 +358,8 @@ def status(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
         dossier = None
     budget = json.loads(row["budget_json"])
     used = usage(connection, session_id)
+    bound = connection.execute("SELECT opencode_session_id FROM research_binding WHERE session_id=? ORDER BY id DESC LIMIT 1",
+                               (session_id,)).fetchone()
     reason = row["pause_reason"]
     shown = ("Closed" if row["state"] == "CLOSED" else REASON_TEXT.get(reason, reason) if row["state"] == "PAUSED"
              else "Running" if running else "Open")
@@ -370,7 +372,7 @@ def status(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
         "budget": {name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
         "model": json.loads(row["model_json"]), "counts": counts, "open_questions": open_questions,
         "step": _step(connection, row, counts, dossier), "plan_revision": plan["revision"] if plan else None,
-        "dossier": dossier, "controls": controls, "created_at": row["created_at"], "closed_at": row["closed_at"],
+        "dossier": dossier, "controls": controls, "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
     }
 
 
