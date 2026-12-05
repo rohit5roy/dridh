@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 24.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 25.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -52,7 +52,9 @@
 > only while `time.idle` is unchanged (§3.2). Revision 23 distinguishes an `idle` that is known to be unset from one that
 > is unavailable, and fails closed on the second (§3.2). Revision 24 treats a value followed by "unset" as unavailable
 > (§3.2), aligns the acceptance criteria with the pairing rules, and makes execution correlation an explicit R0 gate
-> (§14).
+> (§14). Revision 25 removes the last reference to stored outcomes as evidence and keeps the future execution-identifier
+> capability out of R0 (§3.2), states that an operation after an unknown outcome is refused and writes nothing, and
+> adds acceptance tests per increment and the update decision matrix (§14).
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -559,7 +561,7 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
   |---|---|
   | Both values, equal | Same execution, still running |
   | Both known unset | Same execution, still running (no execution of the session has completed yet) |
-  | Different (two different values, or known unset then a value) | The recorded execution has ended. The operation belongs to a later execution and does **not** show the recorded one running. Dridh settles the recorded execution first (a paired terminal event, or `outcome_unknown`), then treats the operation as the first of a new execution (refused if the session is no longer `OPEN`) |
+  | Different (two different values, or known unset then a value) | The recorded execution has ended. The operation belongs to a later execution and does **not** show the recorded one running. Dridh settles the recorded execution first (a paired terminal event, or `outcome_unknown`). Settling it as `outcome_unknown`, `interrupted` or `failed` pauses the session, so the operation is **refused** until the person resumes it and writes nothing (no evidence, finding or state). Only when the recorded execution is settled by a paired `succeeded` (the session stays `OPEN`) is the operation handled as the first of the later execution |
   | Either observation unavailable | Pairing cannot be established: the recorded execution is settled as `outcome_unknown` (unless a paired terminal event exists), and the operation is not taken as evidence of anything. Unavailable is never read as "unchanged" |
 - **Idempotent, first reason wins.** A transition happens only from `OPEN`. Once a session is `PAUSED`, later signals
   are recorded in its event log but never change the stored reason: a late `interrupted` after the person's `stopped`
@@ -614,12 +616,15 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
      | `idle` changed, and no matched terminal event | The execution ended, but its outcome cannot be attributed: not established. The stored `outcome` is shown to the person as "OpenCode's most recent outcome for this conversation, possibly from a later turn", never recorded as this execution's |
      | `busy` changed, or no recorded values | Not established |
 
-     Session-level summaries are never promoted to execution-level proof. If a later OpenCode version exposes an
-     execution identifier with the stored outcome, Dridh can use it as a detected capability, as with the durable log.
+     Session-level summaries are never promoted to execution-level proof. **With every OpenCode version Dridh
+     currently supports, only a terminal event correctly paired with the execution establishes its outcome.**
+     Timestamps and session summaries without an execution identifier never qualify. A future OpenCode version whose
+     stored outcome carries an explicit execution identifier that matches the execution being reconciled could
+     qualify, but that capability is **not part of R0**: using it would need its own design review and tests.
 
-  3. A session whose outcome is not established by a terminal event (live or replayed) or by the matching stored
-     outcome is stored `PAUSED` with reason **`outcome_unknown`**, never `interrupted`, `failed` or a success: a
-     missing event proves nothing about the turn.
+  3. A session whose outcome is not established by a correctly paired terminal event (live or replayed) is stored
+     `PAUSED` with reason **`outcome_unknown`**, never `interrupted`, `failed` or a success: a missing event proves
+     nothing about the turn.
   4. Every reconciliation is logged with its source (live event, replayed event, activity read) and what it
      concluded.
 - An interrupted or failed session resumes exactly like a stopped one.
@@ -1241,9 +1246,21 @@ it:
 
       Unavailable on either side gives `outcome_unknown` and is never "same execution"
 - [ ] Known unset at the first operation, then a value, with no paired terminal event: the recorded execution is stored
-      `outcome_unknown` (no success, failure or interruption is invented), and the new research operation is taken as
-      the first of a later execution; when replay then supplies the correctly paired terminal event, the actual outcome
-      replaces `outcome_unknown`
+      `outcome_unknown` (no success, failure or interruption is invented); the new research operation is identified as
+      belonging to a later execution and **refused** until the person resumes, writing no evidence, finding or state;
+      when replay then supplies the correctly paired terminal event, the actual outcome replaces `outcome_unknown`
+- [ ] Refinement of `outcome_unknown`:
+
+      | Scenario | Expected |
+      |---|---|
+      | `outcome_unknown`, then a correctly paired replayed terminal for the same execution | Refined to that outcome |
+      | `outcome_unknown`, then an unpaired terminal event | Remains `outcome_unknown` |
+      | A terminal event of a different execution | No refinement |
+      | A duplicate replayed terminal event | No additional transition |
+      | An `outcome_unknown` execution, the session resumed (a new execution running), then the old execution's terminal arrives | Neither the resumed session nor its current execution changes; the old execution's recorded outcome may be refined in its history only |
+      | A session stopped by the person | `stopped` is never replaced |
+- [ ] Session summaries never establish an outcome with the supported OpenCode versions, even when `outcome`,
+      `busy` and `idle` look consistent
 - [ ] An advanced `time.idle` larger than `busy` left by the previous execution is not taken as B having ended
 - [ ] `busy` equal and `idle` unchanged with no further evidence within the turn time limit: `outcome_unknown`; a
       research operation from the execution within the limit keeps it running
@@ -1290,6 +1307,49 @@ it:
 - [ ] (R8) Every scorecard re-computes identically from its recorded inputs, criteria, rules and weights; changing a
       weight or an assumption requires a new plan revision confirmed by the person
 
+**Tests per increment** (each increment ships with its own, in CI, successful and failing paths):
+
+- **R1, evidence capture and integrity**
+  - [ ] Clean and uncommitted captures record the correct full commit, blob ID and captured-content hash
+  - [ ] An uncommitted capture is never represented as the committed blob's content
+  - [ ] Evidence records and captured content cannot be modified or deleted (triggers, content addressing)
+  - [ ] Re-capturing a source creates a new revision and keeps the history
+  - [ ] A hash mismatch is detected on every read
+  - [ ] An interrupted capture leaves no record and no temporary file
+  - [ ] Backup, restore and retention keep evidence and provenance intact
+- **R2, findings and deterministic validation**
+  - [ ] Each classification with its required fields: VERIFIED (the excerpt exists verbatim in its capture),
+        CORROBORATED (the independence rules of §5.4 hold), INFERRED (evidence and reasoning present), CONTESTED (a
+        contradiction record naming the opposing evidence), UNVERIFIED (a reason given)
+  - [ ] Related sources (same source, same change, generated) are never counted as independent
+  - [ ] Unknown or unresolvable evidence references are rejected
+  - [ ] Stale or superseded evidence marks the dossier revision stale as specified (§5.2)
+- **R3, calculator**
+  - [ ] Unsupported expressions are refused at parse time: attribute access, indexing, strings, exponentiation,
+        keyword arguments, arbitrary or unknown function calls
+  - [ ] Unknown input names and wrong argument counts or types are refused
+  - [ ] `Decimal` precision and half-to-even rounding
+  - [ ] Division by zero, and by a range containing zero, is refused
+  - [ ] Incompatible units and conversions outside the fixed table are refused; the declared output unit is verified
+  - [ ] Formulas are parsed, never executed: no path reaches `eval`, `exec` or attribute lookup
+- **R4–R6, sessions, dossier and approval**
+  - [ ] Each budget limit (tokens, cost, duration, capture count, captured size, operation count) pauses the session
+        at the limit, and further operations are refused until the person resumes
+  - [ ] JSON-to-Markdown generation is deterministic: the same JSON gives byte-identical Markdown
+  - [ ] Every dossier revision has its hash and the reproducibility block (§8.1)
+  - [ ] Approval is bound to the exact dossier revision hash; a wrong or outdated typed confirmation is rejected
+  - [ ] Approve, reject and request-changes are unavailable to agents and to every bridge operation
+  - [ ] An approved dossier revision never changes
+  - [ ] A paused session never produces a dossier, let alone an approved one
+- **R8, external research security**
+  - [ ] DNS rebinding, redirects to private addresses, IPv4, IPv6 and IPv4-mapped forms, metadata endpoints, and
+        alternate IP notations (decimal, octal, hexadecimal) are refused (§7)
+  - [ ] Environment proxies are ignored; an explicitly configured proxy is used, marked in evidence and the dossier,
+        and its credentials never appear in configuration, logs, records or dossiers
+  - [ ] Oversized and slow responses are cut off at their limits
+  - [ ] Provider fallback happens only with `fallback: true`
+  - [ ] Search snippets and discovery records can never become evidence or be cited
+
 **Tests M must ship with** (CI, every pull request, successful and failing paths):
 
 - [ ] Upgrade from every supported schema version to the newest, with features, approvals, decisions, runs and the
@@ -1306,6 +1366,16 @@ it:
 - [ ] Rollback restores unchanged projects exactly (hash of the restored state equals the pre-migration backup's)
 - [ ] Rollback refuses when the database changed, when a file under `state/` changed, and when one was added or removed
 - [ ] `--discard-changes` requires the typed confirmation, restores, and keeps the newer state in `state-discarded-…`
+- [ ] The update decision matrix (§2.2):
+
+      | Installed and release | Decision |
+      |---|---|
+      | Installed schema within the release's `min_migratable_schema`..`schema_version`, migrations automatic, bridge protocol equal | Automatic update |
+      | Installed schema below `min_migratable_schema` | Waits for the person |
+      | Bridge protocol different | Waits for the person |
+      | `migrations` not `automatic` | Waits for the person |
+      | No `min_migratable_schema` in the release | Today's exact-match rule: automatic only when the schema version is equal |
+      | No `release.json`, or fields missing | Waits for the person |
 - [ ] Several migrated projects with only one changed: rollback refuses and **no** project is restored
 - [ ] A missing or corrupt backup for one project: preflight refuses, nothing is restored
 - [ ] Rollback interrupted after some projects: the next run resumes and completes, none left half-restored
