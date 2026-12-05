@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 15.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 16.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -34,6 +34,8 @@
 > (§3.1), and completes the routing tests (§14). Revision 15 discloses every model that receives research data,
 > Researcher and Jev, before the first invocation (§3.1), connects OpenCode's own interrupt to the stored session state
 > (§3.2), gives one stored state per session with a reason (§3.2), and fixes the close command and the §8.2 reference.
+> Revision 16 uses OpenCode's explicit execution events for turn-level interruption and failure, with correlation and
+> idempotent transitions (§3.2), and separates a model endpoint's locality from where the model actually runs (§3.1).
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -359,12 +361,22 @@ research data**, and nothing is sent to a model until it has been shown:
 |---|---|---|
 | Model name | Required | Required |
 | Provider | Required | Required |
-| Endpoint locality | Local or remote | Local or remote |
+| Endpoint locality | Local, remote or unknown | Local, remote or unknown |
+| Upstream execution locality | Local, remote or unknown | Local, remote or unknown |
+| Proxy involved | Yes, no or unknown | Yes, no or unknown |
 | Purpose | Research analysis | Advisory review of the dossier |
 | Evidence sent | Yes, and its scope (for example captured code excerpts and findings) | Yes or no, and its scope (for example findings and their excerpts) |
 
-- **Locality** is decided by the endpoint, not the provider's name: an endpoint on this machine (a loopback address)
-  is local; anything else is remote, and an endpoint Dridh cannot determine counts as remote.
+- **Endpoint locality** is decided by the address Dridh or OpenCode connects to, not the provider's name: a loopback
+  address is local, anything else remote, and an endpoint Dridh cannot determine is unknown.
+- **A local endpoint does not prove the model runs locally.** A local proxy (for example a LiteLLM proxy) can forward
+  to a remote provider, and some local model servers can run cloud-hosted models. So **upstream execution locality**
+  and **whether a proxy is involved** are recorded separately. Dridh cannot observe where a request goes after the
+  endpoint, so both are `unknown` unless the person declares them in `dridh.yaml` for that model
+  (`upstream: local`, `proxy: false`). A declaration is shown as declared by the person, never as verified.
+- **"Fully local"** is shown only when, for every model that receives research data (the Researcher, and Jev when
+  enabled), the endpoint is local **and** the upstream is local (declared) **and** no proxy forwards elsewhere. In
+  every other case the disclosure says which part is remote or unknown.
 - **Before the first invocation:** the panels show the disclosure when the session starts (the plugin shows it itself,
   not the model), and the Coordinator's one-line start statement repeats it. The Researcher is invoked only after
   that.
@@ -449,7 +461,8 @@ Dridh backs this up: `research.start` lists the open sessions and creates anothe
 | `OPEN` | Active | Open (running while a Researcher turn is in progress) | — |
 | `PAUSED` | `budget` | Paused: budget reached | Yes |
 | `PAUSED` | `stopped` | Stopped by you | Yes |
-| `PAUSED` | `interrupted` | Interrupted | Yes |
+| `PAUSED` | `interrupted` | Interrupted (with OpenCode's reason: user, shutdown, superseded, inactivity) | Yes |
+| `PAUSED` | `failed` | Failed (with the error, kept for diagnosis) | Yes |
 | `CLOSED` | Closed by the person | Closed | No |
 
 (`IN_REVIEW`, `APPROVED` and `REJECTED` describe the dossier under review, §3, §8.3; they are not activity states.)
@@ -464,19 +477,34 @@ Dridh backs this up: `research.start` lists the open sessions and creates anothe
    through OpenCode's own session interrupt, when the stop comes from the panel; from the CLI, the refusal in step 2
    ends its research work at its next call.
 
-**OpenCode's own interrupt** (the person pressing Esc or stopping the conversation) is connected to the stored state,
-so an interrupted session is never left `OPEN`:
+**OpenCode's own signals** are connected to the stored state, so an interrupted or failed turn never leaves a session
+`OPEN`. OpenCode gives a plugin two kinds, and Dridh uses each for its level:
 
-- **During a research call:** every `dridh_research` call reads the abort signal OpenCode gives each tool call. When it
-  fires, the plugin tells Dridh, which rolls back that operation and stores `PAUSED` with reason `interrupted` and the
-  time.
-- **Between calls** (while the model is writing): the plugin records when a Researcher turn starts and when it ends
-  normally (OpenCode's idle hook, which does not run after an interruption or failure). The next research operation,
-  or the next turn, for a session whose previous Researcher turn neither ended normally nor is still running is
-  handled as an interruption: Dridh first stores `PAUSED` with reason `interrupted` and the time, then refuses the
-  operation.
-- A turn that failed rather than being interrupted is treated the same way: pausing is the safe outcome.
-- An interrupted session resumes exactly like a stopped one.
+| OpenCode signal | Level | Dridh |
+|---|---|---|
+| The abort signal of a `dridh_research` call | Tool call | Rolls back the active operation; stores `PAUSED` with reason `interrupted` |
+| `session.execution.started` | Turn | Records that a Researcher turn is running |
+| `session.execution.interrupted` (carries a reason: `user`, `shutdown`, `superseded`, `inactivity`) | Turn | Stores `PAUSED` with reason `interrupted` and OpenCode's reason |
+| `session.execution.failed` (carries the error) | Turn | Stores `PAUSED` with reason `failed` and the error, redacted, for diagnosis |
+| `session.execution.succeeded` | Turn | Records that the turn ended normally; the session stays `OPEN` |
+| The panel's **Stop** | Person | Stores `PAUSED` with reason `stopped` **first**, then asks OpenCode to interrupt the turn |
+
+The plugin subscribes to OpenCode's execution events and forwards those for Researcher sessions to Dridh. Dridh does
+not rely on the absence of a completion signal (OpenCode's idle notification is not dependable for this).
+
+- **Correlation.** When a research session's Researcher runs in an OpenCode session, Dridh records that OpenCode
+  session ID with the research session (it arrives with every bridge request). An execution event is applied only to
+  the research session bound to its OpenCode session ID; events for any other session are ignored.
+- **Idempotent, first reason wins.** A transition happens only from `OPEN`. Once a session is `PAUSED`, later signals
+  are recorded in its event log but never change the stored reason: a late `interrupted` after the person's `stopped`
+  stays `stopped`, and a tool abort followed by the turn's `interrupted` event is one transition. OpenCode's durable
+  events carry a sequence number, and Dridh ignores an event it has already applied.
+- **Background runs** (the agent runner) are covered by the runner itself: cancellation terminates the process group,
+  and the run's exit status stores `interrupted` or `failed` the same way.
+- **Reconciliation, as a safety net only.** If the plugin was not running when a turn ended (OpenCode was killed, for
+  example), the plugin on its next start finds research sessions still `OPEN` with a turn recorded as started and no
+  end event, and stores `PAUSED` with reason `interrupted` and the detail "no end event received".
+- An interrupted or failed session resumes exactly like a stopped one.
 
 **Partial work:** an evidence capture is registered only when its stored content and record are complete in one
 transaction, so a capture interrupted midway leaves nothing behind (its temporary file is removed). Evidence and
@@ -491,7 +519,7 @@ reopens a paused session where it stopped (whatever the reason); `dridh research
 (pausing itself at a budget limit, listed in §8.2). Stop, resume and close are human-only CLI and panel commands, are
 not available through `dridh_research`, and are refused to every agent.
 
-## 4. Modes## 4. Modes
+## 4. Modes
 
 One Researcher with modes, not one agent per kind of research. Every dossier has the common sections; each mode adds
 its own mandatory ones, enforced by the validator. The first release has the first two.
@@ -1048,8 +1076,15 @@ it:
       dossier records every disclosure
 - [ ] OpenCode's native interrupt during a research call: the operation is rolled back, the session is stored `PAUSED`
       with reason `interrupted`, and later research operations are refused until the person resumes
-- [ ] OpenCode's native interrupt between calls: the next research operation or turn first stores `PAUSED` with reason
-      `interrupted`, then is refused
+- [ ] `session.execution.interrupted` received between calls pauses the **correct** research session (the one bound to
+      that OpenCode session) with reason `interrupted` and OpenCode's reason, and leaves other sessions untouched
+- [ ] `session.execution.failed` pauses the session with reason `failed` and keeps the (redacted) error
+- [ ] A late `interrupted` event after the person's stop does not overwrite `stopped`
+- [ ] A tool abort followed by the turn's `interrupted` event, and a repeated event, each produce exactly one transition
+- [ ] Reconciliation: a session left `OPEN` with a started turn and no end event is paused as interrupted when the
+      plugin next starts
+- [ ] A loopback endpoint with an undeclared upstream, or a local proxy with a remote upstream, is never reported as
+      fully local; a declared upstream is shown as declared
 - [ ] The panel's Stop interrupts a Researcher answering in a conversation, and stores reason `stopped`
 - [ ] `stop`, `resume` and `close` take a session ID, are refused to agents, and are not reachable through
       `dridh_research`
