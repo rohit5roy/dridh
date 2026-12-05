@@ -6,7 +6,9 @@
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
 > and settles migration atomicity and crash recovery (§2.1), rollback over all migration-owned state (§2.3), evidence
 > succession versus freshness (§5.2), source relationships for independence (§5.4) and the exact formula and unit
-> semantics (§5.5).
+> semantics (§5.5). Revision 4 adds the implementation baseline (§16): three layers, the tools for each component, the
+> web search step and its records, capture that connects only to the address it checked, public-only GitHub access,
+> and what validation can and cannot prove (§5.6).
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -121,7 +123,8 @@ Dridh version migrated, with their manifests and backup paths.
 | 1. Ask | Person | A question, problem or objective, for example "Why do refunds sometimes post twice?" |
 | 2. Open a session | Researcher → `research.start` | A research session `RS-NNN` opens (or an existing one resumes) |
 | 3. Plan | Researcher → `research.plan` | Mode, questions, method, source criteria, exclusions. A new plan is a new plan revision. |
-| 4. Capture evidence | Researcher asks, Dridh does (`research.capture_code`) | Dridh reads the code, stores the text, records provenance (§5.1) and returns `EV-NNN`. The agent can cite only IDs Dridh issued. |
+| 4a. Search (web, R8) | Researcher proposes queries, Dridh runs them (`research.search`) | Through the one search provider configured (§16.2). Dridh records the query, provider, time, filters and returned links as a **discovery record**. Links are not evidence. |
+| 4b. Capture evidence | Researcher asks, Dridh does (`research.capture_code`; web from R8: `research.capture`) | Dridh reads the code or downloads the chosen page, stores the text, records provenance (§5.1) and returns `EV-NNN`. The agent can cite only IDs Dridh issued. |
 | 5. Record findings | Researcher → `research.finding.record` | One claim, a classification (§5.3), the evidence with the exact excerpt. Checked on write. |
 | 6. Calculate | Researcher → `research.calculate` | Inputs and a formula; Dridh computes (§5.5) |
 | 7. Check | `research.validate` | Excerpts found in their captures, references resolve, numbers have a source or calculation, contradictions and limitations present. Failures block the dossier. |
@@ -307,6 +310,27 @@ refused. Intermediate results are never rounded.
 
 The output's unit map must equal the unit the record declares, otherwise the calculation is refused.
 
+### 5.6 What checking can and cannot prove
+
+| Dridh can prove mechanically | Dridh cannot prove |
+|---|---|
+| A cited evidence ID exists, at the cited revision | That a source is telling the truth |
+| Its stored content still matches its hash (checked on every read) | That a vendor's product does what its page says |
+| A quoted excerpt appears in the captured text | That an excerpt fully supports the claim built on it |
+| A calculation reproduces from its inputs | That the inputs are right in the real world |
+| Required fields, sections, classifications and relationships are present | That the analysis and the recommendation are wise |
+
+Example: *"Vendor X says it supports push STO"* can be VERIFIED against the captured vendor documentation. *"Vendor X's
+push STO works in production"* cannot; it stays INFERRED or UNVERIFIED unless independent evidence supports it.
+
+Validation therefore has two separate parts, reported separately and never merged into one verdict:
+
+- **Mechanical validation** (Dridh, deterministic): the left column. A failure blocks the dossier.
+- **Assisted review** (Jev, advisory): whether excerpts support their claims. It never blocks or passes anything.
+
+The person's review and approval decide. Research Standards v1.0 states this distinction, and every dossier repeats
+it in its method section.
+
 ## 6. Storage, backup and retention
 
 | What | Where | In Git |
@@ -336,9 +360,24 @@ the Researcher's profile, and its profile denies everything else: no file edits,
 calling agent from the bridge request (as `jev.select` already does) against an allow list per operation, and refuses
 workspace administration, approvals and every non-research operation regardless of which tool sent it.
 
-**The capture service** (web, from R8): `http`/`https` only, every redirect re-checked; loopback, private,
-link-local and cloud-metadata addresses refused after DNS resolution; size, content-type and time limits; no cookies,
-credentials or local headers forwarded; active content dropped and text normalised before hashing.
+**The capture service** (web, from R8):
+
+- `http`/`https` only; size, content-type and time limits; no cookies, credentials or local headers forwarded; active
+  content dropped and text normalised before hashing.
+- **Connects only to the address it checked.** Resolving a name, checking the address and then letting the HTTP
+  library resolve it again leaves a DNS-rebinding gap. So the service resolves the name once, refuses loopback,
+  private, link-local, reserved, multicast and cloud-metadata addresses (IPv4 and IPv6, including IPv4-mapped IPv6),
+  and opens the connection **to that exact address**, sending the original host name for the `Host` header and for TLS
+  (SNI and certificate checking).
+- **Every redirect** goes through the same resolve-check-connect step; a redirect limit applies.
+- **Proxies.** Proxy settings from the environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) are ignored, so they
+  cannot route around the checks. Where the network only allows traffic through a proxy (common in companies), web
+  capture works only if the person explicitly sets `research.web.proxy` in `dridh.yaml`. Then the proxy resolves
+  names, so Dridh can no longer check addresses itself: the dossier and `dridh research status` say so, and private
+  address protection depends on that proxy.
+- **Dedicated security tests:** rebinding (first answer public, second private), redirects to private addresses,
+  IPv6 and IPv4-mapped forms, decimal and octal IP notations, metadata addresses, environment proxies being ignored,
+  oversized and slow responses.
 
 ## 8. The dossier and the document tree
 
@@ -359,6 +398,7 @@ credentials or local headers forwarded; active content dropped and text normalis
 | `research.start`, `research.status` | Researcher, Coordinator | Open or resume; read state |
 | `research.plan` | Researcher | New plan revision |
 | `research.capture_code` | Researcher | §5.1 |
+| `research.search` | Researcher | Web search through the configured provider; returns a discovery record (R8) |
 | `research.capture` | Researcher | External source (R8) |
 | `research.evidence.get` | Researcher, Coordinator, other agents later (read-only) | Captured evidence, returned as data |
 | `research.finding.record`, `research.contradiction.record` | Researcher | Checked on write |
@@ -414,7 +454,7 @@ number of research operations. Usage is recorded the way agent runs are today. A
 the evidence registry; findings and contradictions; safe calculations; the dossier; deterministic validation;
 terminal approval; Code Reacher integration.
 
-**Out of scope at first:** web capture (R8), market and competitive research, external data integrations, approval
+**Out of scope at first:** web search and capture (R8), market and competitive research, external data integrations, approval
 from the desktop panel, automated research-to-feature hand-off, evidence views (R10), the accuracy benchmark (R11).
 
 ## 13. Release and compatibility
@@ -442,6 +482,14 @@ it:
 - [ ] The research decision type and revision-bound confirmation (§9)
 - [ ] Non-overlapping increments, R1 versus R7 (§12)
 - [ ] A codebase-only, terminal-approval first release (§12)
+- [ ] What mechanical validation proves, kept separate from Jev's advisory review (§5.6)
+- [ ] The three layers and the component tools, first release with no new dependency (§16.1, §16.2)
+
+**Agreed before R8 starts** (not needed for the first release):
+
+- [ ] Search providers, discovery records and no silent fallback (§16.3)
+- [ ] Address-pinned capture, redirect and proxy rules, and their security tests (§7)
+- [ ] Public-only GitHub access by default; authenticated access as an explicit setting (§16.2)
 
 **Tests M must ship with** (CI, every pull request, successful and failing paths):
 
@@ -469,3 +517,68 @@ Accepted in review of revision 2:
    dossier revision and its hash (§10).
 
 No open decisions remain in this revision. R0 is ready for approval once §14 is agreed.
+
+## 16. Implementation baseline
+
+Proposed, not built. Standard library first, Dridh's existing parts reused, every added dependency pinned, and web
+access an optional installation (`dridh[research-web]`).
+
+### 16.1 Three layers
+
+| Layer | Contains | Rule |
+|---|---|---|
+| 1. Research interfaces | The restricted operations the Researcher can call (§8.2): plan, search, capture, read evidence, calculate, record findings, validate, generate | The only thing the agent sees. Changing the AI model changes nothing below. |
+| 2. Research engine | Search provider adapters, the capture service, Code Reacher integration, the evidence repository, calculator, validators, dossier generator | Knows no agent. Every outside effect (network, clock, Git) is injectable for tests. |
+| 3. Storage and infrastructure | SQLite, content-addressed files, Git, the configured search service, optional dependencies | Replaceable behind layer 2. |
+
+### 16.2 Components and tools
+
+| Component | Built with | New dependency |
+|---|---|---|
+| **Web search adapter** (R8) | One interface, interchangeable providers configured like Jev's (§16.3): SearXNG (self-hosted, its JSON API enabled in its own settings), Brave Search API, Tavily, Exa. HTTP through `urllib`. Not offered: Bing Web Search (retired in 2025) and Google Custom Search JSON API (closed to new customers). Scraping engines without an API is not supported. | None |
+| **Evidence capture service** (R8 for the web; code from R1) | Web: `urllib` with the address-pinned connection of §7, `ipaddress` and `socket` for the checks, **trafilatura** to extract a page's main text, **pypdf** for PDFs. Pages that need JavaScript: **Playwright** as a separate optional capability, off by default. Code: the `git` command (`rev-parse`, `ls-tree`, `hash-object`, `blame`) and Code Reacher. Normalisation: `unicodedata` plus whitespace rules. | Web only: trafilatura, pypdf (optional extra); Playwright separately |
+| **GitHub metadata** (R8) | The public GitHub REST API without credentials by default (GitHub allows about 60 unauthenticated requests an hour). Dridh **never** reuses a `gh` login or `GITHUB_TOKEN` silently. Authenticated access is a separate setting the person turns on, and the dossier states it was used. | None |
+| **Evidence store** (R1) | The workspace SQLite database for records, protected by triggers that refuse updates and deletes (as human decisions are today). Captured text in content-addressed files `state/research/blobs/<sha256>`, compressed with `zlib`, hash re-checked on every read. FTS5 for word search and the existing sqlite-vec for search by meaning. | None |
+| **Research calculator** (R3) | A small parser written for Dridh implementing §5.5, `decimal`, and Dridh's own unit map. Never `eval` or "safe eval" libraries; not Pint (bigger than needed; no currency conversion is wanted). | None |
+| **Research validator** (R2) | Pydantic for records, Dridh's document-contract framework for the mode rules, exact excerpt matching on normalised text, Git and Code Reacher for relationships (§5.4). Web (R8): **tldextract** with a bundled Public Suffix List (offline) for registered domains, **RapidFuzz** to spot copied text. Jev for the advisory review only (§5.6). | Web only: tldextract, RapidFuzz (optional extra) |
+| **Dossier generator** (R5) | Plain Python building the Markdown from the JSON, as the Ideator does today; deterministic JSON (sorted keys, stable order); Mermaid text for diagrams. No template library at first. | None |
+
+**The first release (codebase research) adds no dependency.**
+
+### 16.3 Search providers and records
+
+```yaml
+research:
+  search:
+    providers:            # tried in this order, only if fallback is on
+      - name: searxng
+        kind: searxng
+        base_url: https://search.example.internal
+      - name: brave
+        kind: brave
+        key_env: BRAVE_SEARCH_API_KEY
+    fallback: false       # default: only the first provider is ever asked
+```
+
+- **No silent fallback.** A query can reveal commercially sensitive plans, so by default only the first provider ever
+  receives it. Trying the next provider when one fails needs `fallback: true`.
+- Keys are never stored, only the name of the variable that holds one, as with Jev.
+- **Discovery records** (not evidence): query, provider, time, filters, the returned links and titles in order, and
+  whether a fallback was used. They appear in the dossier's method section, so a reader can see how sources were
+  found and repeat the search.
+- Provider prices, free allowances and terms change often; they are checked when a provider is chosen, not recorded
+  here.
+
+### 16.4 What R1 builds and what R8 adds
+
+| Capability | First release (M, R1–R7): codebase research | R8: internet research |
+|---|---|---|
+| Researcher agent and planning | Build | Reuse |
+| Code Reacher integration | Build | Reuse |
+| Evidence repository | Build | Extend (web evidence) |
+| Calculator | Build | Reuse |
+| Validator | Build | Extend (domains, copied text) |
+| Dossier generator | Build | Extend (discovery records) |
+| Web search adapter | — | Add |
+| Evidence capture service, web | — | Add |
+| GitHub external metadata | — | Add |
