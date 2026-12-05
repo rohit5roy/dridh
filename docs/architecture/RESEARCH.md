@@ -59,8 +59,8 @@
 > R1 retention and R2 independence tests consistent with §6 and §5.4 (§14). Revision 27 adds the user-interface
 > contract for the OpenCode desktop app and the terminal panel (§8.4), says where approval happens (§9), places the UI
 > work in the existing increments (§12), and adds real-app end-to-end tests (§14). Revision 28 fixes the §3.2 state
-table and the `awaiting_resume` wording, adds `vendored_from` and `copied_from` and separates a web publisher's owner
-from its domain, with unknown ownership never counting as independent (§5.1, §5.4), and adds UI recovery tests and
+> table and the `awaiting_resume` wording, adds `vendored_from` and `copied_from` and separates a web publisher's owner
+> from its domain, with unknown ownership never counting as independent (§5.1, §5.4), and adds UI recovery tests and
 > separate tests for the direct approval commands, which must record the same decision as the terminal panel (§14).
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
