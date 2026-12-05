@@ -230,6 +230,11 @@ def _code_freshness(record: dict[str, Any], roots: dict[str, Path]) -> tuple[str
     root = roots.get(source["repository"])
     if root is None:
         return "UNCHECKED", f"repository {source['repository']} is not available here"
+    if source.get("kind") == "commit":  # a commit never changes: it is fresh while it exists
+        from dridh.research.gitbind import _git
+
+        exists = _git(root, "cat-file", "-e", f"{source['commit']}^{{commit}}").returncode == 0
+        return ("FRESH", "the commit exists") if exists else ("STALE", "the commit is no longer in the repository")
     try:
         current = read_code(source["repository"], root, source["path"])
         text = line_range(current, *source["lines"])

@@ -67,6 +67,10 @@ callees. Use `grep` or `glob` afterwards only for exact text. Finding code is no
 3. Find the code with `dridh_code` (`lookup`, `symbol`, `dependencies`), then
    `research.capture_code {session_id, path, lines: [start, end], excerpts: [[from, to], ...], repository?}` to capture
    exactly the lines you will cite. Each excerpt becomes `EV-NNN.k`.
+   For how code connects, `research.code.call_paths {session_id, symbol, direction: callers|callees|both, depth}`
+   captures the symbol and every caller or callee as evidence, one excerpt per definition. For why code is the way it
+   is, `research.git.history {session_id, path | text | change, limit}` finds commits by file, by message or by a changed
+   string and captures each one (its subject is excerpt 1).
 4. `research.finding.record {session_id, claim, classification, evidence: ["EV-NNN.k", ...], claim_kind, reasoning,
    why_unverified, contradiction_id, limitations, numbers, question}`, checked on write:
    - `VERIFIED`: the captured excerpt says it (verified against the capture, not proven true).
