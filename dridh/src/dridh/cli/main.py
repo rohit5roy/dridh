@@ -3153,3 +3153,26 @@ def ui_research(project: str = PROJECT_OPTION) -> None:
     info = _workspace(project)
     with _Store(info.state_db, info.workspace_id) as store:
         typer.echo(dump({"sessions": sessions.list_sessions(store.read()), "capabilities": sessions.capabilities(info)}))
+
+
+@ui_app.command("research-dossier")
+def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJECT_OPTION) -> None:
+    """A session's latest dossier for the panels' reader: its text, status, staleness and the decision commands."""
+    from dridh.research import dossier as dossiers
+    from dridh.research import sessions
+    from dridh.state.store import StateStore as _Store
+    from dridh.ui.state import dump
+
+    info = _workspace(project)
+    with _Store(info.state_db, info.workspace_id) as store:
+        connection = store.read()
+        latest = dossiers.latest_dossier(connection, session)
+        status = sessions.status(connection, session)
+    text = (info.project_root / latest["path"]).read_text(encoding="utf-8") if latest and (info.project_root / latest["path"]).is_file() else ""
+    sections = [{"title": line.lstrip("#").strip(), "level": len(line) - len(line.lstrip("#")), "line": number}
+                for number, line in enumerate(text.splitlines(), start=1) if line.startswith("#")]
+    commands = ([f"dridh research approve {session} --reviewer <your name>",
+                 f"dridh research request-changes {session} --reviewer <your name> --reason \"...\"",
+                 f"dridh research reject {session} --reviewer <your name> --reason \"...\""]
+                if latest and latest["status"] == "IN_REVIEW" else [])
+    typer.echo(dump({"session": status, "dossier": latest, "text": text, "sections": sections, "commands": commands}))

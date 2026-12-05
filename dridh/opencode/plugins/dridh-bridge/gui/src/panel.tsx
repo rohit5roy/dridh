@@ -960,7 +960,7 @@ function TypedDecisionDialog(props: { env: Env; project: string; args: string[];
 
 const TREE_TONE: Record<string, Tone> = {
   approved: "success", in_review: "attention", stale: "danger", edited: "attention", changes_requested: "danger",
-  missing: "danger", recorded: "neutral", untracked: "neutral",
+  missing: "danger", recorded: "neutral", untracked: "neutral", rejected: "danger", evidence_stale: "attention",
 }
 
 /** Every document Dridh wrote (`dridh ui documents`): one folder per feature, folders open and close, a reviewable
@@ -980,6 +980,10 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
   const stageOf = (path: string) => Object.entries(props.state?.documents ?? {}).find(([, d]: [string, Json]) => d.document === path)?.[0]
   const toggle = (key: string) => setClosed((all) => ({ ...all, [key]: !all[key] }))
   const features = () => (tree()?.features ?? []).filter((f: Json) => f.folder)
+  const research = (): Json[] => tree()?.research ?? []
+  const openResearch = (session: string) => ctx.dialogs.open((dialog) => (
+    <ResearchReader env={props.env} project={props.project} session={session} close={() => dialog.close()} />
+  ))
 
   const Nodes = (p: { nodes: Json[]; depth: number; parent: string }): JSX.Element => (
     <ul class="dridh-tree" role={p.depth ? "group" : undefined}>
@@ -996,9 +1000,9 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
             </li>
           ) : (
             <li role="treeitem">
-              <button type="button" class={`dridh-tree__row ${stageOf(node.path) ? "" : "dridh-tree__row--plain"}`} style={{ "padding-left": `${24 + p.depth * 16}px` }}
-                title={stageOf(node.path) ? `Open ${node.path}` : node.path}
-                onClick={() => { const stage = stageOf(node.path); if (stage) props.onOpen(stage) }}>
+              <button type="button" class={`dridh-tree__row ${stageOf(node.path) || node.session ? "" : "dridh-tree__row--plain"}`} style={{ "padding-left": `${24 + p.depth * 16}px` }}
+                title={stageOf(node.path) || node.session ? `Open ${node.path}` : node.path}
+                onClick={() => { if (node.session) return openResearch(node.session); const stage = stageOf(node.path); if (stage) props.onOpen(stage) }}>
                 <ui.Icon name="file-document" size="small" />
                 <span class="dridh-mono dridh-tree__name">{node.name}</span>
                 <span class={`dridh-tree__status dridh-tree__status--${TREE_TONE[node.status] ?? "neutral"}`}>{node.label}</span>
@@ -1018,7 +1022,7 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
       </div>
       <Show when={error()}><Problem error={error()!} /></Show>
       <Show when={tree()} fallback={<Show when={!error()}><div class="dridh-muted"><ui.Loader size="small" /></div></Show>}>
-        <Show when={features().length || tree().other?.length} fallback={<p class="dridh-muted">No documents yet. They appear here as the agents write them.</p>}>
+        <Show when={features().length || research().length || tree().other?.length} fallback={<p class="dridh-muted">No documents yet. They appear here as the agents write them.</p>}>
           <div class="dridh-tree-card" role="tree" aria-label="All documents">
             <For each={features()}>
               {(feature: Json) => {
@@ -1039,6 +1043,25 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
                 )
               }}
             </For>
+            <Show when={research().length}>
+              <div class="dridh-tree__feature">
+                <div class="dridh-tree__row dridh-tree__row--feature dridh-muted">Research</div>
+                <For each={research()}>
+                  {(r: Json) => (
+                    <div class="dridh-tree__feature">
+                      <button type="button" class="dridh-tree__row dridh-tree__row--feature" onClick={() => openResearch(r.session_id)}>
+                        <ui.Icon name="file-document" size="small" />
+                        <span class="dridh-mono dridh-tree__name">{String(r.folder).split("/").at(-1)}/</span>
+                        <span class="dridh-muted">{r.session_id} · {r.dossier ? `${String(r.dossier.status).replace("_", " ").toLowerCase()}${r.dossier.stale ? " · stale" : ""}` : "no dossier yet"}</span>
+                      </button>
+                      <Show when={r.tree.length}>
+                        <Nodes nodes={r.tree.map((n: Json) => ({ ...n, session: r.session_id }))} depth={2} parent={r.folder} />
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
             <Show when={tree().other?.length}>
               <div class="dridh-tree__feature">
                 <div class="dridh-tree__row dridh-tree__row--feature dridh-muted">Older documents (before feature folders)</div>
@@ -1049,6 +1072,46 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
         </Show>
       </Show>
     </section>
+  )
+}
+
+/** A Research Dossier in a reading dialog: rendered text, status and staleness. Research decisions are not made in the
+ *  desktop app in the first release (RESEARCH.md §9): it shows the exact commands to run in a terminal instead. */
+function ResearchReader(props: { env: Env; project: string; session: string; close: () => void }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [view, setView] = createSignal<Json>()
+  const [error, setError] = createSignal<Failure>()
+  void (async () => {
+    const reply = readReply<Json>(await desk.read({ project: props.project, args: ["ui", "research-dossier", props.session] }).catch((e: unknown) => failure(e)))
+    if (reply.ok) setView(reply.data); else setError(reply.error)
+  })()
+  return (
+    <ui.Dialog title={`Research ${props.session}`} description={view()?.session?.question ?? ""} size="large"
+      footer={<ui.Button variant="ghost" onClick={props.close}>Close</ui.Button>}>
+      <div class="dridh-dialog dridh-stack">
+        <Show when={error()}><Problem error={error()!} /></Show>
+        <Show when={view()} fallback={<Show when={!error()}><ui.Loader size="small" /></Show>}>
+          <Show when={view().dossier} fallback={<p class="dridh-muted">No dossier yet. {view().session?.shown_as} · {view().session?.step}</p>}>
+            <p class="dridh-small">
+              <span class={`dridh-pill dridh-pill--${view().dossier.status === "APPROVED" ? "success" : view().dossier.status === "REJECTED" ? "danger" : "attention"}`}>
+                {String(view().dossier.status).replace("_", " ").toLowerCase()}</span>
+              <span class="dridh-muted"> revision {view().dossier.revision} · SHA-256 {String(view().dossier.markdown_sha256).slice(0, 12)}…</span>
+            </p>
+            <Show when={view().dossier.stale}>
+              <div class="dridh-callout dridh-callout--attention" role="alert">Stale: {(view().dossier.stale_reasons ?? []).join("; ")}</div>
+            </Show>
+            <Show when={(view().commands ?? []).length}>
+              <div class="dridh-callout">
+                <strong class="dridh-small">Decide in a terminal (typed confirmation):</strong>
+                <For each={view().commands}>{(command: string) => <pre class="dridh-mono dridh-small">{command}</pre>}</For>
+              </div>
+            </Show>
+            <ui.Markdown text={view().text} />
+          </Show>
+        </Show>
+      </div>
+    </ui.Dialog>
   )
 }
 

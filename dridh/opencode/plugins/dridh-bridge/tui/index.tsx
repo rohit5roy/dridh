@@ -663,7 +663,7 @@ export default Plugin.define({
 
     // ------------------------------------------------------------------ where a view opens
 
-    type View = { name: "overview" | "document" | "checklist" | "lot" | "metrics" | "coverage" | "files"; data?: Record<string, any> }
+    type View = { name: "overview" | "document" | "checklist" | "lot" | "metrics" | "coverage" | "files" | "research"; data?: Record<string, any> }
     const [panelView, setPanelView] = createSignal<View>({ name: "overview" })
 
     /**
@@ -1469,6 +1469,12 @@ export default Plugin.define({
           if (f.tree.length) walk(f.tree, "")
           else out.push({ text: "└── (no documents yet)" })
         }
+        for (const r of view()?.research ?? []) {
+          const status = r.dossier ? `${String(r.dossier.status).replace("_", " ").toLowerCase()}${r.dossier.stale ? " · stale" : ""}` : "no dossier yet"
+          out.push({ text: `${r.folder}/`, label: `Research ${r.session_id} · ${status}`, heading: true })
+          if (r.tree.length) walk(r.tree.map((n: Json) => ({ ...n, session: r.session_id })), "")
+          else out.push({ text: "└── (no dossier yet)" })
+        }
         if (view()?.other?.length) {
           out.push({ text: "Older documents (before feature folders)", heading: true })
           walk(view().other, "")
@@ -1478,7 +1484,8 @@ export default Plugin.define({
       const files = () => lines().filter((l) => l.path)
       const selected = () => files()[Math.min(index(), Math.max(0, files().length - 1))]
       const tone = (status?: string) => status === "approved" ? c.ok : status === "changes_requested" || status === "missing" ? c.bad
-        : status === "in_review" || status === "stale" || status === "edited" ? c.warn : c.muted
+        : status === "rejected" ? c.bad
+        : status === "in_review" || status === "stale" || status === "edited" || status === "evidence_stale" ? c.warn : c.muted
       const stageOf = (path?: string) => Object.entries(state()?.documents ?? {}).find(([, d]: [string, Json]) => d.document === path)?.[0]
       useKeyboard((key) => {
         if (!props.active()) return
@@ -1486,6 +1493,8 @@ export default Plugin.define({
         if (key.name === "down" || key.name === "j") return setIndex((i) => Math.min(files().length - 1, i + 1))
         if (key.name === "up" || key.name === "k") return setIndex((i) => Math.max(0, i - 1))
         if (key.name === "return" || key.name === "enter") {
+          const research = (view()?.research ?? []).find((r: Json) => selected()?.path?.startsWith(r.folder + "/"))
+          if (research) return show({ name: "research", data: { session: research.session_id } })
           const stage = stageOf(selected()?.path)
           if (stage) return show({ name: "document", data: { stage } })
           return ctx.ui.toast.show({ message: selected()?.path ?? "No document selected.", variant: "info" })
@@ -1506,6 +1515,79 @@ export default Plugin.define({
               </For>
             </box>
             <text fg={c.muted}>j/k move · enter open a reviewable document · r refresh · same tree: dridh documents tree</text>
+          </Show>
+        </Show>
+      )
+    }
+
+    /** A Research Dossier in the reader (RESEARCH.md §8.4): rendered text, status, staleness, and the decisions, each
+     *  made on the real terminal with Dridh's typed confirmation naming the revision and its hash. */
+    function ResearchBody(props: { session: string; active: () => boolean; width: () => number }) {
+      const [view, setView] = createSignal<Json>(undefined)
+      const [problem, setProblem] = createSignal<string>()
+      const [rendered, setRendered] = createSignal<Seg[][]>()
+      let scroll: Json
+      const load = () => dridhJson(["ui", "research-dossier", props.session], root()).then((v) => { setView(v); setProblem(undefined) })
+        .catch((e) => setProblem((e as Error).message))
+      void load()
+      createEffect(() => {
+        const v = view()
+        if (!v?.text) return
+        runGlow(v.text, Math.max(40, props.width() - 6), ctx.themeMode).then((out) => setRendered(parseAnsi(out))).catch(() => setRendered(undefined))
+      })
+      const inReview = () => view()?.dossier?.status === "IN_REVIEW"
+      const decide = async (verb: "approve" | "reject" | "request-changes") => {
+        if (!inReview()) return ctx.ui.toast.show({ message: "This dossier revision is not waiting for a decision.", variant: "info" })
+        const name = await reviewer()
+        if (!name) return
+        let reason: string | undefined
+        if (verb !== "approve") {
+          reason = await ctx.ui.dialog.prompt({ title: verb === "reject" ? "Why reject it?" : "What should change?", description: "Recorded with the decision.", placeholder: "Reason" })
+          if (!reason?.trim()) return
+        }
+        const d = view().dossier
+        await onTerminal(`${verb === "approve" ? "Approve" : verb === "reject" ? "Reject" : "Request changes to"} research ${props.session}`, [
+          `Dossier    ${d.path}`, `Revision   ${d.revision}`, `SHA-256    ${String(d.markdown_sha256).slice(0, 16)}…`,
+          ...(d.stale ? [`Stale      ${(d.stale_reasons ?? []).join("; ").slice(0, 120)}`] : []), `Reviewer   ${name}`,
+          "", "Approval never makes research an approved requirement or design; a feature is started separately.",
+        ], ["research", verb, props.session, "--reviewer", name, ...(reason ? ["--reason", reason.trim()] : [])])
+        await load()
+      }
+      useKeyboard((key) => {
+        if (!props.active()) return
+        if (scroll && (key.name === "down" || key.name === "j")) return scroll.scrollBy(1)
+        if (scroll && (key.name === "up" || key.name === "k")) return scroll.scrollBy(-1)
+        if (scroll && (key.name === "pagedown" || key.name === "space")) return scroll.scrollBy(20)
+        if (scroll && key.name === "pageup") return scroll.scrollBy(-20)
+        if (key.name === "a") return void decide("approve")
+        if (key.name === "x") return void decide("reject")
+        if (key.name === "c") return void decide("request-changes")
+        if (key.name === "r") return void load()
+      })
+      return (
+        <Show when={view()} fallback={<text fg={problem() ? c.bad : c.muted}>{problem() ?? "Loading…"}</text>}>
+          <Show when={view().dossier} fallback={<text fg={c.muted}>{`${props.session} has no dossier yet. ${view().session?.shown_as ?? ""} · ${view().session?.step ?? ""}`}</text>}>
+            <box flexDirection="column" flexGrow={1}>
+              <text><span style={{ fg: c.heading }}><b>{`Research ${props.session} · revision ${view().dossier.revision}`}</b></span>
+                <span style={{ fg: view().dossier.status === "APPROVED" ? c.ok : view().dossier.status === "REJECTED" ? c.bad : c.warn }}>{`  ${String(view().dossier.status).replace("_", " ").toLowerCase()}`}</span>
+                <span style={{ fg: c.warn }}>{view().dossier.stale ? "  · stale: its evidence changed" : ""}</span></text>
+              <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} border borderColor={c.border} paddingLeft={1}>
+                <box flexDirection="column">
+                  <Show when={rendered()} fallback={<For each={String(view().text).split("\n")}>{(line: string) => <text fg={/^#{1,3}\s/.test(line) ? c.heading : c.text}>{line || " "}</text>}</For>}>
+                    <For each={rendered()}>
+                      {(line: Seg[]) => (
+                        <text>
+                          <Show when={line.length} fallback={" "}>
+                            <For each={line}>{(seg: Seg) => <span style={{ fg: seg.fg, bg: seg.bg, attributes: (seg.bold ? 1 : 0) | (seg.italic ? 4 : 0) | (seg.underline ? 8 : 0) }}>{seg.text}</span>}</For>
+                          </Show>
+                        </text>
+                      )}
+                    </For>
+                  </Show>
+                </box>
+              </scrollbox>
+              <text fg={c.muted}>{`j/k scroll · r refresh${inReview() ? " · a approve… · c request changes… · x reject…" : ""}`}</text>
+            </box>
           </Show>
         </Show>
       )
@@ -1546,6 +1628,9 @@ export default Plugin.define({
                 <Show when={panelView().name === "metrics"}><MetricsBody active={active} /></Show>
                 <Show when={panelView().name === "coverage"}><CoverageBody active={active} narrow={input.width < 110} /></Show>
                 <Show when={panelView().name === "files"}><FilesBody active={active} /></Show>
+                <Show when={panelView().name === "research" && panelView().data?.session} keyed>
+                  {(session: string) => <ResearchBody session={session} active={active} width={() => input.width} />}
+                </Show>
                 <Show when={panelView().name === "document" && panelView().data?.stage} keyed>
                   {(stage: string) => <DocumentBody stage={stage} active={active} width={() => input.width} fullscreen={() => input.toggleFullscreen()} />}
                 </Show>

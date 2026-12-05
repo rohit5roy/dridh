@@ -166,3 +166,64 @@ def research_prune(project: str | None = PROJECT) -> None:
         removed = findings.prune(connection, info, candidates, _cli()._operator())["removed"]
     findings.remove_pruned(info, removed)
     _cli()._emit({"removed": removed})
+
+
+def _decide(decision: str, session: str, reviewer: str, reason: str, project: str | None) -> None:
+    """Every research decision: human-only, on an interactive terminal, with a typed confirmation that names the
+    session, the dossier revision and its hash. A wrong or outdated confirmation records nothing."""
+    from dridh.research import dossier as dossiers
+
+    _human_only()
+    info, store = _store(project)
+    with store:
+        current = dossiers.latest_dossier(store.read(), session)
+    if current is None or current["status"] != "IN_REVIEW":
+        from dridh.common.errors import DridhError, ErrorCode
+
+        raise DridhError(ErrorCode.INVALID_TRANSITION, "There is no dossier revision in review for this session.",
+                         details=(session,))
+    expected = dossiers.confirmation_text(session, current, decision)
+    stale = f"\nStale: {'; '.join(current['stale_reasons'])}" if current["stale"] else ""
+    _cli()._confirm(expected, f"{session} dossier revision {current['revision']}\n  {current['path']}\n  SHA-256 "
+                              f"{current['markdown_sha256']}{stale}")
+    with store, store.transaction() as connection:
+        result = dossiers.decide(connection, info, session_id=session, decision=decision, reviewer=reviewer,
+                                 reason=reason, expected_revision=current["revision"],
+                                 expected_sha256=current["markdown_sha256"])
+    _cli()._emit(result)
+
+
+REVIEWER = typer.Option(..., "--reviewer", help="Your name, recorded as attribution (not an authenticated identity).")
+
+
+@research_app.command("approve")
+def research_approve(session: str = typer.Argument(...), reviewer: str = REVIEWER,
+                     project: str | None = PROJECT) -> None:
+    """Approve the dossier revision in review, after typing the confirmation that names it. It never changes after."""
+    _decide("APPROVED", session, reviewer, "", project)
+
+
+@research_app.command("reject")
+def research_reject(session: str = typer.Argument(...), reviewer: str = REVIEWER,
+                    reason: str = typer.Option(..., "--reason", help="Why the research does not stand."),
+                    project: str | None = PROJECT) -> None:
+    """Reject the dossier revision in review."""
+    _decide("REJECTED", session, reviewer, reason, project)
+
+
+@research_app.command("request-changes")
+def research_request_changes(session: str = typer.Argument(...), reviewer: str = REVIEWER,
+                             reason: str = typer.Option(..., "--reason", help="What to investigate or correct."),
+                             project: str | None = PROJECT) -> None:
+    """Send the session back for more work. The revision in review stays exactly as it was; the next is new."""
+    _decide("CHANGES_REQUESTED", session, reviewer, reason, project)
+
+
+@research_app.command("dossier")
+def research_dossier(session: str = typer.Argument(...), project: str | None = PROJECT) -> None:
+    """Every dossier revision of a session with its status, hash, staleness and decision."""
+    from dridh.research import dossier as dossiers
+
+    _, store = _store(project)
+    with store:
+        _cli()._emit({"session_id": session, "revisions": dossiers.dossier_revisions(store.read(), session)})
