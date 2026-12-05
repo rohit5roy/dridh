@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 23.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 24.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -50,7 +50,9 @@
 > event matched by sequence (§3.2). Revision 22 makes both pairings exact: a terminal event belongs to an execution only
 > over a continuous event history with no other start between them, and a research operation belongs to an execution
 > only while `time.idle` is unchanged (§3.2). Revision 23 distinguishes an `idle` that is known to be unset from one that
-> is unavailable, and fails closed on the second (§3.2).
+> is unavailable, and fails closed on the second (§3.2). Revision 24 treats a value followed by "unset" as unavailable
+> (§3.2), aligns the acceptance criteria with the pairing rules, and makes execution correlation an explicit R0 gate
+> (§14).
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -547,9 +549,11 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
 
   | Observation | Means |
   |---|---|
-  | **Value** | `session.get` succeeded and returned `time.idle` |
-  | **Known unset** | `session.get` succeeded on a supported OpenCode version, the response matches the session schema and has its `time` object, and `idle` is absent: in OpenCode's schema that means no execution of this session has completed yet |
-  | **Unavailable** | Anything else: the read failed or timed out, the response lacks `time` or does not match the schema, the plugin could not read it, or the OpenCode version is not one Dridh supports |
+  | **Value** | `session.get` succeeded on a supported OpenCode version, the response matches the session schema and has its `time` object, and `idle` is a valid timestamp |
+  | **Known unset** | The same prerequisites, and `idle` is absent: in OpenCode's schema that means no execution of this session has completed yet |
+  | **Unavailable** | Anything else: the read failed or timed out; the OpenCode version is not one Dridh supports (even if `idle` is present); the response lacks `time` or does not match the schema; `idle` is `null` or not a valid timestamp; the plugin could not read it; **or** a value was observed earlier for this session and `idle` is now absent (a completed execution cannot become "never completed", so that response contradicts the schema) |
+
+  The supported-version and schema checks are prerequisites of both **Value** and **Known unset**.
 
   | Comparison with the observation at the execution's first research operation | Decision |
   |---|---|
@@ -561,6 +565,11 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
   are recorded in its event log but never change the stored reason: a late `interrupted` after the person's `stopped`
   stays `stopped`, and a tool abort followed by the turn's `interrupted` event is one transition. OpenCode's durable
   events carry a sequence number, and Dridh ignores an event it has already applied.
+- **One refinement only.** `outcome_unknown` records missing knowledge, not an outcome, so it is the single reason that
+  can be refined: when replay later recovers a terminal event correctly paired with **that same execution**, its
+  `interrupted` or `failed` replaces `outcome_unknown` (a recovered `succeeded` records the execution as ended normally;
+  the session stays `PAUSED` until the person resumes it). The refinement is logged with the replayed event. No other
+  reason is ever replaced; `stopped` in particular never is.
 - **Background runs** (the agent runner) are covered by the runner itself: cancellation terminates the process group,
   and the run's exit status stores `interrupted` or `failed` the same way.
 - **Sequence continuity over all durable events.** A session's sequence numbers count **every** durable event in it
@@ -1131,6 +1140,8 @@ it:
 - [ ] Coordinator intake and routing: three outcomes, consent, what leaves the machine, capability detection from
       what is installed, existing state first, sequences, entry points, and the three kinds of routing tests (§3.1)
 - [ ] Stopping, resuming and closing research, and the separation of document status from activity (§3.2, §8.3)
+- [ ] OpenCode execution correlation, sequence-fenced terminal pairing, three-state `idle` observations, and
+      fail-closed reconciliation (§3.2)
 - [ ] The three layers and the component tools, first release with no new dependency (§16.1, §16.2)
 
 **Agreed before R8 starts** (not needed for the first release):
@@ -1190,9 +1201,9 @@ it:
 - [ ] `session.execution.failed` pauses the session with reason `failed` and keeps the (redacted) error
 - [ ] A late `interrupted` event after the person's stop does not overwrite `stopped`
 - [ ] A tool abort followed by the turn's `interrupted` event, and a repeated event, each produce exactly one transition
-- [ ] A missed terminal event (stream disconnected, plugin not running, or overflow) is never recorded as
-      `interrupted`: reconciliation recovers success, failure or interruption from the session's state where it can be
-      established, and otherwise stores `outcome_unknown`
+- [ ] A missed terminal event (stream disconnected, plugin not running, or overflow) is never inferred from session
+      summaries or timestamps. Reconciliation recovers an outcome only from a live or replayed terminal event correctly
+      paired with the execution; otherwise it stores `outcome_unknown`, never `interrupted`, `failed` or a success
 - [ ] Reconciliation runs on plugin start, on reconnection, and on a sequence gap in a bound session
 - [ ] Sequence continuity: execution events separated by other durable events (steps, tool calls, compactions) are not
       treated as a gap; a skipped number in the all-events cursor is
@@ -1216,10 +1227,23 @@ it:
 - [ ] Pairing with continuous history and no other start: the first terminal after the start is paired, once
 - [ ] A research operation carrying the recorded `idle` keeps the execution running; one carrying a different `idle`
       settles the recorded execution first and is never taken as evidence that it is still running
-- [ ] Known unset versus unavailable: a session with no completed execution (response valid, `time` present, `idle`
-      absent) pairs as known unset; a failed or timed-out read, a response without `time`, a schema mismatch, or an
-      unsupported OpenCode version is unavailable and gives `outcome_unknown`, never "same execution"
-- [ ] Known unset at the first operation, then a value: the recorded execution is settled as ended
+- [ ] The observation contract, each case classified exactly:
+
+      | Response | Classified as |
+      |---|---|
+      | Supported version, valid schema, `time` present, `idle` a valid timestamp | Value |
+      | Supported version, valid schema, `time` present, `idle` absent | Known unset |
+      | Unsupported version, even with `idle` present | Unavailable |
+      | `idle` present but `null` or not a valid timestamp | Unavailable |
+      | Failed or timed-out read | Unavailable |
+      | `time` missing, or an unexpected response shape | Unavailable |
+      | A value observed earlier for the session, `idle` now absent | Unavailable (never a reset to known unset) |
+
+      Unavailable on either side gives `outcome_unknown` and is never "same execution"
+- [ ] Known unset at the first operation, then a value, with no paired terminal event: the recorded execution is stored
+      `outcome_unknown` (no success, failure or interruption is invented), and the new research operation is taken as
+      the first of a later execution; when replay then supplies the correctly paired terminal event, the actual outcome
+      replaces `outcome_unknown`
 - [ ] An advanced `time.idle` larger than `busy` left by the previous execution is not taken as B having ended
 - [ ] `busy` equal and `idle` unchanged with no further evidence within the turn time limit: `outcome_unknown`; a
       research operation from the execution within the limit keeps it running
