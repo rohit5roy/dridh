@@ -194,8 +194,8 @@ def render(dossier: dict[str, Any]) -> str:
         if item["type"] == "CODE" and source.get("kind") == "commit":
             where = f"{source.get('repository')} commit {source.get('commit')}"
         elif item["type"] == "CODE":
-            lines = source.get("lines") or ["?", "?"]
-            where = (f"{source.get('repository')}:{source.get('path')} lines {lines[0]}-{lines[1]} @ "
+            span = source.get("lines") or ["?", "?"]
+            where = (f"{source.get('repository')}:{source.get('path')} lines {span[0]}-{span[1]} @ "
                      f"{str(source.get('commit') or 'no commit')[:12]}")
         else:
             where = (f"{source.get('final_url') or source.get('url', '')} ({source.get('registered_domain')}, owner "
