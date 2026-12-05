@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 10.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 11.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -23,7 +23,9 @@
 > states the Researcher's exact permissions and where each is enforced (§7), and separates request-changes revisions
 > from new sessions (§3). Revision 10 gives comparison cells three states (supported, assumption, missing) with
 > ranges carried through the calculator, defines the scoring boundaries, and states how prices in different currencies
-> are handled (§5.5, §5.7).
+> are handled (§5.5, §5.7). Revision 11 completes the range contract for every calculator function, defines score
+> ranges for both scoring directions, binds `dridh research confirm` to a hash of what was confirmed (§5.7), and removes
+> an outdated currency remark (§16.2).
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -513,8 +515,16 @@ A comparison is more than a calculation. It has six parts, all recorded in the s
 | **Result** | Each option's weighted score, as a range when any input is uncertain, computed by Dridh, never by the model | Dridh |
 
 **Confirmation.** Criteria, weights and assumptions are confirmed together by the person with
-`dridh research confirm RS-NNN` in the terminal (refused in agent sessions). The confirmation is recorded with the plan
-revision it confirms; changing any of them is a new plan revision that needs a new confirmation.
+`dridh research confirm RS-NNN`. It is human-only, like every Dridh decision: refused in agent sessions and without an
+interactive terminal, and never available as a bridge operation.
+
+- What is confirmed is bound by hash: SHA-256 over a canonical JSON of the options, criteria (with rules, units and
+  bounds), weights and assumptions, for one plan revision. The typed confirmation names the session, the plan
+  revision and the first characters of that hash.
+- The record keeps the plan revision, the hash, who confirmed and when.
+- **Any change invalidates it.** Changing an option, criterion, rule, weight or assumption is a new plan revision with
+  a new hash, and the old confirmation does not carry over. Scoring refuses unless a confirmation exists whose hash
+  equals the current one.
 
 **Cell states.**
 
@@ -527,10 +537,26 @@ revision it confirms; changing any of them is a new plan revision that needs a n
 The validator refuses a comparison with any cell in no state, an assumption without a confirmation, or a supported
 value whose findings do not resolve.
 
-**Ranges through the calculator.** An input may be a range. The calculator (§5.5) carries ranges with interval
-arithmetic: `[a, b] + [c, d] = [a + c, b + d]`, `[a, b] − [c, d] = [a − d, b − c]`; for `*` and `/` the lowest and
-highest of the four endpoint results; division by a range that contains zero is refused. A calculation that uses any
-assumption is marked as such in its record and in the dossier, and so is every score that depends on it.
+**Ranges through the calculator.** An input may be a range `[a, b]` with `a ≤ b`; a plain value `v` is the range
+`[v, v]`. Every operation of §5.5 is defined on ranges:
+
+| Operation | Result |
+|---|---|
+| `[a, b] + [c, d]` | `[a + c, b + d]` |
+| `[a, b] − [c, d]` | `[a − d, b − c]` |
+| `[a, b] × [c, d]` | `[min(ac, ad, bc, bd), max(ac, ad, bc, bd)]` |
+| `[a, b] ÷ [c, d]` | `[a, b] × [1/d, 1/c]`; **refused** when `[c, d]` contains 0 |
+| `−[a, b]` | `[−b, −a]` |
+| `min([a, b], [c, d], …)` | `[min(a, c, …), min(b, d, …)]` |
+| `max([a, b], [c, d], …)` | `[max(a, c, …), max(b, d, …)]` |
+| `sum(x, y, …)` | Repeated `+` |
+| `round([a, b], n)` | `[round(a, n), round(b, n)]`, half to even (rounding never reverses order) |
+
+Units follow the same rules as for plain values. **The bounds are conservative:** the true result always lies inside
+them, but they can be wider than necessary when the same uncertain input appears more than once in a formula (for
+example `x − x` gives `[a − b, b − a]`, not 0). The dossier says so wherever a range result is shown, and the
+Researcher should write each uncertain input once where the formula allows. A calculation that uses any assumption is
+marked as such in its record and in the dossier, and so is every score that depends on it.
 
 **Numeric scoring.** For a criterion, Dridh takes every option's value that is `SUPPORTED` or `ASSUMPTION` (both
 ends of ranges included) and scales linearly between the best and the worst of them to 0..1, following the direction.
@@ -541,6 +567,15 @@ ends of ranges included) and scales linearly between the best and the worst of t
 | Every option is `MISSING` for the criterion | The criterion is not scored for anyone; its weight is reported as **unscored**, and totals are shown out of the scored weight (for example "62 of 80"), never silently re-weighted |
 | A criterion declares fixed bounds (for example price from 0 to a stated budget) | Scaling uses those bounds instead of the values found, so scores do not move when options change; values outside are clipped and reported |
 | An option is added or removed | The scale can move, so every score is recomputed. A scorecard records the exact option set it was computed over; a changed set is a new scorecard in a new dossier revision |
+
+**Score ranges.** The numeric scoring rule is monotonic, so a value range maps to a score range through its
+endpoints. With `best` and `worst` the scale's ends for the criterion (from the values found, or from declared bounds):
+
+- higher is better: `s(v) = (v − worst) / (best − worst)`, and `[lo, hi]` scores `[s(lo), s(hi)]`;
+- lower is better: `s(v) = (worst − v) / (worst − best)`, and `[lo, hi]` scores `[s(hi), s(lo)]`.
+
+Scores are clipped to 0..1, and an option's total range is the weighted sum of its criterion ranges (interval
+addition), combined with the 0..1 range of each `MISSING` cell.
 
 **Categorical scoring** maps through the table set in the criterion (for example yes = 1, partial = 0.5, no = 0).
 
@@ -785,6 +820,12 @@ it:
       silent re-weighting), declared fixed bounds, and recomputation when the option set changes
 - [ ] (R8) A price in another currency is `MISSING` unless a confirmed exchange-rate assumption is supplied; Dridh never
       converts on its own
+- [ ] (R3) Every range operation in §5.7 against hand-computed results, including negative ranges for `×` and `÷`,
+      `min`, `max`, `sum` and `round`, and refusal of division by a range containing zero
+- [ ] (R8) Score ranges for both directions (higher and lower is better), with fixed bounds and with clipping
+- [ ] (R8) `dridh research confirm` is refused to agents and without a terminal; scoring refuses when the current hash
+      differs from the confirmed one; changing any option, criterion, rule, weight or assumption invalidates the
+      confirmation
 - [ ] (R8) Every scorecard re-computes identically from its recorded inputs, criteria, rules and weights; changing a
       weight or an assumption requires a new plan revision confirmed by the person
 
@@ -867,7 +908,7 @@ access an optional installation (`dridh[research-web]`).
 | **Evidence capture service** (R8 for the web; code from R1) | Web: `urllib` with the address-pinned connection of §7, `ipaddress` and `socket` for the checks, **trafilatura** to extract a page's main text, **pypdf** for PDFs. Pages that need JavaScript: **Playwright** as a separate optional capability, off by default. Code: the `git` command (`rev-parse`, `ls-tree`, `hash-object`, `blame`) and Code Reacher. Normalisation: `unicodedata` plus whitespace rules. | Web only: trafilatura, pypdf (optional extra); Playwright separately |
 | **GitHub metadata** (R8) | The public GitHub REST API without credentials by default (GitHub allows about 60 unauthenticated requests an hour). Dridh **never** reuses a `gh` login or `GITHUB_TOKEN` silently. Authenticated access is a separate setting the person turns on, and the dossier states it was used. | None |
 | **Evidence store** (R1) | The workspace SQLite database for records, protected by triggers that refuse updates and deletes (as human decisions are today). Captured text in content-addressed files `state/research/blobs/<sha256>`, compressed with `zlib`, hash re-checked on every read. **Search over evidence: SQLite FTS5 (word search) only in the first release.** Search by meaning comes later and reuses Code Reacher's FastEmbed embedder with sqlite-vec (which stores and searches vectors but does not make them), only when the `embeddings` extra is installed; the hashing fallback is not used for evidence. | None |
-| **Research calculator** (R3) | A small parser written for Dridh implementing §5.5, `decimal`, and Dridh's own unit map. Never `eval` or "safe eval" libraries; not Pint (bigger than needed; no currency conversion is wanted). | None |
+| **Research calculator** (R3) | A small parser written for Dridh implementing §5.5, `decimal`, and Dridh's own unit map. Never `eval` or "safe eval" libraries; not Pint (larger than needed). There is no automatic currency exchange: an explicitly confirmed exchange-rate assumption uses the existing unit arithmetic (§5.7). | None |
 | **Research validator** (R2) | Pydantic for records, Dridh's document-contract framework for the mode rules, exact excerpt matching on normalised text, Git and Code Reacher for relationships (§5.4). Web (R8): **tldextract** with a bundled Public Suffix List (offline) for registered domains, **RapidFuzz** to spot copied text. Jev for the advisory review only (§5.6). | Web only: tldextract, RapidFuzz (optional extra) |
 | **Dossier generator** (R5) | Plain Python building the Markdown from the JSON, as the Ideator does today; deterministic JSON (sorted keys, stable order); Mermaid text for diagrams. No template library at first. | None |
 
