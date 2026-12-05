@@ -8,6 +8,7 @@ import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const pluginRoot = resolve(fileURLToPath(new URL("..", import.meta.url)))
+process.env.DRIDH_NO_AUTO_UPDATE = "1" // setup() would otherwise start the background update check
 const plugin = await import(new URL("../dist/index.js", import.meta.url))
 const { CODE_SEARCH_OPERATIONS, TEXT_SEARCH_TOOLS, SEARCH_FIRST_MESSAGE, isCodeSearch } = plugin
 
@@ -134,4 +135,27 @@ test("agent shells cannot run Dridh decision commands", async () => {
   } finally {
     await stop()
   }
+})
+
+
+test("the background update check starts detached once, and never when it is switched off", () => {
+  const calls = []
+  const fake = (command, args, options) => {
+    calls.push({ command, args, options })
+    return { on() {}, unref() { calls.at(-1).unref = true } }
+  }
+  assert.equal(plugin.startUpdateCheck("/opt/dridh/bin/dridh", {}, fake), true)
+  assert.deepEqual(calls[0].args, ["update", "--auto"])
+  assert.equal(calls[0].command, "/opt/dridh/bin/dridh")
+  assert.equal(calls[0].options.detached, true)
+  assert.equal(calls[0].options.stdio, "ignore")
+  assert.equal(calls[0].unref, true)
+  for (const env of [{ DRIDH_NO_AUTO_UPDATE: "1" }, { CI: "true" }]) {
+    assert.equal(plugin.startUpdateCheck("/opt/dridh/bin/dridh", env, fake), false)
+  }
+  assert.equal(plugin.startUpdateCheck("/opt/dridh/bin/dridh", { CI: "false", DRIDH_NO_AUTO_UPDATE: "0" }, fake), true)
+  assert.equal(plugin.startUpdateCheck("  ", {}, fake), false)
+  assert.equal(calls.length, 2)
+  const broken = () => { throw new Error("spawn failed") }
+  assert.equal(plugin.startUpdateCheck("/missing/dridh", {}, broken), false)
 })

@@ -15,6 +15,7 @@ Design notes and reference for the parts of Dridh that are not obvious from the 
 - [Post-approval automation](architecture/POST-APPROVAL-AUTOMATION.md): the `manual` and `post_approval` modes, the human and `DRIDH-AUTO` decision paths, the risk rules, dependency and ownership pauses, budgets, the shipped qualification pilot, running the supervisor, and what this mode does not do.
 - [Jev providers](architecture/JEV-PROVIDERS.md): which service gives Jev's advice (SystemOne, OpenRouter, LiteLLM, a local server), how to choose and test one from the CLI, the terminal panel or the desktop app, and what an agent may and may not change.
 - [Health check, activity and discovery status](architecture/HEALTH-AND-ACTIVITY.md): what Dridh checks when it becomes active (workspace, model credentials, Jev, the code index), how the panels show what it is doing, and what starts discovery (nothing, until you say so).
+- [Updates](architecture/UPDATES.md): how Dridh keeps itself up to date: safe releases install by themselves, one that cannot open your current projects waits for you, the off switch and rollback.
 - [Recovery scenarios](architecture/RECOVERY-SCENARIOS.md): seventeen failure scenarios, how Dridh recovers from each, and the tests that cover them.
 
 ## Benchmarks

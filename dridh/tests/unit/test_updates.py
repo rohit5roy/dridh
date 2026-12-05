@@ -1,0 +1,291 @@
+"""Dridh updates itself: safe releases install without asking, breaking ones wait for the person (dridh.updates)."""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import dridh
+from dridh import updates
+from dridh.state.store import STATE_SCHEMA_VERSION
+
+LATEST = updates.release_url("latest", updates.MANIFEST)
+
+
+def manifest(version: str, schema: int = STATE_SCHEMA_VERSION, bridge: int = dridh.BRIDGE_PROTOCOL_VERSION) -> bytes:
+    return json.dumps({"version": version, "schema_version": schema, "bridge_protocol": bridge}).encode()
+
+
+class Fake:
+    """GitHub, the shell and the process list, recorded."""
+
+    def __init__(self, files: dict[str, bytes | None] | None = None, *, installs: str | None = None, embeddings: bool = True,
+                 running: list[list[str]] | None = None, install_exit: int = 0) -> None:
+        self.files = files or {}
+        self.installs = installs  # the version `dridh --version` reports after install.sh ran
+        self.embeddings = embeddings
+        self.running = running or []
+        self.install_exit = install_exit
+        self.calls: list[list[str]] = []
+        self.fetched: list[str] = []
+        self.slept = 0
+        self.installed_version: str | None = None
+        self.latest: str | None = None  # where GitHub's latest-release link leads (None: offline)
+
+    def fetch(self, url: str) -> bytes | None:
+        self.fetched.append(url)
+        return self.files.get(url)
+
+    def run(self, args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        self.calls.append(list(args))
+        if args[0] == "bash":
+            if self.install_exit == 0:
+                self.installed_version = self.installs
+            return subprocess.CompletedProcess(args, self.install_exit, "installed\n", "")
+        if args[-1] == "--version":
+            reported = self.installed_version or dridh.__version__
+            return subprocess.CompletedProcess(args, 0, f"dridh {reported}\nPython: 3.13\n", "")
+        return subprocess.CompletedProcess(args, 0 if self.embeddings else 1, "", "")  # the fastembed probe
+
+    def processes(self) -> list[str]:
+        return self.running.pop(0) if self.running else []
+
+    def runtime(self, *, release: str | None = None, clock: float = 2_000_000_000.0) -> updates.Runtime:
+        def sleep(_seconds: float) -> None:
+            self.slept += 1
+
+        return updates.Runtime(fetch=self.fetch, run=self.run, processes=self.processes, sleep=sleep, clock=lambda: clock,
+                               installed=lambda: release, latest=lambda: self.latest, prefix="/opt/dridh-tool")
+
+    @property
+    def install_runs(self) -> list[list[str]]:
+        return [call for call in self.calls if call[0] == "bash"]
+
+
+@pytest.fixture
+def base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(dridh, "__version__", "0.13.0")
+    (tmp_path / "dridh").mkdir()
+    (tmp_path / "dridh" / "install-manifest.json").write_text("{}")
+    return tmp_path
+
+
+def release_files(version: str, **kwargs: int) -> dict[str, bytes | None]:
+    return {LATEST: manifest(version, **kwargs), updates.release_url(f"v{version}", "install.sh"): b"#!/bin/bash\n"}
+
+
+NO_ENV: dict[str, str] = {}
+
+
+# ------------------------------------------------------------------------------------------------ versions
+
+
+def test_versions_order_release_candidates_before_their_final_release() -> None:
+    assert updates.newer("0.13.0", "0.13.0rc2") and updates.newer("0.13.0rc2", "0.13.0rc1")
+    assert updates.newer("0.14.0", "0.13.9") and not updates.newer("0.13.0", "0.13.0")
+    assert not updates.newer("nonsense", "0.13.0")
+    assert updates.is_stable("0.13.0") and not updates.is_stable("0.14.0rc1")
+
+
+def test_a_release_is_safe_only_when_it_opens_the_same_projects_and_speaks_the_same_protocol() -> None:
+    assert updates.compatibility(json.loads(manifest("0.14.0")))[0] == updates.SAFE
+    verdict, why = updates.compatibility(json.loads(manifest("0.14.0", schema=STATE_SCHEMA_VERSION + 1)))
+    assert verdict == updates.BREAKING and "cannot open projects" in why
+    assert updates.compatibility(json.loads(manifest("0.14.0", bridge=dridh.BRIDGE_PROTOCOL_VERSION + 1)))[0] == updates.BREAKING
+    assert updates.compatibility(None)[0] == updates.UNKNOWN
+
+
+def test_this_release_describes_what_the_release_workflow_publishes() -> None:
+    assert updates.this_release() == {"version": dridh.__version__, "schema_version": STATE_SCHEMA_VERSION,
+                                      "bridge_protocol": dridh.BRIDGE_PROTOCOL_VERSION}
+
+
+# ------------------------------------------------------------------------------------------------ automatic
+
+
+def test_a_safe_newer_release_installs_itself_with_its_own_install_script(base: Path) -> None:
+    fake = Fake(release_files("0.13.1"), installs="0.13.1")
+    result = updates.auto(base, fake.runtime(), environ=NO_ENV)
+    assert result == {"action": "updated", "from": "0.13.0", "version": "0.13.1"}
+    (args,) = fake.install_runs
+    assert args[2:] == ["--release", "v0.13.1", "--no-glow", "--config-dir", str(base)]
+    state = updates.load_state(base)
+    assert state["previous"] == "0.13.0" and state["updated_at"] and state["pending"] is None
+    assert (base / "dridh" / "update.log").read_text().startswith("$ bash ")
+
+
+def test_without_fastembed_the_update_keeps_it_that_way(base: Path) -> None:
+    fake = Fake(release_files("0.13.1"), installs="0.13.1", embeddings=False)
+    updates.auto(base, fake.runtime(), environ=NO_ENV)
+    assert fake.install_runs[0][-1] == "--no-embeddings"
+
+
+def test_a_breaking_release_waits_for_the_person_and_is_shown_in_health(base: Path) -> None:
+    fake = Fake(release_files("0.14.0", schema=STATE_SCHEMA_VERSION + 1), installs="0.14.0")
+    result = updates.auto(base, fake.runtime(), environ=NO_ENV)
+    assert result["action"] == "waiting_for_you" and not fake.install_runs
+    state, detail, fix = updates.health_check(base, NO_ENV)
+    assert state == "warn" and "0.14.0 is out" in detail and "cannot open projects made with Dridh 0.13.0" in detail
+    assert "dridh update" in fix
+
+
+def test_a_release_that_does_not_say_what_it_opens_is_treated_as_breaking(base: Path) -> None:
+    fake = Fake({LATEST: json.dumps({"version": "0.13.1"}).encode()})
+    assert updates.auto(base, fake.runtime(), environ=NO_ENV)["action"] == "waiting_for_you"
+    assert not fake.install_runs
+
+
+def test_it_never_updates_while_dridh_work_is_running_and_tries_again_next_start(base: Path) -> None:
+    fake = Fake(release_files("0.13.1"), installs="0.13.1", running=[["dridh execute run"]] * 4)
+    result = updates.auto(base, fake.runtime(), environ=NO_ENV, retries=3)
+    assert result["action"] == "busy" and not fake.install_runs and fake.slept == 3
+    assert "last_check" not in updates.load_state(base)  # not counted as checked: the next start tries again
+
+
+def test_it_waits_for_running_work_to_finish_then_updates(base: Path) -> None:
+    fake = Fake(release_files("0.13.1"), installs="0.13.1", running=[["dridh bridge"], []])
+    assert updates.auto(base, fake.runtime(), environ=NO_ENV)["action"] == "updated" and fake.slept == 1
+
+
+def test_it_checks_at_most_once_a_day(base: Path) -> None:
+    from datetime import datetime
+
+    fake = Fake(release_files("0.13.0"))
+    assert updates.auto(base, fake.runtime(clock=2_000_000_000.0), environ=NO_ENV)["action"] == "up_to_date"
+    checked = datetime.fromisoformat(updates.load_state(base)["last_check"]).timestamp()
+    fake.fetched.clear()
+    assert updates.auto(base, fake.runtime(clock=checked + 3600), environ=NO_ENV)["reason"] == "checked within the last day"
+    assert not fake.fetched
+    assert updates.auto(base, fake.runtime(clock=checked + 25 * 3600), environ=NO_ENV)["action"] == "up_to_date"
+
+
+@pytest.mark.parametrize(("state", "environ", "why"), [
+    ({"auto": False}, {}, "automatic updates are off"),
+    ({}, {"DRIDH_NO_AUTO_UPDATE": "1"}, "DRIDH_NO_AUTO_UPDATE"),
+    ({}, {"CI": "true"}, "CI"),
+])
+def test_the_off_switch_stops_automatic_updates(base: Path, state: dict, environ: dict, why: str) -> None:
+    updates.save_state(state, base)
+    fake = Fake(release_files("0.13.1"), installs="0.13.1")
+    result = updates.auto(base, fake.runtime(), environ=environ)
+    assert result["action"] == "off" and why in result["reason"] and not fake.fetched
+
+
+def test_dridh_update_off_and_on(base: Path) -> None:
+    assert updates.set_auto(False, base, NO_ENV)["automatic"] is False
+    assert updates.health_check(base, NO_ENV)[0] == "info"
+    assert updates.set_auto(True, base, NO_ENV)["automatic"] is True
+
+
+def test_development_installs_and_missing_installs_are_left_alone(base: Path, tmp_path: Path) -> None:
+    fake = Fake(release_files("0.13.1"), installs="0.13.1")
+    assert updates.auto(base, fake.runtime(release="this is a development install of Dridh"), environ=NO_ENV)["action"] == "skipped"
+    empty = tmp_path / "elsewhere"
+    empty.mkdir()
+    assert "not installed" in updates.auto(empty, fake.runtime(), environ=NO_ENV)["reason"]
+    assert not fake.fetched
+
+
+def test_a_release_published_before_release_json_existed_waits_for_the_person(base: Path) -> None:
+    fake = Fake({})
+    fake.latest = "0.13.1"
+    result = updates.auto(base, fake.runtime(), environ=NO_ENV)
+    assert result["action"] == "waiting_for_you" and "does not say which projects" in result["reason"] and not fake.install_runs
+    older = Fake({})
+    older.latest = "0.12.0"
+    updates.save_state({}, base)
+    assert updates.auto(base, older.runtime(), environ=NO_ENV)["action"] == "up_to_date"
+
+
+def test_offline_nothing_happens(base: Path) -> None:
+    fake = Fake({})
+    assert updates.auto(base, fake.runtime(), environ=NO_ENV)["action"] == "offline"
+    assert "last_check" not in updates.load_state(base)
+
+
+def test_release_candidates_and_older_releases_are_not_installed(base: Path) -> None:
+    for latest in ("0.14.0rc1", "0.12.0", "0.13.0"):
+        updates.save_state({}, base)
+        fake = Fake(release_files(latest), installs=latest)
+        assert updates.auto(base, fake.runtime(), environ=NO_ENV)["action"] == "up_to_date" and not fake.install_runs
+
+
+def test_a_failed_install_is_recorded_and_shown(base: Path) -> None:
+    fake = Fake(release_files("0.13.1"), installs="0.13.1", install_exit=1)
+    result = updates.auto(base, fake.runtime(), environ=NO_ENV)
+    assert result["action"] == "failed"
+    state, detail, _fix = updates.health_check(base, NO_ENV)
+    assert state == "warn" and "Updating to Dridh 0.13.1 failed" in detail
+
+
+# ------------------------------------------------------------------------------------------- by hand and undo
+
+
+def test_dridh_update_asks_before_a_breaking_release(base: Path) -> None:
+    files = release_files("0.14.0", schema=STATE_SCHEMA_VERSION + 1)
+    declined = Fake(files, installs="0.14.0")
+    assert updates.update_now(base, declined.runtime(), confirm=lambda _q: False)["action"] == "waiting_for_you"
+    assert not declined.install_runs
+    asked: list[str] = []
+    accepted = Fake(files, installs="0.14.0")
+    result = updates.update_now(base, accepted.runtime(), confirm=lambda q: asked.append(q) or True)
+    assert result["action"] == "updated" and accepted.install_runs and "cannot open projects" in asked[0]
+
+
+def test_dridh_update_refuses_while_work_is_running(base: Path) -> None:
+    fake = Fake(release_files("0.13.1"), installs="0.13.1", running=[["dridh execute run"]])
+    assert updates.update_now(base, fake.runtime())["action"] == "busy" and not fake.install_runs
+
+
+def test_rollback_puts_the_previous_version_back_and_holds_the_newer_one(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = Fake(release_files("0.13.1"), installs="0.13.1")
+    updates.auto(base, fake.runtime(), environ=NO_ENV)
+    monkeypatch.setattr(dridh, "__version__", "0.13.1")  # now running the new version
+    back = Fake({updates.release_url("v0.13.0", "install.sh"): b"#!/bin/bash\n"}, installs="0.13.0")
+    result = updates.rollback(base, back.runtime())
+    assert result["action"] == "rolled_back" and back.install_runs[0][2:4] == ["--release", "v0.13.0"]
+    assert updates.load_state(base)["held_back"] == "0.13.1"
+    monkeypatch.setattr(dridh, "__version__", "0.13.0")
+    updates.save_state({**updates.load_state(base), "last_check": None}, base)
+    again = Fake(release_files("0.13.1"), installs="0.13.1")
+    assert updates.auto(base, again.runtime(), environ=NO_ENV)["action"] == "held_back" and not again.install_runs
+    assert updates.rollback(base, again.runtime())["action"] == "nothing_to_undo"
+
+
+# --------------------------------------------------------------------------------------------------- guards
+
+
+def test_busy_counts_other_processes_of_this_install_only() -> None:
+    ps = "\n".join([
+        "  1     0 /sbin/init",
+        " 10     1 bash",
+        " 20    10 /opt/dridh-tool/bin/python /home/u/.local/bin/dridh update --auto",  # this process
+        " 30    10 /opt/dridh-tool/bin/python /home/u/.local/bin/dridh update --auto",  # another updater
+        " 40     1 /opt/dridh-tool/bin/python /home/u/.local/bin/dridh bridge",
+        " 50     1 /usr/bin/python3 something else",
+    ])
+    assert updates.busy(ps, prefix="/opt/dridh-tool", pid=20) == ["/opt/dridh-tool/bin/python /home/u/.local/bin/dridh bridge"]
+    assert updates.busy(ps.replace(" 40     1 /opt/dridh-tool/bin/python /home/u/.local/bin/dridh bridge", ""), prefix="/opt/dridh-tool", pid=20) == []
+
+
+def test_only_an_install_made_by_the_install_command_updates_itself(tmp_path: Path) -> None:
+    tool = tmp_path / "tools" / "dridh"
+    package = tool / "lib" / "python3.13" / "site-packages" / "dridh" / "__init__.py"
+    package.parent.mkdir(parents=True)
+    package.write_text("")
+    assert "not installed by the install command" in updates.release_install(str(tool), package)
+    (tool / "uv-receipt.toml").write_text("")
+    assert updates.release_install(str(tool), package) is None
+    assert "development install" in updates.release_install(str(tool), tmp_path / "checkout" / "dridh" / "__init__.py")
+
+
+def test_one_updater_at_a_time(tmp_path: Path) -> None:
+    with updates.exclusive(tmp_path) as first, updates.exclusive(tmp_path) as second:
+        assert first is True and second is False
+
+
+def test_health_reports_the_version_and_that_updates_are_automatic(base: Path) -> None:
+    state, detail, _fix = updates.health_check(base, NO_ENV)
+    assert state == "ok" and "Dridh 0.13.0" in detail and "automatically" in detail

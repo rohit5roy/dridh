@@ -30,6 +30,7 @@ The Coordinator enforces the first two from its instructions; the third is a del
 | Repositories | Each listed repository is on this computer | `/dridh-repo-clone` |
 | Automation | Mode, and qualification when `post_approval` | `dridh automation status` |
 | Docker | Reachable (full mode, or always when containers or automation need it) | Start Docker |
+| Updates | The Dridh version here and what the last update check found (local state only; see [Updates](UPDATES.md)) | A release that cannot open your current projects is waiting, or the last update failed: `dridh update` |
 | Git, OpenCode | Identity configured; version supported (full mode) | `dridh doctor` has the detail |
 
 Three depths: **quick** (panels, hook, bridge) reads local state only and takes milliseconds; **full** (`dridh health`) also runs git, Docker and OpenCode; **live** (`--live`, **Check again**, the Coordinator's first call) additionally sends Jev's first provider a fixed sample question with a three-second timeout. No project data is sent and no agent model is called, so a health check never costs tokens.

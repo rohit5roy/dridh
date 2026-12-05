@@ -8,7 +8,8 @@
 # Then:
 #   1 plan     the person who started it is an approver (repository variable RELEASE_APPROVERS, default: the owner);
 #              CI passed ("CI gate") for that exact commit; the version is newer than every earlier release
-#   2 build    wheel with the plugin inside, checksum, smoke test through install.sh against a scratch OpenCode setup
+#   2 build    wheel with the plugin inside, checksum, smoke test through install.sh against a scratch OpenCode setup,
+#              and release.json (version, project database version, bridge protocol: what installs read to update)
 #   3 publish  waits for approval (environment "release": add yourself as a required reviewer in Settings ->
 #              Environments), then tags, publishes the GitHub Release (a pre-release for rc) and moves main to the
 #              next version (scripts/version.py: 0.7.9 -> 0.8.0rc1 -> 0.8.0rc2 ... -> 0.8.0 -> 0.9.0rc1)
@@ -154,6 +155,11 @@ jobs:
           HF_ENDPOINT=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 "$RUNNER_TEMP/tools/dridh/bin/python" -c \
             "from dridh.code_reacher.embeddings import FastEmbedProvider as P; v = P().embed(['validate an email address']); assert len(v[0]) == 384; print('model loads offline')"
           "$RUNNER_TEMP/bin/dridh" --version | grep -q "dridh $VERSION"
+          # release.json: what installed copies read to update themselves (dridh/src/dridh/updates.py). Written by the built
+          # wheel itself, so the database version and bridge protocol are exactly what this release opens and speaks.
+          "$RUNNER_TEMP/tools/dridh/bin/python" -c "import json, dridh.updates as u; print(json.dumps(u.this_release(), indent=2))" \
+            > "$RUNNER_TEMP/dist/release.json"
+          grep -q "\"version\": \"$VERSION\"" "$RUNNER_TEMP/dist/release.json"
           "$RUNNER_TEMP/bin/dridh" doctor --json | python3 -c "import json,sys; d=json.load(sys.stdin); bad=[c['id'] for c in d['checks'] if c['id'] in ('opencode','runtime','plugin-entry','default-agent') and c['status']!='PASS']; print(bad); sys.exit(1 if bad else 0)"
           "$RUNNER_TEMP/bin/dridh" uninstall
           test "$(cat "$OPENCODE_CONFIG_DIR/opencode.json")" = "{}"
@@ -167,6 +173,7 @@ jobs:
             ${{ runner.temp }}/dist/dridh-*.whl.sha256
             ${{ runner.temp }}/dist/dridh-embedding-model.tar.gz
             ${{ runner.temp }}/dist/dridh-embedding-model.tar.gz.sha256
+            ${{ runner.temp }}/dist/release.json
           if-no-files-found: error
           retention-days: 30
 
@@ -223,7 +230,8 @@ jobs:
           if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); else flags+=(--latest); fi
           gh release create "v$VERSION" "${flags[@]}" \
             "$RUNNER_TEMP/dist/dridh-$VERSION-py3-none-any.whl" "$RUNNER_TEMP/dist/dridh-$VERSION-py3-none-any.whl.sha256" \
-            "$RUNNER_TEMP/dist/dridh-embedding-model.tar.gz" "$RUNNER_TEMP/dist/dridh-embedding-model.tar.gz.sha256" install.sh
+            "$RUNNER_TEMP/dist/dridh-embedding-model.tar.gz" "$RUNNER_TEMP/dist/dridh-embedding-model.tar.gz.sha256" \
+            "$RUNNER_TEMP/dist/release.json" install.sh
           echo "Published v$VERSION." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open the pull request that moves main to the next version
