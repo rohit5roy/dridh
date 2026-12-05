@@ -1,9 +1,12 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 2.** This is the R0 deliverable: the decisions, contracts and boundaries to
-> agree before any code is written. Nothing here exists in Dridh yet. Revision 2 adds what the first review found:
-> migrations and migration-aware updates as a prerequisite, a dedicated research tool, research-specific approvals,
-> document-tree integration, the evidence lifecycle, reproducibility and the acceptance criteria for R0 (§14).
+> **Status: proposed, not built. Revision 3.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
+> updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
+> evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
+> and settles migration atomicity and crash recovery (§2.1), rollback over all migration-owned state (§2.3), evidence
+> succession versus freshness (§5.2), source relationships for independence (§5.4) and the exact formula and unit
+> semantics (§5.5).
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -41,22 +44,43 @@ schema change, research's and every later one, would strand every user's project
 
 ### 2.1 Migrations
 
-- **Forward-only steps** in code, one per schema version (`20 → 21`, `21 → 22`, …), each a small function run inside
-  one transaction. Every released step is kept for as long as its source version is supported.
+**Rules**
+
+- **Forward-only steps** in code, one per schema version (`20 → 21`, `21 → 22`, …). Every released step is kept for as
+  long as its source version is supported.
+- **Database only.** A migration changes the workspace database and nothing else: never files under
+  `.opencode/dridh/state/`, never the repository.
 - **When:** the first time a newer Dridh opens a workspace whose database is older. The updater cannot migrate
   projects itself: it does not know where they are.
-- **Before:** a backup in the existing workspace backup format (`dridh backup`), named for the versions
-  (`state/backups/pre-migration-20-to-21-<time>.zip`). No backup, no migration.
-- **During:** a migration lock, so two OpenCode windows never migrate the same database at once; one transaction for
-  the whole chain.
-- **After:** `PRAGMA integrity_check`, `PRAGMA foreign_key_check`, the ledger hash chain verified, and the new version
-  recorded in `meta` with a row in a `schema_migration` log (from, to, Dridh version, time, backup path). Any failure
-  rolls back the transaction and leaves the original database untouched.
 - **Preserved:** workspace ID, features, documents, reviews, approvals and decisions, runs, the ledger and its hash
   chain.
 - **Refused:** a database newer than this Dridh knows (written by a later version), as today.
-- **Tested:** a fixture database for every supported source version, migrated to the newest and checked for the
-  above, in CI on every pull request.
+
+**Sequence.** Nothing is marked upgraded until everything has been checked, and every crash point has a defined
+recovery:
+
+| Step | What | If it fails or the process dies here |
+|---|---|---|
+| 1. Lock | Take the workspace migration lock (two OpenCode windows never migrate the same database) | Nothing changed |
+| 2. Back up | The existing backup routine (`dridh backup`): an SQLite online snapshot plus every file under `.opencode/dridh/`, written atomically. It refuses destinations inside the workspace, so pre-migration backups go to `$XDG_DATA_HOME/dridh/backups/<workspace-id>/pre-migration-20-to-21-<time>.zip` (default `~/.local/share/dridh/…`). | No backup, no migration; the database is untouched |
+| 3. Verify the backup | Re-open the archive: the snapshot passes `integrity_check`, reports the source schema version, its ledger chain verifies, and the archive's file list and hashes match what was written | The migration does not start; the bad archive is removed |
+| 4. Intent record | Write `state/migration-intent.json` atomically: from, to, backup path and hash, the database's hash before | Recovery (below) finds no intent or an intent with an untouched database |
+| 5. Migrate and check, in one transaction | `BEGIN IMMEDIATE`; every step; then inside the same transaction `PRAGMA integrity_check`, `PRAGMA foreign_key_check` and the ledger chain verification; then the new `schema_version` in `meta` and the `schema_migration` log row (from, to, Dridh version, time, backup path); then `COMMIT` | Any failure rolls back: the version and log row were never visible, the database is exactly as before |
+| 6. Finish | Record the post-migration snapshot (§2.3), then delete the intent record | Recovery completes these steps |
+
+The schema version and the migration log row become visible only at `COMMIT`, and only after every check has passed
+inside the transaction. SQLite's atomic commit guarantees that a crash leaves either the old database or the new one.
+
+**Crash recovery,** run whenever Dridh opens a workspace that has an intent record:
+
+| Database version found | Meaning | Action |
+|---|---|---|
+| Equal to `from` | The commit never happened | Database is the original; delete the intent and migrate afresh (a new backup is taken) |
+| Equal to `to` | The commit happened, step 6 did not finish | Complete step 6 |
+| Anything else, or the database fails `integrity_check` | Not a state migration can produce | Refuse to open; name the verified backup and `dridh restore` |
+
+**Tested** (see §14): a fixture database for every supported source version migrated to the newest, plus failure
+injection at every step above, in CI on every pull request.
 
 ### 2.2 What a release says, and when an update is safe
 
@@ -72,13 +96,23 @@ person, as today. A release without `min_migratable_schema` keeps today's exact-
 
 ### 2.3 Rollback after a migration
 
-Once a project's database is migrated, the older Dridh cannot open it. So the updater keeps a list of databases this
-Dridh version migrated (path, from, to, backup, the database's hash right after migrating), and
-`dridh update rollback` then:
+Once a project's database is migrated, the older Dridh cannot open it, so `dridh update rollback` has to put the
+pre-migration state back, and must never do that over work done since.
 
-- restores the pre-migration backup for every project **not changed since it was migrated** (hash unchanged);
-- **refuses**, naming the projects, when any migrated project has changed since: restoring would lose that work.
-  `--discard-changes` restores anyway after a typed confirmation, keeping the newer database beside it.
+**Post-migration snapshot.** At step 6 of §2.1 Dridh records, per migrated project, a manifest of SHA-256 hashes of the
+**migration-owned state**: the database (after a WAL checkpoint) and every file under `.opencode/dridh/state/`,
+including `state/research/`, except locks, logs and the intent record. The updater keeps the list of projects this
+Dridh version migrated, with their manifests and backup paths.
+
+**Rollback** recomputes each manifest:
+
+- **Unchanged** (manifest identical): the project's `.opencode/dridh/state/` is restored from its pre-migration backup;
+  files created since migration are removed with it (there are none, or the manifest would differ).
+- **Changed** (any hash differs, or files were added or removed): rollback **refuses**, naming every changed project and
+  what changed. Nothing is restored for any project.
+- **`--discard-changes`:** restores anyway after a typed confirmation that names the projects. The newer state is never
+  deleted: each project's current `.opencode/dridh/state/` is moved aside to
+  `state-discarded-<version>-<time>/` first, so it can be recovered by hand.
 
 ## 3. How research is performed
 
@@ -153,21 +187,27 @@ Dridh reads the file and binds what it read to Git, so the record proves which c
 Web evidence (R8) records the URL, the final URL after redirects, publisher, publication date when stated, retrieval
 time, content type, and the hash of the **normalised captured text**, never of the live page.
 
-### 5.2 Identity and lifecycle
+### 5.2 Identity, succession and freshness
 
 Evidence IDs are permanent and never reused. Records are immutable: capturing the same source again creates a new
 revision (`EV-007` revision 2), never an overwrite.
 
-| State | Means |
-|---|---|
-| `CAPTURED` | Stored, not yet cited |
-| `REFERENCED` | Cited by at least one finding |
-| `SUPERSEDED` | A newer revision of the same source exists |
-| `STALE` | The source changed since capture (a later check found a different blob or content) and no newer revision has been captured |
+Each evidence revision carries two **independent** attributes, so history and currency never overwrite each other:
 
-When evidence becomes `SUPERSEDED` or `STALE`, Dridh lists the findings that cite it. A dossier revision that cites
-such evidence is shown as **stale** in the document tree and `dridh research status`. An approved revision stays
-approved and unchanged; the person decides whether to re-run the affected findings into a new revision.
+| Attribute | Values | Set when | Ever reverts? |
+|---|---|---|---|
+| Succession | `CURRENT` · `SUPERSEDED` (by revision n+1) | A newer revision of the same source is captured | No. Supersession is permanent history. |
+| Freshness | `FRESH` · `STALE` · `UNCHECKED` | A freshness check compares this revision's recorded content with the source as it is now (code: the blob at the current commit, or the working copy) | Yes. Recomputed at every check, for every revision independently. |
+
+Whether evidence is cited is not a state: it is derived from the findings that reference it.
+
+- A superseded revision whose source later changes again is `SUPERSEDED` and `STALE`: both are true and both are shown.
+- Freshness checks run on `dridh research status --check`, before `research.validate`, and before approval.
+- When a revision becomes `SUPERSEDED` or `STALE`, Dridh lists the findings that cite it.
+- **A dossier revision is stale** when any evidence revision it cites is `STALE`, or `SUPERSEDED` by a revision with
+  different content. It is shown as stale in the document tree and `dridh research status`.
+- An approved dossier revision stays approved and unchanged. Re-running the affected findings into a new revision is
+  the person's choice, and that new revision needs its own approval (§9).
 
 ### 5.3 Findings and classifications
 
@@ -196,35 +236,76 @@ classification.
 
 ### 5.4 Independent sources
 
-| Sources | Independent? |
+Two pieces of evidence living in different files are not automatically independent. When evidence is captured, Dridh
+records its **relationships** to evidence already in the session, from Git and Code Reacher:
+
+| Relationship | Detected from |
 |---|---|
-| Two excerpts of the same file, or two revisions of the same source | No |
-| Implementation and its tests | Yes |
-| Implementation and documentation (README, docstrings in another file, design docs) | Yes |
-| Implementation and Git history (a commit message or diff that states the behaviour) | Yes |
-| Two repositories | Yes |
-| Web (later) | Different publishers, by registered domain |
+| `same_source` | Same file, or another revision of the same source |
+| `same_change` | The cited lines were introduced by the same commit (`git blame` at the captured commit) |
+| `generated_from` | A generated file (a generated-code header, or `linguist-generated` in `.gitattributes`) and its source |
+| `tests_symbol` | A test whose code exercises the symbol the other evidence defines (Code Reacher's call graph) |
+| `documents_symbol` | Documentation that names the symbol the other evidence defines |
+
+**Rules for CORROBORATED:**
+
+- Two excerpts related by `same_source`, `same_change` or `generated_from` are **never** independent of each other.
+- Implementation and its test (`tests_symbol`) are independent only for claims about **what the code does**: the
+  behaviour the test executes and asserts. Never for claims about what the code **should** do (intent or correctness),
+  since a test written from the implementation's assumptions confirms only agreement.
+- Implementation and documentation (`documents_symbol`) are independent when not `same_change`.
+- Two repositories are independent unless one is generated from or vendors the other.
+- Web (later): different publishers by registered domain, and not a copy of each other (excerpt similarity).
+
+Every CORROBORATED finding stores the relationship analysis that qualified it, so a reviewer sees why the sources
+count as independent. The finding also records whether its claim is behavioural or about intent.
 
 ### 5.5 Numbers
 
 Every number in a finding cites either a captured observation (value, unit, location) or a calculation record:
-inputs (each with value, unit and evidence reference), formula, output, rounding, assumptions, engine version.
-Dridh computes the output; the validator rejects a numeric finding with neither.
+inputs (each with value, unit and evidence reference), formula, output, assumptions, engine version. Dridh computes the
+output; the validator rejects a numeric finding with neither.
 
-The formula grammar, parsed by Dridh and **never passed to `eval`**:
+**Formula grammar,** parsed by Dridh and **never passed to `eval`**:
 
 ```
 expression := term (("+" | "-") term)*
 term       := factor (("*" | "/") factor)*
 factor     := number | name | "(" expression ")" | "-" factor | call
-call       := ("min" | "max" | "sum" | "round") "(" expression ("," expression)* ")"
+call       := minmax | sum | round
+minmax     := ("min" | "max") "(" expression "," expression ("," expression)* ")"
+sum        := "sum" "(" expression ("," expression)* ")"
+round      := "round" "(" expression "," integer ")"
 number     := digits ["." digits]
+integer    := digits                      (0 to 12)
 name       := an input name declared in the same record
 ```
 
-Anything else (attributes, indexing, strings, other functions, exponentiation) is refused. Units: `+`, `-`, `min`,
-`max` and `sum` need equal units; `*` and `/` combine them; a declared conversion from a fixed table may be applied to
-an input. Decimal arithmetic, rounding stated in the record.
+Anything else (attributes, indexing, strings, exponentiation, other functions, keyword arguments) is refused at parse
+time.
+
+**Arithmetic.** Python `Decimal` with 28 significant digits. Division by zero, or by an input that evaluates to zero, is
+refused. Intermediate results are never rounded.
+
+| Function | Arguments | Result |
+|---|---|---|
+| `min`, `max` | Two or more, all with the same unit | The smallest or largest, in that unit |
+| `sum` | One or more, all with the same unit | The total, in that unit |
+| `round(x, n)` | Exactly two: an expression, and a literal integer 0–12 for decimal places | `x` rounded to `n` places, **half to even** (`ROUND_HALF_EVEN`); unit unchanged |
+
+**Units.** A unit is written as a product of symbols with optional `/` and integer exponents (`INR/person/year`,
+`m^2`, `1` for none) and held as a canonical **map from base symbol to integer exponent**: `INR/person/year` is
+`{INR: 1, person: -1, year: -1}`; zero exponents are dropped; `1` is the empty map.
+
+| Operation | Rule |
+|---|---|
+| `+`, `-`, `min`, `max`, `sum` | Operand maps must be equal, otherwise refused |
+| `*` | Exponents add |
+| `/` | Exponents subtract |
+| `-x`, `round` | Unit unchanged |
+| Conversion | Only on an input, only through a fixed table of exact scale factors within one dimension (for example `ms`↔`s`, `KB`↔`MB` as 1000, `month`↔`year` as 12), declared in the record. **Never between currencies.** |
+
+The output's unit map must equal the unit the record declares, otherwise the calculation is refused.
 
 ## 6. Storage, backup and retention
 
@@ -235,11 +316,11 @@ an input. Decimal arithmetic, rounding stated in the record.
 
 - The workspace `.gitignore` written by `dridh init` ignores `state/` and `logs/` only, so captures live under
   `state/`.
-- **Backup and restore:** `dridh backup` and `dridh restore` include `state/research/`, and `dridh integrity` checks
-  every capture against its `content_sha256`.
+- **Backup and restore:** `dridh backup` already archives every file under `.opencode/dridh/`, so `state/research/` is
+  included; `dridh restore` puts it back, and `dridh integrity` checks every capture against its `content_sha256`.
 - **Retention:** evidence cited by any dossier revision is kept for as long as the workspace exists. Captures never
-  cited, in sessions closed more than 30 days ago, are removed only by `dridh research prune` (a person runs it; it
-  lists what it would remove first). Nothing is deleted automatically.
+  cited become eligible **30 days after their session is closed**, and are removed only by `dridh research prune`: a
+  person runs it, and it lists what it would remove first. Nothing is deleted automatically.
 
 ## 7. Security boundary
 
@@ -304,8 +385,9 @@ Delivery's document commit leaves `docs/dridh/research/` alone unless a feature 
 ## 10. Hand-off
 
 Accepted findings are proposed context, not answers. The Ideator uses them to phrase discovery questions and draft
-answers; the person confirms each one, and only confirmed answers enter the inquiry record. A feature that uses
-research records which dossier revision it used. Research approval never stands in for requirements or design
+answers; the person confirms each one, and only confirmed answers enter the inquiry record. Research always lives in
+`docs/dridh/research/`, never inside a feature's folder; a feature that uses research records the exact approved
+dossier revision and its hash. Research approval never stands in for requirements or design
 approval. Automated hand-off is not in the first release.
 
 ## 11. Budgets
@@ -343,25 +425,47 @@ and the updater can install it automatically. Rollback restores unchanged projec
 
 ## 14. Acceptance criteria for R0
 
-R1 does not start until each of these is agreed in this document:
+R1 does not start until each of these is agreed in this document, and M's migration and rollback design is agreed with
+it:
 
-- [ ] The forward-only migration design (§2.1)
-- [ ] The migration-aware release manifest and update rule (§2.2) and rollback after migration (§2.3)
+- [ ] The forward-only migration design, its sequence, visibility at `COMMIT` and crash recovery (§2.1)
+- [ ] The migration-aware release manifest and update rule (§2.2)
+- [ ] Rollback over all migration-owned state, refusal, and explicit discard (§2.3)
 - [ ] The Researcher cannot reach the generic bridge; the `dridh_research` tool and its permissions (§7)
 - [ ] Dridh-side caller checks per operation (§7, §8.2)
 - [ ] Evidence storage, backup, restore and retention (§6)
 - [ ] Clean and uncommitted code capture rules (§5.1)
-- [ ] Evidence identity, lifecycle and dossier staleness (§5.2)
-- [ ] Independence rules (§5.4) and the formula grammar (§5.5)
+- [ ] Evidence identity, succession, freshness and dossier staleness (§5.2)
+- [ ] Source relationships and independence rules (§5.4)
+- [ ] The formula grammar, function semantics and unit representation (§5.5)
 - [ ] The dossier's document type, tree group and status display (§8)
 - [ ] The research decision type and revision-bound confirmation (§9)
 - [ ] Non-overlapping increments, R1 versus R7 (§12)
 - [ ] A codebase-only, terminal-approval first release (§12)
 
-## 15. Open decisions
+**Tests M must ship with** (CI, every pull request, successful and failing paths):
 
-1. **Retention period** for never-cited captures in closed sessions: 30 days proposed (§6).
-2. **Rollback with changed projects:** refuse with `--discard-changes` as the explicit escape (proposed, §2.3), or
-   offer to export the changed project's work first.
-3. **Research that belongs to a feature:** always `docs/dridh/research/` with the feature recording the revision it used
-   (proposed, §10), or a folder inside the feature.
+- [ ] Upgrade from every supported schema version to the newest, with features, approvals, decisions, runs and the
+      ledger chain preserved
+- [ ] A failure injected in each migration step leaves the original database usable and unchanged (same hash)
+- [ ] A failing check inside the transaction (integrity, foreign keys, ledger) rolls back: version and log unchanged
+- [ ] A backup that fails verification stops the migration before it starts
+- [ ] Crash recovery: after the backup, after the intent record, after `COMMIT` before step 6; each reaches a defined state
+- [ ] A database newer than this Dridh is refused, untouched
+- [ ] Two processes migrating one workspace at once: one migrates, the other waits and then opens the migrated database
+- [ ] Rollback restores unchanged projects exactly (hash of the restored state equals the pre-migration backup's)
+- [ ] Rollback refuses when the database changed, when a file under `state/` changed, and when one was added or removed
+- [ ] `--discard-changes` requires the typed confirmation, restores, and keeps the newer state in `state-discarded-…`
+
+## 15. Decisions recorded
+
+Accepted in review of revision 2:
+
+1. **Unused evidence:** eligible for removal 30 days after its session is closed; removed only by the explicit
+   `dridh research prune` command, never automatically (§6).
+2. **Rollback:** refused when any migration-owned project state changed since migration; `--discard-changes` requires
+   a typed confirmation and preserves the newer state beside the restored one (§2.3).
+3. **Feature research:** always in the central `docs/dridh/research/` directory; a feature records the exact approved
+   dossier revision and its hash (§10).
+
+No open decisions remain in this revision. R0 is ready for approval once §14 is agreed.
