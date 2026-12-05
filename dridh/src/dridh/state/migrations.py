@@ -1,0 +1,382 @@
+"""Forward-only migrations of the workspace database (RESEARCH.md §2.1).
+
+A newer Dridh that opens an older workspace database upgrades it the first time, in this order, with a defined
+recovery for a crash at every point:
+
+1. take the workspace lock exclusively (§2.4);
+2. back up the workspace with the existing backup routine, outside the workspace;
+3. verify the backup;
+4. write the intent record ``state/migration-intent.json`` with the database's stable fingerprint;
+5. in **one** transaction: every step, then ``integrity_check``, ``foreign_key_check`` and the ledger chain, then the
+   new ``schema_version`` and the ``schema_migration`` log row, then ``COMMIT``;
+6. record the post-migration snapshot (§2.3) and delete the intent record.
+
+A migration changes the database only: never files under ``state/``, never the repository. A database newer than this
+Dridh is refused, as is one older than :data:`MIN_MIGRATABLE_SCHEMA`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import dridh
+from dridh.common.errors import DridhError, ErrorCode
+from dridh.state import store as _store
+from dridh.state.fingerprint import fingerprint, require_foreign_keys
+
+# The oldest database version this Dridh can upgrade. Every step from here to the current version is kept.
+MIN_MIGRATABLE_SCHEMA = 20
+# from-version → statements that upgrade it by one version and that a new workspace also runs after the base schema
+# (new tables, indexes, triggers), so a new database and an upgraded one have the same schema. The research tables
+# arrive in 20 → 21.
+ADDITIVE: dict[int, tuple[str, ...]] = {}
+# from-version → work an upgrade needs beyond ADDITIVE (rebuilding a table whose constraint changed, moving data),
+# run after that version's additive statements. A new workspace gets the result from its base schema directly. Each
+# runs inside the migration transaction and must only change the database.
+STEPS: dict[int, Callable[[sqlite3.Connection], None]] = {}
+
+
+def step_for(version: int) -> Callable[[sqlite3.Connection], None] | None:
+    if version not in STEPS and version not in ADDITIVE:
+        return None
+    statements, extra = ADDITIVE.get(version, ()), STEPS.get(version)
+
+    def run(connection: sqlite3.Connection) -> None:
+        for statement in statements:
+            connection.execute(statement)
+        if extra is not None:
+            extra(connection)
+
+    return run
+
+
+def created_schema_statements() -> list[str]:
+    """What a new workspace runs after the base schema: every additive step up to this Dridh's version."""
+    return [statement for version in sorted(ADDITIVE) if version < target_version() for statement in ADDITIVE[version]]
+
+INTENT_NAME = "migration-intent.json"
+INTENT_FORMAT = "dridh-migration-intent-v1"
+SNAPSHOT_EXCLUDED = frozenset({"dridh.sqlite", "dridh.sqlite-wal", "dridh.sqlite-shm", INTENT_NAME})
+
+SCHEMA_MIGRATION_DDL = (
+    "CREATE TABLE IF NOT EXISTS schema_migration (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+    "from_version INTEGER NOT NULL, to_version INTEGER NOT NULL CHECK (to_version > from_version), "
+    "dridh_version TEXT NOT NULL, migrated_at TEXT NOT NULL, backup_path TEXT NOT NULL, backup_sha256 TEXT NOT NULL, "
+    "original_backup_path TEXT, reason TEXT)"
+)
+
+
+# ------------------------------------------------------------------------------------------------------ paths
+
+
+def workspace_dir_of(db_path: Path) -> Path:
+    """``<project>/.opencode/dridh`` for ``<project>/.opencode/dridh/state/dridh.sqlite``."""
+    return Path(db_path).parent.parent
+
+
+def project_root_of(db_path: Path) -> Path:
+    return workspace_dir_of(db_path).parent.parent
+
+
+def intent_path(db_path: Path) -> Path:
+    return Path(db_path).parent / INTENT_NAME
+
+
+def data_dir() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "dridh"
+
+
+def backup_destination(workspace_id: str, source: int, target: int) -> Path:
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    return data_dir() / "backups" / workspace_id / f"pre-migration-{source}-to-{target}-{stamp}.zip"
+
+
+def target_version() -> int:
+    return _store.STATE_SCHEMA_VERSION
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="microseconds")
+
+
+# ------------------------------------------------------------------------------------------- classification
+
+
+def classify(version: int | None) -> str:
+    """``current``, ``migratable``, ``too_new`` or ``unsupported`` (too old, or no version at all)."""
+    target = target_version()
+    if version == target:
+        return "current"
+    if version is None:
+        return "unsupported"
+    if version > target:
+        return "too_new"
+    if MIN_MIGRATABLE_SCHEMA <= version < target and all(step_for(v) is not None for v in range(version, target)):
+        return "migratable"
+    return "unsupported"
+
+
+def too_new_error(found: int) -> DridhError:
+    return DridhError(
+        ErrorCode.SCHEMA_UNSUPPORTED,
+        "This project was opened by a newer Dridh, so this Dridh cannot open it.",
+        details=(f"found schema {found}, this Dridh supports up to {target_version()}",),
+        recovery="Nothing was changed. Update Dridh (`dridh update`), or restore the pre-migration backup the newer "
+                 "Dridh made with `dridh update rollback`.",
+    )
+
+
+# --------------------------------------------------------------------------------------------- intent record
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    temporary = path.with_name(f".{path.name}.tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def read_intent(db_path: Path) -> dict[str, Any] | None:
+    path = intent_path(db_path)
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        payload = None
+    if not isinstance(payload, dict) or payload.get("format") != INTENT_FORMAT:
+        raise DridhError(ErrorCode.STATE_CORRUPT, "The migration intent record is unreadable.", details=(str(path),),
+                         recovery="Keep the file. Restore the project from the pre-migration backup with `dridh restore`.")
+    return payload
+
+
+# ------------------------------------------------------------------------------------------------- checking
+
+
+def check_database(connection: sqlite3.Connection) -> list[str]:
+    """Integrity, foreign keys and the ledger chain. Returns what failed (empty when every check passes)."""
+    failed: list[str] = []
+    verdict = connection.execute("PRAGMA integrity_check").fetchone()[0]
+    if verdict != "ok":
+        failed.append(f"integrity_check: {verdict}")
+    if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        failed.append("foreign_key_check: violations found")
+    previous_factory = connection.row_factory
+    connection.row_factory = sqlite3.Row
+    try:
+        if not _store.verify_ledger(connection)["ok"]:
+            failed.append("ledger: the hash chain does not verify")
+    finally:
+        connection.row_factory = previous_factory
+    return failed
+
+
+def _connect(db_path: Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(db_path, timeout=_store.busy_timeout_ms() / 1000, isolation_level=None)
+    require_foreign_keys(connection)
+    connection.execute(f"PRAGMA busy_timeout = {_store.busy_timeout_ms()}")
+    return connection
+
+
+def _meta(connection: sqlite3.Connection, key: str) -> str | None:
+    row = connection.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return None if row is None else str(row[0])
+
+
+# ------------------------------------------------------------------------------------------------- snapshot
+
+
+def state_manifest(db_path: Path) -> dict[str, Any]:
+    """The post-migration snapshot of one project (§2.3): the database's stable fingerprint and the SHA-256 of every
+    file under ``state/``, including ``state/research/``, except the database files and the intent record."""
+    state_dir = Path(db_path).parent
+    files: dict[str, str] = {}
+    for candidate in sorted(state_dir.rglob("*")):
+        if not candidate.is_file() or candidate.is_symlink() or candidate.name in SNAPSHOT_EXCLUDED:
+            continue
+        if candidate.name.endswith((".lock", ".log")) or candidate.name.startswith("."):
+            continue
+        digest = hashlib.sha256()
+        with candidate.open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+        files[candidate.relative_to(state_dir).as_posix()] = digest.hexdigest()
+    return {"database": fingerprint(db_path, workspaces=[project_root_of(db_path)]), "files": files}
+
+
+# ---------------------------------------------------------------------------------------------- the sequence
+
+
+def migrate(db_path: Path, workspace_id: str, *, reason: str | None = None,
+            original_backup: dict[str, Any] | None = None, accepted_by: str | None = None) -> dict[str, Any]:
+    """Upgrade one workspace database to this Dridh's version. The caller holds the workspace lock exclusively."""
+    from dridh.state.backup import backup_workspace, verify_backup
+
+    db_path = Path(db_path)
+    source = _store.schema_version(db_path)
+    target = target_version()
+    if classify(source) != "migratable":
+        raise DridhError(ErrorCode.SCHEMA_UNSUPPORTED, "This project's database cannot be upgraded by this Dridh.",
+                         details=(f"found schema {source}, supported {MIN_MIGRATABLE_SCHEMA}..{target}",))
+    assert source is not None
+    # 2. Back up, outside the workspace.
+    destination = backup_destination(workspace_id, source, target)
+    backup = backup_workspace(workspace_root=project_root_of(db_path), db_path=db_path, destination=destination,
+                              dridh_version=dridh.__version__)
+    # 3. Verify the backup; a bad archive is removed and the migration does not start.
+    try:
+        verified = verify_backup(destination, expected_schema=source)
+    except DridhError:
+        destination.unlink(missing_ok=True)
+        raise
+    # 4. The intent record, with the fingerprint before migration.
+    intent = {
+        "format": INTENT_FORMAT, "from": source, "to": target, "dridh_version": dridh.__version__,
+        "backup_path": str(destination), "backup_sha256": verified["sha256"],
+        "fingerprint": fingerprint(db_path, workspaces=[project_root_of(db_path)]), "written_at": _now(),
+    }
+    if original_backup is not None:
+        intent.update({"original_backup_path": original_backup["path"],
+                       "original_backup_sha256": original_backup["sha256"], "reason": reason,
+                       "accepted_by": accepted_by, "accepted_at": _now()})
+    _atomic_write_json(intent_path(db_path), intent)
+    _migrate_in_one_transaction(db_path, intent)
+    return {**_finish(db_path, workspace_id, intent), "backup": backup["path"]}
+
+
+def _migrate_in_one_transaction(db_path: Path, intent: dict[str, Any]) -> None:
+    source, target = int(intent["from"]), int(intent["to"])
+    with closing(_connect(db_path)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            if _meta(connection, "schema_version") != str(source):
+                raise DridhError(ErrorCode.STATE_CORRUPT, "The database changed version while it was being upgraded.")
+            for version in range(source, target):
+                step = step_for(version)
+                assert step is not None
+                step(connection)
+            connection.execute(SCHEMA_MIGRATION_DDL)
+            failed = check_database(connection)
+            if failed:
+                raise DridhError(ErrorCode.STATE_CORRUPT, "The upgraded database failed its checks; nothing was changed.",
+                                 details=tuple(failed), recovery="Keep the project as it is and report this issue.")
+            connection.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(target),))
+            connection.execute(
+                "INSERT INTO schema_migration (from_version, to_version, dridh_version, migrated_at, backup_path, "
+                "backup_sha256, original_backup_path, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (source, target, dridh.__version__, _now(), intent["backup_path"], intent["backup_sha256"],
+                 intent.get("original_backup_path"), intent.get("reason")))
+            connection.execute("COMMIT")
+        except BaseException:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+
+
+def _finish(db_path: Path, workspace_id: str, intent: dict[str, Any]) -> dict[str, Any]:
+    """Step 6: the post-migration snapshot, recorded for rollback, then the intent record goes."""
+    from dridh import updates
+
+    manifest = state_manifest(db_path)
+    entry = {
+        "project": str(project_root_of(db_path)), "workspace_dir": str(workspace_dir_of(db_path)),
+        "workspace_id": workspace_id, "from": intent["from"], "to": intent["to"],
+        "backup": intent["backup_path"], "backup_sha256": intent["backup_sha256"],
+        "manifest": manifest, "migrated_at": _now(), "dridh_version": dridh.__version__,
+    }
+    updates.record_migration(entry)
+    intent_path(db_path).unlink(missing_ok=True)
+    return {"migrated": True, "from": intent["from"], "to": intent["to"]}
+
+
+# --------------------------------------------------------------------------------------------- crash recovery
+
+
+def recover(db_path: Path, workspace_id: str) -> dict[str, Any] | None:
+    """Act on an intent record left by an interrupted migration, before anything else uses the database.
+
+    The caller holds the workspace lock exclusively. Returns what was done, or None when there was no intent."""
+    intent = read_intent(db_path)
+    if intent is None:
+        return None
+    version = _store.schema_version(db_path)
+    backup = intent.get("backup_path")
+    if version == intent["from"]:
+        current = fingerprint(db_path, workspaces=[project_root_of(db_path)])
+        if current == intent["fingerprint"]:
+            intent_path(db_path).unlink()  # the commit never happened and nothing touched it: start again
+            return {"recovered": "restarted", **migrate(db_path, workspace_id)}
+        raise DridhError(
+            ErrorCode.STATE_CORRUPT,
+            "This project's database changed after an interrupted upgrade began, so Dridh will not open it.",
+            details=(f"verified backup: {backup}", f"recorded fingerprint: {intent['fingerprint']}",
+                     f"current fingerprint: {current}"),
+            recovery=f"Either restore the backup with `dridh restore {backup} <new folder>`, or accept the database as it "
+                     "is now with `dridh recovery migration --continue`.",
+        )
+    if version == intent["to"]:
+        with closing(_connect(db_path)) as connection:
+            failed = check_database(connection)
+        if not failed:
+            return {"recovered": "finished", **_finish(db_path, workspace_id, intent)}
+    raise DridhError(
+        ErrorCode.STATE_CORRUPT,
+        "This project's database is not in a state an upgrade can produce, so Dridh will not open it.",
+        details=(f"found schema {version}", f"upgrade was {intent['from']} → {intent['to']}", f"verified backup: {backup}"),
+        recovery=f"Restore the backup with `dridh restore {backup} <new folder>`.",
+    )
+
+
+def continue_after_changed_hash(db_path: Path, workspace_id: str, descriptor_workspace_id: str,
+                                confirm: Callable[[str, str], None], operator: str) -> dict[str, Any]:
+    """``dridh recovery migration --continue``: accept a database that changed after the intent was written as the
+    migration's new starting point, only after every check passes (§2.1). The caller holds the lock exclusively."""
+    from dridh.state.backup import verify_backup
+
+    intent = read_intent(db_path)
+    if intent is None:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "There is no interrupted upgrade to continue for this project.")
+    failed: list[str] = []
+    with closing(_connect(db_path)) as connection:
+        failed += check_database(connection)
+        version = _meta(connection, "schema_version")
+        database_workspace = _meta(connection, "workspace_id")
+    if version != str(intent["from"]):
+        failed.append(f"schema version is {version}, the interrupted upgrade started from {intent['from']}")
+    if database_workspace != descriptor_workspace_id or database_workspace != workspace_id:
+        failed.append("the database belongs to another workspace")
+    if failed:
+        raise DridhError(ErrorCode.STATE_CORRUPT, "The database cannot be accepted; nothing was changed.",
+                         details=tuple(failed))
+    original = verify_backup(Path(intent["backup_path"]), expected_schema=int(intent["from"]))
+    current = fingerprint(db_path, workspaces=[project_root_of(db_path)])
+    changed_at = datetime.fromtimestamp(max(p.stat().st_mtime for p in db_path.parent.glob("dridh.sqlite*")), UTC)
+    summary = "\n".join([
+        f"Project: {project_root_of(db_path)}", f"Database: {db_path}",
+        f"Recorded fingerprint: {intent['fingerprint']}", f"Current fingerprint:  {current}",
+        f"Last changed: {changed_at.isoformat(timespec='seconds')}",
+        f"Original backup (kept): {original['path']}",
+        "Its current contents become the starting point of the upgrade.",
+    ])
+    confirm(f"continue {workspace_id[:8]}", summary)
+    # A new backup of the current database, verified; the intent is then replaced atomically with one that names the
+    # accepted fingerprint, both backups, who confirmed and why, and the migration restarts from step 4.
+    result = migrate(db_path, workspace_id, reason="continue_after_changed_hash", original_backup=original,
+                     accepted_by=operator)
+    return {**result, "accepted_by": operator, "original_backup": original["path"]}

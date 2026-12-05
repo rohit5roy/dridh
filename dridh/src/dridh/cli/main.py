@@ -432,6 +432,32 @@ update_app = typer.Typer(
          "and install the newest release (asking first when it would not open your current projects).",
     invoke_without_command=True)
 app.add_typer(update_app, name="update")
+recovery_app = typer.Typer(help="Recover a project after an interrupted Dridh upgrade.", no_args_is_help=True)
+app.add_typer(recovery_app, name="recovery")
+
+
+@recovery_app.command("migration")
+def recovery_migration(
+    continue_: bool = typer.Option(False, "--continue", help="Accept the database as it is now as the upgrade's new "
+                                                             "starting point, after every check passes and a typed "
+                                                             "confirmation; the original backup is kept."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """After an interrupted upgrade whose database changed since: restore the backup (`dridh restore`) or continue."""
+    from dridh.state.migrations import continue_after_changed_hash, read_intent
+    from dridh.workspace.layout import open_workspace as _open
+    from dridh.workspace.lock import WorkspaceLock
+
+    _update_human_only()
+    info = _open(_project(project))
+    intent = read_intent(info.state_db)
+    if not continue_:
+        _emit({"interrupted_upgrade": intent is not None, "intent": intent,
+               "next": "dridh recovery migration --continue, or dridh restore <backup> <new folder>" if intent else None})
+        return
+    with WorkspaceLock(info.root, "exclusive"):
+        result = continue_after_changed_hash(info.state_db, info.workspace_id, info.workspace_id, _confirm, _operator())
+    _emit(result)
 
 
 def _update_human_only() -> None:
@@ -443,7 +469,7 @@ def _update_human_only() -> None:
 
 def _update_result(result: dict[str, Any]) -> None:
     _emit(result, "update")
-    if result.get("ok") is False and result.get("action") in ("failed", "busy", "offline"):
+    if result.get("ok") is False and result.get("action") in ("failed", "busy", "offline", "refused"):
         raise typer.Exit(EXIT_PREREQUISITE_MISSING)
 
 
@@ -500,17 +526,27 @@ def update_on() -> None:
 
 
 @update_app.command("rollback")
-def update_rollback(yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask first.")) -> None:
-    """Put back the version the last update replaced; the newer one is not installed again automatically."""
+def update_rollback(
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask first."),
+    discard_changes: bool = typer.Option(False, "--discard-changes",
+                                         help="Also roll back projects that changed since this version upgraded them. "
+                                              "Their newer state is moved aside (state-discarded-…), never deleted, after "
+                                              "a typed confirmation naming each project."),
+) -> None:
+    """Put back the version the last update replaced; the newer one is not installed again automatically.
+
+    Projects this version upgraded are restored from their pre-migration backups as one unit, only when every one is
+    unchanged since (or with --discard-changes) and every backup verifies. An interrupted rollback resumes here."""
     from dridh import updates
 
     _update_human_only()
     previous = updates.status().get("previous")
-    if previous and not yes:
+    resuming = updates.rollback_intent_path(updates.config_dir()).exists()
+    if previous and not yes and not resuming:
         if not sys.stdin.isatty() or not typer.confirm(f"Replace Dridh {dridh.__version__} with {previous}?", default=False):
             _emit({"ok": False, "action": "cancelled", "version": dridh.__version__, "reason": "nothing was changed"}, "update")
             return
-    _update_result(updates.rollback())
+    _update_result(updates.rollback(discard_changes=discard_changes, confirm=_confirm))
 
 
 @app.command("uninstall")
