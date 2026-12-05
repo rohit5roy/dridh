@@ -28,6 +28,22 @@ from dridh.state.store import append_ledger, canonical_json, utc_now
 
 ENGINE_VERSION = "dridh-scorecard-1.0"
 CELL_STATES = ("SUPPORTED", "ASSUMPTION", "MISSING")
+SENSITIVITY_POINTS = Decimal(10)
+# Reusable criterion templates (R9): a criterion may name one and override any field.
+TEMPLATES: dict[str, dict[str, Any]] = {
+    "price": {"kind": "numeric", "direction": "lower", "definition": "The price at the stated volume",
+              "evidence": "a published price list or a quote; 'on request' is MISSING"},
+    "licence": {"kind": "categorical", "direction": "higher", "mapping": {"permissive": "1", "copyleft": "0.5", "proprietary": "0.5", "none": "0"},
+                "definition": "The licence terms for using it", "evidence": "the licence file or terms page"},
+    "maintenance": {"kind": "categorical", "direction": "higher", "mapping": {"active": "1", "slowing": "0.5", "stale": "0"},
+                    "definition": "Whether it is actively maintained", "evidence": "release history or repository activity"},
+    "integration_effort": {"kind": "numeric", "direction": "lower", "unit": "person_day",
+                           "definition": "Effort to integrate with our system", "evidence": "code findings or a confirmed estimate"},
+    "data_location": {"kind": "categorical", "direction": "higher", "mapping": {"our_region": "1", "configurable": "0.75", "elsewhere": "0"},
+                      "definition": "Where the data is stored and processed", "evidence": "documentation or the contract"},
+    "lock_in": {"kind": "categorical", "direction": "higher", "mapping": {"low": "1", "medium": "0.5", "high": "0"},
+                "definition": "How hard it is to leave", "evidence": "export formats, contract terms, open standards"},
+}
 
 
 def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED) -> DridhError:
@@ -38,13 +54,23 @@ def comparison_hash(comparison: dict[str, Any]) -> str:
     return hashlib.sha256(canonical_json(comparison).encode()).hexdigest()
 
 
-def _check_definition(definition: dict[str, Any]) -> dict[str, Any]:
+def _apply_templates(criteria: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for criterion in criteria:
+        name = criterion.get("template")
+        if name is not None and name not in TEMPLATES:
+            raise _error("Unknown criterion template.", str(name), f"one of {', '.join(sorted(TEMPLATES))}")
+        out.append({**(TEMPLATES.get(name) or {}), **criterion})
+    return out
+
+
+def _check_definition(definition: dict[str, Any], *, require_build: bool = True) -> dict[str, Any]:
     options = definition.get("options")
-    criteria = definition.get("criteria")
+    criteria = _apply_templates(list(definition.get("criteria") or [])) or None
     weights = definition.get("weights")
     if not isinstance(options, list) or len(options) < 2 or len({o.get("id") for o in options}) != len(options):
         raise _error("A comparison has two or more options, each with its own id.")
-    if not any(o.get("kind") == "build" for o in options):
+    if require_build and not any(o.get("kind") == "build" for o in options):
         raise _error("Building in house is one of the options (kind: build).")
     if not isinstance(criteria, list) or not criteria or len({c.get("id") for c in criteria}) != len(criteria):
         raise _error("A comparison has criteria, each with its own id.")
@@ -81,7 +107,8 @@ def _check_definition(definition: dict[str, Any]) -> dict[str, Any]:
 
 def define(connection: sqlite3.Connection, session_id: str, definition: dict[str, Any], actor: str) -> dict[str, Any]:
     """`research.comparison.define`: a new plan revision carrying the proposed comparison; it needs confirming."""
-    comparison = _check_definition(definition)
+    mode = sessions.get(connection, session_id)["mode"]
+    comparison = _check_definition(definition, require_build=mode == "build_vs_buy")
     plan = sessions.current_plan(connection, session_id) or {}
     base = {k: v for k, v in plan.items() if k not in ("revision", "plan_sha256")}
     if not base.get("questions"):
@@ -272,13 +299,14 @@ def score(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[s
                         "out_of": str(scored_weight), "uses_assumptions": uses_assumption,
                         "missing": [c["id"] for c in comparison["criteria"] if cells[(option, c["id"])]["state"] == "MISSING"],
                         "not_separable_from_leader": option != leader and hi >= totals[leader][0]})
+    sensitivity = _sensitivity(comparison, per_criterion, options, leader)
     lead_lo = totals[leader][0]
     depends = any(r["uses_assumptions"] for r in results if r["option"] == leader) and any(
         Decimal(r["total"][1]) >= lead_lo for r in results if r["option"] != leader)
     scorecard = {"engine_version": ENGINE_VERSION, "plan_revision": plan_revision, "comparison_sha256": digest,
                  "confirmed": confirmed, "map_revision": row["revision"], "options": options, "criteria": per_criterion,
                  "results": results, "leader": leader, "lead_depends_on_assumptions": depends,
-                 "scored_weight": str(scored_weight),
+                 "scored_weight": str(scored_weight), "sensitivity": sensitivity,
                  "note": "Ranges are conservative; missing cells count from worst (0) to best (1). Scores are computed by "
                          "Dridh from the confirmed comparison, never by the model."}
     revision = connection.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM research_scorecard WHERE session_id=?",
@@ -287,6 +315,27 @@ def score(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[s
                        "computed_by, computed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                        (session_id, revision, plan_revision, row["revision"], canonical_json(scorecard), actor, utc_now()))
     return {**scorecard, "revision": revision}
+
+
+def _sensitivity(comparison: dict[str, Any], per_criterion: list[dict[str, Any]], options: list[str],
+                 leader: str) -> list[dict[str, Any]]:
+    """Whether the leader changes when one criterion's weight moves by 10 points either way, the other scored weights
+    absorbing the difference in proportion. Compared on range midpoints; missing cells count at 0.5."""
+    scored = [c for c in per_criterion if not c.get("unscored")]
+    weights = {c["criterion"]: Decimal(c["weight"]) for c in scored}
+    mid = {c["criterion"]: {o: (Decimal(c["scores"][o]["score"][0]) + Decimal(c["scores"][o]["score"][1])) / 2 for o in options}
+           for c in scored}
+    out = []
+    for target in weights:
+        for delta in (-SENSITIVITY_POINTS, SENSITIVITY_POINTS):
+            moved = max(Decimal(0), weights[target] + delta)
+            rest = sum(w for k, w in weights.items() if k != target)
+            remaining = sum(weights.values()) - moved
+            adjusted = {k: (moved if k == target else (w * remaining / rest if rest else Decimal(0))) for k, w in weights.items()}
+            totals = {o: sum(adjusted[k] * mid[k][o] for k in weights) for o in options}
+            top = max(options, key=lambda o: totals[o])
+            out.append({"criterion": target, "weight_change": str(delta), "leader": top, "leader_changes": top != leader})
+    return out
 
 
 def latest_scorecard(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
@@ -308,6 +357,9 @@ def scorecard_markdown(card: dict[str, Any]) -> list[str]:
         lines.append(f"Unscored (every option missing): {', '.join(unscored)}.")
     if card["lead_depends_on_assumptions"]:
         lines.append("The lead depends on assumptions.")
+    flips = [f"{s['criterion']} {s['weight_change']}" for s in card.get("sensitivity", []) if s["leader_changes"]]
+    lines.append("Sensitivity: the leader changes when these weights move by 10 points: " + ", ".join(flips) + "."
+                 if flips else "Sensitivity: the leader holds when any single weight moves by 10 points.")
     lines.append(f"Confirmed by {card['confirmed']['confirmed_by']} for plan revision {card['plan_revision']}; "
                  f"engine {card['engine_version']}.")
     return lines

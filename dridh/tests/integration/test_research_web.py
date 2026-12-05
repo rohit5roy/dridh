@@ -208,6 +208,10 @@ def confirm(info, digest: str, revision: int) -> dict:
 
 
 def test_a_definition_must_include_building_and_weights_summing_to_100(project) -> None:
+    import sqlite3
+
+    with sqlite3.connect(project.state_db) as connection:
+        connection.execute("UPDATE research_session SET mode='build_vs_buy' WHERE id='RS-001'")
     for broken in ({**DEFINITION, "options": [{"id": "a", "kind": "buy"}, {"id": "b", "kind": "buy"}]},
                    {**DEFINITION, "weights": {"price": "60", "channels": "30", "latency": "20"}},
                    {**DEFINITION, "weights": {"price": "80", "channels": "20"}}):
@@ -307,3 +311,55 @@ def test_the_build_versus_buy_dossier_shows_the_scorecard_and_how_sources_were_f
     text = (project.project_root / result["path"]).read_text()
     assert "## Scorecard" in text and "| vendor-a |" in text and "## How sources were found" in text
     assert "D-001" in text and "owner unknown" in text
+
+
+# ------------------------------------------------------------------------------------------- R9 general modes
+
+
+def test_a_general_comparison_uses_templates_needs_no_build_option_and_reports_sensitivity(project) -> None:
+    import sqlite3
+
+    with sqlite3.connect(project.state_db) as connection:
+        connection.execute("UPDATE research_session SET mode='comparison' WHERE id='RS-001'")
+    f = finding(project)
+    definition = {"options": [{"id": "lib-a", "kind": "open_source"}, {"id": "lib-b", "kind": "open_source"}],
+                  "criteria": [{"id": "licence", "template": "licence"}, {"id": "upkeep", "template": "maintenance"}],
+                  "weights": {"licence": "60", "upkeep": "40"}}
+    proposed = run(project, comparison.define, "RS-001", definition, ACTOR)
+    plan = run(project, sessions.current_plan, "RS-001")
+    assert plan["comparison"]["criteria"][0]["mapping"]["permissive"] == "1"  # filled from the template
+    with pytest.raises(DridhError, match="Unknown criterion template"):
+        run(project, comparison.define, "RS-001", {**definition, "criteria": [{"id": "x", "template": "vibes"}],
+                                                   "weights": {"x": "100"}}, ACTOR)
+    confirm(project, proposed["comparison_sha256"], proposed["revision"])
+    run(project, comparison.record_map, "RS-001", [
+        {"option": "lib-a", "criterion": "licence", "state": "SUPPORTED", "value": "permissive", "findings": [f]},
+        {"option": "lib-b", "criterion": "licence", "state": "SUPPORTED", "value": "copyleft", "findings": [f]},
+        {"option": "lib-a", "criterion": "upkeep", "state": "SUPPORTED", "value": "stale", "findings": [f]},
+        {"option": "lib-b", "criterion": "upkeep", "state": "SUPPORTED", "value": "active", "findings": [f]}], ACTOR)
+    card = run(project, comparison.score, "RS-001", ACTOR)
+    assert card["leader"] == "lib-b" and any(s["leader_changes"] for s in card["sensitivity"])
+    assert {s["criterion"] for s in card["sensitivity"]} == {"licence", "upkeep"}
+    text = "\n".join(comparison.scorecard_markdown(card))
+    assert "Sensitivity: the leader changes" in text
+
+
+@pytest.mark.parametrize(("mode", "needs"), [("technology", "the compatibility section is missing"),
+                                             ("feasibility", "the effort section is missing"),
+                                             ("comparison", "the scorecard section is missing")])
+def test_each_general_mode_requires_its_sections(project, mode: str, needs: str) -> None:
+    import sqlite3
+
+    with sqlite3.connect(project.state_db) as connection:
+        connection.execute("UPDATE research_session SET mode=? WHERE id='RS-001'", (mode,))
+    finding(project)
+    with pytest.raises(DridhError) as missing:
+        run(project, dossier.generate, project, session_id="RS-001", actor=ACTOR,
+            sections={"brief": "b", "method": "m", "analysis": "a", "conclusions": ["c"]})
+    assert needs in missing.value.details
+
+
+def test_market_and_competitive_modes_need_web_research(project) -> None:
+    modes = {m["mode"]: m for m in sessions.capabilities(project)["modes"]}
+    assert not modes["market"]["available"] and not modes["competitive"]["available"]
+    assert modes["comparison"]["available"] and modes["technology"]["available"] and modes["feasibility"]["available"]
