@@ -150,6 +150,13 @@ def _opencode() -> dict[str, str]:
     return _check("opencode", "OpenCode", OK if result.status == "PASS" else FAIL, result.detail, result.remedy)
 
 
+def _updates() -> dict[str, str]:
+    from dridh.updates import health_check
+
+    state, detail, fix = health_check()
+    return _check("updates", "Updates", state, detail, fix)
+
+
 def health(info: WorkspaceInfo, *, full: bool = False, live: bool = False) -> dict[str, Any]:
     from dridh.config.dridh_yaml import CONFIG_FILENAME, load_config
 
@@ -166,6 +173,7 @@ def health(info: WorkspaceInfo, *, full: bool = False, live: bool = False) -> di
         _guard("jev", "Jev evaluator", lambda: _jev(info, live)),
         _guard("repositories", "Repositories", lambda: _repositories(info)),
         _guard("automation", "Automation", lambda: _automation(info)),
+        _guard("updates", "Updates", _updates),
     ]
     if full or docker_needed:
         checks.append(_guard("docker", "Docker", lambda: _docker(info, needed=docker_needed)))

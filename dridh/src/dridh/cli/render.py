@@ -210,7 +210,47 @@ def _jev_check(doc: dict[str, Any]) -> list[str]:
     return lines
 
 
+_UPDATE_TEXT = {
+    "updated": "Updated Dridh {from} → {version}. OpenCode uses the new plugin from its next start.",
+    "rolled_back": "Put back Dridh {version} (was {from}). {reason}.",
+    "up_to_date": "Dridh {version} is the newest release.",
+    "waiting_for_you": "Dridh {latest} is out, but {reason}. Nothing was installed; run `dridh update` when your current work is done.",
+    "held_back": "Dridh {version}: {reason}.",
+    "busy": "Not now: {reason}.",
+    "offline": "Dridh {version}: {reason}.",
+    "off": "Dridh {version}: {reason}.",
+    "skipped": "Dridh {version}: {reason}.",
+    "failed": "The update failed: {reason}.",
+    "nothing_to_undo": "Nothing to undo: {reason}.",
+    "cancelled": "Cancelled: {reason}.",
+}
+
+
+def _update(doc: dict[str, Any]) -> list[str]:
+    template = _UPDATE_TEXT.get(doc.get("action", ""), "{action}")
+    values = {"from": "", "latest": "", "reason": "", "version": "", **doc}
+    return [template.format(**values)]
+
+
+def _update_status(doc: dict[str, Any]) -> list[str]:
+    lines = [f"Dridh {doc['version']}"]
+    lines.append("  Updates:      " + ("automatic (safe releases install by themselves)" if doc["automatic"] else f"not automatic: {doc['off_reason']}"))
+    if doc.get("updated_at"):
+        lines.append(f"  Last update:  {doc['updated_at'][:10]}" + (f" (from {doc['previous']}; `dridh update rollback` puts it back)" if doc.get("previous") else ""))
+    if doc.get("last_check"):
+        lines.append(f"  Last check:   {doc['last_check'][:16].replace('T', ' ')} UTC, newest release {doc.get('latest') or '?'}")
+    if doc.get("pending"):
+        lines.append(f"  Waiting:      {doc['pending']['version']}: {doc['pending']['reason']}. Run `dridh update` when ready.")
+    if doc.get("held_back"):
+        lines.append(f"  Held back:    {doc['held_back']} (rolled back; `dridh update` installs it again)")
+    if doc.get("last_error"):
+        lines.append(f"  Last failure: {doc['last_error']['version']}: {doc['last_error']['error']}")
+    return lines
+
+
 VIEWS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
+    "update": _update,
+    "update-status": _update_status,
     "health": _health,
     "jev-status": _jev_status,
     "jev-check": _jev_check,

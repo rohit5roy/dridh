@@ -242,7 +242,7 @@ follows the app's light and dark themes. OpenCode's browser version does not loa
 | Is Dridh ready here? | `dridh health` (add `--live` to test Jev). The panels show the same, and warn once when something needs attention. See [Health and activity](docs/architecture/HEALTH-AND-ACTIVITY.md) |
 | Check the setup | `dridh doctor` |
 | Safety | `dridh backup`, `dridh restore`, `dridh integrity`, `dridh recovery` |
-| Upgrade | run the install command again (or `dridh upgrade` after installing a newer wheel) |
+| Updates | automatic: a release that opens the same projects installs itself (at most once a day, when OpenCode starts and no Dridh work is running); one that would not waits for you: `dridh update`. `dridh update status`, `dridh update off`, `dridh update rollback`. See [Updates](docs/architecture/UPDATES.md) |
 | Remove | `dridh uninstall` (restores your original OpenCode configuration if you have not edited it since) |
 
 Commands print readable text in a terminal and JSON when piped; add `--json` to force JSON.
@@ -250,6 +250,7 @@ Commands print readable text in a terminal and JSON when piped; add `--json` to 
 ## Troubleshooting
 
 - **`dridh doctor` fails on OpenCode**: install or upgrade OpenCode to 2.2.5 or later and make sure `opencode` is on PATH.
+- **An automatic update failed or waits**: `dridh update status` says why; the install output is in `dridh/update.log` in the OpenCode configuration. Run `dridh update` to try again.
 - **"modified" managed files**: you or another tool edited a Dridh file in the OpenCode configuration; run `dridh upgrade --force` (originals are backed up first).
 - **The model stops with a free-tier limit**: start a new session (`dridh start`); Dridh continues from its own saved state.
 - **The reviewer shows raw Markdown**: glow is not installed; run the installer again or install glow yourself.

@@ -18,6 +18,7 @@
  * The experimental idle hook is not used, so no workflow correctness depends on it.
  */
 import { Plugin } from "@opencode/plugin"
+import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
@@ -71,6 +72,25 @@ function positiveNumberFromEnvironment(name: string, fallback: number): number {
   return Number.isFinite(raw) && raw > 0 ? raw : fallback
 }
 
+/**
+ * Once per OpenCode start, Dridh checks for a newer release in the background (`dridh update --auto`: at most once a
+ * day; a release that opens the same projects installs itself when no Dridh work is running, any other waits for the
+ * person). Detached and silent: it never delays or disturbs the session. Off with DRIDH_NO_AUTO_UPDATE=1, in CI, or
+ * `dridh update off`.
+ */
+export function startUpdateCheck(executable: string, env: NodeJS.ProcessEnv = process.env, start: typeof spawn = spawn): boolean {
+  const off = (value: string | undefined) => value !== undefined && !["", "0", "false", "no"].includes(value.trim().toLowerCase())
+  if (off(env.DRIDH_NO_AUTO_UPDATE) || off(env.CI) || !executable.trim()) return false
+  try {
+    const child = start(executable, ["update", "--auto"], { detached: true, stdio: "ignore", env })
+    child.on("error", () => {}) // a missing or broken dridh command is reported elsewhere (doctor, health), never here
+    child.unref()
+    return true
+  } catch {
+    return false
+  }
+}
+
 export default Plugin.define({
   id: "dridh.bridge",
   async setup(ctx) {
@@ -81,6 +101,7 @@ export default Plugin.define({
       env: { DRIDH_AGENT_SESSION: "1" }, // every bridge call comes from an agent: Dridh refuses decisions in it
     })
     const workflowTimeoutMs = positiveNumberFromEnvironment("DRIDH_WORKFLOW_TIMEOUT_MS", DEFAULT_WORKFLOW_TIMEOUT_MS)
+    startUpdateCheck(client.executable)
 
     const registration = await ctx.tool.transform((editor) => {
       editor.namespace({ name: "dridh", description: "Dridh runtime bridge tools" })

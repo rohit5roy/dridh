@@ -123,8 +123,22 @@ def _version_text() -> str:
             f"Python executable: {sys.executable}",
             f"Bridge protocol: {dridh.BRIDGE_PROTOCOL_VERSION}",
             f"Runtime location: {package_location}",
+            f"Updates: {_updates_line()}",
         ]
     )
+
+
+def _updates_line() -> str:
+    try:
+        from dridh import updates
+
+        info = updates.status()
+    except Exception:  # noqa: BLE001 - --version must always answer
+        return "unknown"
+    text = "automatic" if info["automatic"] else f"not automatic ({info['off_reason']})"
+    if info.get("updated_at"):
+        text += f", last updated {info['updated_at'][:10]}"
+    return text
 
 
 def _project(value: str | None) -> Path:
@@ -410,6 +424,93 @@ def upgrade_command(
         return
     result = apply_install(plan, force=force)
     _emit({"mode": "apply", **versions, **result, "plan": plan.to_dict()})
+
+
+update_app = typer.Typer(
+    help="Keep Dridh up to date. Safe updates (the new version opens the same projects) install automatically once a day "
+         "when OpenCode starts; one that would not open your current projects waits for you. With no subcommand: check now "
+         "and install the newest release (asking first when it would not open your current projects).",
+    invoke_without_command=True)
+app.add_typer(update_app, name="update")
+
+
+def _update_human_only() -> None:
+    """Replacing Dridh on this computer is a person's step, not an agent's."""
+    from dridh.approvals.human_approval import refuse_agent_session
+
+    refuse_agent_session()
+
+
+def _update_result(result: dict[str, Any]) -> None:
+    _emit(result, "update")
+    if result.get("ok") is False and result.get("action") in ("failed", "busy", "offline"):
+        raise typer.Exit(EXIT_PREREQUISITE_MISSING)
+
+
+@update_app.callback()
+def update_command(
+    ctx: typer.Context,
+    auto: bool = typer.Option(False, "--auto", help="The background check the OpenCode plugin runs: at most once a day, installs "
+                                                    "only a safe release, and only when no Dridh work is running."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Install a release that cannot open your current projects without asking."),
+) -> None:
+    from dridh import updates
+
+    if ctx.invoked_subcommand is not None:
+        return
+    if auto:
+        _emit(updates.auto(), "update")
+        return
+    _update_human_only()
+
+    def confirm(question: str) -> bool:
+        if yes:
+            return True
+        if not sys.stdin.isatty():
+            return False
+        return typer.confirm(question, default=False)
+
+    _update_result(updates.update_now(confirm=confirm))
+
+
+@update_app.command("status")
+def update_status() -> None:
+    """The version here, whether updates are automatic, and what the last check found (no network)."""
+    from dridh import updates
+
+    _emit(updates.status(), "update-status")
+
+
+@update_app.command("off")
+def update_off() -> None:
+    """Stop automatic updates (dridh update still works when you run it)."""
+    from dridh import updates
+
+    _update_human_only()
+    _emit(updates.set_auto(False), "update-status")
+
+
+@update_app.command("on")
+def update_on() -> None:
+    """Turn automatic updates back on."""
+    from dridh import updates
+
+    _update_human_only()
+    _emit(updates.set_auto(True), "update-status")
+
+
+@update_app.command("rollback")
+def update_rollback(yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask first.")) -> None:
+    """Put back the version the last update replaced; the newer one is not installed again automatically."""
+    from dridh import updates
+
+    _update_human_only()
+    previous = updates.status().get("previous")
+    if previous and not yes:
+        if not sys.stdin.isatty() or not typer.confirm(f"Replace Dridh {dridh.__version__} with {previous}?", default=False):
+            _emit({"ok": False, "action": "cancelled", "version": dridh.__version__, "reason": "nothing was changed"}, "update")
+            return
+    _update_result(updates.rollback())
 
 
 @app.command("uninstall")
