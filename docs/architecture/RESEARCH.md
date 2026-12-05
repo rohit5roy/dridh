@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 22.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 23.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -49,7 +49,8 @@
 > execution; a changed `time.idle` proves only that some execution ended, and an outcome comes only from a terminal
 > event matched by sequence (§3.2). Revision 22 makes both pairings exact: a terminal event belongs to an execution only
 > over a continuous event history with no other start between them, and a research operation belongs to an execution
-> only while `time.idle` is unchanged (§3.2).
+> only while `time.idle` is unchanged (§3.2). Revision 23 distinguishes an `idle` that is known to be unset from one that
+> is unavailable, and fails closed on the second (§3.2).
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -542,12 +543,20 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
   does: executions in a session run one after another, and `time.idle` changes on every terminal transition. So the
   plugin attaches the session's `time.idle`, read at the moment of **each** research operation, and Dridh compares it
   with the value recorded at the execution's first research operation:
-  - **equal** (both present and equal, or both absent): no execution has ended since, so the operation belongs to the
-    recorded execution, which is therefore still running;
-  - **different**: the recorded execution has ended. The operation belongs to a later execution; it does **not** show
-    the recorded one running. Dridh settles the recorded execution first (a paired terminal event, or
-    `outcome_unknown`) before the operation is handled, and the operation is treated as the first of a new execution
-    (refused if the session is no longer `OPEN`).
+  The plugin reports each observation as one of three explicit states, never as a bare missing value:
+
+  | Observation | Means |
+  |---|---|
+  | **Value** | `session.get` succeeded and returned `time.idle` |
+  | **Known unset** | `session.get` succeeded on a supported OpenCode version, the response matches the session schema and has its `time` object, and `idle` is absent: in OpenCode's schema that means no execution of this session has completed yet |
+  | **Unavailable** | Anything else: the read failed or timed out, the response lacks `time` or does not match the schema, the plugin could not read it, or the OpenCode version is not one Dridh supports |
+
+  | Comparison with the observation at the execution's first research operation | Decision |
+  |---|---|
+  | Both values, equal | Same execution, still running |
+  | Both known unset | Same execution, still running (no execution of the session has completed yet) |
+  | Different (two different values, or known unset then a value) | The recorded execution has ended. The operation belongs to a later execution and does **not** show the recorded one running. Dridh settles the recorded execution first (a paired terminal event, or `outcome_unknown`), then treats the operation as the first of a new execution (refused if the session is no longer `OPEN`) |
+  | Either observation unavailable | Pairing cannot be established: the recorded execution is settled as `outcome_unknown` (unless a paired terminal event exists), and the operation is not taken as evidence of anything. Unavailable is never read as "unchanged" |
 - **Idempotent, first reason wins.** A transition happens only from `OPEN`. Once a session is `PAUSED`, later signals
   are recorded in its event log but never change the stored reason: a late `interrupted` after the person's `stopped`
   stays `stopped`, and a tool abort followed by the turn's `interrupted` event is one transition. OpenCode's durable
@@ -591,7 +600,8 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
      | Evidence | Decision |
      |---|---|
      | A terminal event, live or replayed, **paired** with the execution (continuous history, no other start between) | Apply its outcome |
-     | `idle` unchanged | No execution has ended: wait for a paired terminal event, or a research operation carrying the same `idle` (which shows this execution is still running), within the turn time limit (part of the session budget, §11); with neither, the outcome is not established |
+     | `idle` unchanged (both values equal, or both known unset) | No execution has ended: wait for a paired terminal event, or a research operation carrying the same `idle` (which shows this execution is still running), within the turn time limit (part of the session budget, §11); with neither, the outcome is not established |
+     | `idle` unavailable now or at the first operation | Not established: `outcome_unknown`. Unavailable is never treated as unchanged |
      | `idle` changed, and no matched terminal event | The execution ended, but its outcome cannot be attributed: not established. The stored `outcome` is shown to the person as "OpenCode's most recent outcome for this conversation, possibly from a later turn", never recorded as this execution's |
      | `busy` changed, or no recorded values | Not established |
 
@@ -1206,6 +1216,10 @@ it:
 - [ ] Pairing with continuous history and no other start: the first terminal after the start is paired, once
 - [ ] A research operation carrying the recorded `idle` keeps the execution running; one carrying a different `idle`
       settles the recorded execution first and is never taken as evidence that it is still running
+- [ ] Known unset versus unavailable: a session with no completed execution (response valid, `time` present, `idle`
+      absent) pairs as known unset; a failed or timed-out read, a response without `time`, a schema mismatch, or an
+      unsupported OpenCode version is unavailable and gives `outcome_unknown`, never "same execution"
+- [ ] Known unset at the first operation, then a value: the recorded execution is settled as ended
 - [ ] An advanced `time.idle` larger than `busy` left by the previous execution is not taken as B having ended
 - [ ] `busy` equal and `idle` unchanged with no further evidence within the turn time limit: `outcome_unknown`; a
       research operation from the execution within the limit keeps it running
