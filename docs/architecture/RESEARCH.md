@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 9.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 10.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -21,7 +21,9 @@
 > whatever the SQLite build or environment (§2.1). Revision 9 brings a minimum build-versus-buy comparison into R8
 > (§5.7) and lists every increment after R7 (§12), classifies search snippets as untrusted discovery data (§3, §16.3),
 > states the Researcher's exact permissions and where each is enforced (§7), and separates request-changes revisions
-> from new sessions (§3).
+> from new sessions (§3). Revision 10 gives comparison cells three states (supported, assumption, missing) with
+> ranges carried through the calculator, defines the scoring boundaries, and states how prices in different currencies
+> are handled (§5.5, §5.7).
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -273,7 +275,7 @@ were replaced, a second process could open the new file and lock it while the fi
 |---|---|---|
 | 1. Ask | Person | A question, problem or objective, for example "Why do refunds sometimes post twice?" |
 | 2. Open a session | Researcher → `research.start` | A research session `RS-NNN` opens (or an existing one resumes) |
-| 3. Plan | Researcher → `research.plan` | Mode, questions, method, source criteria, exclusions. A new plan is a new plan revision. For a comparison, also the options, criteria, scoring rules and proposed weights (§5.7), which **the person confirms** before scoring. |
+| 3. Plan | Researcher → `research.plan` | Mode, questions, method, source criteria, exclusions. A new plan is a new plan revision. For a comparison, also the options, criteria, scoring rules, proposed weights and any assumptions (§5.7), which **the person confirms** (`dridh research confirm`) before scoring. |
 | 4a. Search (web, R8) | Researcher proposes queries, Dridh runs them (`research.search`) | Through the one search provider configured (§16.2). Dridh records the query, provider, time, filters and the returned links, titles and snippets as a **discovery record**. A discovery record is untrusted discovery data: it helps choose what to capture, and is never evidence (§16.3). |
 | 4b. Capture evidence | Researcher asks, Dridh does (`research.capture_code`; web from R8: `research.capture`) | Dridh reads the code or downloads the chosen page, stores the text, records provenance (§5.1) and returns `EV-NNN`. The agent can cite only IDs Dridh issued. |
 | 5. Record findings | Researcher → `research.finding.record` | One claim, a classification (§5.3), the evidence with the exact excerpt. Checked on write. |
@@ -453,7 +455,7 @@ name       := an input name declared in the same record
 Anything else (attributes, indexing, strings, exponentiation, other functions, keyword arguments) is refused at parse
 time.
 
-**Arithmetic.** Python `Decimal` with 28 significant digits. Division by zero, or by an input that evaluates to zero, is
+**Arithmetic.** Python `Decimal` with 28 significant digits. An input may be a range (an assumption, §5.7); ranges are carried with interval arithmetic as defined there. Division by zero, or by an input that evaluates to zero, is
 refused. Intermediate results are never rounded.
 
 | Function | Arguments | Result |
@@ -472,7 +474,7 @@ refused. Intermediate results are never rounded.
 | `*` | Exponents add |
 | `/` | Exponents subtract |
 | `-x`, `round` | Unit unchanged |
-| Conversion | Only on an input, only through a fixed table of exact scale factors within one dimension (for example `ms`↔`s`, `KB`↔`MB` as 1000, `month`↔`year` as 12), declared in the record. **Never between currencies.** |
+| Conversion | Only on an input, only through a fixed table of exact scale factors within one dimension (for example `ms`↔`s`, `KB`↔`MB` as 1000, `month`↔`year` as 12), declared in the record. **Never between currencies**: an exchange rate can enter only as a confirmed assumption input with its own unit, multiplied under the rules above (§5.7). |
 
 The output's unit map must equal the unit the record declares, otherwise the calculation is refused.
 
@@ -504,22 +506,60 @@ A comparison is more than a calculation. It has six parts, all recorded in the s
 | Part | What it is | Who decides |
 |---|---|---|
 | **Options** | What is compared, for example vendors that sell STO on its own, platforms that include it, open-source projects, building in house | Proposed by the Researcher in the plan |
-| **Criteria** | Each with a definition, what counts as evidence for it, a direction (higher or lower is better) and a scoring rule. For STO, for example: channels covered (email, SMS, push), optimisation target (opens, clicks, conversions), per-person or per-segment timing, API availability, fit with the existing sending code, data required, price at our volume, data location, lock-in | Proposed by the Researcher; **confirmed by the person** |
-| **Weights** | One per criterion, summing to 100 | **Confirmed by the person**, with `dridh research criteria RS-NNN` in the terminal (refused in agent sessions), recorded with the plan revision. Changing a weight is a new plan revision. |
-| **Evidence map** | For every option and criterion: the findings that support its value, each citing evidence | The Researcher records it; the validator checks every cell is either supported or marked missing |
-| **Scoring rules** | Fixed per criterion type. A **numeric** value (a price, a count) is scaled linearly between the best and worst values found, through the calculator (§5.5), with units checked. A **categorical** value maps through a table set in the criterion (for example yes = 1, partial = 0.5, no = 0). | Declared with the criterion; applied by Dridh |
-| **Result** | Each option's weighted score, computed by Dridh, never by the model | Dridh |
+| **Criteria** | Each with a definition, what counts as evidence for it, a direction (higher or lower is better), a scoring rule and, for numbers, a unit (one currency for prices). For STO, for example: channels covered (email, SMS, push), optimisation target (opens, clicks, conversions), per-person or per-segment timing, API availability, fit with the existing sending code, data required, price at our volume, data location, lock-in | Proposed by the Researcher; **confirmed by the person** |
+| **Weights** | One per criterion, summing to 100 | **Confirmed by the person** |
+| **Evidence map** | For every option and criterion, one cell in one of three states (below) | The Researcher records it; the validator checks every cell |
+| **Scoring rules** | Fixed per criterion type (below), applied by Dridh | Declared with the criterion |
+| **Result** | Each option's weighted score, as a range when any input is uncertain, computed by Dridh, never by the model | Dridh |
 
-**Missing data is never guessed.** When an option has no supported value for a criterion (for example pricing only
-"on request"), the cell is `MISSING` with the reason. The scorecard then shows, for that option, the score range from
-counting every missing cell as worst to counting it as best, and the dossier lists every missing cell. An option whose
-range overlaps the leader's is reported as **not separable on the evidence**, rather than ranked.
+**Confirmation.** Criteria, weights and assumptions are confirmed together by the person with
+`dridh research confirm RS-NNN` in the terminal (refused in agent sessions). The confirmation is recorded with the plan
+revision it confirms; changing any of them is a new plan revision that needs a new confirmation.
+
+**Cell states.**
+
+| State | Means | Carries |
+|---|---|---|
+| `SUPPORTED` | A value backed by findings that cite evidence | The value, the findings |
+| `ASSUMPTION` | An estimate, not evidence: typically building in house (effort, running cost), or an exchange rate | A point value **or a range** (low to high, the range preferred), the rationale, who proposed it, and the person's confirmation. Never shown as verified. |
+| `MISSING` | No usable value (for example pricing only "on request") | The reason |
+
+The validator refuses a comparison with any cell in no state, an assumption without a confirmation, or a supported
+value whose findings do not resolve.
+
+**Ranges through the calculator.** An input may be a range. The calculator (§5.5) carries ranges with interval
+arithmetic: `[a, b] + [c, d] = [a + c, b + d]`, `[a, b] − [c, d] = [a − d, b − c]`; for `*` and `/` the lowest and
+highest of the four endpoint results; division by a range that contains zero is refused. A calculation that uses any
+assumption is marked as such in its record and in the dossier, and so is every score that depends on it.
+
+**Numeric scoring.** For a criterion, Dridh takes every option's value that is `SUPPORTED` or `ASSUMPTION` (both
+ends of ranges included) and scales linearly between the best and the worst of them to 0..1, following the direction.
+
+| Case | Rule |
+|---|---|
+| All scored values are equal (or only one option has one) | The criterion does not separate the options: every scored option gets 1 for it, and the dossier says the criterion did not separate them |
+| Every option is `MISSING` for the criterion | The criterion is not scored for anyone; its weight is reported as **unscored**, and totals are shown out of the scored weight (for example "62 of 80"), never silently re-weighted |
+| A criterion declares fixed bounds (for example price from 0 to a stated budget) | Scaling uses those bounds instead of the values found, so scores do not move when options change; values outside are clipped and reported |
+| An option is added or removed | The scale can move, so every score is recomputed. A scorecard records the exact option set it was computed over; a changed set is a new scorecard in a new dossier revision |
+
+**Categorical scoring** maps through the table set in the criterion (for example yes = 1, partial = 0.5, no = 0).
+
+**Missing data is never guessed.** For an option with `MISSING` cells, the score is shown as the range from counting
+each missing cell as worst (0) to counting it as best (1), combined with any assumption ranges. Every missing cell and
+every assumption is listed. An option whose range overlaps the leader's is reported as **not separable on the
+evidence**, and a lead that holds only because of assumptions is reported as **depends on assumptions**.
+
+**Currencies.** A price criterion declares one currency. Dridh never converts between currencies on its own. A price
+in another currency is `MISSING` ("priced in USD") unless the person confirms an exchange rate as an `ASSUMPTION`, with
+its unit (for example `INR/USD`), value or range, date and source. The calculator then multiplies by it under the
+normal unit rules (`USD × INR/USD = INR`): an explicit, confirmed input, never a hidden conversion.
 
 **Building in house** is an option like the others. Its values come from findings about the existing code (§5.1) and
-from stated estimates; an estimate is an assumption, listed as such, never a finding.
+from confirmed assumptions, preferably ranges.
 
-**Reproducible.** The scorecard records the options, criteria, rules, weights (with the plan revision that confirmed
-them), every input value with its finding and evidence, and the engine version. Re-running it gives the same result.
+**Reproducible.** The scorecard records the option set, criteria, rules and bounds, weights and assumptions (with the
+plan revision that confirmed them), every cell with its state, value or range and its findings, evidence or rationale,
+and the engine version. Re-running it gives the same result.
 
 ## 6. Storage, backup and retention
 
@@ -616,7 +656,7 @@ everything it cites must have been captured and registered by Dridh.
 | `research.evidence.get` | Researcher, Coordinator, other agents later (read-only) | Captured evidence, returned as data |
 | `research.finding.record`, `research.contradiction.record` | Researcher | Checked on write |
 | `research.calculate` | Researcher | §5.5 |
-| `research.comparison.define`, `research.comparison.map` | Researcher | Options, criteria and scoring rules; the evidence map (§5.7, R8). Weights are confirmed only by the person, with `dridh research criteria` |
+| `research.comparison.define`, `research.comparison.map` | Researcher | Options, criteria, scoring rules and proposed weights and assumptions; the evidence map with cell states (§5.7, R8). Criteria, weights and assumptions are confirmed only by the person, with `dridh research confirm` |
 | `research.comparison.score` | Researcher, Coordinator | Dridh computes the scorecard (§5.7, R8) |
 | `research.validate`, `research.generate` | Researcher, Coordinator | Deterministic |
 
@@ -739,8 +779,14 @@ it:
       discovery record
 - [ ] (R8) A comparison with missing values shows the score range and lists every missing cell; an overlapping option
       is reported as not separable
+- [ ] (R8) Assumptions are never shown as verified, need the person's confirmation, carry ranges through the
+      calculator with interval arithmetic, and a lead that holds only through assumptions is reported as such
+- [ ] (R8) Scoring boundaries: all-equal values, a criterion missing for every option (reported as unscored weight, no
+      silent re-weighting), declared fixed bounds, and recomputation when the option set changes
+- [ ] (R8) A price in another currency is `MISSING` unless a confirmed exchange-rate assumption is supplied; Dridh never
+      converts on its own
 - [ ] (R8) Every scorecard re-computes identically from its recorded inputs, criteria, rules and weights; changing a
-      weight requires a new plan revision confirmed by the person
+      weight or an assumption requires a new plan revision confirmed by the person
 
 **Tests M must ship with** (CI, every pull request, successful and failing paths):
 
