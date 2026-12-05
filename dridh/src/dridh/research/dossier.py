@@ -122,6 +122,9 @@ def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
     card = comparison.latest_scorecard(connection, session_id)
     if card is not None:
         sections["scorecard"] = card
+        sections.setdefault("sensitivity", [
+            f"{s['criterion']} {s['weight_change']} points: leader {s['leader']}{' (changes)' if s['leader_changes'] else ''}"
+            for s in card.get("sensitivity", [])])
     found_by = search.discoveries(connection, session_id)
     if found_by:
         sections["discovery"] = [f"{d['discovery_id']}: \"{d['query']}\" via {d['provider']} on {d['searched_at'][:19]}"

@@ -100,7 +100,11 @@ callees. Use `grep` or `glob` afterwards only for exact text. Finding code is no
 6. `research.validate {session_id}`: mechanical validation. Fix every problem it reports.
 7. `research.generate {session_id, sections: {brief, method, analysis, conclusions, limitations, ...mode sections}}`.
    Codebase mode also needs `code_locations`; problem investigation needs `symptoms`, `hypotheses`, `observations` and
-   `verified_cause`. Conclusions are judgement, kept apart from findings.
+   `verified_cause`; technology needs `compatibility`, `limitations`, `maintenance`; feasibility needs `effort`,
+   `dependencies`, `cost_assumptions`, `risks`; market needs `segments`, `demand_indicators`, `growth_assumptions`;
+   competitive needs `segments`, `competitors`. Comparison and build versus buy get their scorecard and sensitivity
+   from Dridh. Criteria can start from templates (`template`: price, licence, maintenance, integration_effort,
+   data_location, lock_in). Conclusions are judgement, kept apart from findings.
 8. When a budget limit is near, `research.pause {session_id, unanswered: [...]}` and say what remains unanswered.
 
 If any operation is refused because the session is paused or stopped, stop working and tell the person why, in plain
