@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 18.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 19.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -40,7 +40,9 @@
 > `outcome_unknown` reason), fences terminal events to the current execution, and labels declared locality as not
 > independently verified. Revision 18 tracks sequence continuity over all of a session's durable events (so filtered
 > events never look like gaps), makes OpenCode's durable session log an optional, detected recovery path, states what
-> evidence establishes a turn's outcome, and aligns the lifecycle summary in §3.
+> evidence establishes a turn's outcome, and aligns the lifecycle summary in §3. Revision 19 advances a cursor only for
+> its own session's events, replaces the reconnection announcement (plugins never receive it) with a plugin-owned
+> subscription loop, and recovers outcomes from OpenCode's stored session outcome, tied to the right execution.
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -506,7 +508,9 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
   the research session bound to its OpenCode session ID; events for any other session are ignored.
 - **Fenced to the current execution.** Session-level correlation is not enough across a pause and resume: a delayed
   terminal event from an earlier execution must not pause the next one. So Dridh records, for the bound session, the
-  **active execution**: the event ID and the per-session sequence number of its `session.execution.started`. A
+  **active execution**: the event ID and the per-session sequence number of its `session.execution.started`, and its
+  **start time as OpenCode records it** (the session's `time.busy`, which the plugin attaches to the research
+  operations of that execution). That start time identifies the execution in OpenCode's own clock. A
   terminal event (`interrupted`, `failed`, `succeeded`) is applied only when its sequence number comes after that
   start, and only once per execution; anything older, or for an execution already ended, is logged and ignored. On
   resume Dridh clears the active execution and waits for the next `started` event.
@@ -521,6 +525,9 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
   103 is normal, not a gap. So the plugin keeps, per bound session, a cursor advanced by **every** durable event it
   receives, and filters for the execution events only after updating the cursor. A **gap** is a jump in that cursor
   (an event number skipped), never a jump between execution events.
+- **One cursor per session.** The subscription is global: it carries every conversation's events. A cursor advances
+  only for events whose durable aggregate ID equals its bound OpenCode session ID; events of other conversations, and
+  events with no durable envelope, never move it.
 - **The live stream is lossy.** The subscription delivers live events only: it takes event-type filters and a stop
   signal but no replay position, and events are missed while the plugin is disconnected, not running, or too slow to
   keep up. Sequence numbers make duplicates harmless and reveal a gap, but cannot recover what was missed.
@@ -530,16 +537,29 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
   experimental set). So it is an **optional recovery path**: Dridh detects at runtime whether it is reachable, uses it
   to replay from the last cursor when it is, and never depends on it. Because it is experimental, its use is covered
   by the OpenCode compatibility tests and switched off when it disappears or changes shape.
-- **Reconciliation** therefore runs when the plugin starts, on every reconnection (OpenCode announces one on the
-  stream), and whenever a gap is seen in a bound session, for every research session that has an active execution
-  without a terminal event:
+- **The plugin owns the subscription.** Server-side plugins never receive OpenCode's connection announcement
+  (`server.connected` is excluded from the plugin event types), so reconnection is not something to wait for. The
+  plugin runs the subscription in its own loop: when the stream ends or fails, it re-subscribes with a growing delay,
+  and treats every re-subscription as a possible loss.
+- **Reconciliation** therefore runs during plugin setup, after every re-subscription, and whenever a gap is seen in a
+  bound session, for every research session that has an active execution without a terminal event:
   1. **Replay** from the last cursor through the durable log, when it is available. A replayed terminal event
      (`succeeded`, `failed`, `interrupted`) **establishes** the outcome, applied with the same fencing as a live one.
-  2. Otherwise, read the session's current activity through the plugin's supported operations:
-     - **running** establishes only that the execution is still active: keep waiting for its terminal event;
-     - **idle** does **not** establish how the last execution ended (it may have succeeded, failed or been interrupted).
-  3. A session whose outcome is not established by a terminal event, live or replayed, is stored `PAUSED` with reason
-     **`outcome_unknown`**, never `interrupted`, `failed` or a success: a missing event proves nothing about the turn.
+  2. Otherwise, read the session with the plugin's `session.get`. OpenCode stores, per session, the `outcome` of the
+     last **completed** execution (`succeeded`, `failed` or `interrupted`), `time.busy` (the start of the most recent
+     execution) and `time.idle` (the end of the most recent completed one; while an execution runs, `idle` still holds
+     the previous one's end). Dridh compares only OpenCode's own times, never its own clock:
+
+     | Session information | Dridh |
+     |---|---|
+     | `busy` equals the active execution's recorded start, and `idle` is absent or earlier than `busy` | Still running: keep waiting; any stored `outcome` belongs to a previous execution and is ignored |
+     | `busy` equals the recorded start, `idle` is not earlier than `busy`, and `outcome` is present | Completed: the `outcome` is this execution's, and is applied with the same rules as a terminal event |
+     | `busy` is later than the recorded start | A later execution has started: this one ended unseen, and the stored `outcome` (if any) belongs to the later one |
+     | No `outcome`, or no recorded start to compare with | Not established |
+
+  3. A session whose outcome is not established by a terminal event (live or replayed) or by the matching stored
+     outcome is stored `PAUSED` with reason **`outcome_unknown`**, never `interrupted`, `failed` or a success: a
+     missing event proves nothing about the turn.
   4. Every reconciliation is logged with its source (live event, replayed event, activity read) and what it
      concluded.
 - An interrupted or failed session resumes exactly like a stopped one.
@@ -1127,7 +1147,17 @@ it:
       treated as a gap; a skipped number in the all-events cursor is
 - [ ] With the durable log available, a missed terminal event is recovered by replay from the cursor and applied with
       fencing; with it unavailable, or changed in shape, Dridh falls back without error
-- [ ] An idle session with no terminal event, live or replayed, becomes `outcome_unknown`; a running one keeps waiting
+- [ ] Interleaved events of two conversations: each cursor advances only for its own session's events, and neither
+      sees a false gap or applies the other's terminal event
+- [ ] The subscription ending or failing is followed by re-subscription with a growing delay and then reconciliation;
+      nothing depends on receiving `server.connected`
+- [ ] Reconciliation from `session.get`: a completed execution whose `time.busy` equals the recorded start recovers
+      its stored `succeeded`, `failed` or `interrupted`
+- [ ] A previous execution's `succeeded` with a new execution still running (`busy` later than `idle`, `busy` equal to
+      the recorded start) is not taken as the current execution's result: Dridh keeps waiting
+- [ ] A later execution than the recorded one (`busy` later than the recorded start): the stored outcome is not
+      applied, and the session becomes `outcome_unknown`
+- [ ] No stored outcome, or no recorded start: `outcome_unknown`; a running execution keeps waiting
 - [ ] Fencing: a late terminal event from execution A, arriving after the session was resumed and execution B started,
       does not change B or the session; a terminal event older than the active execution's start is ignored
 - [ ] A loopback endpoint with an undeclared upstream, or a local proxy with a remote upstream, is never reported as
