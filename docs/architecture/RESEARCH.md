@@ -60,7 +60,8 @@
 > contract for the OpenCode desktop app and the terminal panel (§8.4), says where approval happens (§9), places the UI
 > work in the existing increments (§12), and adds real-app end-to-end tests (§14). Revision 28 fixes the §3.2 state
 table and the `awaiting_resume` wording, adds `vendored_from` and `copied_from` and separates a web publisher's owner
-from its domain, with unknown ownership never counting as independent (§5.1, §5.4), and adds UI recovery tests (§14).
+from its domain, with unknown ownership never counting as independent (§5.1, §5.4), and adds UI recovery tests and
+> separate tests for the direct approval commands, which must record the same decision as the terminal panel (§14).
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -1426,6 +1427,13 @@ it:
   - [ ] Every dossier revision has its hash and the reproducibility block (§8.1)
   - [ ] Approval is bound to the exact dossier revision hash; a wrong or outdated typed confirmation is rejected
   - [ ] Approve, reject and request-changes are unavailable to agents and to every bridge operation
+  - [ ] **Direct command route** (`dridh research approve`, `reject`, `request-changes`, tested separately from the
+        terminal panel): the correct typed confirmation records the decision; a wrong confirmation, or a stale or
+        wrong dossier revision hash, is rejected and records nothing; the command is refused inside an agent session
+        and without an interactive terminal, and records nothing
+  - [ ] **Both routes agree:** for the same dossier revision and the same choice, the direct command and the terminal
+        panel record the same decision (type `RESEARCH_DECISION`, subject `RESEARCH_DOSSIER`, revision hash, outcome
+        and reviewer), compared field by field in the stored state
   - [ ] An approved dossier revision never changes
   - [ ] A paused session never produces a dossier, let alone an approved one
 - **R8, external research security**
