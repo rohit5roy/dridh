@@ -27,6 +27,8 @@ ALLOWED: dict[str, frozenset[str]] = {
     "research.pause": frozenset({RESEARCHER}),
     "research.plan": frozenset({RESEARCHER}),
     "research.capture_code": frozenset({RESEARCHER}),
+    "research.code.call_paths": frozenset({RESEARCHER}),
+    "research.git.history": frozenset({RESEARCHER}),
     "research.search": frozenset({RESEARCHER}),
     "research.capture": frozenset({RESEARCHER}),
     "research.evidence.get": frozenset({RESEARCHER, COORDINATOR}),
@@ -41,7 +43,7 @@ ALLOWED: dict[str, frozenset[str]] = {
 }
 RESEARCH_OPERATIONS = frozenset(ALLOWED)
 # Operations that change a session and therefore pass the execution, open-session and budget checks first.
-SESSION_WRITES = frozenset({"research.plan", "research.capture_code", "research.search", "research.capture",
+SESSION_WRITES = frozenset({"research.plan", "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture",
                             "research.finding.record", "research.contradiction.record", "research.calculate",
                             "research.comparison.define", "research.comparison.map", "research.comparison.score",
                             "research.generate", "research.pause"})
@@ -153,6 +155,20 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
                                          root=repository.root, path=str(payload.get("path", "")),
                                          lines=tuple(lines) if isinstance(lines, list) and len(lines) == 2 else None,
                                          excerpts=[tuple(e) for e in payload.get("excerpts") or []], actor=actor)
+        if operation == "research.code.call_paths":
+            from dridh.research import codebase
+
+            repository = repositories.get(workspace, payload.get("repository"))
+            return codebase.call_paths(connection, workspace, session_id=session_id, symbol=str(payload.get("symbol", "")),
+                                       direction=str(payload.get("direction", "callers")), depth=int(payload.get("depth", 2)),
+                                       repository=repository.name, root=repository.root, actor=actor)
+        if operation == "research.git.history":
+            from dridh.research import codebase
+
+            repository = repositories.get(workspace, payload.get("repository"))
+            return codebase.history(connection, workspace, session_id=session_id, repository=repository.name,
+                                    root=repository.root, path=payload.get("path"), text=payload.get("text"),
+                                    change=payload.get("change"), limit=int(payload.get("limit", 10)), actor=actor)
         if operation == "research.finding.record":
             fields = {k: payload.get(k) for k in ("claim", "classification", "claim_kind", "reasoning", "why_unverified",
                                                   "contradiction_id", "limitations", "assumptions", "numbers", "question")
