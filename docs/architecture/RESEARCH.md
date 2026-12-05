@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 19.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 20.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -43,6 +43,8 @@
 > evidence establishes a turn's outcome, and aligns the lifecycle summary in §3. Revision 19 advances a cursor only for
 > its own session's events, replaces the reconnection announcement (plugins never receive it) with a plugin-owned
 > subscription loop, and recovers outcomes from OpenCode's stored session outcome, tied to the right execution.
+> Revision 20 stops relying on timestamp order (millisecond timestamps collide, and OpenCode advances `time.idle`): a
+> stored outcome is applied only when `time.idle` has changed since the execution started.
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -509,8 +511,10 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
 - **Fenced to the current execution.** Session-level correlation is not enough across a pause and resume: a delayed
   terminal event from an earlier execution must not pause the next one. So Dridh records, for the bound session, the
   **active execution**: the event ID and the per-session sequence number of its `session.execution.started`, and its
-  **start time as OpenCode records it** (the session's `time.busy`, which the plugin attaches to the research
-  operations of that execution). That start time identifies the execution in OpenCode's own clock. A
+  **session times as OpenCode recorded them at that execution's first research operation**: `time.busy` (its start)
+  and `time.idle` (the end of the previous completed execution, or absent), which the plugin reads with
+  `session.get` and attaches. Terminal events, live or replayed, are matched by sequence number; these times serve only
+  the fallback below. A
   terminal event (`interrupted`, `failed`, `succeeded`) is applied only when its sequence number comes after that
   start, and only once per execution; anything older, or for an execution already ended, is logged and ignored. On
   resume Dridh clears the active execution and waits for the next `started` event.
@@ -546,16 +550,20 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
   1. **Replay** from the last cursor through the durable log, when it is available. A replayed terminal event
      (`succeeded`, `failed`, `interrupted`) **establishes** the outcome, applied with the same fencing as a live one.
   2. Otherwise, read the session with the plugin's `session.get`. OpenCode stores, per session, the `outcome` of the
-     last **completed** execution (`succeeded`, `failed` or `interrupted`), `time.busy` (the start of the most recent
-     execution) and `time.idle` (the end of the most recent completed one; while an execution runs, `idle` still holds
-     the previous one's end). Dridh compares only OpenCode's own times, never its own clock:
+     last **completed** execution, `time.busy` (the start of the most recent execution) and `time.idle` (the end of
+     the most recent completed one; while an execution runs, `idle` still holds the previous one's end).
+     **Timestamp order is not evidence.** Timestamps are milliseconds, so an execution can start in the same
+     millisecond as the previous one ended, and OpenCode advances `time.idle` by at least one millisecond when
+     terminals collide. So Dridh never compares `idle` with `busy`. It asks only whether `idle` has **changed** since
+     the execution's first research operation: `idle` changes only when an execution ends, and while `busy` still
+     equals the recorded start, the only execution that can have ended is this one.
 
-     | Session information | Dridh |
+     | Session information, compared with the values recorded at the execution's first research operation | Dridh |
      |---|---|
-     | `busy` equals the active execution's recorded start, and `idle` is absent or earlier than `busy` | Still running: keep waiting; any stored `outcome` belongs to a previous execution and is ignored |
-     | `busy` equals the recorded start, `idle` is not earlier than `busy`, and `outcome` is present | Completed: the `outcome` is this execution's, and is applied with the same rules as a terminal event |
-     | `busy` is later than the recorded start | A later execution has started: this one ended unseen, and the stored `outcome` (if any) belongs to the later one |
-     | No `outcome`, or no recorded start to compare with | Not established |
+     | `busy` equal, `idle` changed (present now and different from the recorded value, or newly present), `outcome` present | This execution ended: its `outcome` is applied with the same rules as a terminal event |
+     | `busy` equal, `idle` unchanged | This execution has **not** ended in OpenCode's records: it is still running, or OpenCode stopped without recording an end. Plugins cannot read whether a session is running, so Dridh waits for evidence: a terminal event, or another research operation from this execution (which proves it is running). With neither within the research turn's time limit (configurable, part of the session budget, §11), the outcome is not established |
+     | `busy` different from the recorded start | Another execution has started since: this one ended unseen, and the stored `outcome` may belong to the other |
+     | No recorded values, or no `outcome` | Not established |
 
   3. A session whose outcome is not established by a terminal event (live or replayed) or by the matching stored
      outcome is stored `PAUSED` with reason **`outcome_unknown`**, never `interrupted`, `failed` or a success: a
@@ -1151,11 +1159,17 @@ it:
       sees a false gap or applies the other's terminal event
 - [ ] The subscription ending or failing is followed by re-subscription with a growing delay and then reconciliation;
       nothing depends on receiving `server.connected`
-- [ ] Reconciliation from `session.get`: a completed execution whose `time.busy` equals the recorded start recovers
-      its stored `succeeded`, `failed` or `interrupted`
-- [ ] A previous execution's `succeeded` with a new execution still running (`busy` later than `idle`, `busy` equal to
-      the recorded start) is not taken as the current execution's result: Dridh keeps waiting
-- [ ] A later execution than the recorded one (`busy` later than the recorded start): the stored outcome is not
+- [ ] Reconciliation from `session.get`: with `busy` equal to the recorded start and `idle` changed since the
+      execution's first research operation, the stored `succeeded`, `failed` or `interrupted` is recovered
+- [ ] Timestamp collision: execution A ends and execution B starts in the same millisecond (`busy` = `idle`), and A's
+      `succeeded` is stored. While B runs, `idle` is unchanged, so A's outcome is never applied to B; when B ends and
+      OpenCode advances `idle`, B's own outcome is applied
+- [ ] An advanced `time.idle` larger than `busy` left by the previous execution is not taken as B having ended
+- [ ] `busy` equal and `idle` unchanged with no further evidence within the turn time limit: `outcome_unknown`; a
+      research operation from the execution within the limit keeps it running
+- [ ] A previous execution's `succeeded` with a new execution still running (`busy` equal to the recorded start, `idle`
+      unchanged) is not taken as the current execution's result: Dridh keeps waiting
+- [ ] A different execution than the recorded one (`busy` not equal to the recorded start): the stored outcome is not
       applied, and the session becomes `outcome_unknown`
 - [ ] No stored outcome, or no recorded start: `outcome_unknown`; a running execution keeps waiting
 - [ ] Fencing: a late terminal event from execution A, arriving after the session was resumed and execution B started,
