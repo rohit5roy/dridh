@@ -35,6 +35,10 @@ dependencies = [
 # Local embedding model (decision D-15). Large (ONNX Runtime + model download), so optional: without it Code
 # Reacher uses a deterministic hashing embedder and reports itself as degraded.
 embeddings = ["fastembed==0.9.1"]
+# Internet research (R8): main-text extraction, PDFs, registered domains from a bundled Public Suffix List, and copied-
+# text detection. Optional: without it, web capture uses Dridh's plain HTML-to-text reader, refuses PDFs, and treats
+# registered domains and copies more conservatively.
+research-web = ["trafilatura==2.4.0", "pypdf==7.2.0", "tldextract==5.4.0", "rapidfuzz==3.14.7"]
 
 [dependency-groups]
 dev = [

@@ -116,6 +116,20 @@ def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
         if finding["classification"] == "UNVERIFIED":
             limitations.append(f"{finding['finding_id']} is unverified: {finding['why_unverified']}")
     validation = findings.validate(connection, workspace, session_id)
+    from dridh.research import comparison, search
+
+    sections = dict(sections)
+    card = comparison.latest_scorecard(connection, session_id)
+    if card is not None:
+        sections["scorecard"] = card
+    found_by = search.discoveries(connection, session_id)
+    if found_by:
+        sections["discovery"] = [f"{d['discovery_id']}: \"{d['query']}\" via {d['provider']} on {d['searched_at'][:19]}"
+                                 f"{' (fallback)' if d['fallback_used'] else ''}: {len(d['results'])} results" for d in found_by]
+    if any(e["type"] == "WEB" and e["source"].get("via_proxy") for e in register):
+        limitations.append("Some web pages were captured through the configured proxy; the proxy resolved their names.")
+    if any(e["source"].get("authenticated") for e in register):
+        limitations.append("GitHub metadata was read with the configured token (authenticated access).")
     return {
         "schema": SCHEMA,
         "standards_version": STANDARDS_VERSION,
@@ -150,6 +164,10 @@ def _cell(text: Any) -> str:
 
 
 def _block(value: Any) -> list[str]:
+    if isinstance(value, dict) and value.get("engine_version", "").startswith("dridh-scorecard"):
+        from dridh.research.comparison import scorecard_markdown
+
+        return scorecard_markdown(value)
     if isinstance(value, list):
         return [f"- {item}" for item in value] or ["- (none)"]
     if isinstance(value, dict):
@@ -173,9 +191,16 @@ def render(dossier: dict[str, Any]) -> str:
     rows = ["| Evidence | Source | Captured | State |", "|---|---|---|---|"]
     for item in dossier["evidence"]:
         source = item["source"]
-        where = (f"{source.get('repository')}:{source.get('path')} lines {source.get('lines', ['?', '?'])[0]}-"
-                 f"{source.get('lines', ['?', '?'])[1]} @ {str(source.get('commit') or 'no commit')[:12]}"
-                 if item["type"] == "CODE" else source.get("final_url") or source.get("url", ""))
+        if item["type"] == "CODE" and source.get("kind") == "commit":
+            where = f"{source.get('repository')} commit {source.get('commit')}"
+        elif item["type"] == "CODE":
+            lines = source.get("lines") or ["?", "?"]
+            where = (f"{source.get('repository')}:{source.get('path')} lines {lines[0]}-{lines[1]} @ "
+                     f"{str(source.get('commit') or 'no commit')[:12]}")
+        else:
+            where = (f"{source.get('final_url') or source.get('url', '')} ({source.get('registered_domain')}, owner "
+                     f"{source.get('owner')}{', via proxy' if source.get('via_proxy') else ''}"
+                     f"{', published ' + str(source['published']) if source.get('published') else ''})")
         state = ", ".join(s for s in (item["succession"].lower(), item["freshness"].lower(),
                                       "uncommitted" if item["uncommitted"] else "", "reused" if item["reused"] else "") if s)
         rows.append(f"| {item['evidence_id']}@{item['revision']} | {_cell(where)} | {item['captured_at'][:19]} | {state} |")

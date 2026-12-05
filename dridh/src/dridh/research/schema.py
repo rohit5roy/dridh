@@ -280,6 +280,62 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
       PRIMARY KEY (session_id, revision)
     )""",
     *_immutable("research_dossier", "dossier revisions"),
+    # ------------------------------------------------------------------ web research and comparisons (R8)
+    """CREATE TABLE IF NOT EXISTS research_discovery (
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      id TEXT NOT NULL CHECK (id GLOB 'D-[0-9][0-9][0-9]*'),
+      query TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      filters_json TEXT NOT NULL DEFAULT '{}',
+      results_json TEXT NOT NULL,
+      fallback_used INTEGER NOT NULL CHECK (fallback_used IN (0, 1)),
+      searched_by TEXT NOT NULL,
+      searched_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, id)
+    )""",
+    *_immutable("research_discovery", "discovery records"),
+    """CREATE TABLE IF NOT EXISTS research_owner (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      domain TEXT NOT NULL,
+      owner TEXT NOT NULL CHECK (length(trim(owner)) > 0),
+      basis TEXT NOT NULL CHECK (basis IN ('legal_notice','ownership_list','person')),
+      detail TEXT NOT NULL DEFAULT '',
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS research_owner_by_domain ON research_owner(domain, id)",
+    *_immutable("research_owner", "publisher ownership records"),
+    """CREATE TABLE IF NOT EXISTS research_confirmation (
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      plan_revision INTEGER NOT NULL,
+      comparison_sha256 TEXT NOT NULL CHECK (length(comparison_sha256) = 64),
+      confirmed_by TEXT NOT NULL,
+      confirmed_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, plan_revision),
+      FOREIGN KEY (session_id, plan_revision) REFERENCES research_plan(session_id, revision)
+    )""",
+    *_immutable("research_confirmation", "comparison confirmations"),
+    """CREATE TABLE IF NOT EXISTS research_comparison_map (
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      revision INTEGER NOT NULL CHECK (revision >= 1),
+      plan_revision INTEGER NOT NULL,
+      cells_json TEXT NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, revision)
+    )""",
+    *_immutable("research_comparison_map", "evidence maps"),
+    """CREATE TABLE IF NOT EXISTS research_scorecard (
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      revision INTEGER NOT NULL CHECK (revision >= 1),
+      plan_revision INTEGER NOT NULL,
+      map_revision INTEGER NOT NULL,
+      scorecard_json TEXT NOT NULL,
+      computed_by TEXT NOT NULL,
+      computed_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, revision)
+    )""",
+    *_immutable("research_scorecard", "scorecards"),
     """CREATE TABLE IF NOT EXISTS research_capture_pruned (
       content_sha256 TEXT PRIMARY KEY,
       pruned_by TEXT NOT NULL,

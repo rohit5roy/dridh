@@ -55,7 +55,7 @@ export const SEARCH_FIRST_MESSAGE =
 // would record one is refused before it runs; Dridh's commands also refuse when DRIDH_AGENT_SESSION is set.
 export const SHELL_TOOLS = ["bash", "shell"] as const
 export const DECISION_COMMAND =
-  /\bdridh\b[^\n;&|]*\b(?:approve|signoff|review-lot|release|deliver\s+merge|execute\s+start|feature\s+complete|automation\s+(?:dependency|signoff|qualify|run|resume)|research\s+(?:reject|request-changes|confirm|stop|resume|close|prune))\b/i
+  /\bdridh\b[^\n;&|]*\b(?:approve|signoff|review-lot|release|deliver\s+merge|execute\s+start|feature\s+complete|automation\s+(?:dependency|signoff|qualify|run|resume)|research\s+(?:reject|request-changes|confirm|stop|resume|close|prune|owner))\b/i
 export const DECISION_REFUSED_MESSAGE =
   "Agents cannot record approvals, releases or other decisions. Tell the person which Dridh command to run in their terminal."
 

@@ -102,6 +102,15 @@ def code_facts(read: CodeRead, text: str, start: int, end: int) -> dict[str, Any
 def _between(a: dict[str, Any], b: dict[str, Any]) -> list[tuple[str, str]]:
     """Relationships between the code facts of two captures, each with the reason it was found."""
     found: list[tuple[str, str]] = []
+    if a.get("kind") == "web" and b.get("kind") == "web":
+        from dridh.research.web_independence import similar
+
+        if a["path"] == b["path"]:
+            return [("same_source", "the same page")]
+        pairs = [(x, y) for x in a.get("excerpts", []) for y in b.get("excerpts", []) if similar(x, y)]
+        return [("copied_from", "near-identical text: copied or syndicated")] if pairs else []
+    if a.get("kind") == "web" or b.get("kind") == "web":
+        return []
     same_file = a["repository"] == b["repository"] and a["path"] == b["path"]
     if same_file:
         found.append(("same_source", f"both are {a['repository']}:{a['path']}"))
