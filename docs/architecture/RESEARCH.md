@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 3.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 5.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -8,7 +8,10 @@
 > succession versus freshness (§5.2), source relationships for independence (§5.4) and the exact formula and unit
 > semantics (§5.5). Revision 4 adds the implementation baseline (§16): three layers, the tools for each component, the
 > web search step and its records, capture that connects only to the address it checked, public-only GitHub access,
-> and what validation can and cannot prove (§5.6).
+> and what validation can and cannot prove (§5.6). Revision 5 uses the recorded database hash in crash recovery and
+> defines a stable database hash (§2.1), preflights multi-project rollback and makes it resumable (§2.3), adds proxy
+> credential and destination requirements (§7), limits text similarity to flagging copies (§5.4) and states the
+> evidence search strategy (§16.2).
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -66,20 +69,28 @@ recovery:
 | 1. Lock | Take the workspace migration lock (two OpenCode windows never migrate the same database) | Nothing changed |
 | 2. Back up | The existing backup routine (`dridh backup`): an SQLite online snapshot plus every file under `.opencode/dridh/`, written atomically. It refuses destinations inside the workspace, so pre-migration backups go to `$XDG_DATA_HOME/dridh/backups/<workspace-id>/pre-migration-20-to-21-<time>.zip` (default `~/.local/share/dridh/…`). | No backup, no migration; the database is untouched |
 | 3. Verify the backup | Re-open the archive: the snapshot passes `integrity_check`, reports the source schema version, its ledger chain verifies, and the archive's file list and hashes match what was written | The migration does not start; the bad archive is removed |
-| 4. Intent record | Write `state/migration-intent.json` atomically: from, to, backup path and hash, the database's hash before | Recovery (below) finds no intent or an intent with an untouched database |
+| 4. Intent record | Write `state/migration-intent.json` atomically: from, to, backup path and hash, and the database's **stable hash** (below) before migration | Recovery (below) finds no intent, or an intent whose database still has its recorded hash |
 | 5. Migrate and check, in one transaction | `BEGIN IMMEDIATE`; every step; then inside the same transaction `PRAGMA integrity_check`, `PRAGMA foreign_key_check` and the ledger chain verification; then the new `schema_version` in `meta` and the `schema_migration` log row (from, to, Dridh version, time, backup path); then `COMMIT` | Any failure rolls back: the version and log row were never visible, the database is exactly as before |
 | 6. Finish | Record the post-migration snapshot (§2.3), then delete the intent record | Recovery completes these steps |
 
 The schema version and the migration log row become visible only at `COMMIT`, and only after every check has passed
 inside the transaction. SQLite's atomic commit guarantees that a crash leaves either the old database or the new one.
 
-**Crash recovery,** run whenever Dridh opens a workspace that has an intent record:
+**Stable database hash.** Hashing the live database file is unreliable: recent writes may still sit in the WAL file,
+and SQLite may lay out identical content differently. Dridh therefore hashes the database's **content**: SHA-256 over
+a canonical dump (every table's schema, then its rows in primary-key order, values in a fixed encoding), read inside
+one read transaction so the WAL is included. The same hash is used in the intent record, crash recovery and the
+rollback manifest (§2.3).
 
-| Database version found | Meaning | Action |
+**Crash recovery,** run whenever Dridh opens a workspace that has an intent record, before anything else reads or
+writes it (the migration lock keeps other processes waiting):
+
+| Found | Meaning | Action |
 |---|---|---|
-| Equal to `from` | The commit never happened | Database is the original; delete the intent and migrate afresh (a new backup is taken) |
-| Equal to `to` | The commit happened, step 6 did not finish | Complete step 6 |
-| Anything else, or the database fails `integrity_check` | Not a state migration can produce | Refuse to open; name the verified backup and `dridh restore` |
+| Version `from`, stable hash equals the recorded one | The commit never happened, and nothing touched the database | It is the original: delete the intent and migrate afresh (a new backup is taken) |
+| Version `from`, stable hash differs | The database changed after the intent was written, which a correct run cannot produce | **Refuse to open.** Keep the intent, name the verified backup, explain the choice: `dridh restore` the backup, or `dridh recovery migration --continue`, which after a typed confirmation and a passing integrity check treats the current database as the original and migrates it afresh with a new backup |
+| Version `to`, integrity, foreign-key and ledger checks pass | The commit happened; step 6 did not finish | Complete step 6 |
+| Anything else (another version, or a failed check) | Not a state a migration can produce | Refuse to open; name the verified backup and `dridh restore` |
 
 **Tested** (see §14): a fixture database for every supported source version migrated to the newest, plus failure
 injection at every step above, in CI on every pull request.
@@ -99,22 +110,41 @@ person, as today. A release without `min_migratable_schema` keeps today's exact-
 ### 2.3 Rollback after a migration
 
 Once a project's database is migrated, the older Dridh cannot open it, so `dridh update rollback` has to put the
-pre-migration state back, and must never do that over work done since.
+pre-migration state back, and must never do that over work done since. One update can migrate several projects (a
+feature can span repositories), so rollback treats them as one unit.
 
-**Post-migration snapshot.** At step 6 of §2.1 Dridh records, per migrated project, a manifest of SHA-256 hashes of the
-**migration-owned state**: the database (after a WAL checkpoint) and every file under `.opencode/dridh/state/`,
-including `state/research/`, except locks, logs and the intent record. The updater keeps the list of projects this
-Dridh version migrated, with their manifests and backup paths.
+**Post-migration snapshot.** At step 6 of §2.1 Dridh records, per migrated project, a manifest: the database's stable
+hash (§2.1) and the SHA-256 of every file under `.opencode/dridh/state/`, including `state/research/`, except locks,
+logs and the intent record. The updater keeps the list of projects this Dridh version migrated, with their manifests
+and backup paths.
 
-**Rollback** recomputes each manifest:
+**Phase 1: preflight. Nothing is changed.** For every project on the list:
 
-- **Unchanged** (manifest identical): the project's `.opencode/dridh/state/` is restored from its pre-migration backup;
-  files created since migration are removed with it (there are none, or the manifest would differ).
-- **Changed** (any hash differs, or files were added or removed): rollback **refuses**, naming every changed project and
-  what changed. Nothing is restored for any project.
-- **`--discard-changes`:** restores anyway after a typed confirmation that names the projects. The newer state is never
-  deleted: each project's current `.opencode/dridh/state/` is moved aside to
-  `state-discarded-<version>-<time>/` first, so it can be recovered by hand.
+1. Recompute the manifest and compare it with the recorded one: unchanged, or the exact files and database that
+   changed, appeared or disappeared.
+2. Verify the pre-migration backup as in §2.1 step 3.
+3. Check the project is not in use (the workspace lock is free) and there is room to move its state aside.
+
+Rollback is allowed only when **every** project is unchanged and **every** backup verifies (or, with
+`--discard-changes`, when every backup verifies). Otherwise it refuses and reports every project's result. Nothing has
+been touched.
+
+**Phase 2: restore,** only after the preflight passed:
+
+1. Write a rollback intent record in the updater's state (`<OpenCode config>/dridh/rollback-intent.json`): the
+   projects, their backups and the order.
+2. Per project: move `.opencode/dridh/state/` aside (`state-discarded-<version>-<time>/`, or `state-pre-rollback-…`
+   when unchanged), extract the backup into a temporary folder beside it, check it, then rename it into place. Each
+   project switches in one rename, never half-restored.
+3. Mark each project done in the intent record; when all are done, reinstall the previous Dridh version and delete the
+   intent.
+
+**If rollback is interrupted,** the next `dridh update rollback` (or any Dridh start) finds the rollback intent and
+resumes it: projects marked done are skipped, a project whose state was moved aside but not replaced is completed from
+its backup. It never ends with some projects on the new version and others on the old one without saying so.
+
+**`--discard-changes`:** after a typed confirmation that names every changed project and what changed. The newer state
+is never deleted: it is the folder moved aside in phase 2.
 
 ## 3. How research is performed
 
@@ -258,7 +288,11 @@ records its **relationships** to evidence already in the session, from Git and C
   since a test written from the implementation's assumptions confirms only agreement.
 - Implementation and documentation (`documents_symbol`) are independent when not `same_change`.
 - Two repositories are independent unless one is generated from or vendors the other.
-- Web (later): different publishers by registered domain, and not a copy of each other (excerpt similarity).
+- Web (later): different publishers by registered domain, and not a copy of each other.
+
+Text similarity (RapidFuzz, web only) can only **disqualify**: excerpts that are near copies of each other are treated
+as one source. A low similarity score never establishes independence; independence comes only from the relationship
+rules above and the publisher.
 
 Every CORROBORATED finding stores the relationship analysis that qualified it, so a reviewer sees why the sources
 count as independent. The finding also records whether its claim is behavioural or about intent.
@@ -372,9 +406,18 @@ workspace administration, approvals and every non-research operation regardless 
 - **Every redirect** goes through the same resolve-check-connect step; a redirect limit applies.
 - **Proxies.** Proxy settings from the environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) are ignored, so they
   cannot route around the checks. Where the network only allows traffic through a proxy (common in companies), web
-  capture works only if the person explicitly sets `research.web.proxy` in `dridh.yaml`. Then the proxy resolves
-  names, so Dridh can no longer check addresses itself: the dossier and `dridh research status` say so, and private
-  address protection depends on that proxy.
+  capture works only if the person explicitly configures one:
+  - `research.web.proxy.url` in `dridh.yaml` holds the proxy address without credentials;
+    `research.web.proxy.credentials_env` names the environment variable holding them. Credentials are never written
+    to configuration, logs, discovery records or dossiers.
+  - The proxy resolves names, so Dridh can no longer check addresses itself. **The proxy must enforce its own
+    destination restrictions**: a proxy that can reach internal company services could otherwise fetch them for
+    Dridh. Choosing a proxy that does so is the responsibility of the person who configures it; `dridh research
+    status` and the setup command say so plainly.
+  - Dridh still refuses literal private, loopback and metadata addresses and names that resolve to them locally
+    before sending anything to the proxy.
+  - Every capture made through a proxy is marked in its evidence record, and the dossier's method section states that
+    proxy-based capture was used.
 - **Dedicated security tests:** rebinding (first answer public, second private), redirects to private addresses,
   IPv6 and IPv4-mapped forms, decimal and octal IP notations, metadata addresses, environment proxies being ignored,
   oversized and slow responses.
@@ -488,7 +531,9 @@ it:
 **Agreed before R8 starts** (not needed for the first release):
 
 - [ ] Search providers, discovery records and no silent fallback (§16.3)
-- [ ] Address-pinned capture, redirect and proxy rules, and their security tests (§7)
+- [ ] Address-pinned capture, redirect and proxy rules (destination restrictions, credentials from the environment
+      only, never logged, proxy use marked in evidence and dossier), and their security tests (§7)
+- [ ] Text similarity only disqualifies copies, never establishes independence (§5.4)
 - [ ] Public-only GitHub access by default; authenticated access as an explicit setting (§16.2)
 
 **Tests M must ship with** (CI, every pull request, successful and failing paths):
@@ -499,11 +544,17 @@ it:
 - [ ] A failing check inside the transaction (integrity, foreign keys, ledger) rolls back: version and log unchanged
 - [ ] A backup that fails verification stops the migration before it starts
 - [ ] Crash recovery: after the backup, after the intent record, after `COMMIT` before step 6; each reaches a defined state
+- [ ] Recovery refuses when the database is still at `from` but its stable hash differs from the intent record, and
+      `dridh recovery migration --continue` proceeds only after the typed confirmation
+- [ ] The stable hash is equal for the same content regardless of WAL state and page layout, and differs for any change
 - [ ] A database newer than this Dridh is refused, untouched
 - [ ] Two processes migrating one workspace at once: one migrates, the other waits and then opens the migrated database
 - [ ] Rollback restores unchanged projects exactly (hash of the restored state equals the pre-migration backup's)
 - [ ] Rollback refuses when the database changed, when a file under `state/` changed, and when one was added or removed
 - [ ] `--discard-changes` requires the typed confirmation, restores, and keeps the newer state in `state-discarded-…`
+- [ ] Several migrated projects with only one changed: rollback refuses and **no** project is restored
+- [ ] A missing or corrupt backup for one project: preflight refuses, nothing is restored
+- [ ] Rollback interrupted after some projects: the next run resumes and completes, none left half-restored
 
 ## 15. Decisions recorded
 
@@ -538,7 +589,7 @@ access an optional installation (`dridh[research-web]`).
 | **Web search adapter** (R8) | One interface, interchangeable providers configured like Jev's (§16.3): SearXNG (self-hosted, its JSON API enabled in its own settings), Brave Search API, Tavily, Exa. HTTP through `urllib`. Not offered: Bing Web Search (retired in 2025) and Google Custom Search JSON API (closed to new customers). Scraping engines without an API is not supported. | None |
 | **Evidence capture service** (R8 for the web; code from R1) | Web: `urllib` with the address-pinned connection of §7, `ipaddress` and `socket` for the checks, **trafilatura** to extract a page's main text, **pypdf** for PDFs. Pages that need JavaScript: **Playwright** as a separate optional capability, off by default. Code: the `git` command (`rev-parse`, `ls-tree`, `hash-object`, `blame`) and Code Reacher. Normalisation: `unicodedata` plus whitespace rules. | Web only: trafilatura, pypdf (optional extra); Playwright separately |
 | **GitHub metadata** (R8) | The public GitHub REST API without credentials by default (GitHub allows about 60 unauthenticated requests an hour). Dridh **never** reuses a `gh` login or `GITHUB_TOKEN` silently. Authenticated access is a separate setting the person turns on, and the dossier states it was used. | None |
-| **Evidence store** (R1) | The workspace SQLite database for records, protected by triggers that refuse updates and deletes (as human decisions are today). Captured text in content-addressed files `state/research/blobs/<sha256>`, compressed with `zlib`, hash re-checked on every read. FTS5 for word search and the existing sqlite-vec for search by meaning. | None |
+| **Evidence store** (R1) | The workspace SQLite database for records, protected by triggers that refuse updates and deletes (as human decisions are today). Captured text in content-addressed files `state/research/blobs/<sha256>`, compressed with `zlib`, hash re-checked on every read. **Search over evidence: SQLite FTS5 (word search) only in the first release.** Search by meaning comes later and reuses Code Reacher's FastEmbed embedder with sqlite-vec (which stores and searches vectors but does not make them), only when the `embeddings` extra is installed; the hashing fallback is not used for evidence. | None |
 | **Research calculator** (R3) | A small parser written for Dridh implementing §5.5, `decimal`, and Dridh's own unit map. Never `eval` or "safe eval" libraries; not Pint (bigger than needed; no currency conversion is wanted). | None |
 | **Research validator** (R2) | Pydantic for records, Dridh's document-contract framework for the mode rules, exact excerpt matching on normalised text, Git and Code Reacher for relationships (§5.4). Web (R8): **tldextract** with a bundled Public Suffix List (offline) for registered domains, **RapidFuzz** to spot copied text. Jev for the advisory review only (§5.6). | Web only: tldextract, RapidFuzz (optional extra) |
 | **Dossier generator** (R5) | Plain Python building the Markdown from the JSON, as the Ideator does today; deterministic JSON (sorted keys, stable order); Mermaid text for diagrams. No template library at first. | None |
