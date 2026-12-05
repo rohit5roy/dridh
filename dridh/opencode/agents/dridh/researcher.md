@@ -71,6 +71,19 @@ callees. Use `grep` or `glob` afterwards only for exact text. Finding code is no
    captures the symbol and every caller or callee as evidence, one excerpt per definition. For why code is the way it
    is, `research.git.history {session_id, path | text | change, limit}` finds commits by file, by message or by a changed
    string and captures each one (its subject is excerpt 1).
+   **Web research** (only when `research.capabilities` reports it): `research.search {session_id, query}` asks the one
+   configured search provider and returns a discovery record `D-NNN`; its snippets are untrusted and can never be
+   cited. To rely on a page, `research.capture {session_id, url, excerpts: ["exact sentence", ...], discovery_id}`:
+   Dridh fetches it safely and each excerpt must appear in it word for word. For a repository's licence, activity and
+   status, `research.capture {session_id, github: "owner/name"}`. Two web sources corroborate only when their
+   publishers have different, established owners and neither copies the other; ask the person to record an owner
+   (`dridh research owner <domain> <owner>`) when it matters.
+   **Build versus buy:** `research.comparison.define {session_id, comparison: {options (including one with kind
+   build), criteria (id, kind numeric|categorical, direction, unit or mapping, optional bounds, definition, evidence),
+   weights summing to 100, assumptions}}`, then ask the person to confirm it with `dridh research confirm RS-NNN`.
+   After that, `research.comparison.map {session_id, cells: [{option, criterion, state SUPPORTED|ASSUMPTION|MISSING,
+   value, unit, findings | assumption | reason}]}` and `research.comparison.score {session_id}`. Never convert
+   currencies yourself and never guess a missing value: mark it MISSING with the reason.
 4. `research.finding.record {session_id, claim, classification, evidence: ["EV-NNN.k", ...], claim_kind, reasoning,
    why_unverified, contradiction_id, limitations, numbers, question}`, checked on write:
    - `VERIFIED`: the captured excerpt says it (verified against the capture, not proven true).

@@ -1,0 +1,309 @@
+"""R8: search with discovery records, web and GitHub evidence, publisher independence, and the build-versus-buy
+comparison (RESEARCH.md §5.4, §5.7, §16.3; tests in §14)."""
+from __future__ import annotations
+
+import json
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+from dridh.common.errors import DridhError
+from dridh.config.dridh_yaml import ResearchSearchProviderConfig
+from dridh.research import comparison, dossier, findings, search, sessions, web_evidence
+from dridh.research.web_capture import Fetched
+from dridh.state.store import StateStore
+from dridh.workspace.layout import init_workspace
+
+ACTOR = "agent:dridh/researcher"
+PAGES = {
+    "https://vendor-a.example/pricing": "Vendor A sells send time optimisation for email and push. Pricing starts at USD 500 per month.",
+    "https://vendor-a-blog.example/news": "Vendor A sells send time optimisation for email and push. Pricing starts at USD 500 per month.",
+    "https://review.example/sto": "Our review: Vendor A supports push STO, and email.",
+    "https://vendor-b.example/docs": "Vendor B offers STO as part of its engagement platform, for email, SMS and push.",
+}
+
+
+@pytest.fixture
+def project(tmp_path: Path):
+    root = tmp_path / "notify"
+    root.mkdir()
+    info, _ = init_workspace(root, mode="new")
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        sessions.start(connection, info, question="Build or buy STO?", mode="codebase", actor=ACTOR)
+        sessions.record_plan(connection, "RS-001", {"questions": ["Who sells STO?"], "method": "web"}, ACTOR)
+    return info
+
+
+def run(info, fn, *args, **kwargs):
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        return fn(connection, *args, **kwargs)
+
+
+def fake_fetch(url, proxy=None, **_limits):  # noqa: ANN001
+    body = f"<html><head><title>{url}</title></head><body><p>{PAGES[url]}</p></body></html>".encode()
+    return Fetched(url=url, final_url=url, status=200, content_type="text/html", body=body, via_proxy=proxy is not None)
+
+
+def capture(info, url: str, quotes: list[str], **kwargs) -> str:
+    record = run(info, web_evidence.capture_page, info, session_id="RS-001", url=url, quotes=quotes, actor=ACTOR,
+                 fetcher=fake_fetch, **kwargs)
+    return f"{record['evidence_id']}.1"
+
+
+# ------------------------------------------------------------------------------------------------- search
+
+
+def provider(name: str, kind: str = "searxng") -> ResearchSearchProviderConfig:
+    return ResearchSearchProviderConfig(name=name, kind=kind, base_url=f"https://{name}.example")
+
+
+def answer(results: list[dict]) -> bytes:
+    return json.dumps({"results": results}).encode()
+
+
+def test_only_the_first_provider_is_asked_unless_fallback_is_on(project) -> None:
+    asked: list[str] = []
+
+    def down(request, _timeout):
+        asked.append(request.full_url.split("/")[2])
+        raise urllib.error.URLError("down")
+
+    with pytest.raises(DridhError, match="did not answer"):
+        run(project, search.search, session_id="RS-001", query="send time optimization API", actor=ACTOR,
+            providers=[provider("first"), provider("second")], fallback=False, transport=down)
+    assert asked == ["first.example"]
+
+    def second_works(request, _timeout):
+        asked.append(request.full_url.split("/")[2])
+        if "first" in request.full_url:
+            raise urllib.error.URLError("down")
+        return answer([{"url": "https://vendor-a.example/pricing", "title": "Pricing", "content": "STO from USD 500"}])
+
+    asked.clear()
+    record = run(project, search.search, session_id="RS-001", query="send time optimization API", actor=ACTOR,
+                 providers=[provider("first"), provider("second")], fallback=True, transport=second_works)
+    assert asked == ["first.example", "second.example"] and record["fallback_used"] and record["provider"] == "second"
+    assert record["results"][0] == {"rank": 1, "url": "https://vendor-a.example/pricing", "title": "Pricing",
+                                    "snippet": "STO from USD 500"}
+
+
+def test_keys_come_only_from_the_named_variable(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    brave = ResearchSearchProviderConfig(name="brave", kind="brave", key_env="BRAVE_SEARCH_API_KEY")
+    with pytest.raises(DridhError, match="BRAVE_SEARCH_API_KEY"):
+        run(project, search.search, session_id="RS-001", query="q", actor=ACTOR, providers=[brave], fallback=False,
+            transport=lambda r, t: b"{}")
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "test-value")
+    seen = {}
+
+    def capture_headers(request, _timeout):
+        seen.update(dict(request.header_items()))
+        return json.dumps({"web": {"results": []}}).encode()
+
+    run(project, search.search, session_id="RS-001", query="q", actor=ACTOR, providers=[brave], fallback=False,
+        transport=capture_headers)
+    assert seen.get("X-subscription-token") == "test-value"
+    with StateStore(project.state_db, project.workspace_id) as store:
+        assert "test-value" not in json.dumps([tuple(r) for r in store.read().execute("SELECT * FROM research_discovery")])
+
+
+def test_a_discovery_record_can_never_be_cited(project) -> None:
+    run(project, search.search, session_id="RS-001", query="q", actor=ACTOR, providers=[provider("first")],
+        fallback=False, transport=lambda r, t: answer([{"url": "https://vendor-a.example/pricing", "title": "t"}]))
+    for ref in ("D-001", "D-001.1"):
+        with pytest.raises(DridhError):
+            run(project, findings.record_finding, project, session_id="RS-001", claim="x", classification="VERIFIED",
+                evidence=[ref], actor=ACTOR)
+
+
+# ----------------------------------------------------------------------------------------- web evidence
+
+
+def test_a_web_capture_records_its_provenance_and_needs_verbatim_quotes(project) -> None:
+    ref = capture(project, "https://vendor-a.example/pricing", ["Vendor A sells send time optimisation for email and push."])
+    record = run(project, web_evidence.evidence.get, project, ref.split(".")[0], with_text=True)
+    source = record["source"]
+    assert source["registered_domain"] == "vendor-a.example" and source["owner"] == "unknown"
+    assert source["final_url"] == "https://vendor-a.example/pricing" and source["content_type"] == "text/html"
+    assert record["type"] == "WEB" and "Pricing starts at USD 500 per month." in record["text"]
+    with pytest.raises(DridhError, match="word for word"):
+        capture(project, "https://vendor-a.example/pricing", ["Vendor A is the best"])
+
+
+def test_unknown_owners_never_corroborate_and_copied_text_is_one_source(project) -> None:
+    a = capture(project, "https://vendor-a.example/pricing", ["Vendor A sells send time optimisation for email and push."])
+    copy = capture(project, "https://vendor-a-blog.example/news", ["Vendor A sells send time optimisation for email and push."])
+    review = capture(project, "https://review.example/sto", ["Vendor A supports push STO, and email."])
+    with pytest.raises(DridhError) as unknown:
+        run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A offers push STO.",
+            classification="CORROBORATED", evidence=[a, review], actor=ACTOR)
+    assert "independence is unknown" in " ".join(unknown.value.details)
+    run(project, web_evidence.record_owner, "vendor-a.example", "Vendor A Inc.", "person", "cli:person")
+    run(project, web_evidence.record_owner, "review.example", "Independent Reviews Ltd", "legal_notice", "cli:person")
+    run(project, web_evidence.record_owner, "vendor-a-blog.example", "Someone Else", "person", "cli:person")
+    with pytest.raises(DridhError) as copied:  # different owners, but the same text: one source
+        run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A offers push STO.",
+            classification="CORROBORATED", evidence=[a, copy], actor=ACTOR)
+    assert "copied_from" in " ".join(copied.value.details)
+    finding = run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A offers push STO.",
+                  classification="CORROBORATED", evidence=[a, review], actor=ACTOR)  # owners confirmed after capture
+    assert "different owners" in finding["independence"]["qualified_by"]["reason"]
+
+
+def test_different_owners_corroborate_and_the_same_owner_does_not(project) -> None:
+    run(project, web_evidence.record_owner, "vendor-a.example", "Vendor A Inc.", "person", "cli:person")
+    run(project, web_evidence.record_owner, "review.example", "Independent Reviews Ltd", "person", "cli:person")
+    a = capture(project, "https://vendor-a.example/pricing", ["Vendor A sells send time optimisation for email and push."])
+    review = capture(project, "https://review.example/sto", ["Vendor A supports push STO, and email."])
+    finding = run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A offers push STO.",
+                  classification="CORROBORATED", evidence=[a, review], actor=ACTOR)
+    assert "different owners" in finding["independence"]["qualified_by"]["reason"]
+    run(project, web_evidence.record_owner, "vendor-b.example", "Vendor A Inc.", "person", "cli:person")
+    b = capture(project, "https://vendor-b.example/docs", ["Vendor B offers STO as part of its engagement platform, for email, SMS and push."])
+    with pytest.raises(DridhError) as same:
+        run(project, findings.record_finding, project, session_id="RS-001", claim="x", classification="CORROBORATED",
+            evidence=[a, b], actor=ACTOR)
+    assert "both publishers are owned by Vendor A Inc." in " ".join(same.value.details)
+
+
+def test_github_metadata_is_public_by_default(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "never-used")
+    seen = {}
+
+    def transport(request):
+        seen.update(dict(request.header_items()))
+        return json.dumps({"full_name": "acme/sto", "license": {"spdx_id": "Apache-2.0"}, "stargazers_count": 10,
+                           "archived": False, "pushed_at": "2026-11-01T00:00:00Z"}).encode()
+
+    record = run(project, web_evidence.github_metadata, project, session_id="RS-001", repo="acme/sto", actor=ACTOR,
+                 transport=transport)
+    assert "Authorization" not in seen and record["source"]["authenticated"] is False
+    assert [e["text"].strip() for e in record["excerpts"]][:1] == ["licence: Apache-2.0"]
+
+
+# ---------------------------------------------------------------------------------------------- comparison
+
+
+DEFINITION = {
+    "options": [{"id": "vendor-a", "kind": "buy"}, {"id": "vendor-b", "kind": "buy"}, {"id": "build", "kind": "build"}],
+    "criteria": [
+        {"id": "price", "kind": "numeric", "direction": "lower", "unit": "INR/month", "bounds": ["0", "500000"],
+         "definition": "Monthly price at our volume", "evidence": "a pricing page or a confirmed estimate"},
+        {"id": "channels", "kind": "categorical", "direction": "higher", "mapping": {"all": "1", "some": "0.5", "none": "0"},
+         "definition": "Email, SMS and push covered", "evidence": "product documentation"},
+        {"id": "latency", "kind": "numeric", "direction": "lower", "unit": "s",
+         "definition": "Scheduling latency", "evidence": "documentation"},
+    ],
+    "weights": {"price": "50", "channels": "30", "latency": "20"},
+    "assumptions": [{"id": "build-cost", "value": ["200000", "400000"], "unit": "INR/month", "rationale": "two engineers"}],
+}
+
+
+def define(info) -> dict:
+    return run(info, comparison.define, "RS-001", json.loads(json.dumps(DEFINITION)), ACTOR)
+
+
+def confirm(info, digest: str, revision: int) -> dict:
+    return run(info, comparison.confirm, "RS-001", expected_revision=revision, expected_sha256=digest[:12], reviewer="Ada")
+
+
+def test_a_definition_must_include_building_and_weights_summing_to_100(project) -> None:
+    for broken in ({**DEFINITION, "options": [{"id": "a", "kind": "buy"}, {"id": "b", "kind": "buy"}]},
+                   {**DEFINITION, "weights": {"price": "60", "channels": "30", "latency": "20"}},
+                   {**DEFINITION, "weights": {"price": "80", "channels": "20"}}):
+        with pytest.raises(DridhError):
+            run(project, comparison.define, "RS-001", json.loads(json.dumps(broken)), ACTOR)
+
+
+def test_scoring_needs_the_persons_confirmation_of_the_exact_comparison(project) -> None:
+    proposed = define(project)
+    with pytest.raises(DridhError, match="not confirmed"):
+        run(project, comparison.score, "RS-001", ACTOR)
+    with pytest.raises(DridhError, match="another plan revision"):
+        run(project, comparison.confirm, "RS-001", expected_revision=proposed["revision"], expected_sha256="0" * 12, reviewer="Ada")
+    confirm(project, proposed["comparison_sha256"], proposed["revision"])
+    changed = run(project, comparison.define, "RS-001", {**json.loads(json.dumps(DEFINITION)),
+                                                          "weights": {"price": "40", "channels": "40", "latency": "20"}}, ACTOR)
+    assert changed["comparison_sha256"] != proposed["comparison_sha256"]
+    assert run(project, comparison.confirmation, "RS-001") is None  # the old confirmation does not carry over
+
+
+def test_the_confirmation_is_refused_to_agents(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    proposed = define(project)
+    monkeypatch.setenv("DRIDH_AGENT_SESSION", "1")
+    with pytest.raises(DridhError, match="agent session"):
+        confirm(project, proposed["comparison_sha256"], proposed["revision"])
+
+
+def scored(project, cells: list[dict]) -> dict:
+    proposed = define(project)
+    confirm(project, proposed["comparison_sha256"], proposed["revision"])
+    run(project, comparison.record_map, "RS-001", cells, ACTOR)
+    return run(project, comparison.score, "RS-001", ACTOR)
+
+
+def finding(project) -> str:
+    ref = capture(project, "https://vendor-a.example/pricing", ["Pricing starts at USD 500 per month."])
+    return run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A prices in USD.",
+               classification="VERIFIED", evidence=[ref], actor=ACTOR)["finding_id"]
+
+
+def test_the_scorecard_follows_the_rules(project) -> None:
+    f = finding(project)
+    card = scored(project, [
+        {"option": "vendor-a", "criterion": "price", "state": "SUPPORTED", "value": "800000", "unit": "INR/month", "findings": [f]},
+        {"option": "vendor-b", "criterion": "price", "state": "SUPPORTED", "value": "800000", "unit": "INR/month", "findings": [f]},
+        {"option": "build", "criterion": "price", "state": "ASSUMPTION", "assumption": "build-cost"},
+        {"option": "vendor-a", "criterion": "channels", "state": "SUPPORTED", "value": "some", "findings": [f]},
+        {"option": "vendor-b", "criterion": "channels", "state": "SUPPORTED", "value": "all", "findings": [f]},
+        {"option": "build", "criterion": "channels", "state": "MISSING", "reason": "not designed yet"},
+        {"option": "vendor-a", "criterion": "latency", "state": "MISSING", "reason": "not published"},
+        {"option": "vendor-b", "criterion": "latency", "state": "MISSING", "reason": "not published"},
+        {"option": "build", "criterion": "latency", "state": "MISSING", "reason": "not measured"},
+    ])
+    price = next(c for c in card["criteria"] if c["criterion"] == "price")
+    assert price["scores"]["vendor-a"]["score"] == ["0", "0"]  # fixed bounds win: both over budget score 0, not 1
+    assert price["note"] == "fixed bounds"
+    assert next(c for c in card["criteria"] if c["criterion"] == "latency")["unscored"] is True
+    assert card["scored_weight"] == "80"  # out of the scored weight, never re-weighted
+    results = {r["option"]: r for r in card["results"]}
+    assert results["build"]["missing"] == ["channels", "latency"] and results["build"]["uses_assumptions"]
+    assert results["build"]["total"][0] != results["build"]["total"][1]  # a range: missing counts 0..1, assumption range
+    assert card["confirmed"]["confirmed_by"] == "human:Ada" and card["engine_version"].startswith("dridh-scorecard")
+    assert run(project, comparison.score, "RS-001", ACTOR)["results"] == card["results"]  # reproducible
+
+
+def test_a_price_in_another_currency_is_refused_unless_calculated_with_a_confirmed_rate(project) -> None:
+    f = finding(project)
+    proposed = define(project)
+    confirm(project, proposed["comparison_sha256"], proposed["revision"])
+    with pytest.raises(DridhError, match="currency"):
+        run(project, comparison.record_map, "RS-001", [
+            {"option": "vendor-a", "criterion": "price", "state": "SUPPORTED", "value": "500", "unit": "USD/month", "findings": [f]}], ACTOR)
+
+
+def test_every_cell_must_have_a_state_and_supported_values_must_resolve(project) -> None:
+    proposed = define(project)
+    confirm(project, proposed["comparison_sha256"], proposed["revision"])
+    with pytest.raises(DridhError, match="Every option and criterion needs a cell"):
+        run(project, comparison.record_map, "RS-001", [
+            {"option": "vendor-a", "criterion": "price", "state": "MISSING", "reason": "on request"}], ACTOR)
+    with pytest.raises(DridhError):
+        run(project, comparison.record_map, "RS-001", [
+            {"option": "vendor-a", "criterion": "price", "state": "SUPPORTED", "value": "1", "unit": "INR/month",
+             "findings": ["F-999"]}], ACTOR)
+
+
+def test_the_build_versus_buy_dossier_shows_the_scorecard_and_how_sources_were_found(project) -> None:
+    run(project, search.search, session_id="RS-001", query="STO vendors", actor=ACTOR, providers=[provider("first")],
+        fallback=False, transport=lambda r, t: answer([{"url": "https://vendor-a.example/pricing", "title": "t"}]))
+    f = finding(project)
+    scored(project, [{"option": o, "criterion": c, "state": "SUPPORTED", "findings": [f],
+                      **({"value": "100000", "unit": "INR/month"} if c == "price" else {"value": "all"} if c == "channels"
+                         else {"value": "5", "unit": "s"})}
+                     for o in ("vendor-a", "vendor-b", "build") for c in ("price", "channels", "latency")])
+    result = run(project, dossier.generate, project, session_id="RS-001", actor=ACTOR,
+                 sections={"brief": "b", "method": "m", "analysis": "a", "conclusions": ["c"], "code_locations": ["none"]})
+    text = (project.project_root / result["path"]).read_text()
+    assert "## Scorecard" in text and "| vendor-a |" in text and "## How sources were found" in text
+    assert "D-001" in text and "owner unknown" in text

@@ -82,7 +82,7 @@ def capabilities(workspace: WorkspaceInfo) -> dict[str, Any]:
     web = bool(search)
     modes = []
     for mode in ALL_MODES:
-        if mode in FIRST_RELEASE_MODES:
+        if mode in FIRST_RELEASE_MODES or mode in GENERAL_MODES:
             available, why = True, ""
         elif mode in WEB_MODES or mode in MARKET_MODES:
             available, why = web, "" if web else "needs a web search provider in dridh.yaml (research.search)"

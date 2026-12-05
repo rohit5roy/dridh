@@ -231,3 +231,39 @@ def research_dossier(session: str = typer.Argument(...), project: str | None = P
     _, store = _store(project)
     with store:
         _cli()._emit({"session_id": session, "revisions": dossiers.dossier_revisions(store.read(), session)})
+
+
+@research_app.command("confirm")
+def research_confirm(session: str = typer.Argument(...), reviewer: str = REVIEWER, project: str | None = PROJECT) -> None:
+    """Confirm the comparison exactly as proposed: options, criteria, rules, weights and assumptions, together.
+    Any later change is a new plan revision that needs confirming again."""
+    import json as _json
+
+    from dridh.research import comparison
+
+    _human_only()
+    info, store = _store(project)
+    with store:
+        definition, revision, digest = comparison.current(store.read(), session)
+    summary = _json.dumps(definition, indent=2, sort_keys=True)
+    _cli()._confirm(comparison.confirmation_text(session, revision, digest),
+                    f"{session} comparison, plan revision {revision}, SHA-256 {digest}\n{summary}")
+    with store, store.transaction() as connection:
+        result = comparison.confirm(connection, session, expected_revision=revision, expected_sha256=digest,
+                                    reviewer=reviewer)
+    _cli()._emit(result)
+
+
+@research_app.command("owner")
+def research_owner(domain: str = typer.Argument(..., help="A domain, e.g. vendor.example"),
+                   owner: str = typer.Argument(..., help="The organisation that owns it"),
+                   basis: str = typer.Option("person", "--basis", help="person (you confirm it) or legal_notice"),
+                   detail: str = typer.Option("", "--detail", help="Where it says so, e.g. the legal notice's URL"),
+                   project: str | None = PROJECT) -> None:
+    """Record who owns a publisher's domain, so independence between web sources can be established."""
+    from dridh.research import web_evidence
+
+    _human_only()
+    info, store = _store(project)
+    with store, store.transaction() as connection:
+        _cli()._emit(web_evidence.record_owner(connection, domain, owner, basis, _cli()._operator(), detail))
