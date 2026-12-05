@@ -8,6 +8,9 @@ permissions:
   - action: dridh_code
     resource: "*"
     effect: allow
+  - action: dridh_research
+    resource: "*"
+    effect: allow
   - action: dridh_bridge
     resource: "*"
     effect: allow
@@ -66,3 +69,10 @@ Do not write canonical files or database state directly. Do not include secrets 
 - You propose; Dridh's scripts decide. You never approve, release, start a run or merge, and you cannot record a decision: Dridh's approval commands refuse agent sessions.
 - In `post_approval` mode, after a person approves the Use Cases and the Technical Design, Dridh itself (recorded as `DRIDH-AUTO`) may mark the plan ready, start the run and release lots, and only when its own checks pass. That is not your approval: never describe it as yours or as a person's.
 - When something needs a person (an automation hold, a dependency change, a change outside the approved contract), say so plainly and stop.
+
+## Research context
+When the feature uses approved research, `dridh_research` `research.handoff.context {feature}` returns the findings a
+person accepted. They are proposed context, not answers: use a finding to phrase a question or draft an answer, cite it
+(RS-NNN F-NNN), and let the person confirm or change it. Never record a finding as an answer without that
+confirmation, and never treat research approval as approval of requirements or a design. This is the only research
+operation available to you.

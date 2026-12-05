@@ -267,3 +267,32 @@ def research_owner(domain: str = typer.Argument(..., help="A domain, e.g. vendor
     info, store = _store(project)
     with store, store.transaction() as connection:
         _cli()._emit(web_evidence.record_owner(connection, domain, owner, basis, _cli()._operator(), detail))
+
+
+FINDINGS = typer.Argument(..., metavar="F-NNN...", help="The findings to accept.")
+
+
+@research_app.command("accept")
+def research_accept(session: str = typer.Argument(...), findings_: list[str] = FINDINGS,
+                    reviewer: str = REVIEWER, project: str | None = PROJECT) -> None:
+    """Accept findings of the approved dossier for the Ideator and Technical Designer, as proposed context only."""
+    from dridh.research import handoff
+
+    _human_only()
+    if not sys.stdin.isatty():
+        from dridh.common.errors import DridhError, ErrorCode
+
+        raise DridhError(ErrorCode.AUTHORIZATION_DENIED, "Accepting findings needs an interactive terminal.")
+    info, store = _store(project)
+    with store, store.transaction() as connection:
+        _cli()._emit(handoff.accept(connection, session, list(findings_), reviewer))
+
+
+@research_app.command("evidence-view")
+def research_evidence_view(session: str = typer.Argument(...), project: str | None = PROJECT) -> None:
+    """Each finding with what it cites, each evidence revision with its relationships and state, and a Mermaid graph."""
+    from dridh.research import handoff
+
+    info, store = _store(project)
+    with store:
+        _cli()._emit(handoff.evidence_view(store.read(), info, session))

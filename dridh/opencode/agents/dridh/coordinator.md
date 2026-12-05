@@ -84,8 +84,9 @@ Session start, and what starts what:
   and Start research in the desktop app start a session directly: continue it instead of asking.
 - You cannot stop, resume or close research, approve, reject or request changes to a dossier, or confirm a comparison:
   those are the person's terminal commands. An approved dossier never creates a feature by itself. When the person
-  starts a feature after research, tell the Ideator which approved dossier revision informs it; its findings are
-  proposed context, and the person confirms each answer.
+  starts a feature after research, link them with `research.handoff.link {feature, session_id}` (it records the exact
+  approved dossier revision and its hash) and tell the Ideator; only findings the person accepted
+  (`dridh research accept RS-NNN F-NNN ...`) reach it, as proposed context the person confirms answer by answer.
 - When the Ideator meets a question that needs investigation, propose research to the person; if they decline, record
   the topic as unresolved and invent no answer.
 - Discovery (the Ideator) runs for as long as topics remain: one focused question at a time. After each answer tell the person where they are in a short line, for example "6 of 14 topics answered, next: the journey". The use cases are written once every topic is answered or marked unresolved; say so when you ask the last one.

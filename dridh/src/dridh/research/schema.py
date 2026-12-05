@@ -336,6 +336,31 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
       PRIMARY KEY (session_id, revision)
     )""",
     *_immutable("research_scorecard", "scorecards"),
+    # ------------------------------------------------------------------ hand-off (R10)
+    """CREATE TABLE IF NOT EXISTS research_acceptance (
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      finding_id TEXT NOT NULL,
+      dossier_revision INTEGER NOT NULL,
+      markdown_sha256 TEXT NOT NULL,
+      accepted_by TEXT NOT NULL,
+      accepted_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, finding_id, dossier_revision),
+      FOREIGN KEY (session_id, finding_id) REFERENCES research_finding(session_id, id),
+      FOREIGN KEY (session_id, dossier_revision) REFERENCES research_dossier(session_id, revision)
+    )""",
+    *_immutable("research_acceptance", "accepted findings"),
+    """CREATE TABLE IF NOT EXISTS research_feature_link (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      feature_id TEXT NOT NULL REFERENCES feature(id),
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      dossier_revision INTEGER NOT NULL,
+      markdown_sha256 TEXT NOT NULL,
+      linked_by TEXT NOT NULL,
+      linked_at TEXT NOT NULL,
+      UNIQUE (feature_id, session_id, dossier_revision),
+      FOREIGN KEY (session_id, dossier_revision) REFERENCES research_dossier(session_id, revision)
+    )""",
+    *_immutable("research_feature_link", "research links"),
     """CREATE TABLE IF NOT EXISTS research_capture_pruned (
       content_sha256 TEXT PRIMARY KEY,
       pruned_by TEXT NOT NULL,
