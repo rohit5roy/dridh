@@ -32,6 +32,10 @@ FULL_REQUIRED_SCREENSHOTS = (
     "20-pull-requests-merged",
     "21-automation-waiting",
     "22-automation-auto-release",
+    "23-research-status",
+    "24-research-documents",
+    "25-research-dossier",
+    "26-research-stopped",
 )
 
 MULTI_ONLY_REQUIRED_SCREENSHOTS = (

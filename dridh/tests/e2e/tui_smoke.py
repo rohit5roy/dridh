@@ -651,6 +651,72 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
     for needle in ("recent decisions", "🤖 Dridh", "● Dridh pilot corpus", "Plan ready for execution"):  # Dridh's checks, and a person by name
         if needle not in shown:
             raise StepFailed(f"22-automation-auto-release: {needle!r} is not shown")
+    capture_research(smoke, project.parent / f"{project.name}-research", dridh)
+
+
+def research_state(database: Path, session: str) -> tuple[str, str | None]:
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as connection:
+        row = connection.execute("SELECT state, pause_reason FROM research_session WHERE id=?", (session,)).fetchone()
+    return (row[0], row[1]) if row else ("missing", None)
+
+
+def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
+    """Research in the terminal panel (RESEARCH.md §8.4): the status block shows each session as stored, the Files view
+    lists the Research group with the dossier's status, the reader opens the dossier, and /dridh-research-stop and
+    -resume change the stored state, which the panel then shows."""
+    raw_json = ('"ok"', '"error":')
+    seeded = subprocess.run([str(dridh.with_name("python")), str(Path(__file__).with_name("research_fixture.py")), "prepare", str(project)],  # noqa: S603
+                            capture_output=True, text=True, timeout=120, check=False)
+    if seeded.returncode != 0:
+        raise StepFailed(f"23-research-status: seeding failed: {seeded.stderr[-800:]}")
+    database = project / ".opencode" / "dridh" / "state" / "dridh.sqlite"
+    keys("Escape")
+    keys(f"/cd {project}")
+    time.sleep(1)
+    keys("Enter", "Enter")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("23-research-status", "Research RS-002", forbid=raw_json)
+    shown = screen()
+    for needle in ("Research RS-001  Dossier in review", "/dridh-research-stop", "captures 2 · findings 2"):
+        if needle not in shown:
+            raise StepFailed(f"23-research-status: {needle!r} is not shown")
+    keys("Escape")
+    keys("/dridh-files")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("24-research-documents", "Research RS-001 · in review", forbid=raw_json)
+    for _ in range(12):
+        keys("j")
+    keys("Enter")
+    smoke.wait("25-research-dossier", "Research RS-001 · revision 1", forbid=raw_json)
+    if "a approve" not in screen():
+        raise StepFailed("25-research-dossier: the decision keys are not offered for a dossier in review")
+    keys("Escape")
+    keys("/dridh-research-stop RS-002")
+    time.sleep(1)
+    keys("Enter")
+    deadline = time.time() + 30
+    while research_state(database, "RS-002") != ("PAUSED", "stopped") and time.time() < deadline:
+        time.sleep(0.5)
+    if research_state(database, "RS-002") != ("PAUSED", "stopped"):
+        raise StepFailed(f"26-research-stopped: stored state is {research_state(database, 'RS-002')}")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("26-research-stopped", "Stopped by you", forbid=raw_json)
+    keys("Escape")
+    keys("/dridh-research-resume RS-002")
+    time.sleep(1)
+    keys("Enter")
+    deadline = time.time() + 30
+    while research_state(database, "RS-002")[0] != "OPEN" and time.time() < deadline:
+        time.sleep(0.5)
+    if research_state(database, "RS-002") != ("OPEN", None):
+        raise StepFailed(f"27-research-resumed: stored state is {research_state(database, 'RS-002')}")
+    if research_state(database, "RS-001")[0] != "IN_REVIEW":
+        raise StepFailed("27-research-resumed: the other session changed")
 
 
 if __name__ == "__main__":

@@ -362,7 +362,8 @@ def status(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
                                (session_id,)).fetchone()
     reason = row["pause_reason"]
     shown = ("Closed" if row["state"] == "CLOSED" else REASON_TEXT.get(reason, reason) if row["state"] == "PAUSED"
-             else "Running" if running else "Open")
+             else {"IN_REVIEW": "Dossier in review", "APPROVED": "Dossier approved", "REJECTED": "Dossier rejected"}.get(
+                 row["state"], "Running" if running else "Open"))
     controls = {"OPEN": ["stop", "close"], "PAUSED": ["resume", "close"], "CLOSED": [],
                 "IN_REVIEW": ["close"], "APPROVED": ["close"], "REJECTED": ["close"]}[row["state"]]
     return {

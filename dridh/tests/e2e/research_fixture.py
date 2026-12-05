@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Seed a project for the research journeys of the real-app smokes (RESEARCH.md §8.4, §14).
+
+`research_fixture.py prepare PROJECT` creates a Git repository with a workspace and two research sessions:
+
+* RS-001: codebase research on "Why do refunds post twice?" with captured code, findings and a dossier in review;
+* RS-002: an open session ("Which channels support scheduling?") that the smoke stops and resumes from the panel.
+
+Run with Dridh's own Python. Prints the project and the two session IDs as JSON.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ACTOR = "agent:dridh/researcher"
+
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Dridh E2E", "-c", "user.email=e2e@example.invalid", *args],
+                   check=True, capture_output=True)
+
+
+def prepare(project: Path) -> dict[str, str]:
+    from dridh.research import dossier, evidence, findings, sessions
+    from dridh.state.store import StateStore
+    from dridh.workspace.layout import init_workspace
+
+    (project / "orders").mkdir(parents=True)
+    (project / "orders" / "payments.py").write_text("def refund(order_id, amount):\n    return amount\n")
+    (project / "orders" / "webhooks.py").write_text(
+        "from orders.payments import refund\n\n\ndef on_event(event):\n    return refund(event['order'], event['amount'])\n")
+    git(project, "init", "-q", "-b", "main")
+    git(project, "add", ".")
+    git(project, "commit", "-q", "-m", "Refunds and webhooks")
+    info, _ = init_workspace(project, mode="existing")
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as c:
+        sessions.start(c, info, question="Why do refunds post twice?", mode="codebase", actor=ACTOR,
+                       model={"recipients": [{"role": "dridh/researcher", "model": "dridhtest/scripted", "provider": "dridhtest",
+                                              "label": "Local endpoint; upstream unknown"}]})
+        sessions.record_plan(c, "RS-001", {"questions": ["Is refund() idempotent?"], "method": "read the code"}, ACTOR)
+        a = evidence.capture_code(c, info, session_id="RS-001", repository=project.name, root=project,
+                                  path="orders/payments.py", actor=ACTOR)
+        b = evidence.capture_code(c, info, session_id="RS-001", repository=project.name, root=project,
+                                  path="orders/webhooks.py", lines=(4, 5), actor=ACTOR)
+        findings.record_finding(c, info, session_id="RS-001", claim="refund() takes no idempotency key.",
+                                classification="VERIFIED", evidence=[f"{a['evidence_id']}.1"],
+                                question="Is refund() idempotent?", actor=ACTOR)
+        findings.record_finding(c, info, session_id="RS-001", claim="Every payment event calls refund().",
+                                classification="VERIFIED", evidence=[f"{b['evidence_id']}.1"], actor=ACTOR)
+        dossier.generate(c, info, session_id="RS-001", actor=ACTOR, sections={
+            "brief": "Refunds sometimes post twice.", "method": "Read the payment and webhook code at HEAD.",
+            "analysis": "Nothing de-duplicates a repeated event.", "conclusions": ["Add an idempotency key to refund()."],
+            "code_locations": ["orders/payments.py", "orders/webhooks.py"]})
+        sessions.start(c, info, question="Which channels support scheduling?", mode="codebase", actor=ACTOR, new=True)
+    return {"project": str(project), "in_review": "RS-001", "open": "RS-002"}
+
+
+def seed(project: Path) -> dict[str, str]:
+    """Into an existing workspace (the desktop smoke's): one open research session and one the person stopped."""
+    from dridh.research import sessions
+    from dridh.state.store import StateStore
+    from dridh.workspace.layout import open_workspace
+
+    info = open_workspace(project)
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as c:
+        sessions.start(c, info, question="Why do refunds post twice?", mode="codebase", actor=ACTOR, new=True)
+        stopped = sessions.start(c, info, question="Which channels support scheduling?", mode="codebase", actor=ACTOR, new=True)
+        sessions.stop(c, stopped["session_id"], "cli:person")
+    return {"project": str(project), "stopped": stopped["session_id"]}
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3 or argv[1] not in ("prepare", "seed"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    print(json.dumps((prepare if argv[1] == "prepare" else seed)(Path(argv[2]).resolve())))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
