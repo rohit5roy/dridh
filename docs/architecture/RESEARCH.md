@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 26.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 27.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -56,7 +56,9 @@
 > capability out of R0 (§3.2), states that an operation after an unknown outcome is refused and writes nothing, and
 > adds acceptance tests per increment and the update decision matrix (§14). Revision 26 separates an execution's
 > outcome from the session's pause reason (`awaiting_resume`, §3.2), completes the update rules (§2.2), and makes the
-> R1 retention and R2 independence tests consistent with §6 and §5.4 (§14).
+> R1 retention and R2 independence tests consistent with §6 and §5.4 (§14). Revision 27 adds the user-interface
+> contract for the OpenCode desktop app and the terminal panel (§8.4), says where approval happens (§9), places the UI
+> work in the existing increments (§12), and adds real-app end-to-end tests (§14).
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -1078,6 +1080,33 @@ you, interrupted, or closed. A session's document status and its activity are di
 approved while its session is closed, and a running session has no dossier yet.
 Delivery's document commit leaves `docs/dridh/research/` alone unless a feature cites the research (§10).
 
+### 8.4 Research user interface and interaction contract
+
+Research is a first-release feature in **both** OpenCode surfaces Dridh supports: the terminal panel (OpenCode's TUI)
+and the desktop app panel. Both read the same state through the same read-only operations (`research.status`,
+`research.capabilities`, the document tree), so they cannot disagree; neither surface can do anything the CLI
+cannot, and every decision stays human-only (§9).
+
+**One status payload** (`research.status`), shown by both surfaces: the question, mode, budget used of each limit
+(§11), the model disclosure (§3.1), the stored state with its reason (§3.2), whether a Researcher turn is running,
+counts of captures, findings and open questions, the current step of §3 (planning, capturing, recording findings,
+validating, generating, in review), and the latest dossier revision with its document status.
+
+| Journey | Terminal panel (TUI) | Desktop app panel |
+|---|---|---|
+| Start | The Coordinator suggests research and the person answers (§3.1); or `/dridh-research` with the question | The Coordinator suggests research and the person answers (§3.1). A **Start research** button comes with R6, beside Start a feature |
+| Disclosure before the first invocation | Shown in the panel and in the Coordinator's start line (§3.1) | Shown in the panel's research card before the Researcher runs (§3.1) |
+| Live status | The DRIDH status block shows the research session: step, budget, running or paused with its reason | A **Research** card: step, budget bars, running or paused with its reason |
+| Stop, resume, close | Panel actions and `/dridh-research-stop`, `-resume`, `-close`, each naming the session | **Stop**, **Resume** and **Close** buttons on the research card (close asks for confirmation) |
+| Documents | `/dridh-files` shows the **Research** group (§8.3) | **All documents** shows the **Research** group (§8.3) |
+| Reading a dossier | Opens in the panel's reader: sections, findings with their classification, evidence references with location and capture time, validation status, stale markers | Opens in the panel's reading view, with the same content, Mermaid diagrams drawn |
+| Decide | Approve, reject, request changes with the typed confirmation (§9) | Not in the first release: the panel shows the command to run (§9) |
+| Comparison (R8) | The scorecard as a table: score ranges, missing cells, assumptions | The scorecard with ranges drawn, missing cells and assumptions marked |
+
+Both surfaces show `outcome_unknown`, `awaiting_resume`, `failed` and `interrupted` in plain words with what to do
+next, and never offer a control the current state does not allow (no Resume on a closed session, no decision on a
+paused session's missing dossier).
+
 ## 9. Approval
 
 - Commands: `dridh research approve RS-NNN`, `reject`, `request-changes`, human only: refused in agent sessions and
@@ -1087,7 +1116,12 @@ Delivery's document commit leaves `docs/dridh/research/` alone unless a feature 
   check allows only `USE_CASE` and `TECHNICAL_DESIGN`; the research migration extends the schema rather than reusing
   that type.
 - Bound to the revision: a new dossier revision needs a new decision.
-- First release: terminal only. The panels show status; approving from a panel comes later.
+- **Where, in the first release:** the `dridh research` commands in a terminal, and the **terminal panel** (the
+  OpenCode TUI), both with the same typed confirmation, exactly as Dridh's existing use-case and design approvals
+  work there. The **desktop panel** shows the dossier, its status and the exact command to run, but has no approve,
+  reject or request-changes control in the first release. Dridh's desktop panel does approve use cases and designs
+  today; leaving research decisions out of it at first is a deliberate scope choice, not a limitation, and adding them
+  later reuses its existing typed-confirmation dialog.
 
 ## 10. Hand-off
 
@@ -1112,11 +1146,11 @@ number of research operations. Usage is recorded the way agent runs are today. A
 | R1 | Low-level code evidence capture: reading, Git binding (§5.1), the evidence store, immutable records, lifecycle states |
 | R2 | Validation: references, classifications, excerpt checks, independence rules, contradictions |
 | R3 | Calculations: the grammar, units, numeric-claim checks |
-| R4 | Sessions: start, resume, pause, close, budgets; stopping (§3.2); `research.capabilities`; duplicate prevention in `research.start`; `dridh research start`, `stop`, `resume`, `close` |
-| R5 | Dossier: JSON, generated Markdown, document registration, tree group, `dridh research approve` |
-| R6 | The `dridh/researcher` agent and the `dridh_research` tool with Dridh-side caller checks; the Coordinator's intake and routing (§3.1), `/dridh-research`, the manual research-to-feature and mid-feature hand-offs, and the routing live evaluation |
-| R7 | Higher-level codebase research: Code Reacher call paths, Git history search, the Codebase and Problem investigation modes, all producing R1 evidence |
-| R8 | Internet research: the search adapter and discovery records (§16.3), web capture (§7), external evidence and its validation, GitHub metadata, **and the minimum build-versus-buy comparison (§5.7)** |
+| R4 | Sessions: start, resume, pause, close, budgets; stopping (§3.2); `research.capabilities`; duplicate prevention in `research.start`; `dridh research start`, `stop`, `resume`, `close`. **UI:** the status payload, the research status in both panels, and the stop, resume and close controls (§8.4) |
+| R5 | Dossier: JSON, generated Markdown, document registration, tree group, `dridh research approve`. **UI:** the Research group in both document trees, the dossier reader in both panels, and decisions in the terminal panel (§8.4, §9) |
+| R6 | The `dridh/researcher` agent and the `dridh_research` tool with Dridh-side caller checks; the Coordinator's intake and routing (§3.1), `/dridh-research`, the manual research-to-feature and mid-feature hand-offs, and the routing live evaluation. **UI:** the start journey and the disclosure in both panels, and the desktop Start research button (§8.4) |
+| R7 | Higher-level codebase research: Code Reacher call paths, Git history search, the Codebase and Problem investigation modes, all producing R1 evidence. **UI:** code evidence locations and revisions in both readers |
+| R8 | Internet research: the search adapter and discovery records (§16.3), web capture (§7), external evidence and its validation, GitHub metadata, **and the minimum build-versus-buy comparison (§5.7)**. **UI:** source provenance, discovery records and the scorecard in both panels |
 | R9 | The general research modes: reusable comparison, technology, feasibility, market and competitive |
 | R10 | Evidence views and the Ideator and Technical Designer hand-off |
 | R11 | A known-answer research corpus and accuracy benchmark |
@@ -1172,6 +1206,8 @@ it:
 - [ ] Stopping, resuming and closing research, and the separation of document status from activity (§3.2, §8.3)
 - [ ] OpenCode execution correlation, sequence-fenced terminal pairing, three-state `idle` observations, and
       fail-closed reconciliation (§3.2)
+- [ ] The research user interface in the terminal panel and the desktop app, where decisions are made, and the
+      real-app end-to-end tests (§8.4, §9)
 - [ ] The three layers and the component tools, first release with no new dependency (§16.1, §16.2)
 
 **Agreed before R8 starts** (not needed for the first release):
@@ -1384,6 +1420,30 @@ it:
   - [ ] Oversized and slow responses are cut off at their limits
   - [ ] Provider fallback happens only with `fallback: true`
   - [ ] Search snippets and discovery records can never become evidence or be cited
+
+- **UI, end to end in the real apps** (extending the existing real-app smokes, `dridh/tests/e2e/tui_smoke.py` in the
+  terminal and `dridh/tests/desktop/desktop_smoke.py` in the desktop app; checked against Dridh's stored state, with
+  screenshots kept as evidence, never mocked components or backend calls alone). Each journey ships with the increment
+  that builds it (§12):
+  - Terminal panel:
+    - [ ] `/dridh-research` starts the correct workflow, and the disclosure is on screen before the Researcher runs
+    - [ ] The status block shows running, paused (each reason), and closed exactly as stored
+    - [ ] Stop, resume and close from the panel change the stored state, and only the allowed controls are offered
+    - [ ] `/dridh-files` shows the Research group with the right document status, including stale
+    - [ ] A dossier opens in the reader with findings, classifications, evidence references and validation status
+    - [ ] Approve, reject and request changes work with the typed confirmation; a wrong or outdated confirmation is
+          rejected; none of them can be triggered by an agent
+  - Desktop app panel:
+    - [ ] The Coordinator's research suggestion and the person's answer; the disclosure in the research card before
+          the Researcher runs
+    - [ ] The research card shows running, paused (each reason, including `outcome_unknown` and
+          `awaiting_resume`), failed and closed exactly as stored
+    - [ ] Stop and resume buttons change the stored state; close asks for confirmation
+    - [ ] All documents shows the Research group; a dossier opens in the reading view with status and stale markers
+    - [ ] No approve, reject or request-changes control exists for research in the first release; the panel shows
+          the command instead
+  - Both:
+    - [ ] Given the same stored state, both panels show the same status, step, reason and document status
 
 **Tests M must ship with** (CI, every pull request, successful and failing paths):
 
