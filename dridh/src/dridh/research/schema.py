@@ -12,6 +12,10 @@ from __future__ import annotations
 
 SESSION_STATES = ("OPEN", "PAUSED", "IN_REVIEW", "APPROVED", "REJECTED", "CLOSED")
 EVIDENCE_TYPES = ("CODE", "WEB")
+CLASSIFICATIONS = ("VERIFIED", "CORROBORATED", "INFERRED", "CONTESTED", "UNVERIFIED")
+CLAIM_KINDS = ("BEHAVIOUR", "INTENT", "FACT")
+RELATIONSHIPS = ("same_source", "same_change", "generated_from", "vendored_from", "copied_from", "tests_symbol",
+                 "documents_symbol")
 FRESHNESS = ("FRESH", "STALE", "UNCHECKED")
 
 
@@ -110,6 +114,77 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
     )""",
     "CREATE INDEX IF NOT EXISTS research_freshness_latest ON research_freshness_check(evidence_id, revision, id)",
     *_immutable("research_freshness_check", "freshness checks"),
+    # ------------------------------------------------------------------ facts and relationships (R2)
+    """CREATE TABLE IF NOT EXISTS research_evidence_fact (
+      evidence_id TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      facts_json TEXT NOT NULL,
+      PRIMARY KEY (evidence_id, revision),
+      FOREIGN KEY (evidence_id, revision) REFERENCES research_evidence_revision(evidence_id, revision)
+    )""",
+    *_immutable("research_evidence_fact", "evidence facts"),
+    f"""CREATE TABLE IF NOT EXISTS research_relationship (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      evidence_id TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      other_evidence_id TEXT NOT NULL,
+      other_revision INTEGER NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN {_in(RELATIONSHIPS)}),
+      detail TEXT NOT NULL,
+      detected_at TEXT NOT NULL,
+      UNIQUE (evidence_id, revision, other_evidence_id, other_revision, kind),
+      FOREIGN KEY (evidence_id, revision) REFERENCES research_evidence_revision(evidence_id, revision),
+      FOREIGN KEY (other_evidence_id, other_revision) REFERENCES research_evidence_revision(evidence_id, revision)
+    )""",
+    *_immutable("research_relationship", "evidence relationships"),
+    # ------------------------------------------------------------------ findings and contradictions (R2)
+    """CREATE TABLE IF NOT EXISTS research_contradiction (
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      id TEXT NOT NULL CHECK (id GLOB 'C-[0-9][0-9][0-9]*'),
+      description TEXT NOT NULL CHECK (length(trim(description)) > 0),
+      sides_json TEXT NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, id)
+    )""",
+    *_immutable("research_contradiction", "contradiction records"),
+    f"""CREATE TABLE IF NOT EXISTS research_finding (
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      id TEXT NOT NULL CHECK (id GLOB 'F-[0-9][0-9][0-9]*'),
+      claim TEXT NOT NULL CHECK (length(trim(claim)) > 0),
+      claim_kind TEXT NOT NULL CHECK (claim_kind IN {_in(CLAIM_KINDS)}),
+      classification TEXT NOT NULL CHECK (classification IN {_in(CLASSIFICATIONS)}),
+      reasoning TEXT,
+      why_unverified TEXT,
+      contradiction_id TEXT,
+      limitations_json TEXT NOT NULL DEFAULT '[]',
+      assumptions_json TEXT NOT NULL DEFAULT '[]',
+      numbers_json TEXT NOT NULL DEFAULT '[]',
+      independence_json TEXT,
+      question TEXT,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, id),
+      FOREIGN KEY (session_id, contradiction_id) REFERENCES research_contradiction(session_id, id),
+      CHECK (classification <> 'INFERRED' OR length(trim(coalesce(reasoning, ''))) > 0),
+      CHECK (classification <> 'UNVERIFIED' OR length(trim(coalesce(why_unverified, ''))) > 0),
+      CHECK (classification <> 'CONTESTED' OR contradiction_id IS NOT NULL),
+      CHECK (classification <> 'CORROBORATED' OR independence_json IS NOT NULL)
+    )""",
+    *_immutable("research_finding", "findings"),
+    """CREATE TABLE IF NOT EXISTS research_finding_evidence (
+      session_id TEXT NOT NULL,
+      finding_id TEXT NOT NULL,
+      ordinal INTEGER NOT NULL CHECK (ordinal >= 1),
+      evidence_id TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      excerpt_id TEXT NOT NULL,
+      PRIMARY KEY (session_id, finding_id, ordinal),
+      FOREIGN KEY (session_id, finding_id) REFERENCES research_finding(session_id, id),
+      FOREIGN KEY (evidence_id, revision) REFERENCES research_evidence_revision(evidence_id, revision)
+    )""",
+    "CREATE INDEX IF NOT EXISTS research_finding_evidence_by_source ON research_finding_evidence(evidence_id, revision)",
+    *_immutable("research_finding_evidence", "finding citations"),
     """CREATE TABLE IF NOT EXISTS research_capture_pruned (
       content_sha256 TEXT PRIMARY KEY,
       pruned_by TEXT NOT NULL,
