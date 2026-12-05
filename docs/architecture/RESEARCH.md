@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 21.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 22.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -47,7 +47,12 @@
 > stored outcome is applied only when `time.idle` has changed since the execution started. Revision 21 corrects that:
 > `time.busy` is not a unique execution identity either, so the stored session outcome is never applied to an
 > execution; a changed `time.idle` proves only that some execution ended, and an outcome comes only from a terminal
-> event matched by sequence (§3.2).
+> event matched by sequence (§3.2). Revision 22 makes both pairings exact: a terminal event belongs to an execution only
+> over a continuous event history with no other start between them, and a research operation belongs to an execution
+> only while `time.idle` is unchanged (§3.2).
+>
+> **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
+> outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
 
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
@@ -518,10 +523,31 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
   `time.idle`, which the plugin reads with `session.get` and attaches with the call's `messageID`. The execution's
   identity is its `started` event's ID and sequence number. Neither `time.busy` (a millisecond timestamp two executions
   can share) nor a message ID ties a stored outcome to one execution: OpenCode's session information has no execution
-  identifier. The times serve only the fallback below, and never as proof of an outcome. A
-  terminal event (`interrupted`, `failed`, `succeeded`) is applied only when its sequence number comes after that
-  start, and only once per execution; anything older, or for an execution already ended, is logged and ignored. On
-  resume Dridh clears the active execution and waits for the next `started` event.
+  identifier. The times serve only the pairing and fallback rules below, and never as proof of an outcome.
+- **Pairing a terminal event with its execution.** A sequence number after the start is not enough: if B's terminal
+  event is missed and C starts and ends, C's terminal also comes after B's start. A terminal event (`interrupted`,
+  `failed`, `succeeded`) is paired with the active execution only when **all** of these hold:
+  1. its sequence number is after the active execution's `started` event;
+  2. the bound session's event history between the two is **continuous**: every sequence number in between was
+     received live, or recovered by replay from the durable log (below), with no gap;
+  3. that history contains **no other** `session.execution.started`, and no earlier terminal event;
+  4. the execution has not been paired already.
+
+  Then it is the execution's own terminal event. If any condition fails (a gap that replay could not fill, another
+  start in between, or a missing start), it is **not** paired: the event is logged, and the execution's outcome is
+  `outcome_unknown` unless a properly paired terminal arrives through replay. Anything older than the active start,
+  or for an execution already ended, is logged and ignored. On resume Dridh clears the active execution and waits for
+  the next `started` event.
+- **Pairing a research operation with its execution.** A tool call's `messageID` does not identify an execution. What
+  does: executions in a session run one after another, and `time.idle` changes on every terminal transition. So the
+  plugin attaches the session's `time.idle`, read at the moment of **each** research operation, and Dridh compares it
+  with the value recorded at the execution's first research operation:
+  - **equal** (both present and equal, or both absent): no execution has ended since, so the operation belongs to the
+    recorded execution, which is therefore still running;
+  - **different**: the recorded execution has ended. The operation belongs to a later execution; it does **not** show
+    the recorded one running. Dridh settles the recorded execution first (a paired terminal event, or
+    `outcome_unknown`) before the operation is handled, and the operation is treated as the first of a new execution
+    (refused if the session is no longer `OPEN`).
 - **Idempotent, first reason wins.** A transition happens only from `OPEN`. Once a session is `PAUSED`, later signals
   are recorded in its event log but never change the stored reason: a late `interrupted` after the person's `stopped`
   stays `stopped`, and a tool abort followed by the turn's `interrupted` event is one transition. OpenCode's durable
@@ -564,8 +590,8 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
 
      | Evidence | Decision |
      |---|---|
-     | A terminal event, live or replayed, matched to the execution by sequence (fencing) | Apply its outcome |
-     | `idle` unchanged | No execution has ended: wait for a terminal event or another research operation from this execution (which shows it is running), within the turn time limit (part of the session budget, §11); with neither, the outcome is not established |
+     | A terminal event, live or replayed, **paired** with the execution (continuous history, no other start between) | Apply its outcome |
+     | `idle` unchanged | No execution has ended: wait for a paired terminal event, or a research operation carrying the same `idle` (which shows this execution is still running), within the turn time limit (part of the session budget, §11); with neither, the outcome is not established |
      | `idle` changed, and no matched terminal event | The execution ended, but its outcome cannot be attributed: not established. The stored `outcome` is shown to the person as "OpenCode's most recent outcome for this conversation, possibly from a later turn", never recorded as this execution's |
      | `busy` changed, or no recorded values | Not established |
 
@@ -1174,6 +1200,12 @@ it:
       outcomes differ, and replay is unavailable: reconciliation does not attribute C's outcome to B; B becomes
       `outcome_unknown`
 - [ ] With replay available in the same B and C case, B's own terminal event is recovered by sequence and applied
+- [ ] Pairing: B starts, B's terminal is missed, C starts, C's terminal arrives live. Without replay, C's terminal is
+      not paired with B (another start lies between them and the history has a gap): B becomes `outcome_unknown`. With
+      replay filling the gap, B's own terminal is paired with B, and C's with C
+- [ ] Pairing with continuous history and no other start: the first terminal after the start is paired, once
+- [ ] A research operation carrying the recorded `idle` keeps the execution running; one carrying a different `idle`
+      settles the recorded execution first and is never taken as evidence that it is still running
 - [ ] An advanced `time.idle` larger than `busy` left by the previous execution is not taken as B having ended
 - [ ] `busy` equal and `idle` unchanged with no further evidence within the turn time limit: `outcome_unknown`; a
       research operation from the execution within the limit keeps it running
