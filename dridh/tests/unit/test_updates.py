@@ -174,9 +174,9 @@ def test_the_off_switch_stops_automatic_updates(base: Path, state: dict, environ
 
 
 def test_dridh_update_off_and_on(base: Path) -> None:
-    assert updates.set_auto(False, base)["automatic"] is False
+    assert updates.set_auto(False, base, NO_ENV)["automatic"] is False
     assert updates.health_check(base, NO_ENV)[0] == "info"
-    assert updates.set_auto(True, base)["automatic"] is True
+    assert updates.set_auto(True, base, NO_ENV)["automatic"] is True
 
 
 def test_development_installs_and_missing_installs_are_left_alone(base: Path, tmp_path: Path) -> None:

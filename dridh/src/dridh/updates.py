@@ -436,11 +436,11 @@ def rollback(base: Path | None = None, runtime: Runtime | None = None) -> dict[s
                 "reason": f"{current} is held back from automatic updates; dridh update installs it again"}
 
 
-def set_auto(enabled: bool, base: Path | None = None) -> dict[str, Any]:
+def set_auto(enabled: bool, base: Path | None = None, environ: dict[str, str] | None = None) -> dict[str, Any]:
     base = base or config_dir()
     state = load_state(base)
     _record(state, base, auto=enabled)
-    return status(base)
+    return status(base, environ)
 
 
 def status(base: Path | None = None, environ: dict[str, str] | None = None) -> dict[str, Any]:
