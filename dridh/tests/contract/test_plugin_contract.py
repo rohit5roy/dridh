@@ -102,7 +102,7 @@ def test_hook_operations_match_the_bridge_and_are_not_offered_to_agents() -> Non
     from dridh.common.protocol import HOOK_OPERATIONS
 
     assert _array("HOOK_OPERATIONS") == set(HOOK_OPERATIONS) == {"hook.context", "hook.tool_call", "hook.session_event",
-                                                                 "hook.research_event", "hook.research_reconcile"}
+                                                                 "hook.research_event", "hook.research_reconcile", "hook.research_model"}
     index = (CLIENT.parent / "index.ts").read_text()
     tool_list = re.search(r"const ALL_OPERATIONS = \[(.*?)\]", index, re.DOTALL)
     assert tool_list and "HOOK_OPERATIONS" not in tool_list.group(1)

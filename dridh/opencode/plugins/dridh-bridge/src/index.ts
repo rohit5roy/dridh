@@ -54,6 +54,14 @@ export const SEARCH_FIRST_MESSAGE =
 // Decisions belong to people (typed, in a terminal) or to Dridh's own scripts, never to an agent. A shell call that
 // would record one is refused before it runs; Dridh's commands also refuse when DRIDH_AGENT_SESSION is set.
 export const SHELL_TOOLS = ["bash", "shell"] as const
+export const RESEARCHER = "dridh/researcher"
+
+/** Why a Researcher model call was stopped, in words the person can act on. */
+export function modelRefusal(model: string, message?: string): string {
+  return message || `Dridh could not confirm that research may be sent to ${model}, so the call was stopped. ` +
+    "Check `dridh research status`, then resume the research."
+}
+
 /** A research refusal as the model sees it: the message and Dridh's details (what to change), never only a headline. */
 export function researchError(error: BridgeError): Error {
   const surfaced = new Error() as Error & Record<string, unknown>
@@ -423,6 +431,21 @@ export default Plugin.define({
     const started = new Map<string, number>() // tool call ID -> start time
     const searched = new Set<string>() // sessions that have searched with Code Reacher
     const hooks = [
+      // Before every model call of the Researcher: the model OpenCode actually uses must be the one disclosed for the
+      // research it can reach (RESEARCH.md §3.1). A different one is disclosed again and this call is stopped; when
+      // Dridh cannot be asked, the call is stopped too (fail closed), since research data would otherwise leave unseen.
+      await ctx.session.hook("model.request", async (input) => {
+        if (input.agent !== RESEARCHER) return
+        const model = `${String(input.model.providerID)}/${String(input.model.id)}`
+        let reply: { allowed?: boolean; message?: string } | undefined
+        try {
+          reply = await client.call("hook.research_model", { agent: input.agent, session_id: input.sessionID, model },
+            { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 10_000 })
+        } catch {
+          reply = undefined
+        }
+        if (reply?.allowed !== true) throw new Error(modelRefusal(model, reply?.message))
+      }),
       await ctx.session.hook("context", async (input) => {
         if (!isDridh(input.agent)) return
         markDridh(input.sessionID, input.agent)

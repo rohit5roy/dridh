@@ -92,3 +92,10 @@ test("a research refusal reaches the model with Dridh's details, not only its he
   assert.equal(surfaced.message, "The result's unit is not the declared unit.\ncomputed h, declared hours")
   assert.equal(surfaced.code, "VALIDATION_ERROR")
 })
+
+test("a Researcher model call Dridh cannot confirm is stopped with words the person can act on", async () => {
+  const { modelRefusal, RESEARCHER } = await import(new URL("../dist/index.js", import.meta.url))
+  assert.equal(RESEARCHER, "dridh/researcher")
+  assert.match(modelRefusal("opencode/m"), /could not confirm .*opencode\/m.*resume/)
+  assert.equal(modelRefusal("opencode/m", "Research RS-001 would now be sent to opencode/m"), "Research RS-001 would now be sent to opencode/m")
+})

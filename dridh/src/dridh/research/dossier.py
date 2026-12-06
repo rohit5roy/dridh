@@ -168,6 +168,13 @@ def _cell(text: Any) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
+def _researcher(model: dict[str, Any]) -> str:
+    """The Researcher's model as disclosed: the stored disclosure lists recipients; older records named it directly."""
+    item = next((r for r in model.get("recipients") or [] if r.get("role") == "dridh/researcher"), model)
+    return f"{item.get('model') or 'unknown'} via {item.get('provider') or 'unknown'}" + (
+        f" ({item['label']})" if item.get("label") else "")
+
+
 def _item(item: Any) -> str:
     """One list item in words: a code location as `path` lines a-b: description, other records as key: value pairs."""
     if not isinstance(item, dict):
@@ -281,7 +288,7 @@ def render(dossier: dict[str, Any]) -> str:
     section("References and reproducibility", [
         f"- Dridh {reproducibility['dridh_version']}, Research Standards {reproducibility['research_standards']}, "
         f"calculation engine {reproducibility['calculation_engine']}",
-        f"- Researcher model: {model.get('model', 'unknown')} via {model.get('provider', 'unknown')}",
+        f"- Researcher model: {_researcher(model)}",
         f"- Plan revision {reproducibility['plan_revision']}, validated {reproducibility['validated_at'][:19]}",
         *[f"- {e['id']} sha256 {e['content_sha256']}" for e in reproducibility["evidence"]],
     ])

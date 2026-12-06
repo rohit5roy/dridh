@@ -35,7 +35,7 @@ research:
       proxy: false
 ```
 
-A changed model or provider is disclosed again before it receives anything. With web research, queries go to your one
+A changed model or provider is disclosed again before it receives anything. This includes a model chosen when the conversation runs (picked in the app, or `opencode run -m`): before each model call of the Researcher, OpenCode asks Dridh, and a model not yet shown for that research is recorded as a new disclosure and the call is stopped until you resume. With web research, queries go to your one
 configured search provider.
 
 ## What the Researcher can and cannot do
