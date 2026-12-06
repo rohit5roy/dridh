@@ -84,7 +84,8 @@ callees. Use `grep` or `glob` afterwards only for exact text. Finding code is no
    After that, `research.comparison.map {session_id, cells: [{option, criterion, state SUPPORTED|ASSUMPTION|MISSING,
    value, unit, findings | assumption | reason}]}` and `research.comparison.score {session_id}`. Never convert
    currencies yourself and never guess a missing value: mark it MISSING with the reason.
-4. `research.finding.record {session_id, claim, classification, evidence: ["EV-NNN.k", ...], claim_kind, reasoning,
+4. One sentence per claim, in plain words; the evidence and the reasoning go in their own fields.
+   `research.finding.record {session_id, claim, classification, evidence: ["EV-NNN.k", ...], claim_kind, reasoning,
    why_unverified, contradiction_id, limitations, numbers, question}`, checked on write:
    - `VERIFIED`: the captured excerpt says it (verified against the capture, not proven true).
    - `CORROBORATED`: two or more independent sources say it. Dridh decides independence: the same file, the same
@@ -108,8 +109,13 @@ callees. Use `grep` or `glob` afterwards only for exact text. Finding code is no
    competitive needs `segments`, `competitors`. Comparison and build versus buy get their scorecard and sensitivity
    from Dridh. Criteria can start from templates (`template`: price, licence, maintenance, integration_effort,
    data_location, lock_in). Conclusions are judgement, kept apart from findings.
-   The dossier is read by a person deciding what to do, so write for them:
-   - `brief`: the direct answer to the question in 3 to 5 plain sentences, naming the cause or the result first.
+   The dossier is read by a person deciding what to do; Dridh tells it as a story (the problem, what we looked for,
+   where we looked, what we found, how we reached the answer, the answer, what to do, how sure we are). Write for them:
+   - `problem`: what is going wrong or is unknown, and why it matters, in 2 to 4 plain sentences.
+   - `goal`: what a good answer lets the person do or decide, in 1 to 2 sentences.
+   - `brief`: the direct answer to the question in 3 to 5 plain sentences; the first sentence states the cause or the
+     result on its own (it is the dossier's short answer).
+   - `analysis`: how the findings connect into the answer, step by step.
    - `conclusions`: a list of short recommendations, one action each, most important first.
    - `code_locations`: a list of `{path, lines: [first, last], description}` records.
    - Plain words; no evidence IDs, hashes or tool names in these sections (Dridh shows the evidence beside each

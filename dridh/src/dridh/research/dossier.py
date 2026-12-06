@@ -265,12 +265,57 @@ def _number(dossier: dict[str, Any], number: dict[str, Any]) -> str:
     return f"{number['value']} {number['unit']}, {what}"
 
 
+def _kind(item: dict[str, Any]) -> str:
+    """What a source is, in words."""
+    source = item["source"]
+    if item["type"] != "CODE":
+        return "Web page"
+    if source.get("kind") == "commit":
+        return "Change history"
+    path = str(source.get("path", "")).lower()
+    if "test" in path.split("/")[-1] or "/tests/" in f"/{path}":
+        return "Test"
+    if path.endswith((".md", ".rst", ".txt", ".adoc")):
+        return "Documentation"
+    return "Source code"
+
+
+def _trust(item: dict[str, Any]) -> str:
+    """Why a source can be relied on, and when it cannot."""
+    source = item["source"]
+    if item["type"] == "CODE":
+        base = ("Uncommitted working copy" if item.get("uncommitted")
+                else f"Committed code (commit {str(source.get('commit') or '')[:7]})")
+        state = {"STALE": "has changed since it was read", "FRESH": "unchanged since it was read"}.get(item["freshness"], "")
+        return f"{base}; {state}" if state else base
+    owner = source.get("owner") or "owner unknown"
+    return f"Fetched from {source.get('registered_domain')} on {str(item['captured_at'])[:10]} ({owner})"
+
+
+def _label(text: str, limit: int = 48) -> str:
+    """Text safe and short enough for a diagram node."""
+    words = " ".join(str(text).replace('"', "'").replace("[", "(").replace("]", ")").split())
+    return words if len(words) <= limit else words[: limit - 1].rstrip() + "…"
+
+
+def _first_sentence(text: Any) -> str:
+    words = " ".join(str(text or "").split())
+    end = words.find(". ")
+    return words if end < 0 else words[: end + 1]
+
+
 def render(dossier: dict[str, Any]) -> str:
-    """Deterministic Markdown from the canonical JSON, written to be read: the answer first, the findings in plain words
-    with the code or text they rest on, and the identifiers and hashes only in the appendices at the end."""
+    """Deterministic Markdown from the canonical JSON, told as a story: the problem, what we looked for, where we
+    looked, what we found, how we reached the answer, the answer and what to do, and how sure we are. Tables and
+    diagrams carry the structure; identifiers and hashes wait in the appendices."""
     session, sections = dossier["session"], dossier["sections"]
     reproducibility = dossier["reproducibility"]
     found = dossier["findings"]
+    plan = dossier.get("plan") or {}
+    questions = list(plan.get("questions", []))
+    counts: dict[str, int] = {}
+    for f in found:
+        counts[f["classification"]] = counts.get(f["classification"], 0) + 1
     lines = [f"# {session['question']} — Research Dossier", "",
              f"> **Research Standards:** {dossier['standards_version']}  ",
              f"> **Kind of research:** {MODE_NAMES.get(session['mode'], session['mode'])}  ",
@@ -281,28 +326,128 @@ def render(dossier: dict[str, Any]) -> str:
     def section(title: str, body: list[str]) -> None:
         lines.extend([f"## {title}", "", *body, ""])
 
-    # 1. The answer first.
-    section("Summary", _block(sections.get("brief", "")))
-    section("Recommendation", [*_block(sections.get("conclusions", "")), "",
-                               "_This is judgement, kept apart from the findings below._"])
+    # At a glance: the whole story in one table, for the reader with one minute.
+    sure = ", ".join(f"{n} {SHORT_CONFIDENCE.get(k, k).lower()}" for k, n in sorted(counts.items(),
+                     key=lambda kv: list(CONFIDENCE).index(kv[0]) if kv[0] in CONFIDENCE else 9)) or "no findings"
+    answered = sum(1 for q in questions if any(f.get("question") == q and f["classification"] in RESOLVING for f in found))
+    recommendations = sections.get("conclusions")
+    first_step = recommendations[0] if isinstance(recommendations, list) and recommendations else _first_sentence(recommendations)
+    section("At a glance", ["| | |", "|---|---|",
+                            f"| **Question** | {_cell(session['question'])} |",
+                            f"| **Short answer** | {_cell(_first_sentence(sections.get('brief')))} |",
+                            f"| **Findings** | {len(found)} ({sure}) |",
+                            f"| **Questions answered** | {answered} of {len(questions)} |" if questions else "| **Questions answered** | no plan recorded |",
+                            f"| **First recommendation** | {_cell(first_step)} |"])
 
-    # 2. What the research established, at a glance.
+    # 1. The problem and 2. what a good answer looks like.
+    section("1. The problem", _block(sections.get("problem") or f"We were asked: {session['question']}"))
+    section("2. What we set out to achieve", _block(sections.get("goal") or
+                                                    "An answer to the question that rests on evidence a person can check."))
+
+    # 3. What we looked for.
+    if questions:
+        rows = ["| # | What we wanted to know | Answered? |", "|---|---|---|"]
+        for i, q in enumerate(questions, start=1):
+            by = [f["finding_id"] for f in found if f.get("question") == q and f["classification"] in RESOLVING]
+            rows.append(f"| Q{i} | {_cell(q)} | {'Yes, by ' + ', '.join(by) if by else 'Still open'} |")
+        section("3. What we looked for", rows)
+    else:
+        section("3. What we looked for", ["No research plan was recorded."])
+
+    # 4. Where we looked: the sources of truth.
+    used: dict[tuple[str, int], list[str]] = {}
+    for f in found:
+        for e in f["evidence"]:
+            used.setdefault((e["evidence_id"], e["revision"]), [])
+            if f["finding_id"] not in used[(e["evidence_id"], e["revision"])]:
+                used[(e["evidence_id"], e["revision"])].append(f["finding_id"])
+    rows = ["| Source | What it is | Why we can rely on it | Used by |", "|---|---|---|---|"]
+    for item in dossier["evidence"]:
+        name = _where(item, None)
+        rows.append(f"| {_cell(name)} | {_kind(item)} | {_cell(_trust(item))} | "
+                    f"{', '.join(used.get((item['evidence_id'], item['revision']), [])) or 'not cited'} |")
+    section("4. Where we looked: the sources of truth",
+            [*rows, "", "_Dridh read and kept each source itself, so every finding below can be checked against exactly "
+                        "what was read._"])
+
+    # 5. What we found.
     if found:
         table = ["| # | Finding | Confidence | Based on |", "|---|---|---|---|"]
         for f in found:
             where = "; ".join(dict.fromkeys(_where(*_excerpt_of(dossier, e["ref"])) for e in f["evidence"])) or "no captured source"
             table.append(f"| {f['finding_id']} | {_cell(f['claim'])} | {SHORT_CONFIDENCE.get(f['classification'], f['classification'])} | {_cell(where)} |")
-        section("What we found", table)
+        pie = ["```mermaid", "pie title Findings by confidence",
+               *[f'  "{SHORT_CONFIDENCE.get(k, k)}" : {n}' for k, n in sorted(counts.items(),
+                 key=lambda kv: list(CONFIDENCE).index(kv[0]) if kv[0] in CONFIDENCE else 9)], "```"]
+        section("5. What we found", [*table, "", *pie])
     else:
-        section("What we found", ["No findings were recorded."])
-    unresolved = [f for f in found if f["classification"] in ("CONTESTED", "UNVERIFIED")]
-    if unresolved:
-        section("Needs your attention", [f"- **{f['finding_id']}** ({SHORT_CONFIDENCE[f['classification']].lower()}): "
-                                         f"{f['claim']}" + (f" Why: {f['why_unverified']}" if f.get("why_unverified") else "")
-                                         for f in unresolved])
+        section("5. What we found", ["No findings were recorded."])
 
-    # 3. Each finding with what it rests on.
-    body: list[str] = []
+    # 6. How we reached the answer: questions, the findings that answer them, and the answer.
+    body = []
+    if found:
+        flow = ["```mermaid", "flowchart LR", '  P["The problem"]']
+        for i, q in enumerate(questions, start=1):
+            flow.append(f'  P --> Q{i}["Q{i}: {_label(q)}"]')
+        for f in found:
+            node = f["finding_id"].replace("-", "")
+            flow.append(f'  {node}["{f["finding_id"]}: {SHORT_CONFIDENCE.get(f["classification"], "")}"]')
+            q_index = next((i for i, q in enumerate(questions, start=1) if f.get("question") == q), None)
+            flow.append(f"  Q{q_index} --> {node}" if q_index else f"  P --> {node}")
+            if f["classification"] in RESOLVING:
+                flow.append(f"  {node} --> A")
+        flow += ['  A["The answer"]', "```"]
+        body += ["How each question led to findings, and which findings carry the answer (contested and unverified "
+                 "findings do not):", "", *flow, ""]
+    body += _block(sections.get("analysis", ""))
+    section("6. How we reached the answer", body)
+    if dossier["calculations"]:
+        rows = ["| What was calculated | Formula | Inputs | Result |", "|---|---|---|---|"]
+        for record in dossier["calculations"]:
+            inputs = "; ".join(f"{i['name']} = {i['used']['value']} {i['used']['unit']} "
+                               + (f"(from {_where(*_excerpt_of(dossier, i['evidence_ref']))})" if i.get("evidence_ref")
+                                  else f"(assumed: {i.get('rationale', '')})") for i in record["inputs"])
+            result = f"{record['output']['value']} {record['output']['unit']}" + (" (uses assumptions)" if record["uses_assumption"] else "")
+            rows.append(f"| {_cell(record.get('metric') or record['calculation_id'])} | `{_cell(record['formula'])}` | {_cell(inputs)} | {result} |")
+        section("Calculations", [*rows, "", "_Dridh computed these exactly from the inputs shown; nothing was estimated._"])
+    for key, title in (("symptoms", "Symptoms"), ("hypotheses", "Hypotheses"), ("observations", "Observations"),
+                       ("experiments", "Experiments"), ("verified_cause", "Verified cause"), ("scorecard", "Scorecard"),
+                       ("sensitivity", "Sensitivity"), ("compatibility", "Compatibility"), ("maintenance", "Maintenance"),
+                       ("effort", "Effort"), ("dependencies", "Dependencies"), ("cost_assumptions", "Cost assumptions"),
+                       ("risks", "Risks"), ("segments", "Segments"), ("demand_indicators", "Demand indicators"),
+                       ("growth_assumptions", "Growth assumptions"), ("competitors", "Competitors"),
+                       ("discovery", "How sources were found")):
+        if sections.get(key):
+            section(title, _block(sections[key]))
+
+    # 7. The answer and 8. what to do.
+    section("7. The answer", _block(sections.get("brief", "")))
+    section("8. What we recommend", [*_block(sections.get("conclusions", "")), "",
+                                     "_This is judgement, kept apart from the findings._"])
+    if sections.get("code_locations"):
+        section("Where in the code", _block(sections["code_locations"]))
+
+    # 9. How sure we are.
+    sure_rows = ["| Confidence | Findings | Meaning |", "|---|---|---|"]
+    for k in CONFIDENCE:
+        if counts.get(k):
+            ids = ", ".join(f["finding_id"] for f in found if f["classification"] == k)
+            sure_rows.append(f"| {SHORT_CONFIDENCE[k]} | {ids} | {CONFIDENCE[k].split(': ', 1)[1]} |")
+    attention = [f"- **{f['finding_id']}** ({SHORT_CONFIDENCE[f['classification']].lower()}): {f['claim']}"
+                 + (f" Why: {f['why_unverified']}" if f.get("why_unverified") else "")
+                 for f in found if f["classification"] in ("CONTESTED", "UNVERIFIED")]
+    sure_body = [*sure_rows, ""]
+    if dossier["contradictions"]:
+        sure_body += ["**Where sources disagree:**", *[f"- {c['description']}" for c in dossier["contradictions"]], ""]
+    if attention:
+        sure_body += ["**Needs your attention:**", *attention, ""]
+    sure_body += ["**What we do not know:**", *(_block(dossier["limitations"]) if dossier["limitations"] else ["- Nothing recorded."])]
+    section("9. How sure we are, and what we do not know", sure_body)
+    section("10. How the research was done", [*_block(sections.get("method", "")), "",
+                                              f"_What the checks prove:_ {dossier['validation']['note']}"])
+
+    # The detail behind each finding, then the appendices.
+    body = []
     for f in found:
         body += [f"### {f['finding_id']}: {f['claim']}", "", f"**Confidence:** {CONFIDENCE.get(f['classification'], f['classification'])}", ""]
         for cited in f["evidence"]:
@@ -318,47 +463,6 @@ def render(dossier: dict[str, Any]) -> str:
             body += ["**Assumes:**", *[f"- {a}" for a in f["assumptions"]], ""]
     if body:
         section("Findings in detail", body)
-
-    # 4. The questions and how they were answered.
-    plan = dossier.get("plan") or {}
-    questions = plan.get("questions", [])
-    if questions:
-        rows = ["| Question | Answer |", "|---|---|"]
-        for q in questions:
-            by = [f["finding_id"] for f in found if f.get("question") == q and f["classification"] in RESOLVING]
-            rows.append(f"| {_cell(q)} | {'Answered by ' + ', '.join(by) if by else 'Still open'} |")
-        section("Questions investigated", rows)
-    section("Analysis", _block(sections.get("analysis", "")))
-    for key, title in (("code_locations", "Where in the code"), ("symptoms", "Symptoms"), ("hypotheses", "Hypotheses"),
-                       ("observations", "Observations"), ("experiments", "Experiments"), ("verified_cause", "Verified cause"),
-                       ("scorecard", "Scorecard"), ("sensitivity", "Sensitivity"), ("compatibility", "Compatibility"),
-                       ("maintenance", "Maintenance"), ("effort", "Effort"), ("dependencies", "Dependencies"),
-                       ("cost_assumptions", "Cost assumptions"), ("risks", "Risks"), ("segments", "Segments"),
-                       ("demand_indicators", "Demand indicators"), ("growth_assumptions", "Growth assumptions"),
-                       ("competitors", "Competitors"), ("discovery", "How sources were found")):
-        if sections.get(key):
-            section(title, _block(sections[key]))
-    if dossier["calculations"]:
-        calc = []
-        for record in dossier["calculations"]:
-            calc += [f"**{record.get('metric') or record['calculation_id']}:** `{record['formula']}` = "
-                     f"{record['output']['value']} {record['output']['unit']}"
-                     + (" (uses assumptions)" if record["uses_assumption"] else "")
-                     + (" (conservative bounds)" if record.get("conservative_bounds") else ""), ""]
-            for i in record["inputs"]:
-                origin = (f"from {_where(*_excerpt_of(dossier, i['evidence_ref']))}" if i.get("evidence_ref")
-                          else f"assumed: {i.get('rationale', '')}")
-                calc.append(f"- {i['name']} = {i['used']['value']} {i['used']['unit']}, {origin}")
-            calc.append("")
-        section("Calculations", [*calc, "_Dridh computed these exactly from the inputs shown; nothing was estimated._"])
-    if dossier["contradictions"]:
-        section("Where sources disagree", [f"- {c['description']} ({' versus '.join(', '.join(side) for side in c['sides'])})"
-                                           for c in dossier["contradictions"]])
-    section("Limitations and unknowns", _block(dossier["limitations"]) if dossier["limitations"] else ["None recorded."])
-    section("How this research was done", [*_block(sections.get("method", "")), "",
-                                           f"_What the checks prove:_ {dossier['validation']['note']}"])
-
-    # 5. Appendices: identifiers, hashes and provenance, for checking and reproducing.
     rows = ["| Evidence | Source | Captured | State |", "|---|---|---|---|"]
     for item in dossier["evidence"]:
         source = item["source"]
@@ -383,7 +487,7 @@ def render(dossier: dict[str, Any]) -> str:
                 item = next((x for x in dossier["evidence"] if x["evidence_id"] == eid and x["revision"] == rev), None)
                 label = str(item["source"].get("path") or eid) if item else eid
                 graph.append(f'  {node} --> {eid.replace("-", "")}_{rev}["{label}"]')
-        section("Appendix B: Evidence map", [*graph, "```"])
+        section("Appendix B: Evidence map", ["Which source each finding rests on:", "", *graph, "```"])
     if dossier.get("withdrawn_findings"):
         section("Appendix C: Withdrawn findings", [f"- **{w['finding_id']}:** {w['claim']} _Withdrawn because:_ {w['reason']}"
                                                    for w in dossier["withdrawn_findings"]])
