@@ -123,3 +123,32 @@ export function supported(version: string | undefined): boolean {
 export function backoff(attempt: number): number {
   return Math.min(60_000, 1000 * 2 ** Math.max(0, attempt))
 }
+
+/**
+ * The plugin's event subscription (RESEARCH.md §3.2). The plugin owns it: it never waits for `server.connected`. At the
+ * start and after every re-subscription it reconciles each bound Researcher conversation (the stream may have lost
+ * events in between); when the stream ends or fails it re-subscribes with a growing delay, telling the cursors so.
+ */
+export async function subscriptionLoop(options: {
+  subscribe: () => AsyncIterable<unknown>
+  research: ResearchEvents
+  reconcile: (sessionID: string) => void
+  onEvent: (event: unknown) => void
+  signal: AbortSignal
+  delay?: (ms: number) => Promise<void>
+}): Promise<void> {
+  const wait = options.delay ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  for (let attempt = 0; !options.signal.aborted; attempt++) {
+    if (attempt > 0) {
+      options.research.resubscribed()
+      await wait(backoff(attempt - 1))
+      if (options.signal.aborted) break
+    }
+    for (const sessionID of options.research.bound) options.reconcile(sessionID)
+    try {
+      for await (const event of options.subscribe()) options.onEvent(event)
+    } catch {
+      // the stream failed: re-subscribe
+    }
+  }
+}

@@ -69,6 +69,7 @@ VISUALISE = (1076, 378)        # "Visualise" on the Use Cases item, overview at 
 JOURNEY_BRANCH = (748, 398)    # EF-01.1, an exception branch hanging under SF-01.2 (the journey fitted to the panel)
 JOURNEY_IN_DOCUMENT = (601, 289)  # "In the document" in UC-01's stretch
 JOURNEY_FULL_SCREEN = (1170, 217)  # "Full screen" in the journey toolbar
+STUB_PORT = 18091             # the scripted model (tests/e2e/stub_provider.py)
 SEND_BUTTON = (429, 757)      # the send button of the message box (grey or dark); covered while the journey is full screen
 STEP_MARKER = (595, 317)       # the green "1" of SF-01.1, the first step of UC-01's stretch
 
@@ -102,7 +103,7 @@ def main() -> int:
     env = {**{k: v for k, v in os.environ.items() if k not in ("OPENCODE_CONFIG_DIR", "NODE_OPTIONS")},
            "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local/share"),
            "XDG_STATE_HOME": str(home / ".local/state"), "XDG_CACHE_HOME": str(home / ".cache"), "DISPLAY": DISPLAY}
-    xvfb = app_process = recorder = None
+    xvfb = app_process = recorder = stub = None
     code = 1
 
     def step(name: str, ok: bool = True, detail: object = "") -> None:
@@ -209,10 +210,18 @@ def main() -> int:
         installed = run([str(dridh), "install"], env=env, timeout=300)
         if installed.returncode != 0 or not (home / ".config/opencode/dridh/plugin/dridh-bridge/gui/gui-experimental.cjs").is_file():
             raise Failed(f"dridh install did not place the desktop part: {installed.stdout[-400:]}{installed.stderr[-400:]}")
-        # No model provider at all: the test never talks to a model, even if a keystroke reached the message box.
+        # The only model is a local, scripted one (tests/e2e/stub_provider.py): the Coordinator's turns in the research
+        # journey are scripted in the message they answer; nothing reaches a hosted model.
         opencode_json = home / ".config" / "opencode" / "opencode.json"
         settings = json.loads(opencode_json.read_text()) if opencode_json.is_file() else {}
-        opencode_json.write_text(json.dumps({**settings, "enabled_providers": ["dridh-e2e-no-provider"]}, indent=2))
+        opencode_json.write_text(json.dumps({**settings, "enabled_providers": ["dridhtest"], "model": "dridhtest/scripted",
+                                             "small_model": "dridhtest/scripted", "providers": {"dridhtest": {
+                                                 "name": "E2E local stub", "package": "@opencode/ai/providers/openai-compatible",
+                                                 "settings": {"baseURL": f"http://127.0.0.1:{STUB_PORT}/v1", "apiKey": "e2e-placeholder-not-a-credential"},
+                                                 "models": {"scripted": {"name": "Scripted"}}}}}, indent=2))
+        stub = subprocess.Popen([sys.executable, str(repo / "tests" / "e2e" / "stub_provider.py"), str(STUB_PORT),  # noqa: S603
+                                 str(out / "stub-provider.log"), str(out / "stub-control.json")],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # The feature across two repositories (tests/e2e/multi_repo_fixture.py): the design waits for review with 8 of
         # its 10 checklist items ticked; `notifications` is listed but not on this computer; GitHub is a local stand-in.
         python = str(dridh.with_name("python"))
@@ -649,6 +658,88 @@ def main() -> int:
              and shown.get(ids["to_reject"]) == "Dossier rejected" and shown.get(ids["in_review"]) in ("Open", "Running"),
              f"both panels' payload: {shown}")
 
+        # 32–33: the Coordinator suggests research in the app's own conversation and the person answers (RESEARCH.md
+        # §3.1). The messages go to the app's server as its message box sends them; the model is the scripted one.
+        conversation = json.loads(created.stdout)["id"]
+
+        def say(text: str, calls: list, reply: str) -> None:
+            body = f"{text} ROUTE:{json.dumps({'calls': calls, 'reply': reply})}"
+            sent = run([str(cli), "api", "POST", f"/api/session/{conversation}/prompt", "-d", json.dumps({"text": body})],
+                       env=env, cwd=home, timeout=60)
+            if sent.returncode != 0:
+                raise Failed(f"the message was not sent: {sent.stderr[-400:]}")
+
+        switched = run([str(cli), "api", "POST", f"/api/session/{conversation}/agent", "-d", json.dumps({"agent": "dridh/coordinator"})],
+                       env=env, cwd=home, timeout=60)
+        if switched.returncode != 0:
+            raise Failed(f"could not select the Dridh Coordinator: {switched.stderr[-400:]}")
+        before = {r["session_id"] for r in (state().get("research") or {}).get("sessions") or []}
+        say("Refunds sometimes post twice and I don't know why.", [],
+            "That sounds worth researching before changing anything. Shall I start research on why refunds post twice?")
+        suggested = False
+        for _ in range(20):
+            time.sleep(3)
+            if "Shall I start research" in screen_text():
+                suggested = True
+                break
+        nothing_started = {r["session_id"] for r in (state().get("research") or {}).get("sessions") or []} == before
+        step("32-research-suggested-by-coordinator", suggested and nothing_started,
+             f"suggestion on screen {suggested}; nothing started before the answer {nothing_started}")
+        say("Yes, research it.", [{"tool": "research", "operation": "research.start",
+                                   "payload": {"question": "Why do refunds post twice?", "mode": "codebase", "new": True}}],
+            "Research is open. The Researcher starts with your next message.")
+        started: list[str] = []
+        for _ in range(20):
+            time.sleep(3)
+            started = sorted({r["session_id"] for r in (state().get("research") or {}).get("sessions") or []} - before)
+            if started:
+                break
+        if not started:
+            raise Failed("the person's yes did not start research")
+        new_session = state_of(started[0])
+        run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+        for _ in range(60):
+            run(["xdotool", "click", "4"], env=env)
+        time.sleep(6)
+        seen = ""
+        for _ in range(12):
+            seen += " " + screen_text()
+            if started[0] in seen.upper().replace("RS-O", "RS-0") and "goes to" in seen:
+                break
+            for _ in range(2):
+                run(["xdotool", "click", "5"], env=env)
+            time.sleep(1)
+        card = {"session open": new_session.get("state") == "OPEN", "card": started[0] in seen.upper().replace("RS-O", "RS-0"),
+                "disclosure before the Researcher runs": "Research goes to" in seen or "goes to" in seen}
+        step("33-research-started-on-yes", all(card.values()), f"{started[0]}: {card}")
+
+        # 34: every way a Researcher's turn can end paused, seeded through the product's own code; the cards say each
+        # in plain words. The terminal panel's smoke checks the same payload on its screen (both panels, one state).
+        seeded = run([str(dridh.with_name("python")), str(repo / "tests" / "e2e" / "research_fixture.py"), "lifecycle", str(home)], env=env)
+        if seeded.returncode != 0:
+            raise Failed(f"lifecycle seeding failed: {seeded.stderr[-1200:]}")
+        reasons = {k: v for k, v in json.loads(seeded.stdout).items() if k != "project"}
+        payload = {r["session_id"]: r for r in (state().get("research") or {}).get("sessions") or []}
+        time.sleep(6)
+        for _ in range(60):
+            run(["xdotool", "click", "4"], env=env)
+        time.sleep(1)
+        seen = ""
+        for _ in range(20):
+            seen += " " + screen_text()
+            if "All documents" in seen:
+                break
+            for _ in range(2):
+                run(["xdotool", "click", "5"], env=env)
+            time.sleep(1)
+        compared = {reason: {"payload": payload[sid]["shown_as"],
+                             "on screen": " ".join(payload[sid]["shown_as"].split(":")[0].split()[:4]) in seen}
+                    for reason, sid in reasons.items()}
+        (out / "research-paused-cards.json").write_text(json.dumps(compared, indent=2))
+        step("34-research-paused-cards", all(c["on screen"] for c in compared.values())
+             and {r: c["payload"].split(":")[0] for r, c in compared.items()}["failed"] == "The Researcher's turn failed",
+             json.dumps(compared))
+
         code = 0
     except Failed as failure:
         print(f"FAIL {failure}", file=sys.stderr)
@@ -659,7 +750,7 @@ def main() -> int:
         (out / "steps.json").write_text(json.dumps({"steps": steps, "passed": code == 0}, indent=2) + "\n")
         if recorder is not None:
             recorder.communicate(b"q", timeout=30)  # ffmpeg finishes the file on q
-        for process in (app_process, xvfb):
+        for process in (app_process, xvfb, stub):
             if process is not None:
                 process.terminate()
         run(["pkill", "-f", str(app / "resources" / "opencode-cli")])

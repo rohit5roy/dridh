@@ -22,7 +22,7 @@
 import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { ResearchEvents, backoff } from "./research-events.js"
+import { ResearchEvents, subscriptionLoop } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
@@ -504,34 +504,24 @@ export default Plugin.define({
     const events = new AbortController()
     // The plugin owns the subscription: it never waits for server.connected (plugins do not receive it). When the stream
     // ends or fails it re-subscribes with a growing delay, treats that as a possible loss, and reconciles.
-    quietly((async () => {
-      for (let attempt = 0; !events.signal.aborted; attempt++) {
-        if (attempt > 0) {
-          research.resubscribed()
-          await new Promise((resolve) => setTimeout(resolve, backoff(attempt - 1)))
-          if (events.signal.aborted) break
+    quietly(subscriptionLoop({
+      subscribe: () => ctx.event.subscribe({ signal: events.signal } as never) as AsyncIterable<unknown>,
+      research, reconcile, signal: events.signal,
+      onEvent: (event) => {
+        const raw = event as { type: string; durable?: { aggregateID?: string }; data?: { sessionID?: string } }
+        const aggregate = raw.durable?.aggregateID
+        if (aggregate && research.bound.has(aggregate)) forwardResearch(raw)
+        else if (aggregate && !dridhSessions.has(aggregate) && pendingDurable.size < 100) {
+          pendingDurable.set(aggregate, [...(pendingDurable.get(aggregate) ?? []), raw].slice(-200))
         }
-        for (const sessionID of research.bound) reconcile(sessionID)
-        try {
-          for await (const event of ctx.event.subscribe({ signal: events.signal } as never)) {
-            const raw = event as { type: string; durable?: { aggregateID?: string }; data?: { sessionID?: string } }
-            const aggregate = raw.durable?.aggregateID
-            if (aggregate && research.bound.has(aggregate)) forwardResearch(raw)
-            else if (aggregate && !dridhSessions.has(aggregate) && pendingDurable.size < 100) {
-              pendingDurable.set(aggregate, [...(pendingDurable.get(aggregate) ?? []), raw].slice(-200))
-            }
-            if (!(RECORDED_EVENTS as readonly string[]).includes(raw.type)) continue
-            const sessionID = raw.data?.sessionID
-            if (!sessionID) continue
-            const agent = dridhSessions.get(sessionID)
-            if (agent) recordEvent(agent, sessionID, raw.type)
-            else if (pendingEvents.size < 100) pendingEvents.set(sessionID, [...(pendingEvents.get(sessionID) ?? []), raw.type].slice(-5))
-          }
-        } catch {
-          // the stream failed: re-subscribe below
-        }
-      }
-    })())
+        if (!(RECORDED_EVENTS as readonly string[]).includes(raw.type)) return
+        const sessionID = raw.data?.sessionID
+        if (!sessionID) return
+        const agent = dridhSessions.get(sessionID)
+        if (agent) recordEvent(agent, sessionID, raw.type)
+        else if (pendingEvents.size < 100) pendingEvents.set(sessionID, [...(pendingEvents.get(sessionID) ?? []), raw.type].slice(-5))
+      },
+    }))
 
     return async () => {
       events.abort()

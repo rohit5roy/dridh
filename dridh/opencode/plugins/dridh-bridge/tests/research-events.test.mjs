@@ -99,3 +99,40 @@ test("a Researcher model call Dridh cannot confirm is stopped with words the per
   assert.match(modelRefusal("opencode/m"), /could not confirm .*opencode\/m.*resume/)
   assert.equal(modelRefusal("opencode/m", "Research RS-001 would now be sent to opencode/m"), "Research RS-001 would now be sent to opencode/m")
 })
+
+test("the subscription loop reconciles at the start and after every re-subscription, with growing delays", async () => {
+  const { subscriptionLoop } = await import(new URL("../dist/research-events.js", import.meta.url))
+  const research = new ResearchEvents()
+  research.bind("ses_r")
+  const log = []
+  const forwarded = []
+  const controller = new AbortController()
+  let streams = 0
+  async function* stream() {
+    streams += 1
+    log.push(`subscribe ${streams}`)
+    if (streams === 1) {
+      yield ev("ses_r", 1, "session.execution.started")
+      yield ev("ses_r", 2)
+      throw new Error("the stream failed")  // a failure: re-subscribe
+    }
+    if (streams === 2) {
+      yield ev("ses_r", 5, "session.execution.succeeded")  // 3 and 4 were lost while re-subscribing: a gap
+      return  // the stream ended: re-subscribe
+    }
+    controller.abort()
+  }
+  await subscriptionLoop({
+    subscribe: stream, research, signal: controller.signal,
+    reconcile: (session) => log.push(`reconcile ${session}`),
+    onEvent: (raw) => {
+      const { forward, gap } = research.onEvent(raw)
+      if (forward) forwarded.push([forward.type, forward.seq, forward.continuousFrom])
+      if (gap) log.push(`gap ${gap}`)
+    },
+    delay: async (ms) => { log.push(`wait ${ms}`) },
+  })
+  assert.deepEqual(log, ["reconcile ses_r", "subscribe 1", "wait 1000", "reconcile ses_r", "subscribe 2",
+    "gap ses_r", "wait 2000", "reconcile ses_r", "subscribe 3"])
+  assert.deepEqual(forwarded, [["session.execution.started", 1, 1], ["session.execution.succeeded", 5, 5]])
+})

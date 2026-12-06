@@ -53,10 +53,13 @@ def workspace(base: Path, dridh: str, env: dict[str, str]) -> Path:
 def outcome(project: Path, py: str, reply: str, env: dict[str, str]) -> str:
     code = ("import json,sys; from pathlib import Path; from dridh.workspace.layout import open_workspace; "
             "from dridh.state.store import StateStore; from dridh.coordinator.lifecycle import FeatureLifecycle; "
-            "i=open_workspace(Path(sys.argv[1]).resolve()); s=StateStore(i.state_db,i.workspace_id); "
-            "r=s.read().execute('SELECT count(*) FROM research_session').fetchone()[0]; "
+            "i=open_workspace(Path(sys.argv[1]).resolve()); s=StateStore(i.state_db,i.workspace_id); s.open(); "
+            "r=s.read().execute('SELECT count(*) FROM research_session').fetchone()[0]; s.close(); "
             "print(json.dumps({'research': r, 'features': len(FeatureLifecycle(i).list_features())}))")
-    counts = json.loads(run([py, "-c", code, str(project)], env).stdout or '{"research": 0, "features": 0}')
+    read = run([py, "-c", code, str(project)], env)
+    if read.returncode != 0:  # never guess an outcome from a failed read
+        raise RuntimeError(f"could not read the workspace state: {read.stderr[-600:]}")
+    counts = json.loads(read.stdout)
     if counts["research"]:
         return "research"
     if counts["features"]:

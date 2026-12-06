@@ -45,6 +45,20 @@ MULTI_ONLY_REQUIRED_SCREENSHOTS = (
     "20-pull-requests-merged",
     "21-automation-waiting",
     "22-automation-auto-release",
+    "23-research-status",
+    "24-research-documents",
+    "25-research-dossier",
+    "26-research-stopped",
+    "28-research-start-disclosure",
+    "28b-research-disclosed-in-status",
+    "29-research-pause-reasons",
+    "30-research-live-turn",
+    "31-research-live-stopped",
+    "32-research-decision",
+    "33-research-wrong-confirmation",
+    "34-research-approved",
+    "35-research-changes-requested",
+    "36-research-rejected",
 )
 
 FIRST_RUN_REQUIRED_SCREENSHOTS = (

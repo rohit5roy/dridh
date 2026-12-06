@@ -793,6 +793,15 @@ export default Plugin.define({
       )
     }
 
+    /** Open the dossier of the named session, or of the first one waiting for a decision. */
+    function readResearch(raw?: string) {
+      const wanted = String(raw ?? "").replace(/^\/?dridh-research-read\s*/, "").trim().toUpperCase()
+      const sessions: Json[] = state()?.research?.sessions ?? []
+      const target = wanted ? sessions.find((s) => s.session_id === wanted) : sessions.find((s) => s.state === "IN_REVIEW")
+      if (!target) return ctx.ui.toast.show({ message: wanted ? `No research session ${wanted}.` : "No dossier is waiting for a decision.", variant: "info" })
+      show({ name: "research", data: { session: target.session_id } })
+    }
+
     /** Stop, resume or close a research session. Stop is stored first, then OpenCode is asked to interrupt the turn. */
     async function researchControl(action: "stop" | "resume" | "close", raw?: string) {
       const wanted = String(raw ?? "").replace(/^\/?dridh-research-\w+\s*/, "").trim().toUpperCase()
@@ -1764,6 +1773,8 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-repo-clone" }, run: () => void cloneRepository() },
         { id: "dridh.research.start", title: "Dridh: start research", description: "Investigate a question with evidence before deciding what to build",
           group: "Dridh", palette: true, slash: { name: "dridh-research", arguments: true }, run: (raw?: string) => void startResearch(raw) },
+        { id: "dridh.research.read", title: "Dridh: read a research dossier", description: "Open a session's dossier to read it and decide (a, c, x)",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-read", arguments: true }, run: (raw?: string) => readResearch(raw) },
         { id: "dridh.research.stop", title: "Dridh: stop research", description: "Stop a research session now; every research call is refused from this moment",
           group: "Dridh", palette: true, slash: { name: "dridh-research-stop", arguments: true }, run: (raw?: string) => void researchControl("stop", raw) },
         { id: "dridh.research.resume", title: "Dridh: resume research", description: "Reopen a paused research session where it stopped",

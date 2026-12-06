@@ -6,7 +6,15 @@
 * RS-001: codebase research on "Why do refunds post twice?" with captured code, findings and a dossier in review;
 * RS-002: an open session ("Which channels support scheduling?") that the smoke stops and resumes from the panel.
 
-Run with Dridh's own Python. Prints the project and the two session IDs as JSON.
+`research_fixture.py lifecycle PROJECT` creates one paused session for each pause reason the Researcher's turn can end
+in (budget, interrupted, failed, outcome_unknown, awaiting_resume), each reached through the code that sets it in the
+product (the budget pause and the execution events the plugin forwards).
+
+`research_fixture.py decisions PROJECT` creates four dossiers in review with fresh evidence: one each to approve,
+request changes to and reject from the terminal panel, and a twin approved on the command line, so the two decision
+records can be compared.
+
+Run with Dridh's own Python. Prints the project and the session IDs as JSON.
 """
 
 from __future__ import annotations
@@ -57,6 +65,87 @@ def prepare(project: Path) -> dict[str, str]:
             "code_locations": ["orders/payments.py", "orders/webhooks.py"]})
         sessions.start(c, info, question="Which channels support scheduling?", mode="codebase", actor=ACTOR, new=True)
     return {"project": str(project), "in_review": "RS-001", "open": "RS-002"}
+
+
+def _project(project: Path):
+    from dridh.workspace.layout import init_workspace, open_workspace
+
+    if (project / ".opencode" / "dridh" / "workspace.json").is_file():  # an existing workspace: seed into it
+        return open_workspace(project)
+    (project / "orders").mkdir(parents=True)
+    (project / "orders" / "payments.py").write_text("def refund(order_id, amount):\n    return amount\n")
+    git(project, "init", "-q", "-b", "main")
+    git(project, "add", ".")
+    git(project, "commit", "-q", "-m", "Refunds")
+    info, _ = init_workspace(project, mode="existing")
+    return info
+
+
+def lifecycle(project: Path) -> dict[str, str]:
+    from dridh.research import executions, sessions
+    from dridh.state.store import StateStore
+
+    info = _project(project)
+    out: dict[str, str] = {"project": str(project)}
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as c:
+        def opened(question: str) -> str:
+            return sessions.start(c, info, question=question, mode="codebase", actor=ACTOR, new=True)["session_id"]
+
+        def turn(sid: str, conversation: str) -> None:  # the Researcher's first research call, then its turn's start
+            executions.on_operation(c, session_id=sid, opencode_session_id=conversation, agent="dridh/researcher",
+                                    idle={"state": "unset"})
+            executions.on_event(c, opencode_session_id=conversation, type_=executions.STARTED, seq=1, event_id="e1",
+                                continuous_from=1)
+
+        sid = opened("Is the refund path covered by tests?")  # the Researcher pauses itself at a budget limit
+        sessions.agent_pause(c, sid, ACTOR, ["Which tests call refund()?"])
+        out["budget"] = sid
+        sid = opened("Where are refunds logged?")
+        turn(sid, "conv-interrupted")
+        executions.on_event(c, opencode_session_id="conv-interrupted", type_="session.execution.interrupted", seq=2,
+                            event_id="e2", continuous_from=1, data={"reason": "the person pressed Escape"})
+        out["interrupted"] = sid
+        sid = opened("Which services call refund()?")
+        turn(sid, "conv-failed")
+        executions.on_event(c, opencode_session_id="conv-failed", type_="session.execution.failed", seq=2, event_id="e2",
+                            continuous_from=1, data={"error": {"message": "the provider returned 503"}})
+        out["failed"] = sid
+        for reason, question in (("outcome_unknown", "Do refunds retry on timeout?"),
+                                 ("awaiting_resume", "Are refunds idempotent per order?")):
+            sid = opened(question)
+            conversation = f"conv-{reason}"
+            turn(sid, conversation)
+            # The plugin's event stream had a gap: this terminal cannot be paired, so the outcome is unknown.
+            executions.on_event(c, opencode_session_id=conversation, type_="session.execution.succeeded", seq=5,
+                                event_id="e5", continuous_from=4)
+            if reason == "awaiting_resume":  # the replay recovers the turn's own terminal event: a success
+                executions.on_event(c, opencode_session_id=conversation, type_="session.execution.succeeded", seq=3,
+                                    event_id="e3", continuous_from=1, source="replay")
+            out[reason] = sid
+    return out
+
+
+def decisions(project: Path) -> dict[str, str]:
+    from dridh.research import dossier, evidence, findings, sessions
+    from dridh.state.store import StateStore
+
+    info = _project(project)
+    out: dict[str, str] = {"project": str(project)}
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as c:
+        for role in ("approve", "cli_approve", "request_changes", "reject"):
+            question = "Does refund() return the amount refunded?"
+            sid = sessions.start(c, info, question=question, mode="codebase", actor=ACTOR, new=True)["session_id"]
+            sessions.record_plan(c, sid, {"questions": [question], "method": "read the code"}, ACTOR)
+            ref = evidence.capture_code(c, info, session_id=sid, repository=project.name, root=project,
+                                        path="orders/payments.py", lines=(1, 2), actor=ACTOR)
+            findings.record_finding(c, info, session_id=sid, claim="refund() returns the amount it was given.",
+                                    classification="VERIFIED", evidence=[f"{ref['evidence_id']}.1"], question=question,
+                                    actor=ACTOR)
+            dossier.generate(c, info, session_id=sid, actor=ACTOR, sections={
+                "brief": question, "method": "Read the code at HEAD.", "analysis": "refund() returns its amount argument.",
+                "conclusions": ["It returns the amount."], "code_locations": ["orders/payments.py"]})
+            out[role] = sid
+    return out
 
 
 def seed(project: Path) -> dict[str, str]:
@@ -114,10 +203,11 @@ def seed(project: Path) -> dict[str, str]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3 or argv[1] not in ("prepare", "seed"):
+    run = {"prepare": prepare, "seed": seed, "lifecycle": lifecycle, "decisions": decisions}
+    if len(argv) != 3 or argv[1] not in run:
         print(__doc__, file=sys.stderr)
         return 2
-    print(json.dumps((prepare if argv[1] == "prepare" else seed)(Path(argv[2]).resolve())))
+    print(json.dumps(run[argv[1]](Path(argv[2]).resolve())))
     return 0
 
 

@@ -717,6 +717,253 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
         raise StepFailed(f"27-research-resumed: stored state is {research_state(database, 'RS-002')}")
     if research_state(database, "RS-001")[0] != "IN_REVIEW":
         raise StepFailed("27-research-resumed: the other session changed")
+    capture_research_start(smoke, database)
+    capture_research_pauses(smoke, project.parent / f"{project.name}-pauses", dridh)
+    capture_research_live_stop(smoke, project.parent / f"{project.name}-pauses")
+    capture_research_decisions(smoke, project.parent / f"{project.name}-decisions", dridh)
+
+
+def fixture(dridh: Path, kind: str, project: Path, step: str) -> dict:
+    done = subprocess.run([str(dridh.with_name("python")), str(Path(__file__).with_name("research_fixture.py")), kind, str(project)],  # noqa: S603
+                          capture_output=True, text=True, timeout=120, check=False)
+    if done.returncode != 0:
+        raise StepFailed(f"{step}: seeding failed: {done.stderr[-800:]}")
+    return json.loads(done.stdout)
+
+
+def open_panel(project: Path) -> None:
+    keys("Escape")
+    keys(f"/cd {project}")
+    time.sleep(1)
+    keys("Enter", "Enter")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+
+
+def until(check, timeout: float = 30) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if check():
+            return True
+        time.sleep(0.5)
+    return check()
+
+
+def query(database: Path, sql: str, *args) -> list[tuple]:
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as connection:
+        return connection.execute(sql, args).fetchall()
+
+
+def capture_research_start(smoke: Smoke, database: Path) -> None:
+    """/dridh-research opens a session and shows, before the Researcher runs, which model and provider receive what
+    (RESEARCH.md §3.1). Research is already open here, so it first asks whether to open another."""
+    raw_json = ('"ok"', '"error":')
+    keys("Escape")
+    tmux("send-keys", "-t", SESSION, "-l", "/dridh-research Which payment events can repeat?")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("28a-research-already-open", "Research is already open", capture=False)
+    keys("Enter")  # Open another
+    smoke.wait("28-research-start-disclosure", "Research RS-003 is open", forbid=raw_json)
+    shown = screen()
+    for needle in ("Researcher:", "receives", "Say anything to the Dridh Coordinator"):
+        if needle not in shown:
+            raise StepFailed(f"28-research-start-disclosure: {needle!r} is not shown")
+    if query(database, "SELECT state FROM research_session WHERE id='RS-003'") != [("OPEN",)]:
+        raise StepFailed("28-research-start-disclosure: RS-003 is not stored as open")
+    keys("Enter")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("28b-research-disclosed-in-status", "Research goes to:", forbid=raw_json)
+
+
+PAUSE_TEXT = {  # sessions.REASON_TEXT: what the panel says for each pause reason
+    "budget": "Paused: a budget limit was reached", "interrupted": "Interrupted", "failed": "The Researcher's turn failed",
+    "outcome_unknown": "Turn outcome unknown", "awaiting_resume": "Recovered successful turn; waiting for you to resume",
+}
+
+
+def capture_research_pauses(smoke: Smoke, project: Path, dridh: Path) -> None:
+    """Every pause reason a turn can end in, each reached through the product's own code (research_fixture.py
+    lifecycle), shown in plain words with its detail and what to do next."""
+    raw_json = ('"ok"', '"error":')
+    seeded = fixture(dridh, "lifecycle", project, "29-research-pause-reasons")
+    open_panel(project)
+    smoke.wait("29-research-pause-reasons", "Research RS-005", forbid=raw_json)
+    shown = screen()
+    for reason, text in PAUSE_TEXT.items():
+        if text not in shown:
+            raise StepFailed(f"29-research-pause-reasons: {seeded[reason]} ({reason}) is not shown as {text!r}")
+    for detail in ("Unanswered: Which tests call refund()?", "the provider returned 503", "/dridh-research-resume"):
+        if detail not in shown:
+            raise StepFailed(f"29-research-pause-reasons: {detail!r} is not shown")
+
+
+def capture_research_live_stop(smoke: Smoke, project: Path) -> None:
+    """Stop against a live Researcher turn (RESEARCH.md §3.2, native interruption): the Coordinator hands research to
+    the Researcher (OpenCode's subagent tool); while the Researcher's turn is running, /dridh-research-stop stores the
+    stop first, then asks OpenCode to interrupt that turn. The session is stopped and the turn ends interrupted."""
+    database = project / ".opencode" / "dridh" / "state" / "dridh.sqlite"
+    import socket
+
+    with socket.socket() as probe:  # the scripted model the config points at; started here when nothing serves it
+        running = probe.connect_ex(("127.0.0.1", 18090)) == 0
+    if not running:
+        stub = subprocess.Popen([sys.executable, str(Path(__file__).with_name("stub_provider.py")), "18090",  # noqa: S603
+                                 str(smoke.out / "stub-provider.log"), str(smoke.out / "stub-control.json")],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+    try:
+        _live_stop(smoke, database)
+    finally:
+        if not running:
+            stub.terminate()
+
+
+def _live_stop(smoke: Smoke, database: Path) -> None:
+    researcher = {"calls": [{"tool": "research", "operation": "research.plan",
+                             "payload": {"session_id": "RS-006", "plan": {"questions": ["Which events repeat?"], "method": "read the code"}}},
+                            {"tool": "hold", "seconds": 240}], "reply": "Plan recorded."}
+    coordinator = {"calls": [{"tool": "research", "operation": "research.start",
+                              "payload": {"question": "Which payment events repeat?", "mode": "codebase", "new": True}},
+                             {"tool": "subagent", "arguments": {"agent": "dridh/researcher", "description": "Research repeats",
+                                                                "prompt": f"Investigate research session RS-006. ROUTE:{json.dumps(researcher)}"}}],
+                   "reply": "RS-006 is with the Researcher."}
+    keys("Escape")
+    def agent() -> str:  # the agent line under the message box: "<agent> · <model>"
+        lines = [line for line in screen().splitlines() if "· Scripted" in line]
+        return lines[-1] if lines else ""
+
+    for _ in range(10):  # Shift+Tab cycles the primary agents (OpenCode's agent_cycle): select the Dridh Coordinator
+        if "oordinator" in agent():
+            break
+        keys("BTab")
+        time.sleep(0.8)
+    if "oordinator" not in agent():
+        raise StepFailed(f"30-research-live-turn: the Dridh Coordinator could not be selected; the agent line is {agent()!r}")
+    tmux("send-keys", "-t", SESSION, "-l", f"Yes, research which payment events repeat. ROUTE:{json.dumps(coordinator)}")
+    keys("Enter")
+    if not until(lambda: query(database, "SELECT count(*) FROM research_plan WHERE session_id='RS-006'") == [(1,)], 120):
+        raise StepFailed(f"30-research-live-turn: the Researcher did not record its plan; states {query(database, 'SELECT id, state FROM research_session')}")
+    conversation = query(database, "SELECT opencode_session_id FROM research_binding WHERE session_id='RS-006'")
+    if not conversation:
+        raise StepFailed("30-research-live-turn: the Researcher's conversation is not bound to RS-006")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("30-research-live-turn", "● Research RS-006")
+    keys("Escape")
+    keys("/dridh-research-stop RS-006")
+    time.sleep(1)
+    keys("Enter")
+    if not until(lambda: research_state(database, "RS-006") == ("PAUSED", "stopped")):
+        raise StepFailed(f"31-research-live-stopped: stored state is {research_state(database, 'RS-006')}")
+    outcome = lambda: query(database, "SELECT outcome FROM research_execution WHERE session_id='RS-006' ORDER BY id DESC LIMIT 1")  # noqa: E731
+    if not until(lambda: outcome() == [("interrupted",)], 60):
+        raise StepFailed(f"31-research-live-stopped: the Researcher's turn ended as {outcome()}, not interrupted")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("31-research-live-stopped", "Stopped by you")
+
+
+REVIEWER = "Dridh E2E Reviewer"
+
+
+def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None:
+    """Decisions from the reader (RESEARCH.md §9): a approve, c request changes, x reject, each with the typed
+    confirmation on the terminal; a wrong confirmation records nothing. A twin dossier approved directly on the command
+    line records the same decision, field by field, except where it came from."""
+    raw_json = ('"ok"', '"error":')
+    seeded = fixture(dridh, "decisions", project, "32-research-decision")
+    database = project / ".opencode" / "dridh" / "state" / "dridh.sqlite"
+    open_panel(project)
+    smoke.wait("32-research-decision", "Research RS-004", forbid=raw_json)
+
+    def decide(session: str, key: str, step: str, *, reason: str = "", wrong: bool = False) -> None:
+        keys("Escape")
+        keys(f"/dridh-research-read {session}")
+        time.sleep(1)
+        keys("Enter")
+        smoke.wait(f"{step}-reader", f"Research {session} · revision 1", forbid=raw_json, capture=False)
+        keys(key)
+        smoke.wait(f"{step}-reviewer", "Reviewer", capture=False)
+        if REVIEWER not in screen():
+            tmux("send-keys", "-t", SESSION, "-l", REVIEWER)
+        keys("Enter")
+        if reason:
+            smoke.wait(f"{step}-reason", "Recorded with the decision.", capture=False)
+            tmux("send-keys", "-t", SESSION, "-l", reason)
+            keys("Enter")
+        smoke.wait(f"{step}-dialog", "OpenCode steps aside", capture=False)
+        keys("Enter")
+        smoke.wait(f"{step}-confirmation", "Type exactly:", timeout=90, capture=False)
+        phrase = re.search(r"Type exactly: (.+)", screen()).group(1).strip()
+        if session not in phrase or "revision 1" not in phrase:
+            raise StepFailed(f"{step}: the confirmation {phrase!r} does not name the session and revision")
+        tmux("send-keys", "-t", SESSION, "-l", (phrase + " please") if wrong else phrase)
+        keys("Enter")
+        smoke.wait(step, "[dridh exited 1]" if wrong else "[dridh exited 0]", timeout=120, capture=False)
+        smoke.save_plain(step)
+        keys("Enter")
+
+    decide(seeded["approve"], "a", "33-research-wrong-confirmation", wrong=True)
+    if "did not match" not in (smoke.out / "33-research-wrong-confirmation.txt").read_text():
+        raise StepFailed("33-research-wrong-confirmation: the refusal is not shown")
+    if research_state(database, seeded["approve"])[0] != "IN_REVIEW" or query(database, "SELECT count(*) FROM human_decision") != [(0,)]:
+        raise StepFailed("33-research-wrong-confirmation: a wrong confirmation recorded something")
+    decide(seeded["approve"], "a", "34-research-approved")
+    decide(seeded["request_changes"], "c", "35-research-changes-requested", reason="Cite the webhook caller too.")
+    decide(seeded["reject"], "x", "36-research-rejected", reason="Out of scope for this release.")
+    states = {role: research_state(database, seeded[role])[0] for role in ("approve", "request_changes", "reject")}
+    if states != {"approve": "APPROVED", "request_changes": "OPEN", "reject": "REJECTED"}:
+        raise StepFailed(f"36-research-rejected: stored states are {states}")
+
+    # The same decision on the command line, in a terminal of its own (a pty), for the twin dossier.
+    twin = seeded["cli_approve"]
+    phrase = cli_decide(dridh, project, ["research", "approve", twin, "--reviewer", REVIEWER])
+    if research_state(database, twin)[0] != "APPROVED":
+        raise StepFailed(f"37-decision-records-compared: the command line did not approve {twin} ({phrase!r})")
+    columns = [row[1] for row in query(database, "PRAGMA table_info(human_decision)")]
+    rows = {row[columns.index("subject_id")]: dict(zip(columns, row, strict=True)) for row in query(database, "SELECT * FROM human_decision")}
+    tui, cli = rows[seeded["approve"]], rows[twin]
+    differ = {"id", "subject_id", "revision_id", "content_sha256", "created_at", "source"}  # per record, or where it came from
+    mismatched = {k: (tui[k], cli[k]) for k in columns if k not in differ and tui[k] != cli[k]}
+    if mismatched or (tui["source"], cli["source"]) != ("TUI", "CLI"):
+        raise StepFailed(f"37-decision-records-compared: {mismatched or (tui['source'], cli['source'])}")
+    dossiers = {r[0]: r[1:] for r in query(database, "SELECT session_id, document_revision_id, markdown_sha256 FROM research_dossier")}
+    for record, session in ((tui, seeded["approve"]), (cli, twin)):
+        if (record["revision_id"], record["content_sha256"]) != dossiers[session]:
+            raise StepFailed(f"37-decision-records-compared: {session}'s decision does not name its dossier revision and hash")
+    (smoke.out / "37-decision-records-compared.json").write_text(json.dumps({"tui": tui, "cli": cli, "allowed_to_differ": sorted(differ)}, indent=2))
+
+
+def cli_decide(dridh: Path, project: Path, args: list[str]) -> str:
+    """Run a decision on the command line in a pseudo-terminal and type the confirmation it shows."""
+    import pty
+
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(project)
+        os.execve(str(dridh), [str(dridh), *args], {k: v for k, v in os.environ.items() if k not in ("DRIDH_DECISION_SOURCE", "DRIDH_AGENT_SESSION")})
+    seen, phrase = b"", ""
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        seen += chunk
+        found = re.search(rb"Type exactly: (.+?)\r?\n", seen)
+        if found and not phrase:
+            phrase = found.group(1).decode().strip()
+            os.write(fd, phrase.encode() + b"\n")
+    os.waitpid(pid, 0)
+    return phrase
 
 
 if __name__ == "__main__":
