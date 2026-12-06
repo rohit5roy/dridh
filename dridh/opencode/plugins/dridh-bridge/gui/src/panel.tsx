@@ -175,8 +175,6 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
         <StatusCard env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
       </Show>
 
-      <ResearchSection env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
-
       <section class="dridh-stack dridh-stack--tight">
         <h2 class="dridh-h2">Documents</h2>
         <Show when={docs().length} fallback={<p class="dridh-muted">No documents yet. They appear here as the agents write them.</p>}>
@@ -214,6 +212,8 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
           </Show>
         </Show>
       </section>
+
+      <ResearchSection env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
 
       <DocumentTree env={props.env} project={props.project} state={props.state} onOpen={props.onOpen} />
 
