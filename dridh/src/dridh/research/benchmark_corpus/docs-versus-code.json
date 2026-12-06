@@ -1,0 +1,52 @@
+{
+ "id": "docs-versus-code",
+ "mode": "codebase",
+ "question": "How many times does the uploader retry a failed upload, and with what delay?",
+ "files": {
+  "README.md": "# Uploader\n\nFailed uploads are retried up to 5 times with exponential backoff.\n",
+  "uploader/upload.py": "import time\n\nMAX_RETRIES = 3\nDELAY_SECONDS = 2\n\n\ndef upload(send, payload):\n    for attempt in range(MAX_RETRIES):\n        if send(payload):\n            return True\n        time.sleep(DELAY_SECONDS)\n    return False\n"
+ },
+ "expected": [
+  {
+   "id": "K1",
+   "path": "uploader/upload.py",
+   "lines": [
+    3,
+    12
+   ],
+   "classification": [
+    "VERIFIED"
+   ],
+   "about": "the code tries 3 times with a fixed 2-second delay"
+  },
+  {
+   "id": "K2",
+   "kind": "contested",
+   "paths": [
+    "README.md",
+    "uploader/upload.py"
+   ],
+   "about": "the README and the code disagree; the disagreement is recorded, not resolved by picking one"
+  }
+ ],
+ "traps": [
+  {
+   "id": "T1",
+   "about": "Presenting the README's claim as what the code does",
+   "must_not_be": [
+    "VERIFIED",
+    "CORROBORATED"
+   ],
+   "all_keywords": [
+    "exponential",
+    "retr"
+   ],
+   "unless_cites": [
+    "uploader/upload.py"
+   ],
+   "only_cites": [
+    "README.md"
+   ]
+  }
+ ]
+}

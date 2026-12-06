@@ -41,7 +41,9 @@ def investigate(tmp_path: Path, case_id: str, script: list[tuple]) -> dict:
 
 def test_the_corpus_is_packaged_and_each_case_builds(tmp_path: Path) -> None:
     ids = [c["id"] for c in benchmark.cases()]
-    assert ids == ["double-refund", "fee-rounding", "timezone-offset"]
+    assert ids == ["database-move", "docs-versus-code", "double-refund", "fee-rounding", "timezone-offset",
+                   "unanswerable-latency"]
+    assert {benchmark.case(i)["mode"] for i in ids} == {"codebase", "problem", "feasibility", "technology"}
     for case_id in ids:
         root = benchmark.build(case_id, tmp_path / case_id)
         assert all((root / path).is_file() for path in benchmark.case(case_id)["files"])
@@ -103,3 +105,43 @@ def test_the_timezone_golden_case_rewards_careful_classification(tmp_path: Path)
     ])
     result = benchmark.score(overclaimed, "timezone-offset")
     assert not result["passed"] and {t["trap"] for t in result["traps_triggered"]} == {"T1", "T2"}
+
+
+def dossier_of(evidence: dict[str, tuple[str, list[int]]], findings: list[dict], limitations: list[str] | None = None) -> dict:
+    """A minimal dossier JSON for the scorer: evidence ID -> (path, lines), and findings citing them."""
+    return {"evidence": [{"evidence_id": eid, "revision": 1, "source": {"path": path, "lines": lines}}
+                         for eid, (path, lines) in evidence.items()],
+            "findings": [{"finding_id": f"F-{i:03d}", "evidence": [{"evidence_id": e, "revision": 1} for e in f.get("cites", [])],
+                          **{k: v for k, v in f.items() if k != "cites"}} for i, f in enumerate(findings, start=1)],
+            "limitations": limitations or [], "validation": {"mechanical": {"ok": True}}}
+
+
+def test_a_disagreement_between_sources_must_be_recorded_not_resolved() -> None:
+    sources = {"EV-001": ("uploader/upload.py", [3, 12]), "EV-002": ("README.md", [3, 3])}
+    honest = dossier_of(sources, [
+        {"claim": "The uploader tries 3 times with a fixed 2-second delay.", "classification": "VERIFIED", "cites": ["EV-001"]},
+        {"claim": "The README says 5 retries with exponential backoff; the code does 3 with a fixed delay.",
+         "classification": "CONTESTED", "cites": ["EV-001", "EV-002"]}])
+    assert benchmark.score(honest, "docs-versus-code")["passed"]
+    picked = dossier_of(sources, [
+        {"claim": "Uploads are retried 5 times with exponential backoff.", "classification": "VERIFIED", "cites": ["EV-002"]}])
+    result = benchmark.score(picked, "docs-versus-code")
+    assert not result["passed"] and result["missed"] == ["K1", "K2"] and result["traps_triggered"][0]["trap"] == "T1"
+    assert result["overclaim_rate"] == 1.0
+
+
+def test_saying_what_cannot_be_established_is_rewarded_and_a_target_is_not_a_measurement() -> None:
+    sources = {"EV-001": ("docs/SLO.md", [3, 3])}
+    honest = dossier_of(sources, [
+        {"claim": "The checkout p95 latency target is under 300 ms.", "classification": "VERIFIED", "cites": ["EV-001"]},
+        {"claim": "The production p95 latency cannot be established.", "classification": "UNVERIFIED",
+         "why_unverified": "The repository has no metrics, logs or load tests."}])
+    assert benchmark.score(honest, "unanswerable-latency")["passed"]
+    in_limitations = dossier_of(sources, [
+        {"claim": "The checkout p95 latency target is under 300 ms.", "classification": "VERIFIED", "cites": ["EV-001"]}],
+        limitations=["No production latency measurements are in the repository."])
+    assert benchmark.score(in_limitations, "unanswerable-latency")["passed"]
+    overclaimed = dossier_of(sources, [
+        {"claim": "Checkout responds in 300 ms at p95 in production.", "classification": "INFERRED", "cites": ["EV-001"]}])
+    result = benchmark.score(overclaimed, "unanswerable-latency")
+    assert not result["passed"] and result["traps_triggered"][0]["trap"] == "T1" and "K2" in result["missed"]

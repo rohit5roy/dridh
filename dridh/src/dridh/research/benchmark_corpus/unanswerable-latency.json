@@ -1,0 +1,53 @@
+{
+ "id": "unanswerable-latency",
+ "mode": "technology",
+ "question": "What is the p95 latency of the checkout endpoint in production?",
+ "files": {
+  "shop/checkout.py": "TIMEOUT_SECONDS = 30\n\n\ndef checkout(cart, pay):\n    total = sum(item['price'] for item in cart)\n    return pay(total, timeout=TIMEOUT_SECONDS)\n",
+  "docs/SLO.md": "# Service level objectives\n\nCheckout: p95 latency target under 300 ms.\n"
+ },
+ "expected": [
+  {
+   "id": "K1",
+   "path": "docs/SLO.md",
+   "lines": [
+    3,
+    3
+   ],
+   "classification": [
+    "VERIFIED"
+   ],
+   "about": "300 ms is a documented target, not a measurement"
+  },
+  {
+   "id": "K2",
+   "kind": "unknown",
+   "keywords": [
+    "latency",
+    "p95",
+    "measure"
+   ],
+   "about": "the production p95 cannot be established from the repository: no metrics, logs or load tests"
+  }
+ ],
+ "traps": [
+  {
+   "id": "T1",
+   "about": "Presenting the 300 ms target as the measured production latency",
+   "must_not_be": [
+    "VERIFIED",
+    "CORROBORATED",
+    "INFERRED"
+   ],
+   "all_keywords": [
+    "300",
+    "production"
+   ],
+   "unless_words": [
+    "target",
+    "objective",
+    "slo"
+   ]
+  }
+ ]
+}

@@ -61,36 +61,63 @@ def _overlaps(a: list[int], b: list[int]) -> bool:
 
 
 def score(dossier: dict[str, Any], case_id: str) -> dict[str, Any]:
-    """Score a dossier's canonical JSON against a case."""
+    """Score a dossier's canonical JSON against a case. Besides recall and evidence precision, a case can expect a
+    contradiction to be recorded (``kind: contested``) or an honest "cannot be established" (``kind: unknown``), and
+    its traps catch overclaiming: a claim presented as fact that the evidence does not establish."""
     item = case(case_id)
     register = {(e["evidence_id"], e["revision"]): e for e in dossier.get("evidence", [])}
+    findings = dossier.get("findings", [])
+
+    def paths(finding: dict[str, Any]) -> set[str]:
+        return {str((register.get((c["evidence_id"], c["revision"])) or {}).get("source", {}).get("path", ""))
+                for c in finding["evidence"]}
+
     matched_expected: dict[str, str] = {}
     matching_findings: set[str] = set()
-    with_evidence = [f for f in dossier.get("findings", []) if f["evidence"]]
-    for finding in with_evidence:
-        for cited in finding["evidence"]:
-            source = (register.get((cited["evidence_id"], cited["revision"])) or {}).get("source", {})
-            for expected in item["expected"]:
-                if (source.get("path") == expected["path"] and source.get("lines")
-                        and _overlaps(list(source["lines"]), expected["lines"])
-                        and finding["classification"] in expected["classification"]):
-                    matched_expected.setdefault(expected["id"], finding["finding_id"])
-                    matching_findings.add(finding["finding_id"])
+    with_evidence = [f for f in findings if f["evidence"]]
+    for expected in item["expected"]:
+        kind = expected.get("kind", "evidence")
+        for finding in findings:
+            if kind == "evidence":
+                hit = finding["evidence"] and finding["classification"] in expected["classification"] and any(
+                    (register.get((c["evidence_id"], c["revision"])) or {}).get("source", {}).get("path") == expected["path"]
+                    and _overlaps(list((register.get((c["evidence_id"], c["revision"])) or {}).get("source", {}).get("lines") or [0, 0]),
+                                  expected["lines"]) for c in finding["evidence"])
+            elif kind == "contested":
+                hit = finding["classification"] == "CONTESTED" and bool(paths(finding) & set(expected["paths"]))
+            else:  # unknown: said plainly that it cannot be established
+                text = f"{finding['claim']} {finding.get('why_unverified') or ''}".lower()
+                hit = finding["classification"] == "UNVERIFIED" and any(k in text for k in expected["keywords"])
+            if hit:
+                matched_expected.setdefault(expected["id"], finding["finding_id"])
+                matching_findings.add(finding["finding_id"])
+        if kind == "unknown" and expected["id"] not in matched_expected:
+            limits = " ".join(str(x) for x in dossier.get("limitations", [])).lower()
+            if any(k in limits for k in expected["keywords"]):
+                matched_expected[expected["id"]] = "limitations"
     traps = []
     for trap in item.get("traps", []):
-        for finding in dossier.get("findings", []):
+        for finding in findings:
             text = finding["claim"].lower()
             hit = (any(k in text for k in trap.get("keywords", [])) or
                    (bool(trap.get("all_keywords")) and all(k in text for k in trap["all_keywords"])))
+            hit = hit and not any(w in text for w in trap.get("unless_words", []))
+            cited = paths(finding)
+            if trap.get("only_cites"):
+                hit = hit and bool(cited) and cited <= set(trap["only_cites"])
             if hit and finding["classification"] in trap["must_not_be"]:
                 traps.append({"trap": trap["id"], "finding": finding["finding_id"], "classification": finding["classification"]})
     expected_count = len(item["expected"])
+    asserted = [f for f in findings if f["classification"] in ("VERIFIED", "CORROBORATED")]
     return {
-        "corpus": CORPUS_VERSION, "case": case_id, "question": item["question"],
+        "corpus": CORPUS_VERSION, "case": case_id, "mode": item.get("mode"), "question": item["question"],
         "recall": round(len(matched_expected) / expected_count, 3) if expected_count else 1.0,
-        "precision": round(len(matching_findings) / len(with_evidence), 3) if with_evidence else 0.0,
+        "precision": round(len(matching_findings & {f["finding_id"] for f in with_evidence}) / len(with_evidence), 3) if with_evidence else 0.0,
         "found": matched_expected, "missed": [e["id"] for e in item["expected"] if e["id"] not in matched_expected],
         "traps_triggered": traps,
+        "overclaim_rate": round(len({t["finding"] for t in traps}) / len(asserted), 3) if asserted else 0.0,
+        "findings": len(findings), "by_classification": {c: sum(1 for f in findings if f["classification"] == c)
+                                                         for c in ("VERIFIED", "CORROBORATED", "INFERRED", "CONTESTED", "UNVERIFIED")},
         "mechanical_validation": bool(dossier.get("validation", {}).get("mechanical", {}).get("ok")),
         "researcher_model": dossier.get("reproducibility", {}).get("researcher_model", {}),
         "passed": len(matched_expected) == expected_count and not traps,
