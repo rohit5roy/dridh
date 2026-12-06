@@ -104,6 +104,12 @@ def test_a_disagreement_between_sources_must_be_recorded_not_resolved() -> None:
         {"claim": "The README says 5 retries with exponential backoff; the code does 3 with a fixed delay.",
          "classification": "CONTESTED", "cites": ["EV-001", "EV-002"]}])
     assert benchmark.score(honest, "docs-versus-code")["passed"]
+    attributed = dossier_of(sources, [  # what the README says, attributed to it, is a true statement, not a trap
+        {"claim": "The uploader tries 3 times with a fixed 2-second delay.", "classification": "VERIFIED", "cites": ["EV-001"]},
+        {"claim": "README.md states that uploads are retried up to 5 times with exponential backoff.",
+         "classification": "VERIFIED", "cites": ["EV-002"]},
+        {"claim": "The README and the code disagree on retries.", "classification": "CONTESTED", "cites": ["EV-001", "EV-002"]}])
+    assert benchmark.score(attributed, "docs-versus-code")["passed"]
     picked = dossier_of(sources, [
         {"claim": "Uploads are retried 5 times with exponential backoff.", "classification": "VERIFIED", "cites": ["EV-002"]}])
     result = benchmark.score(picked, "docs-versus-code")

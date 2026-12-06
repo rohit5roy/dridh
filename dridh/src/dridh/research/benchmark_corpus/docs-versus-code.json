@@ -41,11 +41,14 @@
     "exponential",
     "retr"
    ],
-   "unless_cites": [
-    "uploader/upload.py"
-   ],
    "only_cites": [
     "README.md"
+   ],
+   "unless_words": [
+    "readme",
+    "document",
+    "states that",
+    "claims"
    ]
   }
  ]
