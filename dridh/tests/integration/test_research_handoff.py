@@ -96,7 +96,7 @@ def test_the_evidence_view_and_the_dossier_graph(approved) -> None:
     assert any(r["kind"] == "same_source" for r in view["evidence"][0]["relationships"])  # the same file
     assert "F001 --> EV001_1" in view["mermaid"]
     text = (approved.project_root / "docs/dridh/research/001-WHY-DO-REFUNDS-POST-TWICE/001-RESEARCH-DOSSIER.md").read_text()
-    assert "## Evidence graph" in text and "```mermaid" in text
+    assert "## Appendix B: Evidence map" in text and "```mermaid" in text
 
 
 def test_an_approved_dossier_never_creates_a_feature(approved) -> None:
