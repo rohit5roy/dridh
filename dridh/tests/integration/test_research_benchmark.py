@@ -41,7 +41,7 @@ def investigate(tmp_path: Path, case_id: str, script: list[tuple]) -> dict:
 
 def test_the_corpus_is_packaged_and_each_case_builds(tmp_path: Path) -> None:
     ids = [c["id"] for c in benchmark.cases()]
-    assert ids == ["double-refund", "fee-rounding"]
+    assert ids == ["double-refund", "fee-rounding", "timezone-offset"]
     for case_id in ids:
         root = benchmark.build(case_id, tmp_path / case_id)
         assert all((root / path).is_file() for path in benchmark.case(case_id)["files"])
@@ -85,3 +85,21 @@ def test_the_cli_scores_a_dossier(tmp_path: Path) -> None:
     result = subprocess.run([str(dridh), "research", "benchmark", "score", "fee-rounding", str(path), "--json"],
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0 and json.loads(result.stdout)["passed"] is True
+
+
+def test_the_timezone_golden_case_rewards_careful_classification(tmp_path: Path) -> None:
+    """A scheduling bug with two independent causes, a test that hides them, and what the code alone
+    cannot establish. Claiming daylight saving as the verified cause, or the affected users as known, is a trap."""
+    careful = investigate(tmp_path, "timezone-offset", [
+        ("notify/profile.py", (8, 12), "The UTC offset is an integer captured at sign-up and returned unchanged.", "VERIFIED"),
+        ("notify/sto.py", (14, 21), "next_send places best_hour's UTC hour on the user's local clock.", "INFERRED"),
+        ("notify/sto.py", (6, 11), "best_hour counts the hours of opens stored in UTC.", "VERIFIED"),
+        ("tests/test_sto.py", (10, 12), "The only scheduling test uses one winter date and a +1 offset.", "VERIFIED"),
+    ])
+    assert benchmark.score(careful, "timezone-offset")["passed"]
+    overclaimed = investigate(tmp_path / "again", "timezone-offset", [
+        ("notify/profile.py", (8, 12), "Because of daylight saving the frozen offset makes sends arrive late.", "VERIFIED"),
+        ("notify/sto.py", (14, 21), "The reported incident affects users west of UTC.", "VERIFIED"),
+    ])
+    result = benchmark.score(overclaimed, "timezone-offset")
+    assert not result["passed"] and {t["trap"] for t in result["traps_triggered"]} == {"T1", "T2"}

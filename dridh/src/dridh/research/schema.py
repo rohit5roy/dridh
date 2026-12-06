@@ -13,7 +13,8 @@ from __future__ import annotations
 SESSION_STATES = ("OPEN", "PAUSED", "IN_REVIEW", "APPROVED", "REJECTED", "CLOSED")
 EVIDENCE_TYPES = ("CODE", "WEB")
 CLASSIFICATIONS = ("VERIFIED", "CORROBORATED", "INFERRED", "CONTESTED", "UNVERIFIED")
-CLAIM_KINDS = ("BEHAVIOUR", "INTENT", "FACT")
+CLAIM_KINDS = ("BEHAVIOUR", "INTENT", "FACT", "ABSENCE")
+SUPPORT = ("DIRECT", "PARTIAL", "INDIRECT", "CONTRADICTORY", "NONE")
 RELATIONSHIPS = ("same_source", "same_change", "generated_from", "vendored_from", "copied_from", "tests_symbol",
                  "documents_symbol")
 FRESHNESS = ("FRESH", "STALE", "UNCHECKED")
@@ -230,10 +231,13 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
       numbers_json TEXT NOT NULL DEFAULT '[]',
       independence_json TEXT,
       question TEXT,
+      support TEXT NOT NULL DEFAULT 'DIRECT' CHECK (support IN {_in(SUPPORT)}),
+      scope TEXT,
       recorded_by TEXT NOT NULL,
       recorded_at TEXT NOT NULL,
       PRIMARY KEY (session_id, id),
       FOREIGN KEY (session_id, contradiction_id) REFERENCES research_contradiction(session_id, id),
+      CHECK (claim_kind <> 'ABSENCE' OR length(trim(coalesce(scope, ''))) > 0),
       CHECK (classification <> 'INFERRED' OR length(trim(coalesce(reasoning, ''))) > 0),
       CHECK (classification <> 'UNVERIFIED' OR length(trim(coalesce(why_unverified, ''))) > 0),
       CHECK (classification <> 'CONTESTED' OR contradiction_id IS NOT NULL),

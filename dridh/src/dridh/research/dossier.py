@@ -206,6 +206,9 @@ CONFIDENCE = {"VERIFIED": "Verified: the captured source says this",
               "INFERRED": "Inferred: a conclusion drawn from the evidence",
               "CONTESTED": "Contested: the sources disagree",
               "UNVERIFIED": "Not verified: the evidence is not enough"}
+SUPPORT_WORDS = {"DIRECT": "direct: the cited source states it", "PARTIAL": "partial: the cited source supports part of it",
+                 "INDIRECT": "indirect: it follows from the cited sources by reasoning",
+                 "CONTRADICTORY": "contradictory: the cited sources disagree", "NONE": "none established"}
 SHORT_CONFIDENCE = {"VERIFIED": "Verified", "CORROBORATED": "Corroborated", "INFERRED": "Inferred",
                     "CONTESTED": "Contested", "UNVERIFIED": "Not verified"}
 _LANG = {".py": "python", ".ts": "ts", ".tsx": "tsx", ".js": "js", ".jsx": "jsx", ".go": "go", ".java": "java",
@@ -409,7 +412,9 @@ def render(dossier: dict[str, Any]) -> str:
                                   else f"(assumed: {i.get('rationale', '')})") for i in record["inputs"])
             result = f"{record['output']['value']} {record['output']['unit']}" + (" (uses assumptions)" if record["uses_assumption"] else "")
             rows.append(f"| {_cell(record.get('metric') or record['calculation_id'])} | `{_cell(record['formula'])}` | {_cell(inputs)} | {result} |")
-        section("Calculations", [*rows, "", "_Dridh computed these exactly from the inputs shown; nothing was estimated._"])
+        section("Calculations", [*rows, "", "_Dridh reproduced all arithmetic mechanically from the inputs shown. Inputs marked "
+                                            "as assumed are illustrative, not observed data, so a result is only as good as "
+                                            "its inputs._"])
     for key, title in (("symptoms", "Symptoms"), ("hypotheses", "Hypotheses"), ("observations", "Observations"),
                        ("experiments", "Experiments"), ("verified_cause", "Verified cause"), ("scorecard", "Scorecard"),
                        ("sensitivity", "Sensitivity"), ("compatibility", "Compatibility"), ("maintenance", "Maintenance"),
@@ -449,7 +454,10 @@ def render(dossier: dict[str, Any]) -> str:
     # The detail behind each finding, then the appendices.
     body = []
     for f in found:
-        body += [f"### {f['finding_id']}: {f['claim']}", "", f"**Confidence:** {CONFIDENCE.get(f['classification'], f['classification'])}", ""]
+        body += [f"### {f['finding_id']}: {f['claim']}", "", f"**Confidence:** {CONFIDENCE.get(f['classification'], f['classification'])}  ",
+                 f"**Support:** {SUPPORT_WORDS.get(f.get('support') or '', 'not stated')}", ""]
+        if f.get("scope"):
+            body += [f"**Searched:** {f['scope']} (the absence is established only within this scope)", ""]
         for cited in f["evidence"]:
             item, excerpt = _excerpt_of(dossier, cited["ref"])
             body += [f"From {_where(item, excerpt)}:", "", *_quoted(item, excerpt), ""]

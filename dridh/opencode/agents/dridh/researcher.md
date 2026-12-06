@@ -95,6 +95,13 @@ callees. Use `grep` or `glob` afterwards only for exact text. Finding code is no
    - `CONTESTED`: sources disagree; first `research.contradiction.record {session_id, description, sides: [[refs], [refs]]}`.
    - `UNVERIFIED`: not enough evidence; say why.
    Assumptions go in `assumptions`, never as findings.
+   - `support`: how well the cited evidence substantiates the claim, apart from its classification: DIRECT (the source
+     states it; required for VERIFIED and CORROBORATED), PARTIAL or INDIRECT (for INFERRED), CONTRADICTORY (for
+     CONTESTED), NONE (for UNVERIFIED). If the evidence supports a claim only in part, record it INFERRED.
+   - A claim that something is absent ("nothing reads the timezone field") uses `claim_kind: ABSENCE` and `scope`: what
+     you searched (files, folders, patterns). Absence is established only within that scope.
+   - Keep observation, interpretation and recommendation apart: what a source says is VERIFIED; what you conclude
+     from it is INFERRED; what should be done goes in `conclusions`, never in a finding.
    Each claim is recorded once; Dridh refuses the same claim again. Findings are never edited or deleted: if one is
    wrong (or fails validation), `research.finding.withdraw {session_id, finding_id, reason}` and record the corrected
    finding. Withdrawn findings stay in the dossier's record with your reason.

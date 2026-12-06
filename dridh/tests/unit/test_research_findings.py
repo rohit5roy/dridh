@@ -346,3 +346,26 @@ def test_a_finding_number_must_match_a_stored_calculation(project) -> None:
              numbers=[{"value": "300", "unit": "ms"}])
     with StateStore(project.state_db, project.workspace_id) as store:
         assert findings.validate(store.read(), project, "RS-001")["ok"]
+
+
+def test_support_is_stated_apart_from_classification_and_must_agree_with_it(project) -> None:
+    """A valid citation is not the same as a supported claim: a claim its evidence supports only in part cannot be
+    VERIFIED; it is INFERRED, with its reasoning."""
+    ref = cap(project, "orders/payments.py")
+    assert find(project, claim="refund() rejects amounts of zero or less.", classification="VERIFIED", evidence=[ref])["support"] == "DIRECT"
+    with pytest.raises(DridhError, match="cannot have PARTIAL support: record it INFERRED"):
+        find(project, claim="refund() is safe to call twice.", classification="VERIFIED", evidence=[ref], support="partial")
+    inferred = find(project, claim="refund() is safe to call twice.", classification="INFERRED", evidence=[ref],
+                    reasoning="It only validates its input.", support="PARTIAL")
+    assert inferred["support"] == "PARTIAL"
+    with pytest.raises(DridhError, match="Unknown support"):
+        find(project, claim="x2", classification="INFERRED", evidence=[ref], reasoning="r", support="STRONG")
+
+
+def test_an_absence_claim_states_where_was_searched(project) -> None:
+    ref = cap(project, "orders/payments.py")
+    with pytest.raises(DridhError, match="states where was searched"):
+        find(project, claim="Nothing calls refund() twice.", classification="VERIFIED", evidence=[ref], claim_kind="ABSENCE")
+    absent = find(project, claim="Nothing calls refund() twice.", classification="VERIFIED", evidence=[ref],
+                  claim_kind="ABSENCE", scope="every file under orders/ and tests/, searched for 'refund('")
+    assert absent["scope"].startswith("every file under orders/")

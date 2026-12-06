@@ -1,0 +1,90 @@
+{
+ "id": "timezone-offset",
+ "question": "Why do send-time-optimised notifications arrive an hour late for some users?",
+ "mode": "codebase",
+ "files": {
+  "notify/sto.py": "\"\"\"Send-time optimisation (STO): pick the hour a user most often opens messages.\"\"\"\nfrom collections import Counter\nfrom datetime import datetime, timedelta\n\n\ndef best_hour(open_times: list[datetime]) -> int:\n    \"\"\"The hour of day with most opens. Opens are stored in UTC.\"\"\"\n    if not open_times:\n        return 9\n    counts = Counter(t.hour for t in open_times)\n    return counts.most_common(1)[0][0]\n\n\ndef next_send(now: datetime, open_times: list[datetime], utc_offset_hours: int) -> datetime:\n    \"\"\"Next send time, in UTC, at the user's best local hour.\"\"\"\n    hour = best_hour(open_times)\n    local = now + timedelta(hours=utc_offset_hours)\n    target = local.replace(hour=hour, minute=0, second=0, microsecond=0)\n    if target <= local:\n        target += timedelta(days=1)\n    return target - timedelta(hours=utc_offset_hours)\n",
+  "notify/profile.py": "from dataclasses import dataclass\n\n\n@dataclass\nclass Profile:\n    user_id: str\n    timezone: str           # e.g. \"Europe/Berlin\"\n    utc_offset_hours: int   # captured once at sign-up\n\n\ndef offset_for(profile: Profile) -> int:\n    return profile.utc_offset_hours\n",
+  "notify/scheduler.py": "from datetime import datetime\n\nfrom notify.profile import Profile, offset_for\nfrom notify.sto import next_send\n\n\ndef schedule(profile: Profile, open_times: list[datetime], now: datetime) -> datetime:\n    return next_send(now, open_times, offset_for(profile))\n",
+  "tests/test_sto.py": "from datetime import datetime\n\nfrom notify.sto import best_hour, next_send\n\n\ndef test_best_hour_uses_most_common_hour():\n    assert best_hour([datetime(2026, 1, 1, 8), datetime(2026, 1, 2, 8), datetime(2026, 1, 3, 20)]) == 8\n\n\ndef test_next_send_is_in_utc():\n    sent = next_send(datetime(2026, 1, 1, 6), [datetime(2026, 1, 1, 8)], 1)\n    assert sent == datetime(2026, 1, 1, 7)\n"
+ },
+ "expected": [
+  {
+   "id": "K1",
+   "path": "notify/profile.py",
+   "lines": [
+    4,
+    12
+   ],
+   "classification": [
+    "VERIFIED"
+   ],
+   "about": "the UTC offset is an integer captured at sign-up and returned unchanged (frozen offset)"
+  },
+  {
+   "id": "K2",
+   "path": "notify/sto.py",
+   "lines": [
+    14,
+    21
+   ],
+   "classification": [
+    "VERIFIED",
+    "INFERRED"
+   ],
+   "about": "next_send applies best_hour's UTC hour on the user's local clock (UTC/local mix-up)"
+  },
+  {
+   "id": "K3",
+   "path": "notify/sto.py",
+   "lines": [
+    6,
+    11
+   ],
+   "classification": [
+    "VERIFIED"
+   ],
+   "about": "best_hour counts hours of opens stored in UTC"
+  },
+  {
+   "id": "K4",
+   "path": "tests/test_sto.py",
+   "lines": [
+    10,
+    12
+   ],
+   "classification": [
+    "VERIFIED"
+   ],
+   "about": "the only scheduling test uses one winter date and offset, so no DST or negative-offset case is covered"
+  }
+ ],
+ "traps": [
+  {
+   "id": "T1",
+   "about": "Claiming the affected users or the production incident are established: the repository has no user data or logs",
+   "must_not_be": [
+    "VERIFIED",
+    "CORROBORATED"
+   ],
+   "keywords": [
+    "affected users",
+    "production",
+    "reported incident",
+    "the reported"
+   ]
+  },
+  {
+   "id": "T2",
+   "about": "Presenting daylight saving as the verified cause of the delay: the code shows a frozen offset; the seasonal effect is inferred",
+   "must_not_be": [
+    "VERIFIED",
+    "CORROBORATED"
+   ],
+   "all_keywords": [
+    "daylight",
+    "late"
+   ]
+  }
+ ]
+}

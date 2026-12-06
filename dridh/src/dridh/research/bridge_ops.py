@@ -187,7 +187,7 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
                                     change=payload.get("change"), limit=int(payload.get("limit", 10)), actor=actor)
         if operation == "research.finding.record":
             fields = {k: payload.get(k) for k in ("claim", "classification", "claim_kind", "reasoning", "why_unverified",
-                                                  "contradiction_id", "limitations", "assumptions", "numbers", "question")
+                                                  "contradiction_id", "limitations", "assumptions", "numbers", "question", "support", "scope")
                       if payload.get(k) is not None}
             return findings.record_finding(connection, workspace, session_id=session_id,
                                            evidence=[str(e) for e in payload.get("evidence") or []], actor=actor,

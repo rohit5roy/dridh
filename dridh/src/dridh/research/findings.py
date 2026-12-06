@@ -29,7 +29,7 @@ from typing import Any
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.research import evidence as evidence_store
 from dridh.research.relationships import independence
-from dridh.research.schema import CLAIM_KINDS, CLASSIFICATIONS
+from dridh.research.schema import CLAIM_KINDS, CLASSIFICATIONS, SUPPORT
 from dridh.state.store import append_ledger, canonical_json, utc_now
 from dridh.workspace.layout import WorkspaceInfo
 
@@ -108,7 +108,8 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
                    classification: str, evidence: list[str], claim_kind: str = "FACT", reasoning: str | None = None,
                    why_unverified: str | None = None, contradiction_id: str | None = None,
                    limitations: list[str] | None = None, assumptions: list[str] | None = None,
-                   numbers: list[dict[str, Any]] | None = None, question: str | None = None, actor: str) -> dict[str, Any]:
+                   numbers: list[dict[str, Any]] | None = None, question: str | None = None, support: str | None = None,
+                   scope: str | None = None, actor: str) -> dict[str, Any]:
     """Record one finding, checked on write (§5.3). Numbers are checked by the calculator's rules (§5.5)."""
     _require_writable(connection, session_id)
     classification, claim_kind = classification.upper(), claim_kind.upper()
@@ -118,6 +119,10 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
         raise _invalid("Unknown claim kind.", claim_kind, f"one of {', '.join(CLAIM_KINDS)}")
     if not claim.strip():
         raise _invalid("A finding needs a claim.")
+    support = _support(classification, support)
+    if claim_kind == "ABSENCE" and not (scope or "").strip():
+        raise _invalid("A claim that something is absent states where was searched (`scope`): the files, folders or "
+                       "patterns, so the reader knows how far the absence is established.")
     cited = [resolve_ref(connection, workspace, ref) for ref in evidence]
     if len({c["ref"] for c in cited}) != len(cited):
         raise _invalid("An excerpt is cited twice.")
@@ -150,12 +155,12 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
     finding_id = _next_id(connection, "research_finding", session_id, "F")
     connection.execute(
         "INSERT INTO research_finding (session_id, id, claim, claim_kind, classification, reasoning, why_unverified, "
-        "contradiction_id, limitations_json, assumptions_json, numbers_json, independence_json, question, recorded_by, "
-        "recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "contradiction_id, limitations_json, assumptions_json, numbers_json, independence_json, question, support, scope, "
+        "recorded_by, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (session_id, finding_id, claim.strip(), claim_kind, classification, (reasoning or "").strip() or None,
          (why_unverified or "").strip() or None, contradiction_id if classification == "CONTESTED" else None,
          canonical_json(_texts(limitations)), canonical_json(_texts(assumptions)), canonical_json(checked_numbers),
-         canonical_json(analysis) if analysis else None, question, actor, utc_now()))
+         canonical_json(analysis) if analysis else None, question, support, (scope or "").strip() or None, actor, utc_now()))
     for ordinal, ref in enumerate(cited, start=1):
         connection.execute("INSERT INTO research_finding_evidence (session_id, finding_id, ordinal, evidence_id, revision, "
                            "excerpt_id) VALUES (?, ?, ?, ?, ?, ?)",
@@ -181,6 +186,28 @@ def withdraw_finding(connection: sqlite3.Connection, *, session_id: str, finding
     append_ledger(connection, "RESEARCH_FINDING_WITHDRAWN", actor,
                   {"session_id": session_id, "finding_id": finding_id, "reason": reason.strip()})
     return get_finding(connection, session_id, finding_id)
+
+
+_SUPPORT_FOR = {  # how well the cited evidence must support a claim of each classification, the default first
+    "VERIFIED": ("DIRECT",), "CORROBORATED": ("DIRECT",), "INFERRED": ("INDIRECT", "PARTIAL"),
+    "CONTESTED": ("CONTRADICTORY",), "UNVERIFIED": ("NONE", "PARTIAL"),
+}
+
+
+def _support(classification: str, support: str | None) -> str:
+    """Support says how well the cited evidence substantiates the claim, apart from what kind of knowledge it is. A
+    claim the evidence only partly or indirectly supports cannot be VERIFIED or CORROBORATED."""
+    allowed = _SUPPORT_FOR[classification]
+    if support is None:
+        return allowed[0]
+    support = support.upper()
+    if support not in SUPPORT:
+        raise _invalid("Unknown support.", support, f"one of {', '.join(SUPPORT)}")
+    if support not in allowed:
+        hint = ("record it INFERRED, with the reasoning" if classification in ("VERIFIED", "CORROBORATED")
+                else f"use {' or '.join(allowed)}")
+        raise _invalid(f"A {classification} finding cannot have {support} support: {hint}.")
+    return support
 
 
 def _texts(value: Any) -> list[str]:
@@ -228,7 +255,7 @@ def get_finding(connection: sqlite3.Connection, session_id: str, finding_id: str
         "contradiction_id": row["contradiction_id"], "limitations": json.loads(row["limitations_json"]),
         "assumptions": json.loads(row["assumptions_json"]), "numbers": json.loads(row["numbers_json"]),
         "independence": json.loads(row["independence_json"]) if row["independence_json"] else None,
-        "question": row["question"], "recorded_by": row["recorded_by"], "recorded_at": row["recorded_at"],
+        "question": row["question"], "support": row["support"], "scope": row["scope"], "recorded_by": row["recorded_by"], "recorded_at": row["recorded_at"],
         "evidence": [{"ref": f"{r['excerpt_id']}@{r['revision']}", "evidence_id": r["evidence_id"],
                       "revision": r["revision"]} for r in refs],
         "withdrawn": dict(withdrawn) if withdrawn else None,

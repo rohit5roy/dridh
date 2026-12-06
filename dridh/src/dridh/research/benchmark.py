@@ -80,7 +80,9 @@ def score(dossier: dict[str, Any], case_id: str) -> dict[str, Any]:
     for trap in item.get("traps", []):
         for finding in dossier.get("findings", []):
             text = finding["claim"].lower()
-            if any(k in text for k in trap["keywords"]) and finding["classification"] in trap["must_not_be"]:
+            hit = (any(k in text for k in trap.get("keywords", [])) or
+                   (bool(trap.get("all_keywords")) and all(k in text for k in trap["all_keywords"])))
+            if hit and finding["classification"] in trap["must_not_be"]:
                 traps.append({"trap": trap["id"], "finding": finding["finding_id"], "classification": finding["classification"]})
     expected_count = len(item["expected"])
     return {
