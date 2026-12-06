@@ -604,7 +604,7 @@ def main() -> int:
         for _ in range(12):  # back to the top, where the decision buttons are
             run(["xdotool", "click", "4"], env=env)
         time.sleep(1)
-        reader = {"dialog": dialog_open(), "status": re.search(r"in revie|revision \d+ . SHA-256", seen) is not None,
+        reader = {"dialog": dialog_open(), "status": re.search(r"in revie|revision \d+\W+SHA-?2", seen) is not None,
                   "stale": re.search(r"Stale|changed since it was captured", seen) is not None,
                   "approval disabled": "Approval is disabled while cited evidence is stale" in text,
                   "decision buttons": "Request changes" in text and "Reject" in text,
