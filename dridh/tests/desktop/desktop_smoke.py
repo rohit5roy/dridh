@@ -182,6 +182,23 @@ def main() -> int:
         shot.unlink(missing_ok=True)
         return " ".join(text.split())
 
+    def button(label: str, below: int, words: list[tuple[str, int, int]]) -> tuple[int, int] | None:
+        """A card's button: `label` on the same row as the card's first "Close…" button below `below` (the same word
+        in the card's sentences, such as "Resume when you want it…", is not on that row)."""
+        close = word_at("Close", below=below, words=words)
+        if close is None:
+            return None
+        same_row = sorted((x, y) for w, x, y in words if w.strip(".,:…") == label and abs(y - close[1]) <= 6)
+        if same_row:
+            return same_row[0]
+        if label == "Close":
+            return close
+        # OCR does not read white text on a dark (contrast) button: find the dark button just left of "Close…"
+        for x in range(close[0] - 40, close[0] - 240, -4):
+            if max(colour((x, close[1]))) < 90:
+                return (x - 20, close[1])
+        return None
+
     def word_at(word: str, below: int = 0, words: list[tuple[str, int, int]] | None = None) -> tuple[int, int] | None:
         """The first `word` on screen (top to bottom) whose centre lies below `below`."""
         found = sorted((y, x) for w, x, y in (words or screen_words()) if w.strip(".,:…") == word and y > below)
@@ -432,13 +449,16 @@ def main() -> int:
         step("23-research-card", shown == expected and all(on_screen.values()), f"stored {shown}; on screen {on_screen}")
 
         heading = word_at(ids["stopped"], words=words)
-        click(word_at("Resume", below=heading[1] if heading else 0, words=words), 4)
+        resume = button("Resume", heading[1] if heading else 0, words)
+        if resume is None:
+            raise Failed("no Resume button on the stopped session's card")
+        click(resume, 4)
         resumed = research_state(ids["stopped"])
         step("24-research-resumed", resumed == ("Open", ["stop", "close"]), f"{ids['stopped']} after Resume: {resumed}")
 
         words = screen_words()
         heading = word_at(ids["stopped"], words=words)
-        stop = word_at("Stop", below=heading[1] if heading else 0, words=words)
+        stop = button("Stop", heading[1] if heading else 0, words)
         if stop is None:
             raise Failed("no Stop button under the resumed session")
         click(stop, 4)
@@ -447,7 +467,7 @@ def main() -> int:
 
         words = screen_words()
         heading = word_at(ids["stopped"], words=words)
-        close = word_at("Close", below=heading[1] if heading else 0, words=words)
+        close = button("Close", heading[1] if heading else 0, words)
         if close is None:
             raise Failed("no Close… button under the stopped session")
         click(close, 2)
