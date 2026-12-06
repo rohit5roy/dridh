@@ -92,11 +92,13 @@ def describe(workspace: WorkspaceInfo, agent: str, model: str | None = None) -> 
             "label": label(where, upstream, proxy), "purpose": PURPOSE.get(agent, ""), "evidence_scope": SCOPE.get(agent, "")}
 
 
-def disclosure(workspace: WorkspaceInfo) -> dict[str, Any]:
-    """Every recipient: the Researcher, Jev when enabled (including a remote Jev provider), and the search provider."""
+def disclosure(workspace: WorkspaceInfo, researcher_model: str | None = None) -> dict[str, Any]:
+    """Every recipient: the Researcher, Jev when enabled (including a remote Jev provider), and the search provider.
+    ``researcher_model`` is the model OpenCode actually calls for the Researcher, when it has been observed; otherwise
+    the configured one."""
     from dridh.research.sessions import capabilities
 
-    recipients = [describe(workspace, RESEARCHER)]
+    recipients = [describe(workspace, RESEARCHER, researcher_model)]
     try:
         from dridh.jev import providers
 
@@ -112,4 +114,39 @@ def disclosure(workspace: WorkspaceInfo) -> dict[str, Any]:
         pass
     caps = capabilities(workspace)
     return {"recipients": recipients, "web": caps["web"], "leaves_the_machine": caps["leaves_the_machine"],
+            "observed_model": researcher_model,
             "fingerprint": json.dumps([(r["role"], r["model"], r["provider"], r["endpoint"]) for r in recipients])}
+
+
+def observe_model(connection: Any, workspace: WorkspaceInfo, opencode_session_id: str, model: str) -> dict[str, Any]:
+    """OpenCode is about to call ``model`` for the Researcher in ``opencode_session_id`` (its `model.request` hook).
+    The research sessions that conversation can reach are the one bound to it, or, before any binding, every open
+    session no conversation is bound to yet. When the model differs from what each was disclosed with, the new
+    disclosure is recorded and the call is refused: nothing reaches a model before the person has been shown it."""
+    import json
+
+    from dridh.research import executions, sessions
+    from dridh.state.store import canonical_json
+
+    bound = executions.bound_session(connection, opencode_session_id)
+    targets = [bound] if bound else [r[0] for r in connection.execute(
+        "SELECT id FROM research_session s WHERE state='OPEN' AND NOT EXISTS "
+        "(SELECT 1 FROM research_binding b WHERE b.session_id=s.id) ORDER BY id")]
+    current = disclosure(workspace, model)
+    changed = []
+    for session_id in targets:
+        row = sessions.get(connection, session_id)
+        if row["state"] == "CLOSED":
+            continue
+        if json.loads(row["model_json"] or "{}").get("fingerprint") == current["fingerprint"]:
+            continue
+        connection.execute("UPDATE research_session SET model_json=?, updated_at=updated_at WHERE id=?",
+                           (canonical_json(current), session_id))
+        sessions._event(connection, session_id, "disclosed", "opencode:model.request", detail={"disclosure": current})
+        changed.append(session_id)
+    researcher = current["recipients"][0]
+    return {"allowed": not changed, "sessions": changed, "disclosure": current,
+            "message": "" if not changed else (
+                f"Research {', '.join(changed)} would now be sent to {researcher['model']} ({researcher['label']}), "
+                "which was not shown to the person before. Dridh recorded the new disclosure and stopped this call. "
+                "Show it to the person; the research continues once they resume it.")}

@@ -164,6 +164,40 @@ def test_a_changed_model_is_disclosed_again_before_it_receives_anything(project,
     assert ok(call(project, "research.plan", plan))["revision"] == 1  # disclosed (and recorded); now it may proceed
 
 
+def model_request(project, model: str, conversation: str = "ses_researcher_0001") -> dict:
+    return ok(call(project, "hook.research_model", {"agent": RESEARCHER, "session_id": conversation, "model": model},
+                   session=conversation))
+
+
+def test_the_model_opencode_actually_calls_is_disclosed_before_it_receives_anything(project) -> None:
+    """Seen in the example research: a model chosen at run time (`opencode run -m`, or picked in the app) was never
+    disclosed, and the dossier said 'unknown via unknown'. OpenCode's `model.request` hook now asks Dridh first."""
+    sid = ok(call(project, "research.start", {"question": "Q", "mode": "codebase"}))["session_id"]
+    first = model_request(project, "opencode/some-free-model")
+    assert first["allowed"] is False and first["sessions"] == [sid] and "opencode/some-free-model" in first["message"]
+    status = ok(call(project, "research.status", {"session_id": sid}))
+    assert status["model"]["recipients"][0]["model"] == "opencode/some-free-model"  # what the panels now show
+    assert model_request(project, "opencode/some-free-model")["allowed"] is True  # shown once: it may proceed
+    plan = {"session_id": sid, "observation": {"state": "unset"}, "plan": {"questions": ["q"], "method": "m"}}
+    assert ok(call(project, "research.plan", plan))["revision"] == 1  # tool calls agree with the observed model
+    switched = model_request(project, "another/model")
+    assert switched["allowed"] is False and switched["sessions"] == [sid]
+
+
+def test_the_model_check_reaches_only_the_research_a_conversation_can_reach(project) -> None:
+    bound = ok(call(project, "research.start", {"question": "Q1", "mode": "codebase"}))["session_id"]
+    ok(call(project, "research.plan", {"session_id": bound, "observation": {"state": "unset"},  # binds ses_researcher_0001
+                                       "plan": {"questions": ["q"], "method": "m"}}))
+    other = ok(call(project, "research.start", {"question": "Q2", "mode": "codebase", "new": True}, agent=COORDINATOR,
+                    session="ses_coordinator"))["session_id"]
+    assert model_request(project, "opencode/m1")["sessions"] == [bound]  # the bound conversation: its own session only
+    assert model_request(project, "opencode/m1", conversation="ses_new_conversation")["sessions"] == [other]
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        from dridh.research import sessions
+        sessions.close(connection, other, "cli:person")
+    assert model_request(project, "opencode/m2", conversation="ses_third")["allowed"] is True  # nothing open to reach
+
+
 def test_a_tool_abort_pauses_the_session_as_interrupted(project) -> None:
     sid = ok(call(project, "research.start", {"question": "Q", "mode": "codebase"}))["session_id"]
     ok(call(project, "research.plan", {"session_id": sid, "observation": {"state": "unset"},

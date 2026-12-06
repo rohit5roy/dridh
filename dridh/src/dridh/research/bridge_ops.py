@@ -91,7 +91,7 @@ def _check_disclosure(connection: Any, workspace: WorkspaceInfo, session_id: str
 
     row = sessions.get(connection, session_id)
     stored = json.loads(row["model_json"] or "{}")
-    current = disclosure.disclosure(workspace)
+    current = disclosure.disclosure(workspace, stored.get("observed_model"))  # the model OpenCode actually calls, once seen
     if stored.get("fingerprint") == current["fingerprint"]:
         return
     connection.execute("UPDATE research_session SET model_json=?, updated_at=updated_at WHERE id=?",

@@ -57,7 +57,7 @@ export const RESEARCH_OPERATIONS = ["research.capabilities", "research.start", "
   "research.contradiction.record", "research.calculate", "research.comparison.define", "research.comparison.map",
   "research.comparison.score", "research.evidence.view", "research.handoff.link", "research.handoff.context",
   "research.validate", "research.generate"] as const
-export const HOOK_OPERATIONS = ["hook.context", "hook.tool_call", "hook.session_event", "hook.research_event", "hook.research_reconcile"] as const
+export const HOOK_OPERATIONS = ["hook.context", "hook.tool_call", "hook.session_event", "hook.research_event", "hook.research_reconcile", "hook.research_model"] as const
 
 export type BridgeOperation = (typeof HOOK_OPERATIONS)[number] | (typeof RESEARCH_OPERATIONS)[number] | (typeof RUNTIME_OPERATIONS)[number] | (typeof JEV_OPERATIONS)[number] | (typeof IDEATOR_OPERATIONS)[number] | (typeof DESIGNER_OPERATIONS)[number] | (typeof PLANNER_OPERATIONS)[number] | (typeof COORDINATOR_OPERATIONS)[number] | (typeof CODE_REACHER_OPERATIONS)[number] | (typeof WORKSPACE_OPERATIONS)[number]
 

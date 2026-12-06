@@ -37,7 +37,7 @@ WORKSPACE_OPERATIONS = frozenset({"workspace.init", "workspace.status"})
 ORCHESTRATION_OPERATIONS = WORKSPACE_OPERATIONS | IDEATOR_OPERATIONS | DESIGNER_OPERATIONS | PLANNER_OPERATIONS | COORDINATOR_OPERATIONS
 # Called by the plugin's OpenCode hooks only (not in the agent tool's allow-list); see dridh.hooks.
 HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event", "hook.research_event",
-                             "hook.research_reconcile"})
+                             "hook.research_reconcile", "hook.research_model"})
 from dridh.research.bridge_ops import RESEARCH_OPERATIONS  # noqa: E402
 
 ALLOWED_OPERATIONS = (RUNTIME_OPERATIONS | JEV_OPERATIONS | ORCHESTRATION_OPERATIONS | CODE_REACHER_OPERATIONS | HOOK_OPERATIONS

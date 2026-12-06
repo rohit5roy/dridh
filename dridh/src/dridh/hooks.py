@@ -24,7 +24,7 @@ from typing import Any
 from dridh.common.errors import DridhError, ErrorCode
 
 HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event", "hook.research_event",
-                             "hook.research_reconcile"})
+                             "hook.research_reconcile", "hook.research_model"})
 MAX_CONTEXT_CHARS = 1400
 SETUP_QUESTION = "Set up Dridh here: is this a new codebase or an existing repository?"
 SETUP_CONTEXT = (
@@ -151,6 +151,8 @@ def dispatch_hook(request: Any) -> dict[str, Any]:
             return {"recorded": recorded}
         if request.operation in ("hook.research_event", "hook.research_reconcile"):
             return _research_hook(request, payload, session_id)
+        if request.operation == "hook.research_model":
+            return _research_model(request, payload, session_id)
     except DridhError as exc:
         if exc.code is ErrorCode.VALIDATION_FAILED:
             raise
@@ -168,6 +170,23 @@ def _idle(value: object) -> dict[str, Any] | None:
         number = value.get("value")
         return {"state": "value", "value": number} if isinstance(number, int) and not isinstance(number, bool) else {"state": "unavailable"}
     return {"state": value["state"]}
+
+
+def _research_model(request: Any, payload: dict[str, Any], session_id: str | None) -> dict[str, Any]:
+    """The Researcher's model is checked before each model call; the plugin blocks the call unless ``allowed``."""
+    from dridh.research import disclosure
+    from dridh.state.store import StateStore
+
+    if session_id is None:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "session_id is required.")
+    model = payload.get("model")
+    if not isinstance(model, str) or "/" not in model:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "model must be provider/model.")
+    info = _workspace(request)
+    if info is None:
+        return {"allowed": True, "reason": "no workspace"}
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        return disclosure.observe_model(connection, info, session_id, model)
 
 
 def _research_hook(request: Any, payload: dict[str, Any], session_id: str | None) -> dict[str, Any]:
