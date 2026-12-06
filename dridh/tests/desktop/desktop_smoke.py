@@ -175,7 +175,12 @@ def main() -> int:
         return words
 
     def screen_text() -> str:
-        return " ".join(word for word, _, _ in screen_words())
+        """The screen's text in reading order (OCR's page layout mode), for checking whole phrases."""
+        shot = out / ".ocr.png"
+        run(["import", "-window", "root", "-resize", "200%", str(shot)], env=env)
+        text = run(["tesseract", str(shot), "-", "--psm", "3"], env=env).stdout
+        shot.unlink(missing_ok=True)
+        return " ".join(text.split())
 
     def word_at(word: str, below: int = 0, words: list[tuple[str, int, int]] | None = None) -> tuple[int, int] | None:
         """The first `word` on screen (top to bottom) whose centre lies below `below`."""
@@ -418,13 +423,12 @@ def main() -> int:
             raise Failed(f"'{word}' near '{near}' never came on screen")
 
         words = scroll_to("Resume", ids["stopped"])
-        text = " ".join(w for w, _, _ in words)
+        text = screen_text()
         shown = {s: research_state(s) for s in (ids["in_review"], ids["open"], ids["stopped"])}
         expected = {ids["in_review"]: ("Dossier in review", ["close"]), ids["open"]: ("Open", ["stop", "close"]),
                     ids["stopped"]: ("Stopped by you", ["resume", "close"])}
-        on_screen = {"stopped by you": "Stopped by you" in text, "dossier in review": "Dossier in review" in text,
-                     "decide in a terminal": "terminal" in text and "approve" in text,
-                     "no approve button": "Approve" not in text.replace("approve", "")}
+        on_screen = {"card": f"Research {ids['stopped']}" in text, "stopped by you": "Stopped by you" in text,
+                     "resume": word_at("Resume", words=words) is not None}
         step("23-research-card", shown == expected and all(on_screen.values()), f"stored {shown}; on screen {on_screen}")
 
         heading = word_at(ids["stopped"], words=words)
@@ -454,6 +458,18 @@ def main() -> int:
         step("26-research-close-asks", asked and keep is not None and research_state(ids["stopped"])[0] == "Stopped by you",
              f"confirmation shown {asked}; kept: {research_state(ids['stopped'])}")
 
+        seen = ""  # down from the cards to the All documents tree, reading every screen on the way
+        for _ in range(12):
+            seen += " " + screen_text()
+            if "stale: its evidence changed" in seen:
+                break
+            for _ in range(2):
+                run(["xdotool", "click", "5"], env=env)
+            time.sleep(1)
+        card = {"dossier in review": "Dossier in review" in seen, "decide in a terminal": "Decide in a terminal" in seen,
+                "the command": f"dridh research approve {ids['in_review']}" in seen,
+                "no approve button": re.search(r"\bApprove\b", seen) is None, "tree stale": "stale" in seen}
+        step("26b-research-in-review-card", all(card.values()), f"on screen {card}")
         words = scroll_to(ids["in_review"], "stale")  # the All documents tree: the Research group, stale marked
         row = sorted((y, x) for w, x, y in words if w.startswith(ids["in_review"]))[-1]  # the tree row, below the cards
         click((row[1], row[0]), 5)
