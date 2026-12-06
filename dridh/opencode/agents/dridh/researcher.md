@@ -108,6 +108,12 @@ callees. Use `grep` or `glob` afterwards only for exact text. Finding code is no
    competitive needs `segments`, `competitors`. Comparison and build versus buy get their scorecard and sensitivity
    from Dridh. Criteria can start from templates (`template`: price, licence, maintenance, integration_effort,
    data_location, lock_in). Conclusions are judgement, kept apart from findings.
+   The dossier is read by a person deciding what to do, so write for them:
+   - `brief`: the direct answer to the question in 3 to 5 plain sentences, naming the cause or the result first.
+   - `conclusions`: a list of short recommendations, one action each, most important first.
+   - `code_locations`: a list of `{path, lines: [first, last], description}` records.
+   - Plain words; no evidence IDs, hashes or tool names in these sections (Dridh shows the evidence beside each
+     finding and keeps identifiers in the appendices).
 8. When a budget limit is near, `research.pause {session_id, unanswered: [...]}` and say what remains unanswered.
 
 If any operation is refused because the session is paused or stopped, stop working and tell the person why, in plain

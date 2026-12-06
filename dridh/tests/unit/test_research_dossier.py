@@ -68,7 +68,8 @@ def test_a_dossier_is_generated_written_registered_and_in_review(project) -> Non
     path = project.project_root / "docs/dridh/research/001-WHY-DO-REFUNDS-POST-TWICE/001-RESEARCH-DOSSIER.md"
     assert result["path"] == path.relative_to(project.project_root).as_posix() and result["status"] == "IN_REVIEW"
     text = path.read_text()
-    assert "## Findings" in text and "F-001 · VERIFIED" in text and "## References and reproducibility" in text
+    assert "## Findings in detail" in text and "### F-001: " in text and "**Confidence:** Verified" in text
+    assert "## Appendix D: Reproducibility" in text and text.index("## Summary") < text.index("## Appendix A")
     assert "test-model via test" in text and "Mechanical validation proves what Dridh can check" in text
     data = json.loads(path.with_suffix(".json").read_text())
     assert data["standards_version"] == dossier.STANDARDS_VERSION and data["reproducibility"]["plan_revision"] == 1
@@ -231,7 +232,7 @@ def test_text_fields_given_as_one_string_and_code_locations_as_records_render_as
     text = (project.project_root / result["path"]).read_text()
     assert "- No production data was available." in text and "- F-001: Only HEAD was read." in text
     assert "- `orders/payments.py` lines 1-2: refund()" in text and "{'path'" not in text
-    assert text.count('F001 --> EV001_1["EV-001@1"]') == 1
+    assert text.count('F001 --> EV001_1["orders/payments.py"]') == 1
 
 
 def test_stale_evidence_blocks_approval_but_not_request_changes_or_reject(project) -> None:

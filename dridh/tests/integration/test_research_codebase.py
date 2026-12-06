@@ -118,4 +118,4 @@ def test_a_problem_investigation_dossier_needs_its_mode_sections(project) -> Non
         **common, "symptoms": ["Refunds post twice"], "hypotheses": ["The webhook is retried"],
         "observations": ["on_webhook calls refund() directly"], "verified_cause": "Unconfirmed: retries not observed"})
     text = (project.project_root / result["path"]).read_text()
-    assert "## Verified cause" in text and "orders/webhooks.py" in text and "@ " in text  # location and revision shown
+    assert "## Verified cause" in text and "orders/webhooks.py" in text and "at commit " in text  # location and revision shown
