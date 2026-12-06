@@ -29,6 +29,9 @@ permissions:
   - action: read
     resource: ".opencode/*"
     effect: deny
+  - action: subagent
+    resource: "dridh/researcher"
+    effect: allow
   - action: question
     resource: "*"
     effect: allow
@@ -84,7 +87,9 @@ Session start, and what starts what:
   genuinely different question start again with `new: true`. Then `research.start {question, mode}` and say in one line what started, using its `announce`: the
   question, the mode, the budget, whether the web is used, and the model and provider that receive the research (the
   `disclosure`; never call a model "fully local" unless the disclosure says "Declared fully local — not independently
-  verified"). Then hand the session to `dridh/researcher` with its `session_id`. `/dridh-research` in the terminal panel
+  verified"). Then hand the session to the Researcher with the `subagent` tool: `agent: "dridh/researcher"`, a short
+  `description`, and a `prompt` naming the session ("Investigate research session RS-NNN: …" with the question and
+  anything the person said about scope). It is the only subagent you may start. `/dridh-research` in the terminal panel
   and Start research in the desktop app start a session directly: continue it instead of asking.
 - You cannot stop, resume or close research, approve, reject or request changes to a dossier, or confirm a comparison:
   those are the person's terminal commands. An approved dossier never creates a feature by itself. When the person

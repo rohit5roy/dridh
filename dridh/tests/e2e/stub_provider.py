@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -79,6 +80,7 @@ def _execute(code: str, call_id: str) -> dict:
 def _role(system: str) -> str:
     for role in (
         "dridh/coordinator",
+        "dridh/researcher",
         "dridh/workers/planner-indexer",
         "dridh/workers/planner-component",
         "dridh/workers/planner-testing",
@@ -231,11 +233,16 @@ def decide(request: dict) -> dict:
     _state["results"] = [_text(r)[:600] for r in results]
 
     route = re.search(r"ROUTE:(\{.*\})\s*$", user_text, re.S)
-    if route and role in ("dridh/coordinator", "dridh/ideator"):  # a routing scenario: the agent's scripted choices
+    if route and role in ("dridh/coordinator", "dridh/ideator", "dridh/researcher"):  # a scenario: the agent's scripted choices
         script = json.loads(route.group(1))
         calls = script.get("calls", [])
         if step < len(calls):
             call = calls[step]
+            if call["tool"] == "subagent":  # OpenCode's own tool: the Coordinator hands work to the Researcher
+                return _tool_call("subagent", call["arguments"], f"call_route_{step + 1}")
+            if call["tool"] == "hold":  # keep the turn running until it is interrupted (or the time runs out)
+                time.sleep(float(call.get("seconds", 60)))
+                return {"content": "HOLD_ENDED"}
             arguments = {"operation": call["operation"], "payload": call.get("payload", {})}
             if "execute" in _tool_names(request):  # agents with execute reach Dridh's tools through it
                 return _execute(f"return await tools.dridh.{call['tool']}({json.dumps(arguments)})", f"call_route_{step + 1}")

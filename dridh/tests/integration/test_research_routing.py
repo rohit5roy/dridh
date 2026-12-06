@@ -177,6 +177,23 @@ def test_yes_to_research_starts_a_research_session_only(rig, project) -> None:
     assert "recipients" in results[0]  # the disclosure comes back with the start, before the Researcher runs
 
 
+def test_research_is_handed_to_the_researcher_which_records_its_plan(rig, project) -> None:
+    """The Coordinator starts research and runs the Researcher as a subagent (OpenCode's `subagent` tool, allowed for
+    dridh/researcher only); the Researcher's own calls reach Dridh and are bound to its conversation."""
+    researcher = {"calls": [research("research.plan", session_id="RS-001",
+                                     plan={"questions": ["Is refund() idempotent?"], "method": "read the code"})],
+                  "reply": "Plan recorded."}
+    route(rig, project, [research("research.start", question="Why do refunds post twice?", mode="codebase"),
+                         {"tool": "subagent", "arguments": {"agent": "dridh/researcher", "description": "Research refunds",
+                                                            "prompt": f"Investigate research session RS-001.\nROUTE:{json.dumps(researcher)}"}}],
+          reply="RS-001 is with the Researcher.", said="Yes, research it.")
+    from dridh.research import sessions
+
+    plan = in_process(project, lambda c, info: sessions.current_plan(c, "RS-001"))
+    bound = in_process(project, lambda c, info: c.execute("SELECT agent FROM research_binding WHERE session_id='RS-001'").fetchall())
+    assert plan and plan["revision"] == 1 and [tuple(b) for b in bound] == [("dridh/researcher",)]
+
+
 def test_research_then_implementation_starts_research_first_and_no_feature(rig, project) -> None:
     route(rig, project, [research("research.start", question="Which export formats do customers use?", mode="codebase")],
           reply="Research first; I will ask about the feature once you choose.", said="Research export formats, then build it.")
@@ -311,5 +328,5 @@ def test_no_research_capability_offers_nothing_and_start_refuses(rig, project) -
 
 def test_the_scenarios_cover_the_design_table() -> None:
     names = [n for n in globals() if n.startswith("test_") and n != "test_the_scenarios_cover_the_design_table"]
-    assert len(names) == 23  # one per row of §14's routing table
+    assert len(names) == 24  # one per row of §14's routing table, and the hand-off to the Researcher
     assert shutil.which("git")
