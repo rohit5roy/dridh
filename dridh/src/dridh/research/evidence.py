@@ -159,7 +159,8 @@ def capture_code(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, se
                             excerpt["text"], excerpt["sha256"]))
     from dridh.research import relationships
 
-    relationships.record(connection, evidence_id, revision, session_id, relationships.code_facts(read, text, start, end))
+    relationships.record(connection, evidence_id, revision, session_id, relationships.code_facts(read, text, start, end,
+                                                                                         connection, workspace))
     append_ledger(connection, "RESEARCH_EVIDENCE_CAPTURED", actor,
                   {"evidence_id": evidence_id, "revision": revision, "session_id": session_id, "content_sha256": digest,
                    "source": source})

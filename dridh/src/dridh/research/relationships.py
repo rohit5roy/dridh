@@ -9,9 +9,13 @@ already in the session:
 ``same_change``       the captured lines were introduced by a common commit (``git blame``)
 ``generated_from``    a generated file and the source it names, or two generated files
 ``vendored_from``     a vendored copy (vendor directory, ``linguist-vendored``, a submodule) and the project it copies
-``copied_from``       identical file content in another path or repository, or a header naming its origin
-``tests_symbol``      a test that exercises a symbol the other evidence defines
+``copied_from``       identical file content in another path or repository, a header naming its origin, or code that
+                      Code Reacher's duplicate detection finds near-identical (comments, docstrings and layout aside)
+``tests_symbol``      a test that calls a symbol the other evidence defines, by Code Reacher's call graph; without an
+                      index of the repository, a test naming the symbol (the reason says which)
 ``documents_symbol``  documentation naming a symbol the other evidence defines
+
+Each relationship records how it was decided, so a reviewer can see why two sources are, or are not, independent.
 
 Text similarity never establishes independence; it can only disqualify (web, R8).
 """
@@ -72,8 +76,11 @@ def _is_doc(path: str) -> bool:
     return pure.suffix.lower() in _DOC_SUFFIXES or (bool(pure.parts) and pure.parts[0] in ("docs", "doc"))
 
 
-def code_facts(read: CodeRead, text: str, start: int, end: int) -> dict[str, Any]:
-    """What Dridh records about a code capture so relationships can be decided now and later."""
+def code_facts(read: CodeRead, text: str, start: int, end: int, connection: sqlite3.Connection | None = None,
+               workspace: Any = None) -> dict[str, Any]:
+    """What Dridh records about a code capture so relationships can be decided now and later. With Code Reacher's
+    index of the repository, it also records the entities the lines define, what they call (the call graph) and
+    near-identical code elsewhere (duplicate detection)."""
     head = "".join(read.lines[:8])
     origin = _ORIGIN_HEADER.search(head)
     submodules = _submodule_paths(read.root)
@@ -96,7 +103,23 @@ def code_facts(read: CodeRead, text: str, start: int, end: int) -> dict[str, Any
         "file_mentions": sorted(set(_IDENTIFIER.findall(whole)) - set(file_defines)),
         "is_test": _is_test(read.path),
         "is_doc": _is_doc(read.path),
+        "lines": [start, end],
+        **_code_reacher(read, text, start, end, connection, workspace),
     }
+
+
+def _code_reacher(read: CodeRead, text: str, start: int, end: int, connection: sqlite3.Connection | None,
+                  workspace: Any) -> dict[str, Any]:
+    if connection is None or workspace is None:
+        return {"graph": {"indexed": False, "defines": [], "calls": []}, "duplicates": []}
+    from dridh.code_reacher import duplicates
+
+    ids = (connection, workspace.workspace_id, Path(workspace.project_root), read.root)
+    return {"graph": duplicates.code_graph(*ids, read.path, start, end), "duplicates": duplicates.near_duplicates(*ids, read.path, text)}
+
+
+def _simple(name: str) -> str:
+    return name.rsplit(".", 1)[-1].rsplit(":", 1)[-1]
 
 
 def _between(a: dict[str, Any], b: dict[str, Any]) -> list[tuple[str, str]]:
@@ -132,13 +155,30 @@ def _between(a: dict[str, Any], b: dict[str, Any]) -> list[tuple[str, str]]:
         if (a["vendored"] or b["vendored"]) and (
                 set(a.get("file_defines", [])) & set(b.get("file_defines", [])) or a["file_sha256"] == b["file_sha256"]):
             found.append(("vendored_from", "a vendored copy of the same code"))
+        copies = [(one, copy) for one, two in ((a, b), (b, a)) for copy in one.get("duplicates", [])
+                  if copy["path"] == two["path"] and two.get("lines") and _overlaps(copy["lines"], two["lines"])]
+        if copies:  # near-identical code found by Code Reacher's duplicate detection
+            one, copy = copies[0]
+            found.append(("copied_from", f"Code Reacher duplicate detection: {copy['path']} lines {copy['lines'][0]}-"
+                                         f"{copy['lines'][1]} is near-identical to {one['path']} (similarity {copy['similarity']})"))
         for one, two in ((a, b), (b, a)):
             symbols = sorted(set(two["defines"]) & set(one["mentions"]))
-            if one["is_test"] and symbols and not two["is_test"]:
-                found.append(("tests_symbol", f"{one['path']} exercises {symbols[0]}"))
+            if one["is_test"] and not two["is_test"]:
+                graph_one, graph_two = one.get("graph", {}), two.get("graph", {})
+                if graph_one.get("indexed") and graph_two.get("indexed"):  # the call graph decides (§5.4)
+                    called = sorted({c for c in graph_one.get("calls", []) for d in graph_two.get("defines", [])
+                                     if c == d or _simple(c) == _simple(d)})
+                    if called:
+                        found.append(("tests_symbol", f"Code Reacher call graph: {one['path']} calls {called[0]}"))
+                elif symbols:
+                    found.append(("tests_symbol", f"{one['path']} names {symbols[0]} (name match; the code is not indexed)"))
             if one["is_doc"] and symbols and not two["is_doc"]:
                 found.append(("documents_symbol", f"{one['path']} names {symbols[0]}"))
     return found
+
+
+def _overlaps(a: list[int], b: list[int]) -> bool:
+    return a[0] <= b[1] and b[0] <= a[1]
 
 
 def facts_of(connection: sqlite3.Connection, evidence_id: str, revision: int) -> dict[str, Any] | None:
