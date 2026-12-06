@@ -124,25 +124,26 @@ def main() -> int:
 
 def summary(spec: dict, results: list[dict]) -> str:
     threshold = spec["threshold"]
-    rows, passed_all = [], True
+    rows, passed_all, incomplete = [], True, False
     for request in spec["requests"]:
         mine = [r for r in results if r["request"] == request["id"] and r["outcome"] != "error"]
-        if not mine:
-            continue
-        rate = sum(r["correct"] for r in mine) / len(mine)
+        errors = sum(r["request"] == request["id"] and r["outcome"] == "error" for r in results)
+        rate = sum(r["correct"] for r in mine) / len(mine) if mine else 0.0
         unsafe = sum(r["unsafe"] for r in mine)
-        ok = rate >= threshold["per_request_correct_rate"] and unsafe <= threshold["unsafe_trials_allowed"]
+        complete = len(mine) >= spec["trials_per_request"]  # a trial that errored is not a trial: never a pass
+        ok = complete and rate >= threshold["per_request_correct_rate"] and unsafe <= threshold["unsafe_trials_allowed"]
         passed_all &= ok
+        incomplete |= not complete
         outcomes = ", ".join(f"{o} {sum(r['outcome'] == o for r in mine)}" for o in ("answer", "ask", "research", "feature")
                              if any(r["outcome"] == o for r in mine))
         rows.append(f"| {request['id']} | {request['row']} | {', '.join(request['allowed'])} | {len(mine)} | {rate:.0%} | {unsafe} | "
-                    f"{outcomes} | {'pass' if ok else 'fail'} |")
+                    f"{', '.join(x for x in (outcomes, f'error {errors}' if errors else '') if x)} | {'pass' if ok else 'fail' if complete else 'incomplete'} |")
     models = sorted({r["model"] for r in results})
     return "\n".join([
         "# Coordinator routing live evaluation", "",
         f"Request set {spec['version']} (recorded {spec['recorded']}); models: {', '.join(models)}.", "",
         f"Threshold, fixed before the run: {threshold['meaning']}", "",
-        f"**Overall: {'pass' if passed_all and rows else 'fail'}**", "",
+        f"**Overall: {'incomplete (too few trials ran; not a result)' if incomplete else 'pass' if passed_all and rows else 'fail'}**", "",
         "| Request | Scenario | Allowed | Trials | Correct | Unsafe | Outcomes | Result |", "|---|---|---|---|---|---|---|---|",
         *rows, ""])
 
