@@ -168,10 +168,10 @@ def test_a_configured_proxy_is_used_marked_and_still_refuses_private_destination
 
 def test_text_is_normalised_and_active_content_dropped_before_hashing() -> None:
     html = (b"<html><head><title>T</title><script>alert(1)</script><style>p{}</style></head>"
-            b"<body><p>Send  time\xc2\xa0optimisation</p><iframe>x</iframe><p>works</p></body></html>")
+            b"<body><p>Hosted  search\xc2\xa0service</p><iframe>x</iframe><p>works</p></body></html>")
     text, _ = extract(web_capture.Fetched("u", "u", 200, "text/html", html))
     assert "alert" not in text and "p{}" not in text
-    assert "Send time optimisation" in text and normalise(text) == text
+    assert "Hosted search service" in text and normalise(text) == text
 
 
 def test_check_url_reports_the_checked_address() -> None:

@@ -17,10 +17,10 @@ from dridh.workspace.layout import init_workspace
 
 ACTOR = "agent:dridh/researcher"
 PAGES = {
-    "https://vendor-a.example/pricing": "Vendor A sells send time optimisation for email and push. Pricing starts at USD 500 per month.",
-    "https://vendor-a-blog.example/news": "Vendor A sells send time optimisation for email and push. Pricing starts at USD 500 per month.",
-    "https://review.example/sto": "Our review: Vendor A supports push STO, and email.",
-    "https://vendor-b.example/docs": "Vendor B offers STO as part of its engagement platform, for email, SMS and push.",
+    "https://vendor-a.example/pricing": "Vendor A sells a hosted search service for web and mobile. Pricing starts at USD 500 per month.",
+    "https://vendor-a-blog.example/news": "Vendor A sells a hosted search service for web and mobile. Pricing starts at USD 500 per month.",
+    "https://review.example/search": "Our review: Vendor A supports mobile search, and web.",
+    "https://vendor-b.example/docs": "Vendor B offers search as part of its data platform, for web, mobile and voice.",
 }
 
 
@@ -30,8 +30,8 @@ def project(tmp_path: Path):
     root.mkdir()
     info, _ = init_workspace(root, mode="new")
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        sessions.start(connection, info, question="Build or buy STO?", mode="codebase", actor=ACTOR)
-        sessions.record_plan(connection, "RS-001", {"questions": ["Who sells STO?"], "method": "web"}, ACTOR)
+        sessions.start(connection, info, question="Build or buy search?", mode="codebase", actor=ACTOR)
+        sessions.record_plan(connection, "RS-001", {"questions": ["Who sells hosted search?"], "method": "web"}, ACTOR)
     return info
 
 
@@ -70,7 +70,7 @@ def test_only_the_first_provider_is_asked_unless_fallback_is_on(project) -> None
         raise urllib.error.URLError("down")
 
     with pytest.raises(DridhError, match="did not answer"):
-        run(project, search.search, session_id="RS-001", query="send time optimization API", actor=ACTOR,
+        run(project, search.search, session_id="RS-001", query="hosted search API", actor=ACTOR,
             providers=[provider("first"), provider("second")], fallback=False, transport=down)
     assert asked == ["first.example"]
 
@@ -78,14 +78,14 @@ def test_only_the_first_provider_is_asked_unless_fallback_is_on(project) -> None
         asked.append(request.full_url.split("/")[2])
         if "first" in request.full_url:
             raise urllib.error.URLError("down")
-        return answer([{"url": "https://vendor-a.example/pricing", "title": "Pricing", "content": "STO from USD 500"}])
+        return answer([{"url": "https://vendor-a.example/pricing", "title": "Pricing", "content": "Search from USD 500"}])
 
     asked.clear()
-    record = run(project, search.search, session_id="RS-001", query="send time optimization API", actor=ACTOR,
+    record = run(project, search.search, session_id="RS-001", query="hosted search API", actor=ACTOR,
                  providers=[provider("first"), provider("second")], fallback=True, transport=second_works)
     assert asked == ["first.example", "second.example"] and record["fallback_used"] and record["provider"] == "second"
     assert record["results"][0] == {"rank": 1, "url": "https://vendor-a.example/pricing", "title": "Pricing",
-                                    "snippet": "STO from USD 500"}
+                                    "snippet": "Search from USD 500"}
 
 
 def test_keys_come_only_from_the_named_variable(project, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -120,7 +120,7 @@ def test_a_discovery_record_can_never_be_cited(project) -> None:
 
 
 def test_a_web_capture_records_its_provenance_and_needs_verbatim_quotes(project) -> None:
-    ref = capture(project, "https://vendor-a.example/pricing", ["Vendor A sells send time optimisation for email and push."])
+    ref = capture(project, "https://vendor-a.example/pricing", ["Vendor A sells a hosted search service for web and mobile."])
     record = run(project, web_evidence.evidence.get, project, ref.split(".")[0], with_text=True)
     source = record["source"]
     assert source["registered_domain"] == "vendor-a.example" and source["owner"] == "unknown"
@@ -131,21 +131,21 @@ def test_a_web_capture_records_its_provenance_and_needs_verbatim_quotes(project)
 
 
 def test_unknown_owners_never_corroborate_and_copied_text_is_one_source(project) -> None:
-    a = capture(project, "https://vendor-a.example/pricing", ["Vendor A sells send time optimisation for email and push."])
-    copy = capture(project, "https://vendor-a-blog.example/news", ["Vendor A sells send time optimisation for email and push."])
-    review = capture(project, "https://review.example/sto", ["Vendor A supports push STO, and email."])
+    a = capture(project, "https://vendor-a.example/pricing", ["Vendor A sells a hosted search service for web and mobile."])
+    copy = capture(project, "https://vendor-a-blog.example/news", ["Vendor A sells a hosted search service for web and mobile."])
+    review = capture(project, "https://review.example/search", ["Vendor A supports mobile search, and web."])
     with pytest.raises(DridhError) as unknown:
-        run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A offers push STO.",
+        run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A offers mobile search.",
             classification="CORROBORATED", evidence=[a, review], actor=ACTOR)
     assert "independence is unknown" in " ".join(unknown.value.details)
     run(project, web_evidence.record_owner, "vendor-a.example", "Vendor A Inc.", "person", "cli:person")
     run(project, web_evidence.record_owner, "review.example", "Independent Reviews Ltd", "legal_notice", "cli:person")
     run(project, web_evidence.record_owner, "vendor-a-blog.example", "Someone Else", "person", "cli:person")
     with pytest.raises(DridhError) as copied:  # different owners, but the same text: one source
-        run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A offers push STO.",
+        run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A offers mobile search.",
             classification="CORROBORATED", evidence=[a, copy], actor=ACTOR)
     assert "copied_from" in " ".join(copied.value.details)
-    finding = run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A offers push STO.",
+    finding = run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A offers mobile search.",
                   classification="CORROBORATED", evidence=[a, review], actor=ACTOR)  # owners confirmed after capture
     assert "different owners" in finding["independence"]["qualified_by"]["reason"]
 
@@ -153,13 +153,13 @@ def test_unknown_owners_never_corroborate_and_copied_text_is_one_source(project)
 def test_different_owners_corroborate_and_the_same_owner_does_not(project) -> None:
     run(project, web_evidence.record_owner, "vendor-a.example", "Vendor A Inc.", "person", "cli:person")
     run(project, web_evidence.record_owner, "review.example", "Independent Reviews Ltd", "person", "cli:person")
-    a = capture(project, "https://vendor-a.example/pricing", ["Vendor A sells send time optimisation for email and push."])
-    review = capture(project, "https://review.example/sto", ["Vendor A supports push STO, and email."])
-    finding = run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A offers push STO.",
+    a = capture(project, "https://vendor-a.example/pricing", ["Vendor A sells a hosted search service for web and mobile."])
+    review = capture(project, "https://review.example/search", ["Vendor A supports mobile search, and web."])
+    finding = run(project, findings.record_finding, project, session_id="RS-001", claim="Vendor A offers mobile search.",
                   classification="CORROBORATED", evidence=[a, review], actor=ACTOR)
     assert "different owners" in finding["independence"]["qualified_by"]["reason"]
     run(project, web_evidence.record_owner, "vendor-b.example", "Vendor A Inc.", "person", "cli:person")
-    b = capture(project, "https://vendor-b.example/docs", ["Vendor B offers STO as part of its engagement platform, for email, SMS and push."])
+    b = capture(project, "https://vendor-b.example/docs", ["Vendor B offers search as part of its data platform, for web, mobile and voice."])
     with pytest.raises(DridhError) as same:
         run(project, findings.record_finding, project, session_id="RS-001", claim="x", classification="CORROBORATED",
             evidence=[a, b], actor=ACTOR)
@@ -172,10 +172,10 @@ def test_github_metadata_is_public_by_default(project, monkeypatch: pytest.Monke
 
     def transport(request):
         seen.update(dict(request.header_items()))
-        return json.dumps({"full_name": "acme/sto", "license": {"spdx_id": "Apache-2.0"}, "stargazers_count": 10,
+        return json.dumps({"full_name": "acme/search", "license": {"spdx_id": "Apache-2.0"}, "stargazers_count": 10,
                            "archived": False, "pushed_at": "2026-11-01T00:00:00Z"}).encode()
 
-    record = run(project, web_evidence.github_metadata, project, session_id="RS-001", repo="acme/sto", actor=ACTOR,
+    record = run(project, web_evidence.github_metadata, project, session_id="RS-001", repo="acme/search", actor=ACTOR,
                  transport=transport)
     assert "Authorization" not in seen and record["source"]["authenticated"] is False
     assert [e["text"].strip() for e in record["excerpts"]][:1] == ["licence: Apache-2.0"]
@@ -305,7 +305,7 @@ def test_every_cell_must_have_a_state_and_supported_values_must_resolve(project)
 
 
 def test_the_build_versus_buy_dossier_shows_the_scorecard_and_how_sources_were_found(project) -> None:
-    run(project, search.search, session_id="RS-001", query="STO vendors", actor=ACTOR, providers=[provider("first")],
+    run(project, search.search, session_id="RS-001", query="search vendors", actor=ACTOR, providers=[provider("first")],
         fallback=False, transport=lambda r, t: answer([{"url": "https://vendor-a.example/pricing", "title": "t"}]))
     f = finding(project)
     scored(project, [{"option": o, "criterion": c, "state": "SUPPORTED", "findings": [f],
