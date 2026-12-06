@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 28.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 29.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -62,6 +62,9 @@
 > table and the `awaiting_resume` wording, adds `vendored_from` and `copied_from` and separates a web publisher's owner
 > from its domain, with unknown ownership never counting as independent (§5.1, §5.4), and adds UI recovery tests and
 > separate tests for the direct approval commands, which must record the same decision as the terminal panel (§14).
+> Revision 29 amends the first release after review of the implementation: the desktop app makes research decisions
+> with the same typed confirmation (§8.4, §9); a dossier whose cited evidence is stale cannot be approved (§9); and
+> research cards show what the research established, with at most one budget indicator (§8.4).
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -90,7 +93,7 @@ mechanically, and a person decides.
 | Approval | Human only, `dridh research approve`, a research-specific decision type bound to the dossier revision (§9). No bridge operation approves. |
 | Hand-off | Only findings a person explicitly accepts reach the Ideator or Technical Designer |
 | Routing | The Coordinator suggests a plain answer, research or a feature; the person chooses; the Coordinator orchestrates; Dridh enforces (§3.1) |
-| First release | Codebase research only, terminal approval only (§12) |
+| First release | Codebase research only; decisions with a typed confirmation in a terminal, the terminal panel or the desktop app (§9, revision 29) (§12) |
 
 Research never becomes an approved requirement or design by itself. Jev may advise on a dossier; it never declares
 research accurate.
@@ -1107,15 +1110,31 @@ cannot, and every decision stays human-only (§9).
 counts of captures, findings and open questions, the current step of §3 (planning, capturing, recording findings,
 validating, generating, in review), and the latest dossier revision with its document status.
 
+**What a research card shows** (revision 29). Dridh computes the card's lines once, so both surfaces show the same
+words. The card answers what the research has established, how complete and trustworthy its evidence is, and what
+needs the person:
+
+- **Findings by classification:** active (not withdrawn) findings, with VERIFIED, CORROBORATED and INFERRED counted
+  separately; CONTESTED and UNVERIFIED findings are shown as warnings.
+- **Validation** on its own line: "Validation passing" means mechanical validation passed (§5.6), never that the
+  conclusions are true.
+- **Questions:** resolved and outstanding. A question is resolved only by a VERIFIED, CORROBORATED or INFERRED finding
+  that answers it; an UNVERIFIED, CONTESTED or withdrawn finding leaves it outstanding.
+- **Dossier:** its state and revision. A stale dossier always carries a prominent warning and is never shown as
+  validation passing alone.
+- **Budget:** at most one indicator, for the limit closest to exhaustion, and only while research runs, at 80% or
+  more of a limit, or when it paused at a limit. None while idle below 80%, in review, decided or closed. A budget
+  indicator says nothing about research quality. Every limit stays in `dridh research status` and the reader.
+
 | Journey | Terminal panel (TUI) | Desktop app panel |
 |---|---|---|
 | Start | The Coordinator suggests research and the person answers (§3.1); or `/dridh-research` with the question | The Coordinator suggests research and the person answers (§3.1). A **Start research** button comes with R6, beside Start a feature |
 | Disclosure before the first invocation | Shown in the panel and in the Coordinator's start line (§3.1) | Shown in the panel's research card before the Researcher runs (§3.1) |
-| Live status | The DRIDH status block shows the research session: step, budget, running or paused with its reason | A **Research** card: step, budget bars, running or paused with its reason |
+| Live status | The DRIDH status block shows the research session: step, the card's lines above, running or paused with its reason | A **Research** section on the overview at every stage of a feature, one card per session with the same lines |
 | Stop, resume, close | Panel actions and `/dridh-research-stop`, `-resume`, `-close`, each naming the session | **Stop**, **Resume** and **Close** buttons on the research card (close asks for confirmation) |
 | Documents | `/dridh-files` shows the **Research** group (§8.3) | **All documents** shows the **Research** group (§8.3) |
 | Reading a dossier | Opens in the panel's reader: sections, findings with their classification, evidence references with location and capture time, validation status, stale markers | Opens in the panel's reading view, with the same content, Mermaid diagrams drawn |
-| Decide | Approve, reject, request changes with the typed confirmation (§9) | Not in the first release: the panel shows the command to run (§9) |
+| Decide | Approve, reject, request changes with the typed confirmation (§9) | **Approve**, **Request changes** and **Reject** on the research card and in the reading view, with the same typed confirmation in the app (§9). Approve is disabled while cited evidence is stale |
 | Comparison (R8) | The scorecard as a table: score ranges, missing cells, assumptions | The scorecard with ranges drawn, missing cells and assumptions marked |
 
 Both surfaces show `outcome_unknown`, `awaiting_resume`, `failed` and `interrupted` in plain words with what to do
@@ -1131,12 +1150,16 @@ paused session's missing dossier).
   check allows only `USE_CASE` and `TECHNICAL_DESIGN`; the research migration extends the schema rather than reusing
   that type.
 - Bound to the revision: a new dossier revision needs a new decision.
-- **Where, in the first release:** the `dridh research` commands in a terminal, and the **terminal panel** (the
-  OpenCode TUI), both with the same typed confirmation, exactly as Dridh's existing use-case and design approvals
-  work there. The **desktop panel** shows the dossier, its status and the exact command to run, but has no approve,
-  reject or request-changes control in the first release. Dridh's desktop panel does approve use cases and designs
-  today; leaving research decisions out of it at first is a deliberate scope choice, not a limitation, and adding them
-  later reuses its existing typed-confirmation dialog.
+- **Where, in the first release (amended in revision 29):** the `dridh research` commands in a terminal, the
+  **terminal panel** (the OpenCode TUI), and the **desktop panel**, all with the same typed confirmation. The desktop
+  panel reuses the dialog its use-case and design approvals already use: the person picks the decision, gives their
+  name (and the reason, required for reject and request changes), and types the phrase Dridh shows, which names the
+  session, the dossier revision and its hash. The app runs the same `dridh research` command in a private
+  pseudo-terminal of its own and passes the typed text to Dridh unchanged; there is no other approval path, and
+  agents cannot reach it. The desktop app must not make the person switch to a terminal to decide.
+- **Stale evidence blocks approval.** Before asking for a confirmation, Dridh checks the freshness of every capture
+  the dossier cites again. If any is stale, approval is refused (the check stays recorded); request changes (the
+  Researcher re-captures and regenerates) and reject stay available. Both panels disable Approve and say why.
 
 ## 10. Hand-off
 
@@ -1212,7 +1235,7 @@ it:
 - [ ] The dossier's document type, tree group and status display (§8)
 - [ ] The research decision type and revision-bound confirmation (§9)
 - [ ] Non-overlapping increments, R1 versus R7 (§12)
-- [ ] A codebase-only, terminal-approval first release (§12)
+- [ ] A codebase-only first release, decided with a typed confirmation in a terminal, the terminal panel or the desktop app (§12, §9 as amended in revision 29)
 - [ ] What mechanical validation proves, kept separate from Jev's advisory review (§5.6)
 - [ ] The Researcher's exact permissions and where each is enforced (§7)
 - [ ] Request changes versus new sessions, and evidence reuse with original provenance (§3)
@@ -1464,8 +1487,11 @@ it:
           `awaiting_resume`), failed and closed exactly as stored
     - [ ] Stop and resume buttons change the stored state; close asks for confirmation
     - [ ] All documents shows the Research group; a dossier opens in the reading view with status and stale markers
-    - [ ] No approve, reject or request-changes control exists for research in the first release; the panel shows
-          the command instead
+    - [ ] (revision 29) Approve, request changes and reject from the reading view with the typed confirmation; a
+          wrong confirmation records nothing; Approve is disabled for a stale dossier, and Dridh refuses it too; no
+          terminal command is shown in place of a decision
+    - [ ] (revision 29) The card shows findings by classification, validation, questions resolved and outstanding,
+          and warnings; a budget indicator at 79%, 80%, 100%, after a budget pause, and none while idle or decided
   - Both (the real OpenCode desktop app and terminal, with the model simulated by the existing deterministic stub
     provider, `dridh/tests/e2e/stub_provider.py`, as the current smokes do):
     - [ ] Given the same stored state, both panels show the same status, step, reason and document status
