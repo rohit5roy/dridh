@@ -195,3 +195,22 @@ def test_an_upgraded_workspace_records_research_decisions(tmp_path: Path, monkey
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     with sqlite3.connect(info.state_db) as raw, pytest.raises(sqlite3.DatabaseError, match="immutable"):
         raw.execute("DELETE FROM human_decision")
+
+
+def test_a_new_session_reusing_evidence_keeps_its_original_provenance_and_rechecks_freshness(project) -> None:
+    """§3: a new question opens a new session; evidence captured earlier is cited with its original session, capture
+    time and hash, and its freshness is checked again when the new dossier is built."""
+    researched(project)
+    first = run(project, evidence.get, project, "EV-001", 1)
+    run(project, sessions.start, project, question="Do partial refunds post twice?", mode="codebase", actor=ACTOR, new=True)
+    run(project, sessions.record_plan, "RS-002", {"questions": ["Partial refunds?"], "method": "reuse RS-001's capture"}, ACTOR)
+    run(project, findings.record_finding, project, session_id="RS-002", claim="refund() treats a partial amount the same way.",
+        classification="VERIFIED", evidence=["EV-001.1"], actor=ACTOR)
+    (project.project_root / "orders" / "payments.py").write_text("def refund(order_id, amount):\n    return -amount\n")
+    git(project.project_root, "commit", "-qam", "changed")
+    result = run(project, dossier.generate, project, session_id="RS-002", sections=SECTIONS, actor=ACTOR)
+    card = json.loads((project.project_root / result["path"]).with_suffix(".json").read_text())
+    (item,) = card["evidence"]
+    assert item["captured_in"] == "RS-001" and item["reused"] is True
+    assert item["captured_at"] == first["captured_at"] and item["content_sha256"] == first["content_sha256"]
+    assert item["freshness"] == "STALE"  # re-checked now, not copied from the first session
