@@ -69,8 +69,11 @@ def seed(project: Path) -> dict[str, str]:
 
     info = open_workspace(project)
     repository = repositories.repositories(info)[0]
-    tracked = subprocess.run(["git", "-C", str(repository.root), "ls-files"], check=True, capture_output=True, text=True).stdout.split()
-    path = next(p for p in tracked if p.endswith((".py", ".md")))
+    path = "research/refunds.py"  # the code the research reads, committed so its capture is clean
+    (repository.root / "research").mkdir(exist_ok=True)
+    (repository.root / path).write_text("def refund(order_id, amount):\n    return amount\n")
+    git(repository.root, "add", path)
+    git(repository.root, "commit", "-q", "-m", "Refund code for the research journey")
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as c:
         reviewed = sessions.start(c, info, question="Why do refunds post twice?", mode="codebase", actor=ACTOR, new=True)["session_id"]
         sessions.record_plan(c, reviewed, {"questions": ["Is refund() idempotent?"], "method": "read the code"}, ACTOR)
