@@ -735,8 +735,11 @@ def main() -> int:
             for _ in range(2):
                 run(["xdotool", "click", "5"], env=env)
             time.sleep(1)
-        compared = {reason: {"payload": payload[sid]["shown_as"],
-                             "on screen": " ".join(payload[sid]["shown_as"].split(":")[0].split()[:4]) in seen}
+        # The state is a small bordered badge, which OCR can miss for a single word ("Interrupted"); the card's own
+        # detail line (pause_detail, shown only on that card) is then the proof the card is there.
+        compared = {reason: {"payload": payload[sid]["shown_as"], "detail": payload[sid].get("pause_detail"),
+                             "on screen": " ".join(payload[sid]["shown_as"].split(":")[0].split()[:4]) in seen
+                             or bool(payload[sid].get("pause_detail") and payload[sid]["pause_detail"][:30] in seen)}
                     for reason, sid in reasons.items()}
         (out / "research-paused-cards.json").write_text(json.dumps(compared, indent=2))
         step("34-research-paused-cards", all(c["on screen"] for c in compared.values())

@@ -355,7 +355,11 @@ def require_open(connection: sqlite3.Connection, session_id: str, actor: str, *,
 
 
 def _step(connection: sqlite3.Connection, row: sqlite3.Row, counts: dict[str, int], dossier: dict[str, Any] | None) -> str:
-    if row["state"] in ("IN_REVIEW", "APPROVED", "REJECTED") or (dossier and dossier.get("status") == "IN_REVIEW"):
+    if row["state"] in ("APPROVED", "REJECTED"):
+        return "decided"
+    if row["state"] == "CLOSED":
+        return "closed"
+    if row["state"] == "IN_REVIEW" or (dossier and dossier.get("status") == "IN_REVIEW"):
         return "in review"
     if current_plan(connection, row["id"]) is None:
         return "planning"
