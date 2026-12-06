@@ -1205,7 +1205,7 @@ number of research operations. Usage is recorded the way agent runs are today. A
 
 **First release (M, R1–R7), in scope:** migrations; sessions; code capture with commit and working-tree provenance;
 the evidence registry; findings and contradictions; safe calculations; the dossier; deterministic validation;
-terminal approval; Code Reacher integration.
+human approval with a typed confirmation (terminal, terminal panel, desktop app; §9); Code Reacher integration.
 
 **Out of scope at first:** web search and capture and the build-versus-buy comparison (R8), the general research modes (R9), market and competitive research, external data integrations, approval
 from the desktop panel, automated research-to-feature hand-off, evidence views (R10), the accuracy benchmark (R11).
