@@ -439,7 +439,15 @@ def main() -> int:
                 time.sleep(1)
             raise Failed(f"'{word}' near '{near}' never came on screen")
 
-        words = scroll_to("Resume", ids["stopped"])
+        for _ in range(30):  # down until the stopped session's card and its button row are both on screen
+            words = screen_words()
+            heading = word_at(ids["stopped"], words=words)
+            if heading and word_at("Close", below=heading[1], words=words) and heading[1] < HEIGHT - 120:
+                break
+            run(["xdotool", "click", "5"], env=env)
+            time.sleep(1)
+        else:
+            raise Failed(f"the card of {ids['stopped']} never came on screen with its buttons")
         text = screen_text()
         shown = {s: research_state(s) for s in (ids["in_review"], ids["open"], ids["stopped"])}
         expected = {ids["in_review"]: ("Dossier in review", ["close"]), ids["open"]: ("Open", ["stop", "close"]),
