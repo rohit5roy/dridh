@@ -1,6 +1,6 @@
 # Research (proposed design, R0)
 
-> **Status: proposed, not built. Revision 29.** This is the R0 deliverable: the decisions, contracts and boundaries to
+> **Status: proposed, not built. Revision 30.** This is the R0 deliverable: the decisions, contracts and boundaries to
 > agree before any code is written. Nothing here exists in Dridh yet. Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the
 > evidence lifecycle, reproducibility and the acceptance criteria (§14). Revision 3 records the three decisions (§15)
@@ -64,7 +64,10 @@
 > separate tests for the direct approval commands, which must record the same decision as the terminal panel (§14).
 > Revision 29 amends the first release after review of the implementation: the desktop app makes research decisions
 > with the same typed confirmation (§8.4, §9); a dossier whose cited evidence is stale cannot be approved (§9); and
-> research cards show what the research established, with at most one budget indicator (§8.4).
+> research cards show what the research established, with at most one budget indicator (§8.4). Revision 30 states the
+> execution model as built: the Researcher is an OpenCode agent with no separate process, so Stop interrupts its
+> conversation's turn with the same guarantees (§3.2, §14); and the examples use neutral subjects, since Dridh is the
+> researcher and no subject is part of its scope.
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -349,7 +352,7 @@ person; read-only afterwards).
   the next dossier is a **new revision** that needs its own decision. The revision under review stays exactly as it
   was, with the request recorded against it.
 - **An approved dossier is never changed.** More work on the same subject after approval, or a genuinely new question
-  (for example "also check SMS-only vendors" once the STO dossier is approved), is a **new session**.
+  (for example "also check self-hosted options" once the search-vendor dossier is approved), is a **new session**.
 - **A new session can reuse earlier evidence** by citing its existing IDs and revisions. Reused evidence keeps its
   original provenance (the session and time it was captured, its hashes); its freshness is checked again (§5.2), and
   the new dossier lists which evidence was reused.
@@ -365,11 +368,11 @@ thing to build, or can it be answered with what is already available?*
 
 | What is unknown | Outcome | Examples |
 |---|---|---|
-| Nothing that needs a formal activity: the answer is available or the person supplied the data | **Answer** directly. Nothing starts. | "What is STO?" · "Explain how our SMS integration works." · "Compare these two options using the data below." · "Why does SMS fail?" when the cause is already evident |
-| **What exists or is possible:** facts, existing code, vendors, market options, technology, feasibility, a root cause that needs investigating | Suggest **research** | "Find STO providers in the market." · "Compare building STO versus buying it." · "Investigate why notifications are delivered twice." |
-| **What to build:** the problem, users, workflows or expected behaviour of something the person has decided to build | Suggest a **feature** (the Ideator) | "Build STO using our own prediction model." · "Users should be able to reschedule a push." · "Help me define the requirements of our notification system." |
-| Both | Suggest **research first**, then a feature once the person has chosen a direction | "I want STO. Compare build versus buy first, then help me define it." |
-| Unclear | **Ask** one or two clarifying questions; never guess | "I want to improve conversions but don't know how." · "Should we add STO?" (discussion, or an evidence-backed investigation?) |
+| Nothing that needs a formal activity: the answer is available or the person supplied the data | **Answer** directly. Nothing starts. | "What is a rate limiter?" · "Explain how our payment integration works." · "Compare these two options using the data below." · "Why does the import fail?" when the cause is already evident |
+| **What exists or is possible:** facts, existing code, vendors, market options, technology, feasibility, a root cause that needs investigating | Suggest **research** | "Find hosted search providers in the market." · "Compare building search in house versus buying it." · "Investigate why refunds post twice." |
+| **What to build:** the problem, users, workflows or expected behaviour of something the person has decided to build | Suggest a **feature** (the Ideator) | "Build search on our own database." · "Users should be able to save a search." · "Help me define the requirements of our search feature." |
+| Both | Suggest **research first**, then a feature once the person has chosen a direction | "I want search. Compare build versus buy first, then help me define it." |
+| Unclear | **Ask** one or two clarifying questions; never guess | "I want to improve conversions but don't know how." · "Should we add search?" (discussion, or an evidence-backed investigation?) |
 
 The Coordinator classifies the **outcome wanted and the kind of missing information**, never keywords: "compare" or
 "research" in a sentence does not by itself mean a research session.
@@ -378,8 +381,8 @@ The Coordinator classifies the **outcome wanted and the kind of missing informat
 
 | The person | Counts as consent? | The Coordinator |
 |---|---|---|
-| Expresses an idea or interest ("I want to understand STO", "I want to add STO") | No | Discusses, or asks once: "Research this first, or start a feature?" / "Start a feature for this?" |
-| Makes an unambiguous request to start the activity ("Research STO providers and open-source options", "Compare build versus buy first") | Yes | Starts it, and states in one line what was started: the question, the mode, the budget, whether the web is used, and the model disclosure (below), before the Researcher is invoked. The person can stop it at once. |
+| Expresses an idea or interest ("I want to understand rate limiting", "I want to add rate limiting") | No | Discusses, or asks once: "Research this first, or start a feature?" / "Start a feature for this?" |
+| Makes an unambiguous request to start the activity ("Research hosted search providers and open-source options", "Compare build versus buy first") | Yes | Starts it, and states in one line what was started: the question, the mode, the budget, whether the web is used, and the model disclosure (below), before the Researcher is invoked. The person can stop it at once. |
 | Answers yes to the Coordinator's question | Yes | Starts it, with the same one-line statement |
 | Runs `/dridh-research` or `/dridh-feature` (or presses Start a feature) | Yes, verifiably | Starts it without a routing question |
 | Declines | — | Nothing starts. The Coordinator does not ask again for the same request. |
@@ -487,7 +490,7 @@ Dridh backs this up: `research.start` lists the open sessions and creates anothe
   Coordinator's scripted choices, the **persisted state** (sessions, features, inquiry records), not what the
   Coordinator says, is exactly as expected.
 - **Routing judgement (live evaluation, not a CI gate):** a fixed set of requests (the examples above, among them the
-  STO request, which must suggest research first, and "define the requirements of our notification system", which
+  build-versus-buy request, which must suggest research first, and "define the requirements of our search feature", which
   must suggest a feature) run against real models, like the existing live-model tests. A model's judgement cannot be a
   deterministic test. R6 fixes and records, before the first run: the versioned request set with the expected
   outcome of each request; the models and providers evaluated; the method (each request run in at least five
@@ -522,10 +525,12 @@ interruption sets the reason `failed` or `interrupted` instead.
 
 1. Dridh stores `PAUSED` with reason `stopped`, who and when, in one transaction.
 2. From then on **every** `research.*` operation for that session is refused by Dridh, whichever agent sends it.
-3. A Researcher running as a background run is cancelled through the agent runner's existing cancellation (its whole
-   process group is terminated). A Researcher answering inside an OpenCode conversation is interrupted by the plugin
-   through OpenCode's own session interrupt, when the stop comes from the panel; from the CLI, the refusal in step 2
-   ends its research work at its next call.
+3. The Researcher is an OpenCode agent answering in an OpenCode conversation; there is no separate Researcher process
+   (revision 30). When the stop comes from a panel, the plugin interrupts that conversation's turn through OpenCode's
+   own session interrupt; from the CLI, the refusal in step 2 ends its research work at its next call. Either way: an
+   operation in flight when the stop is stored is rolled back as a whole (a capture leaves no record and no file),
+   evidence and findings recorded before it are kept, and nothing further reaches Dridh's research state until the
+   person resumes.
 
 **OpenCode's own signals** are connected to the stored state, so an interrupted or failed turn never leaves a session
 `OPEN`. OpenCode gives a plugin two kinds, and Dridh uses each for its level:
@@ -606,8 +611,8 @@ not rely on the absence of a completion signal (OpenCode's idle notification is 
   The refinement is logged with the replayed event. No other reason is ever replaced; `stopped` in particular never
   is. Once the session has been resumed, a late terminal can refine only that old execution's own outcome in its
   history, never the session's current state.
-- **Background runs** (the agent runner) are covered by the runner itself: cancellation terminates the process group,
-  and the run's exit status stores `interrupted` or `failed` the same way.
+- **No background runs.** The Researcher runs only as an OpenCode agent (revision 30), so every outcome reaches Dridh
+  through the OpenCode events above; there is no separate process whose exit status would need its own handling.
 - **Sequence continuity over all durable events.** A session's sequence numbers count **every** durable event in it
   (steps, tool calls, compactions, executions), not just the execution events. Seeing only execution events, 100 then
   103 is normal, not a gap. So the plugin keeps, per bound session, a cursor advanced by **every** durable event it
@@ -875,8 +880,8 @@ The output's unit map must equal the unit the record declares, otherwise the cal
 | A calculation reproduces from its inputs | That the inputs are right in the real world |
 | Required fields, sections, classifications and relationships are present | That the analysis and the recommendation are wise |
 
-Example: *"Vendor X says it supports push STO"* can be VERIFIED against the captured vendor documentation. *"Vendor X's
-push STO works in production"* cannot; it stays INFERRED or UNVERIFIED unless independent evidence supports it.
+Example: *"Vendor X says it supports faceted search"* can be VERIFIED against the captured vendor documentation. *"Vendor X's
+faceted search works in production"* cannot; it stays INFERRED or UNVERIFIED unless independent evidence supports it.
 
 Validation therefore has two separate parts, reported separately and never merged into one verdict:
 
@@ -892,8 +897,8 @@ A comparison is more than a calculation. It has six parts, all recorded in the s
 
 | Part | What it is | Who decides |
 |---|---|---|
-| **Options** | What is compared, for example vendors that sell STO on its own, platforms that include it, open-source projects, building in house | Proposed by the Researcher in the plan; **the exact set is confirmed by the person** |
-| **Criteria** | Each with a definition, what counts as evidence for it, a direction (higher or lower is better), a scoring rule and, for numbers, a unit (one currency for prices). For STO, for example: channels covered (email, SMS, push), optimisation target (opens, clicks, conversions), per-person or per-segment timing, API availability, fit with the existing sending code, data required, price at our volume, data location, lock-in | Proposed by the Researcher; **confirmed by the person** |
+| **Options** | What is compared, for example vendors that sell hosted search, platforms that include it, open-source engines, building in house | Proposed by the Researcher in the plan; **the exact set is confirmed by the person** |
+| **Criteria** | Each with a definition, what counts as evidence for it, a direction (higher or lower is better), a scoring rule and, for numbers, a unit (one currency for prices). For hosted search, for example: query latency, relevance features, languages supported, API availability, fit with the existing code, data required, price at our volume, data location, lock-in | Proposed by the Researcher; **confirmed by the person** |
 | **Weights** | One per criterion, summing to 100 | **Confirmed by the person** |
 | **Evidence map** | For every option and criterion, one cell in one of three states (below) | The Researcher records it; the validator checks every cell |
 | **Scoring rules** | Fixed per criterion type (below), applied by Dridh | Declared with the criterion |
@@ -1193,10 +1198,10 @@ number of research operations. Usage is recorded the way agent runs are today. A
 | R10 | Evidence views and the Ideator and Technical Designer hand-off |
 | R11 | A known-answer research corpus and accuracy benchmark |
 
-**What each release can answer,** for a question like "build or buy send-time optimisation for email, SMS and push":
+**What each release can answer,** for a question like "build or buy search for our product catalogue":
 
-- After the **first release** (M, R1–R7): the current notification code and data (how each channel sends, whether
-  sends can be scheduled, whether opens, clicks and conversions are stored), as code evidence and findings. Not the
+- After the **first release** (M, R1–R7): the current search code and data (how queries run, what is indexed, which
+  fields exist), as code evidence and findings. Not the
   market, and not a comparison.
 - After **R8**: also the providers and open-source projects found on the web, and a reproducible build-versus-buy
   scorecard with confirmed weights and missing data shown. Discovery is broad but never guaranteed complete.
@@ -1279,8 +1284,8 @@ it:
       | A matching session already open | Resumed; no duplicate |
       | An ambiguous request | A clarifying question; nothing created |
       | Web research wanted before R8 or with no provider | Codebase research offered; no web session started |
-      | "I want to understand STO." | Nothing starts; the Coordinator discusses or asks |
-      | "Research STO providers and open-source options." | A research session starts, announced in one line (question, mode, budget, model provider, web or not) |
+      | "I want to understand rate limiting." | Nothing starts; the Coordinator discusses or asks |
+      | "Research hosted search providers and open-source options." | A research session starts, announced in one line (question, mode, budget, model provider, web or not) |
       | A matching active feature, and the person continues it | Its Ideator discovery resumes; no new feature |
       | A question that only touches an active feature's subject | Answered; discovery does not resume |
       | A matching research session is paused | The Coordinator offers to resume it; no new session |
@@ -1291,8 +1296,8 @@ it:
 - [ ] The routing live evaluation exists, with its versioned request set, models and providers, method (at least five
       trials per request) and threshold recorded before the first run
 - [ ] Stopping (§3.2): after `dridh research stop`, every `research.*` operation for the session is refused; a
-      background Researcher's process group is terminated; an interrupted capture leaves no record and no temporary
-      file; earlier evidence and findings remain; no dossier is generated; `resume` continues and a closed session
+      Researcher turn running in a conversation is interrupted when the stop comes from a panel (revision 30: there is
+      no separate Researcher process); an interrupted capture leaves no record and no temporary file; earlier evidence and findings remain; no dossier is generated; `resume` continues and a closed session
       cannot resume; stop, resume and close are refused to agents
 - [ ] Disclosure: `research.start` returns, and the panels show before the first invocation, the model, provider,
       endpoint locality, purpose and evidence scope for the Researcher and, when enabled, Jev (including a remote Jev
