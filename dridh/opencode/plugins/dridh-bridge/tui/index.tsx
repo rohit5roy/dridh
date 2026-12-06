@@ -782,6 +782,7 @@ export default Plugin.define({
           <text><span style={{ fg: colour() }}>{`${r().running ? "●" : r().state === "PAUSED" ? "⏸" : "○"} Research ${r().session_id}`}</span>
             <span style={{ fg: c.muted }}>{`  ${r().shown_as} · ${r().step}`}</span></text>
           <text fg={c.muted}>{`  ${String(r().question).slice(0, 80)}`}</text>
+          <Show when={r().disclosure && ["OPEN", "PAUSED"].includes(r().state)}><text fg={c.muted}>{`  ${String(r().disclosure).slice(0, 160)}`}</text></Show>
           <For each={r().summary ?? []}>{(line: string) => <text fg={c.muted}>{`  ${line}`}</text>}</For>
           <Show when={budget()}><text fg={c.muted}>{`  ${budget().slice(3)}`}</text></Show>
           <For each={r().warnings ?? []}>{(w: string) => <text fg={c.warn}>{`  ⚠ ${w}`}</text>}</For>

@@ -424,6 +424,7 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "model": json.loads(row["model_json"]), "counts": counts, "open_questions": open_questions,
         "step": _step(connection, row, counts, dossier), "plan_revision": plan["revision"] if plan else None,
         "summary": _summary(counts, dossier), "warnings": _warnings(counts, dossier),
+        "disclosure": _disclosure_line(json.loads(row["model_json"] or "{}")),
         "budget_shown": _budget_shown({name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
                                       running, row["state"], reason),
         "dossier": dossier, "controls": controls, "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
@@ -451,6 +452,16 @@ def _summary(counts: dict[str, Any], dossier: dict[str, Any] | None) -> list[str
     if dossier:
         lines.append(f"Dossier {str(dossier['status']).replace('_', ' ').lower()} · revision {dossier['revision']}")
     return lines
+
+
+def _disclosure_line(model: dict[str, Any]) -> str:
+    """Who receives the research, in one line, shown before the Researcher runs (§3.1)."""
+    recipients = model.get("recipients") or []
+    if not recipients:
+        return ""
+    parts = [f"{r.get('model') or 'unknown model'} via {r.get('provider') or 'unknown provider'} ({r.get('label')})"
+             for r in recipients]
+    return "Research goes to: " + "; ".join(parts)
 
 
 def _warnings(counts: dict[str, Any], dossier: dict[str, Any] | None) -> list[str]:

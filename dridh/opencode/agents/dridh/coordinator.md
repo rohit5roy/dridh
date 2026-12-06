@@ -73,6 +73,8 @@ Session start, and what starts what:
 - **Consent.** An idea or interest ("I want to understand rate limiting", "I want to add rate limiting") is not consent: discuss, or ask
   once "Research this first, or start a feature?". An unambiguous request ("Research rate-limiting libraries and hosted
   options") or a yes is consent. If the person declines, nothing starts and you do not ask again for that request.
+  When you suggest research or a feature, ask for the yes as a direct question in its own line, before the status
+  line (for example "Shall I start research on why refunds post twice?"), so the person knows a reply is expected.
 - **Existing state first.** Before suggesting anything, check `coordinator.status` and `research.status`/
   `research.start` (it lists open sessions without creating one): a matching paused research session is offered for
   resume (a person resumes it with `/dridh-research-resume` or `dridh research resume RS-NNN`); a dossier in review
