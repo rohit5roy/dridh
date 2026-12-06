@@ -472,11 +472,15 @@ def main() -> int:
             raise Failed("no Close… button under the stopped session")
         click(close, 2)
         asked = dialog_open() and f"Close {ids['stopped']}?" in screen_text()
-        keep = word_at("Keep")
+        step("26-research-close-asks", asked, f"confirmation shown {asked}")
+        keep = word_at("Keep")  # "Keep it"; Escape cancels the same way when OCR misses it on the dimmed screen
         if keep:
             click(keep, 2)
-        step("26-research-close-asks", asked and keep is not None and research_state(ids["stopped"])[0] == "Stopped by you",
-             f"confirmation shown {asked}; kept: {research_state(ids['stopped'])}")
+        else:
+            keys("Escape", wait=2)
+        kept = research_state(ids["stopped"])
+        step("26a-research-kept", not dialog_open() and kept == ("Stopped by you", ["resume", "close"]),
+             f"dialog closed {not dialog_open()}; {ids['stopped']} kept: {kept}")
 
         seen = ""  # down from the cards to the All documents tree, reading every screen on the way
         for _ in range(12):
