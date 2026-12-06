@@ -232,3 +232,46 @@ def test_text_fields_given_as_one_string_and_code_locations_as_records_render_as
     assert "- No production data was available." in text and "- F-001: Only HEAD was read." in text
     assert "- `orders/payments.py` lines 1-2: refund()" in text and "{'path'" not in text
     assert text.count('F001 --> EV001_1["EV-001@1"]') == 1
+
+
+def test_stale_evidence_blocks_approval_but_not_request_changes_or_reject(project) -> None:
+    researched(project)
+    generate(project)
+    (project.project_root / "orders" / "payments.py").write_text("def refund(order_id, amount):\n    return -amount\n")
+    git(project.project_root, "commit", "-qam", "changed after the research")
+    with pytest.raises(DridhError, match="Approval is blocked while cited evidence is stale"):
+        decide(project, "APPROVED")
+    assert run(project, sessions.get, "RS-001")["state"] == "IN_REVIEW"  # nothing recorded
+    status = run(project, sessions.status, "RS-001")
+    assert status["warnings"][0].startswith("Evidence changed since capture")
+    decide(project, "CHANGES_REQUESTED", reason="Re-capture the changed refund code")
+    assert run(project, sessions.get, "RS-001")["state"] == "OPEN"
+
+
+def test_the_cli_refuses_a_stale_approval_before_asking_for_a_confirmation(project, monkeypatch) -> None:
+    researched(project)
+    generate(project)
+    (project.project_root / "orders" / "payments.py").write_text("def refund(order_id, amount):\n    return -amount\n")
+    git(project.project_root, "commit", "-qam", "changed after the research")
+    monkeypatch.delenv("DRIDH_AGENT_SESSION", raising=False)
+    dridh = Path(sys.executable).with_name("dridh")
+    result = subprocess.run([str(dridh), "research", "approve", "RS-001", "--reviewer", "Ada", "--project", str(project.project_root)],
+                            capture_output=True, text=True, timeout=60, input="")
+    assert result.returncode != 0 and "stale" in (result.stdout + result.stderr) and "Type exactly" not in result.stderr
+
+
+def test_an_unverified_finding_does_not_resolve_its_question(project) -> None:
+    run(project, sessions.start, project, question="Why do refunds post twice?", mode="codebase", actor=ACTOR)
+    run(project, sessions.record_plan, "RS-001", {"questions": ["Is refund() idempotent?"], "method": "read"}, ACTOR)
+    record = run(project, evidence.capture_code, project, session_id="RS-001", repository="orders", root=project.project_root,
+                 path="orders/payments.py", actor=ACTOR)
+    run(project, findings.record_finding, project, session_id="RS-001", claim="Idempotency is not documented anywhere.",
+        classification="UNVERIFIED", evidence=[], why_unverified="No design document was available.",
+        question="Is refund() idempotent?", actor=ACTOR)
+    assert run(project, sessions.status, "RS-001")["counts"]["open_questions"] == 1
+    run(project, findings.record_finding, project, session_id="RS-001", claim="refund() takes no idempotency key.",
+        classification="VERIFIED", evidence=[f"{record['evidence_id']}.1"], question="Is refund() idempotent?", actor=ACTOR)
+    status = run(project, sessions.status, "RS-001", project)
+    assert status["counts"]["open_questions"] == 0 and status["summary"][:3] == [
+        "2 findings · 1 verified", "Validation passing", "1 question resolved · 0 outstanding"]
+    assert status["warnings"] == ["1 unverified finding"]

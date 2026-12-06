@@ -503,76 +503,125 @@ def main() -> int:
                 "no terminal command": "dridh research approve" not in seen,
                 "quality line": re.search(r"\d+ finding.* verified", seen) is not None, "tree stale": "stale" in seen}
         step("26b-research-in-review-card", all(card.values()), f"on screen {card}")
-        rows: list[tuple[int, int]] = []  # the All documents tree's Research row, marked stale: back up until on screen
-        for _ in range(16):
+        def open_reader(session: str) -> str:
+            """Open a session's dossier from the All documents tree; returns the reading view's text once loaded."""
+            run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+            for _ in range(80):  # from the top of the overview, down to the tree
+                run(["xdotool", "click", "4"], env=env)
+            for _ in range(40):  # the tree's Research rows are below the cards: find the session's row
+                words = screen_words()
+                rows = sorted((y, x) for w, x, y in words if w.startswith(session))
+                tree = [(y, x) for y, x in rows if any(w.endswith("/") and abs(wy - y) <= 6 for w, _, wy in words)]
+                if tree:
+                    click((tree[-1][1], tree[-1][0]), 3)
+                    break
+                for _ in range(3):
+                    run(["xdotool", "click", "5"], env=env)
+                time.sleep(1)
+            else:
+                raise Failed(f"the All documents row of {session} never came on screen")
+            text = ""
+            for _ in range(8):  # the reading view loads the dossier after it opens
+                text = screen_text()
+                if "Request changes" in text:
+                    break
+                time.sleep(2)
+            return text
+
+        def reader_button(verb: str) -> tuple[int, int]:
             words = screen_words()
-            rows = sorted((y, x) for w, x, y in words if w.startswith(ids["in_review"]))
-            if rows and any(w.startswith("stale") for w, _, _ in words):
-                break
-            run(["xdotool", "click", "4"], env=env)
-            time.sleep(1)
-        if not rows:
-            raise Failed(f"the Research row of {ids['in_review']} never came on screen")
-        row = rows[-1]  # the tree row, below the cards
-        click((row[1], row[0]), 3)
-        text = ""
-        for _ in range(8):  # the reading view loads the dossier after it opens
-            text = screen_text()
-            if "Request changes" in text and re.search(r"Stale|changed since", text):
-                break
-            time.sleep(2)
+            request = word_at("Request", words=words)
+            if request is None:
+                raise Failed("no Request changes… button in the reading view")
+            if verb == "request-changes":
+                return request
+            if verb == "reject":
+                found = sorted((x, y) for w, x, y in words if w.startswith("Reject") and abs(y - request[1]) <= 6)
+                if not found:
+                    raise Failed("no Reject… button in the reading view")
+                return found[0]
+            for x in range(request[0] - 60, request[0] - 260, -4):  # Approve… is the dark button left of it
+                if max(colour((x, request[1]))) < 90:
+                    return (x - 20, request[1])
+            raise Failed("no enabled Approve… button in the reading view")
+
+        def state_of(session: str) -> dict:
+            return json.loads(run([str(dridh), "research", "status", session, "--json", "--project", str(home)], env=env).stdout)
+
+        def phrase(session: str, verb: str) -> str:
+            d = state_of(session)["dossier"]
+            return f"{verb.replace('-', ' ')} {session} revision {d['revision']} {d['markdown_sha256'][:12]}"
+
+        def decide_in_app(session: str, verb: str, reason: str = "", wrong_first: bool = False) -> tuple[bool, bool]:
+            """In the open reading view: the decision button, your name (and reason), then Dridh's typed confirmation."""
+            click(reader_button(verb), 3)
+            keys("ctrl+a")
+            type_text(REVIEWER)
+            if reason:
+                keys("Tab")
+                type_text(reason)
+            keys("Return", wait=6)  # Continue: Dridh starts the command and shows what to type
+            asked = f"{verb.replace('-', ' ')} {session}" in screen_text()
+            refused = True
+            if wrong_first:
+                type_text(f"{verb} something else")
+                keys("Return", wait=5)
+                refused = state_of(session)["state"] == "IN_REVIEW" and "did not match" in screen_text()
+                keys("Return", wait=6)  # Continue again: a fresh challenge
+            type_text(phrase(session, verb))
+            keys("Return", wait=6)
+            return asked, refused
+
+        # 27: the stale dossier in the reading view: status, the stale warning, findings, and Approve disabled.
+        text = open_reader(ids["in_review"])
         seen = text
-        run(["xdotool", "mousemove", "640", "450"], env=env)  # over the reading view: scroll it to the findings
+        run(["xdotool", "mousemove", "640", "450"], env=env)
         for _ in range(12):
-            if re.search(r"F-0+1 . VERIFIED|VERIFIED", seen):
+            if "VERIFIED" in seen:
                 break
             for _ in range(3):
                 run(["xdotool", "click", "5"], env=env)
             time.sleep(1)
             seen += " " + screen_text()
+        for _ in range(12):  # back to the top, where the decision buttons are
+            run(["xdotool", "click", "4"], env=env)
+        time.sleep(1)
         reader = {"dialog": dialog_open(), "status": re.search(r"in revie|revision \d+ . SHA-256", seen) is not None,
                   "stale": re.search(r"Stale|changed since it was captured", seen) is not None,
+                  "approval disabled": "Approval is disabled while cited evidence is stale" in text,
                   "decision buttons": "Request changes" in text and "Reject" in text,
                   "no terminal command": "dridh research approve" not in text, "findings": "VERIFIED" in seen}
         step("27-research-dossier-reader", all(reader.values()), f"reading view {reader}")
 
-        # Approve in the app (RESEARCH.md §9): the same command as in a terminal, with Dridh's typed confirmation. A wrong
-        # confirmation records nothing; the right one records the decision under the person's name.
-        status = json.loads(run([str(dridh), "research", "status", ids["in_review"], "--json", "--project", str(home)], env=env).stdout)
-        expected = f"approve {ids['in_review']} revision {status['dossier']['revision']} {status['dossier']['markdown_sha256'][:12]}"
-
-        def open_approve() -> None:
-            for _ in range(10):  # back to the top of the reading view, where its decision buttons are
-                run(["xdotool", "click", "4"], env=env)
-            time.sleep(1)
-            words = screen_words()
-            request = word_at("Request", words=words)
-            if request is None:
-                raise Failed("no Request changes… button in the reading view")
-            for x in range(request[0] - 60, request[0] - 260, -4):  # Approve… is the dark button left of it
-                if max(colour((x, request[1]))) < 90:
-                    click((x - 20, request[1]), 2)
-                    return
-            raise Failed("no Approve… button in the reading view")
-
-        open_approve()
-        keys("ctrl+a")
-        type_text(REVIEWER)
-        keys("Return", wait=6)  # Continue: Dridh starts the command and shows what to type
-        asked = f"approve {ids['in_review']}" in screen_text()
-        type_text("approve something else")
-        keys("Return", wait=5)
-        after_wrong = json.loads(run([str(dridh), "research", "status", ids["in_review"], "--json", "--project", str(home)], env=env).stdout)
-        refused = after_wrong["state"] == "IN_REVIEW" and "did not match" in screen_text()
-        step("28-research-wrong-confirmation", asked and refused,
-             f"challenge shown {asked}; refused and nothing recorded {refused} ({after_wrong['state']})")
-        keys("Return", wait=6)  # Continue again: a fresh challenge
-        type_text(expected)
-        keys("Return", wait=6)
-        decided = json.loads(run([str(dridh), "research", "status", ids["in_review"], "--json", "--project", str(home)], env=env).stdout)
-        step("29-research-approved-in-app", decided["state"] == "APPROVED" and decided["dossier"]["status"] == "APPROVED",
-             f"{ids['in_review']}: {decided['state']}, dossier {decided['dossier']['status']}")
+        # 28: request changes on the stale dossier, in the app.
+        asked, _ = decide_in_app(ids["in_review"], "request-changes", reason="Re-capture the changed refund code")
+        after = state_of(ids["in_review"])
+        step("28-research-changes-requested-in-app", asked and after["state"] == "OPEN",
+             f"challenge shown {asked}; {ids['in_review']} is {after['state']}")
         keys("Escape", wait=2)
+
+        # 29: approve a fresh dossier: a wrong confirmation records nothing, the right one approves.
+        open_reader(ids["to_approve"])
+        asked, refused = decide_in_app(ids["to_approve"], "approve", wrong_first=True)
+        after = state_of(ids["to_approve"])
+        step("29-research-approved-in-app", asked and refused and after["state"] == "APPROVED",
+             f"challenge shown {asked}; wrong confirmation refused {refused}; {ids['to_approve']} is {after['state']}")
+        keys("Escape", wait=2)
+
+        # 30: reject another, with its reason.
+        open_reader(ids["to_reject"])
+        asked, _ = decide_in_app(ids["to_reject"], "reject", reason="The evidence does not cover refunds")
+        after = state_of(ids["to_reject"])
+        step("30-research-rejected-in-app", asked and after["state"] == "REJECTED",
+             f"challenge shown {asked}; {ids['to_reject']} is {after['state']}")
+        keys("Escape", wait=2)
+
+        # 31: the decisions as stored: one RESEARCH_DECISION each, under the reviewer's name, bound to the revision.
+        ledger = json.loads(run([str(dridh), "ui", "state", "--json", "--project", str(home)], env=env).stdout)
+        shown = {r["session_id"]: r["shown_as"] for r in (ledger.get("research") or {}).get("sessions") or []}
+        step("31-research-decisions-shown", shown.get(ids["to_approve"]) == "Dossier approved"
+             and shown.get(ids["to_reject"]) == "Dossier rejected" and shown.get(ids["in_review"]) in ("Open", "Running"),
+             f"both panels' payload: {shown}")
 
         code = 0
     except Failed as failure:

@@ -179,6 +179,9 @@ def _decide(decision: str, session: str, reviewer: str, reason: str, project: st
 
     _human_only()
     info, store = _store(project)
+    if decision == "APPROVED":  # refused before anything is typed when the cited evidence is stale
+        with store, store.transaction() as connection:
+            dossiers.refuse_stale_approval(connection, info, session)
     with store:
         current = dossiers.latest_dossier(store.read(), session)
     if current is None or current["status"] != "IN_REVIEW":
