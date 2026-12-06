@@ -75,14 +75,34 @@ def research_config(workspace: WorkspaceInfo) -> ResearchConfig:
 # ------------------------------------------------------------------------------------------------ capabilities
 
 
+def researcher_installed() -> tuple[bool, str]:
+    """Capability detection from what is installed (§3.1): an OpenCode configuration that Dridh installed but that has
+    no Researcher agent (an install from before research) can research nothing. Without a Dridh installation (the CLI
+    or tests on their own) nothing is installed to check."""
+    try:
+        from dridh.install.installer import resolve_layout
+
+        layout = resolve_layout()
+    except Exception:  # noqa: BLE001 - no resolvable configuration: nothing installed to check
+        return True, ""
+    if not layout.manifest.is_file():
+        return True, ""
+    if (layout.agents_dir / "researcher.md").is_file() or (layout.agents_dir / "dridh" / "researcher.md").is_file():
+        return True, ""
+    return False, "the installed Dridh has no Researcher agent; run `dridh install` (or `dridh upgrade`) to add it"
+
+
 def capabilities(workspace: WorkspaceInfo) -> dict[str, Any]:
     """What this installation can research and how it is configured (§3.1). Read-only, no network."""
     config = research_config(workspace)
     search = config.search.providers
     web = bool(search)
+    installed, missing = researcher_installed()
     modes = []
     for mode in ALL_MODES:
-        if mode in FIRST_RELEASE_MODES or mode in GENERAL_MODES:
+        if not installed:
+            available, why = False, missing
+        elif mode in FIRST_RELEASE_MODES or mode in GENERAL_MODES:
             available, why = True, ""
         elif mode in WEB_MODES or mode in MARKET_MODES:
             available, why = web, "" if web else "needs a web search provider in dridh.yaml (research.search)"
@@ -90,6 +110,7 @@ def capabilities(workspace: WorkspaceInfo) -> dict[str, Any]:
             available, why = True, ""
         modes.append({"mode": mode, "available": available, "reason": why})
     return {
+        "available": installed, "reason": missing,
         "modes": modes,
         "web": {"available": web, "providers": [{"name": p.name, "kind": p.kind} for p in search],
                 "fallback": config.search.fallback,
@@ -118,6 +139,13 @@ def get(connection: sqlite3.Connection, session_id: str) -> sqlite3.Row:
     return row
 
 
+def existing_research(connection: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Every research session that is not closed: open, paused, in review, approved or rejected."""
+    return [{"session_id": r["id"], "question": r["question"], "mode": r["mode"], "state": r["state"],
+             "pause_reason": r["pause_reason"]}
+            for r in connection.execute("SELECT * FROM research_session WHERE state <> 'CLOSED' ORDER BY number")]
+
+
 def open_sessions(connection: sqlite3.Connection) -> list[dict[str, Any]]:
     return [{"session_id": r["id"], "question": r["question"], "mode": r["mode"], "state": r["state"],
              "pause_reason": r["pause_reason"]}
@@ -137,10 +165,11 @@ def start(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, question:
     if not question.strip():
         raise _error("A research session needs a question.")
     _require_mode(workspace, mode)
-    existing = open_sessions(connection)
-    if existing and not new:
+    existing = existing_research(connection)
+    if existing and not new:  # existing state first (§3.1): research in progress, in review or decided is offered back
         return {"created": False, "open_sessions": existing,
-                "next": "Resume one of these, or start again with new=true if this is a different question."}
+                "next": "Continue one of these (resume it, or review its dossier); start again with new=true only for "
+                        "a different question."}
     number = connection.execute("SELECT COALESCE(MAX(number), 0) + 1 FROM research_session").fetchone()[0]
     session_id = f"RS-{number:03d}"
     folder = f"{number:03d}-{_slug(question)}"

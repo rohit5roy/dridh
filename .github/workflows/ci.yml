@@ -491,7 +491,8 @@ jobs:
         run: |
           set -euo pipefail
           uv run pytest -m "not live and not docker" -q -rs tests/contract/test_orchestration_bridge_contract.py \
-            tests/integration/test_opencode_config.py tests/integration/test_doctor.py tests/integration/test_cli_polish.py
+            tests/integration/test_opencode_config.py tests/integration/test_doctor.py tests/integration/test_cli_polish.py \
+            tests/integration/test_research_routing.py
 
       - name: Terminal panel, first run (no model)
         shell: bash

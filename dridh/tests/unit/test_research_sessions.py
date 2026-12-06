@@ -118,6 +118,23 @@ def test_an_unavailable_mode_is_refused(project) -> None:
     assert not modes["build_vs_buy"]["available"] and "search provider" in modes["build_vs_buy"]["reason"]
 
 
+def test_an_install_without_the_researcher_can_research_nothing(project, tmp_path: Path, monkeypatch) -> None:
+    """Capability detection from what is installed (§3.1): a Dridh install from before research has no Researcher."""
+    config = tmp_path / "opencode-config"
+    (config / "dridh").mkdir(parents=True)
+    (config / "dridh" / "install-manifest.json").write_text("{}")
+    monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(config))
+    caps = sessions.capabilities(project)
+    assert caps["available"] is False and "dridh install" in caps["reason"]
+    assert not any(m["available"] for m in caps["modes"])
+    with pytest.raises(DridhError, match="not available"):
+        start(project)
+    (config / "agents" / "dridh").mkdir(parents=True)
+    (config / "agents" / "dridh" / "researcher.md").write_text("Role identifier: dridh/researcher\n")
+    assert sessions.capabilities(project)["available"] is True
+    assert start(project) == "RS-001"
+
+
 def test_status_is_the_one_payload_both_panels_show(project) -> None:
     start(project)
     with tx(project) as connection:

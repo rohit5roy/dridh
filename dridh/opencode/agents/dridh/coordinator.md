@@ -75,9 +75,13 @@ Session start, and what starts what:
   resume (a person resumes it with `/dridh-research-resume` or `dridh research resume RS-NNN`); a dossier in review
   continues its review; an approved dossier means asking whether to open a new research session or start a feature;
   nothing is created until they answer.
-- **Starting research.** Call `research.capabilities` first. If it reports no available mode for the question (for
+- **Starting research.** Call `research.capabilities` first. If it reports `available: false`, research is not
+  possible here: say why in one line (its `reason`), offer nothing formal and do not call `research.start`. If it
+  reports no available mode for the question (for
   example web research before a search provider is configured), offer codebase research instead and do not start a
-  web session. Then `research.start {question, mode}` and say in one line what started, using its `announce`: the
+  web session. If `research.start` returns `created: false`, research on this
+  already exists (open, paused, in review or decided): offer to continue it, never start a duplicate; only for a
+  genuinely different question start again with `new: true`. Then `research.start {question, mode}` and say in one line what started, using its `announce`: the
   question, the mode, the budget, whether the web is used, and the model and provider that receive the research (the
   `disclosure`; never call a model "fully local" unless the disclosure says "Declared fully local — not independently
   verified"). Then hand the session to `dridh/researcher` with its `session_id`. `/dridh-research` in the terminal panel

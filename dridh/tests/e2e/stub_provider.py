@@ -228,6 +228,19 @@ def decide(request: dict) -> dict:
     step = len(results)
     last_result = _text(results[-1]) if results else ""
     _state["last_result"] = last_result[:300]
+    _state["results"] = [_text(r)[:600] for r in results]
+
+    route = re.search(r"ROUTE:(\{.*\})\s*$", user_text, re.S)
+    if route and role in ("dridh/coordinator", "dridh/ideator"):  # a routing scenario: the agent's scripted choices
+        script = json.loads(route.group(1))
+        calls = script.get("calls", [])
+        if step < len(calls):
+            call = calls[step]
+            arguments = {"operation": call["operation"], "payload": call.get("payload", {})}
+            if "execute" in _tool_names(request):  # agents with execute reach Dridh's tools through it
+                return _execute(f"return await tools.dridh.{call['tool']}({json.dumps(arguments)})", f"call_route_{step + 1}")
+            return _tool_call(f"dridh_{call['tool']}", arguments, f"call_route_{step + 1}")  # the others get them directly
+        return {"content": "ROUTE_DONE " + script.get("reply", "")}
 
     if role == "dridh/workers/planner-indexer":
         return {"content": json.dumps(_planner_indexer(user_text))}
@@ -336,6 +349,7 @@ class Handler(BaseHTTPRequestHandler):
                 "tool_names": [call["name"] for call in action.get("tool_calls", [])],
                 "user_head": (_text(users[-1]) if users else "")[:160],
                 "last_result_head": _state.get("last_result", ""),
+                "results": _state.get("results", []),
             }
         )
         self.send_response(200)
