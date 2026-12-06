@@ -213,8 +213,8 @@ def _dridh_executable() -> str:
     """Absolute path of the dridh command that is installing, so OpenCode does not need it on PATH."""
 
     running = Path(sys.argv[0]) if sys.argv and sys.argv[0] else None
-    if running is not None and running.name == "dridh" and running.is_absolute() and running.exists():
-        return str(running)
+    if running is not None and running.name == "dridh" and running.exists():
+        return str(running.absolute())  # also when run by a relative path, such as .venv/bin/dridh
     found = shutil.which("dridh")
     return str(Path(found).resolve()) if found else "dridh"
 
