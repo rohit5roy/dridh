@@ -105,7 +105,7 @@ def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
     calculations = [calculator.get_calculation(connection, session_id, c) for c in calc_ids]
     cited = {(e["evidence_id"], e["revision"]) for f in found for e in f["evidence"]}
     register = _evidence_register(connection, workspace, cited, session_id)
-    limitations = list(sections.get("limitations") or [])
+    limitations = findings._texts(sections.get("limitations"))
     for item in register:
         if item["uncommitted"]:
             limitations.append(f"{item['evidence_id']}@{item['revision']} is uncommitted code (not in any commit).")
@@ -168,13 +168,24 @@ def _cell(text: Any) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
+def _item(item: Any) -> str:
+    """One list item in words: a code location as `path` lines a-b: description, other records as key: value pairs."""
+    if not isinstance(item, dict):
+        return str(item)
+    if item.get("path"):
+        lines = item.get("lines")
+        span = f" lines {lines[0]}-{lines[1]}" if isinstance(lines, list) and len(lines) == 2 else ""
+        return f"`{item['path']}`{span}" + (f": {item['description']}" if item.get("description") else "")
+    return "; ".join(f"{key}: {item[key]}" for key in sorted(item))
+
+
 def _block(value: Any) -> list[str]:
     if isinstance(value, dict) and value.get("engine_version", "").startswith("dridh-scorecard"):
         from dridh.research.comparison import scorecard_markdown
 
         return scorecard_markdown(value)
     if isinstance(value, list):
-        return [f"- {item}" for item in value] or ["- (none)"]
+        return [f"- {_item(item)}" for item in value] or ["- (none)"]
     if isinstance(value, dict):
         return [f"- **{key}:** {value[key]}" for key in sorted(value)]
     return [str(value)]
@@ -232,8 +243,8 @@ def render(dossier: dict[str, Any]) -> str:
         for finding in dossier["findings"]:
             node = finding["finding_id"].replace("-", "")
             graph.append(f'  {node}["{finding["finding_id"]} {finding["classification"]}"]')
-            graph += [f'  {node} --> {e["evidence_id"].replace("-", "")}_{e["revision"]}["{e["evidence_id"]}@{e["revision"]}"]'
-                      for e in finding["evidence"]]
+            sources = sorted({(e["evidence_id"], e["revision"]) for e in finding["evidence"]})  # one edge per capture
+            graph += [f'  {node} --> {eid.replace("-", "")}_{rev}["{eid}@{rev}"]' for eid, rev in sources]
         section("Evidence graph", [*graph, "```"])
     section("Analysis", _block(sections.get("analysis", "")))
     if dossier["calculations"]:

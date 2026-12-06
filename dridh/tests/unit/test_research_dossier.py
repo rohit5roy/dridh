@@ -214,3 +214,21 @@ def test_a_new_session_reusing_evidence_keeps_its_original_provenance_and_rechec
     assert item["captured_in"] == "RS-001" and item["reused"] is True
     assert item["captured_at"] == first["captured_at"] and item["content_sha256"] == first["content_sha256"]
     assert item["freshness"] == "STALE"  # re-checked now, not copied from the first session
+
+
+def test_text_fields_given_as_one_string_and_code_locations_as_records_render_as_words(project) -> None:
+    """Seen with a real model: a limitation given as one string came out one character per line, code locations came
+    out as Python dictionaries, and two excerpts of one capture drew the same graph edge twice."""
+    run(project, sessions.start, project, question="Why do refunds post twice?", mode="codebase", actor=ACTOR)
+    record = run(project, evidence.capture_code, project, session_id="RS-001", repository="orders", root=project.project_root,
+                 path="orders/payments.py", excerpts=[(1, 1), (2, 2)], actor=ACTOR)
+    found = run(project, findings.record_finding, project, session_id="RS-001", claim="refund() returns the amount.",
+                classification="VERIFIED", evidence=[f"{record['evidence_id']}.1", f"{record['evidence_id']}.2"],
+                limitations="Only HEAD was read.", assumptions="Single currency.", actor=ACTOR)
+    assert found["limitations"] == ["Only HEAD was read."] and found["assumptions"] == ["Single currency."]
+    result = generate(project, {**SECTIONS, "limitations": "No production data was available.",
+                                "code_locations": [{"path": "orders/payments.py", "lines": [1, 2], "description": "refund()"}]})
+    text = (project.project_root / result["path"]).read_text()
+    assert "- No production data was available." in text and "- F-001: Only HEAD was read." in text
+    assert "- `orders/payments.py` lines 1-2: refund()" in text and "{'path'" not in text
+    assert text.count('F001 --> EV001_1["EV-001@1"]') == 1
