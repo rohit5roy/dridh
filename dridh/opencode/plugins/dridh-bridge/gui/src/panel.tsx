@@ -175,6 +175,8 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
         <StatusCard env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
       </Show>
 
+      <ResearchSection env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
+
       <section class="dridh-stack dridh-stack--tight">
         <h2 class="dridh-h2">Documents</h2>
         <Show when={docs().length} fallback={<p class="dridh-muted">No documents yet. They appear here as the agents write them.</p>}>
@@ -342,13 +344,7 @@ function StatusCard(props: { env: Env; project: string; state: Json; refresh: ()
           <For each={found().topics}>{(t: Json) => <span class={`dridh-topic dridh-topic--${t.state}`}>{t.label}</span>}</For>
         </div>
       </Show>
-      <For each={props.state.research?.sessions ?? []}>
-        {(r: Json) => <ResearchCard env={props.env} project={props.project} session={r} refresh={props.refresh} />}
-      </For>
       <Show when={trigger()?.text}><p class="dridh-muted dridh-small">{trigger().text}</p></Show>
-      <div><ui.Button variant="ghost" icon="file-document" onClick={() => ctx.dialogs.open((dialog) => (
-        <ResearchStartDialog env={props.env} project={props.project} close={() => dialog.close()} done={props.refresh} />
-      ))}>Start research</ui.Button></div>
       <Show when={trigger()?.start?.available}>
         <div><ui.Button variant="contrast" icon="plus" onClick={start}>{trigger().start.kind === "feature" ? "Start a feature" : "Start discovery"}</ui.Button></div>
       </Show>
@@ -362,6 +358,23 @@ function StatusCard(props: { env: Env; project: string; state: Json; refresh: ()
 /** One research session (RESEARCH.md §8.4): its state and reason in plain words, step, budget bars, what to do next,
  *  and only the controls its state allows. Stop is stored first, then OpenCode is asked to interrupt the turn. Research
  *  decisions are not made here in the first release: the panel shows the command instead. */
+/** Research on the overview at every stage of a feature: research is independent of features (RESEARCH.md §8.4). */
+function ResearchSection(props: { env: Env; project: string; state: Json; refresh: () => Promise<void> }) {
+  const { ctx } = props.env
+  const ui = ctx.ui
+  return (
+    <section class="dridh-stack dridh-stack--tight" aria-label="Research">
+      <h2 class="dridh-h2">Research</h2>
+      <For each={props.state.research?.sessions ?? []}>
+        {(r: Json) => <ResearchCard env={props.env} project={props.project} session={r} refresh={props.refresh} />}
+      </For>
+      <div><ui.Button variant="ghost" icon="file-document" onClick={() => ctx.dialogs.open((dialog) => (
+        <ResearchStartDialog env={props.env} project={props.project} close={() => dialog.close()} done={props.refresh} />
+      ))}>Start research</ui.Button></div>
+    </section>
+  )
+}
+
 function ResearchCard(props: { env: Env; project: string; session: Json; refresh: () => Promise<void> }) {
   const { ctx, desk } = props.env
   const ui = ctx.ui

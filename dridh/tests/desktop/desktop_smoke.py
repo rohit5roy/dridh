@@ -394,6 +394,7 @@ def main() -> int:
         if seeded.returncode != 0:
             raise Failed(f"research seeding failed: {seeded.stderr[-1200:]}")
         ids = json.loads(seeded.stdout)
+        hold("research")
         click(BACK, 5)  # from the use cases document back to the overview
         time.sleep(6)  # the panel refreshes every 5 seconds
         run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
