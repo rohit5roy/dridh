@@ -32,6 +32,7 @@ Usage: desktop_smoke.py --app DIR --dridh PATH --out DIR [--repo DIR] [--dark] [
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -503,17 +504,34 @@ def main() -> int:
                 "no terminal command": "dridh research approve" not in seen,
                 "quality line": re.search(r"\d+ finding.* verified", seen) is not None, "tree stale": "stale" in seen}
         step("26b-research-in-review-card", all(card.values()), f"on screen {card}")
+        def ocr_id(word: str) -> str:
+            """A session ID as OCR read it, with the usual misreadings in its digits undone (RS-OOS5 is RS-005)."""
+            found = re.match(r"RS-([0-9OSoD]{3})[0-9OSoD]?", word.upper())
+            if not found:
+                return ""
+            return "RS-" + found.group(1).translate(str.maketrans("OSD", "050"))
+
+        def card_heading(x: int, y: int, words: list[tuple[str, int, int]]) -> bool:
+            """A card's "Research RS-NNN"; on the tree row the word before the session is its folder."""
+            left = sorted((wx, w) for w, wx, wy in words if abs(wy - y) <= 6 and wx < x)
+            return bool(left) and left[-1][1] == "Research"
+
         def open_reader(session: str) -> str:
             """Open a session's dossier from the All documents tree; returns the reading view's text once loaded."""
             run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
             for _ in range(80):  # from the top of the overview, down to the tree
                 run(["xdotool", "click", "4"], env=env)
-            for _ in range(40):  # the tree's Research rows are below the cards: find the session's row
-                words = screen_words()
-                rows = sorted((y, x) for w, x, y in words if w.startswith(session))
-                tree = [(y, x) for y, x in rows if any(w.endswith("/") and abs(wy - y) <= 6 for w, _, wy in words)]
-                if tree:
-                    click((tree[-1][1], tree[-1][0]), 3)
+            folder = str(state_of(session)["folder"]).rstrip("/").split("/")[-1] + "/"
+            for _ in range(40):  # the tree's Research rows, below the cards: the session's folder name (long and
+                words = screen_words()  # unique, so a close OCR match is enough; session IDs alone are often misread)
+                best = max(((difflib.SequenceMatcher(None, w.upper().replace("O", "0"), folder.replace("O", "0")).ratio(), x, y)
+                            for w, x, y in words), default=(0.0, 0, 0))
+                if best[0] >= 0.8:
+                    click((best[1], best[2]), 3)
+                    break
+                ids_on_row = [(x, y) for w, x, y in words if ocr_id(w) == session and not card_heading(x, y, words)]
+                if ids_on_row:  # or the session ID on the tree row, OCR's O-for-0 and S-for-5 undone
+                    click(ids_on_row[-1], 3)
                     break
                 for _ in range(3):
                     run(["xdotool", "click", "5"], env=env)
