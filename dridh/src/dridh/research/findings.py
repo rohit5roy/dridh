@@ -142,6 +142,11 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
     if classification == "UNVERIFIED" and not (why_unverified or "").strip():
         raise _invalid("An UNVERIFIED finding says why the evidence is insufficient.")
     checked_numbers = _check_numbers(connection, session_id, numbers or [], cited)
+    same = " ".join(claim.split()).casefold()
+    for existing in list_findings(connection, session_id):
+        if " ".join(existing["claim"].split()).casefold() == same:
+            raise _invalid(f"This claim is already recorded as {existing['finding_id']}. To change it, withdraw "
+                           f"{existing['finding_id']} with research.finding.withdraw and record the corrected finding.")
     finding_id = _next_id(connection, "research_finding", session_id, "F")
     connection.execute(
         "INSERT INTO research_finding (session_id, id, claim, claim_kind, classification, reasoning, why_unverified, "
@@ -161,6 +166,23 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
     return get_finding(connection, session_id, finding_id)
 
 
+def withdraw_finding(connection: sqlite3.Connection, *, session_id: str, finding_id: str, reason: str,
+                     actor: str) -> dict[str, Any]:
+    """Withdraw a wrong finding: it stays in the record with its reason, and no longer counts anywhere (validation,
+    the dossier's findings, hand-off). Findings themselves are never edited or deleted."""
+    _require_writable(connection, session_id)
+    if not (reason or "").strip():
+        raise _invalid("A withdrawal says why the finding is withdrawn.")
+    finding = get_finding(connection, session_id, finding_id)
+    if finding["withdrawn"]:
+        raise _invalid(f"{finding_id} is already withdrawn.")
+    connection.execute("INSERT INTO research_finding_withdrawal (session_id, finding_id, reason, withdrawn_by, "
+                       "withdrawn_at) VALUES (?, ?, ?, ?, ?)", (session_id, finding_id, reason.strip(), actor, utc_now()))
+    append_ledger(connection, "RESEARCH_FINDING_WITHDRAWN", actor,
+                  {"session_id": session_id, "finding_id": finding_id, "reason": reason.strip()})
+    return get_finding(connection, session_id, finding_id)
+
+
 def _check_numbers(connection: sqlite3.Connection, session_id: str, numbers: list[dict[str, Any]],
                    cited: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Every number cites a captured observation among the finding's excerpts, or a calculation of this session (§5.5)."""
@@ -172,7 +194,9 @@ def _check_numbers(connection: sqlite3.Connection, session_id: str, numbers: lis
         observation, calculation = number.get("observation"), number.get("calculation")
         if bool(observation) == bool(calculation):
             raise _invalid("Every number cites exactly one source: a captured observation or a calculation.",
-                           json.dumps(number, default=str))
+                           json.dumps(number, default=str),
+                           'Write it as {"value": ..., "unit": ..., "observation": "EV-NNN.k"} (an excerpt this finding '
+                           'cites) or {"value": ..., "unit": ..., "calculation": "CAL-NNN"} (from research.calculate).')
         if observation and observation not in refs:
             raise _invalid("A number's observation must be one of the finding's cited excerpts.", str(observation))
         if calculation:
@@ -187,6 +211,8 @@ def get_finding(connection: sqlite3.Connection, session_id: str, finding_id: str
     row = connection.execute("SELECT * FROM research_finding WHERE session_id=? AND id=?", (session_id, finding_id)).fetchone()
     if row is None:
         raise _invalid("No such finding.", f"{session_id} {finding_id}")
+    withdrawn = connection.execute("SELECT reason, withdrawn_by, withdrawn_at FROM research_finding_withdrawal "
+                                   "WHERE session_id=? AND finding_id=?", (session_id, finding_id)).fetchone()
     refs = connection.execute("SELECT evidence_id, revision, excerpt_id FROM research_finding_evidence WHERE session_id=? "
                               "AND finding_id=? ORDER BY ordinal", (session_id, finding_id)).fetchall()
     return {
@@ -198,11 +224,16 @@ def get_finding(connection: sqlite3.Connection, session_id: str, finding_id: str
         "question": row["question"], "recorded_by": row["recorded_by"], "recorded_at": row["recorded_at"],
         "evidence": [{"ref": f"{r['excerpt_id']}@{r['revision']}", "evidence_id": r["evidence_id"],
                       "revision": r["revision"]} for r in refs],
+        "withdrawn": dict(withdrawn) if withdrawn else None,
     }
 
 
-def list_findings(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
-    ids = [r[0] for r in connection.execute("SELECT id FROM research_finding WHERE session_id=? ORDER BY id", (session_id,))]
+def list_findings(connection: sqlite3.Connection, session_id: str, *, withdrawn: bool = False) -> list[dict[str, Any]]:
+    """The session's findings that count; with `withdrawn=True`, only the withdrawn ones."""
+    ids = [r[0] for r in connection.execute(
+        "SELECT id FROM research_finding f WHERE session_id=? AND "
+        f"{'' if withdrawn else 'NOT '}EXISTS (SELECT 1 FROM research_finding_withdrawal w "
+        "WHERE w.session_id=f.session_id AND w.finding_id=f.id) ORDER BY id", (session_id,))]
     return [get_finding(connection, session_id, finding_id) for finding_id in ids]
 
 

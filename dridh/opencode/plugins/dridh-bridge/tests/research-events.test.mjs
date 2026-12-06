@@ -82,3 +82,13 @@ test("supported OpenCode versions and growing re-subscription delays", () => {
   assert.equal(supported(undefined), false)
   assert.deepEqual([0, 1, 2, 3, 10].map(backoff), [1000, 2000, 4000, 8000, 60000])
 })
+
+test("a research refusal reaches the model with Dridh's details, not only its headline", async () => {
+  const { researchError } = await import(new URL("../dist/index.js", import.meta.url))
+  const { BridgeError } = await import(new URL("../dist/bridge-client.js", import.meta.url))
+  const error = new BridgeError("VALIDATION_ERROR", "The result's unit is not the declared unit.", {
+    details: ["computed h, declared hours"] })
+  const surfaced = researchError(error)
+  assert.equal(surfaced.message, "The result's unit is not the declared unit.\ncomputed h, declared hours")
+  assert.equal(surfaced.code, "VALIDATION_ERROR")
+})

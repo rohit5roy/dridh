@@ -33,6 +33,7 @@ ALLOWED: dict[str, frozenset[str]] = {
     "research.capture": frozenset({RESEARCHER}),
     "research.evidence.get": frozenset({RESEARCHER, COORDINATOR}),
     "research.finding.record": frozenset({RESEARCHER}),
+    "research.finding.withdraw": frozenset({RESEARCHER}),
     "research.contradiction.record": frozenset({RESEARCHER}),
     "research.calculate": frozenset({RESEARCHER}),
     "research.comparison.define": frozenset({RESEARCHER}),
@@ -47,8 +48,8 @@ ALLOWED: dict[str, frozenset[str]] = {
 RESEARCH_OPERATIONS = frozenset(ALLOWED)
 # Operations that change a session and therefore pass the execution, open-session and budget checks first.
 SESSION_WRITES = frozenset({"research.plan", "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture",
-                            "research.finding.record", "research.contradiction.record", "research.calculate",
-                            "research.comparison.define", "research.comparison.map", "research.comparison.score",
+                            "research.finding.record", "research.finding.withdraw", "research.contradiction.record",
+                            "research.calculate", "research.comparison.define", "research.comparison.map", "research.comparison.score",
                             "research.generate", "research.pause"})
 # Read-only Code Reacher operations the Researcher may use (through dridh_code); everything else is refused to it.
 RESEARCHER_CODE_READS = frozenset({"code_reacher.lookup", "code_reacher.symbol", "code_reacher.dependencies",
@@ -191,6 +192,9 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
             return findings.record_finding(connection, workspace, session_id=session_id,
                                            evidence=[str(e) for e in payload.get("evidence") or []], actor=actor,
                                            **{"claim": "", "classification": "", **fields})
+        if operation == "research.finding.withdraw":
+            return findings.withdraw_finding(connection, session_id=session_id, finding_id=str(payload.get("finding_id", "")),
+                                             reason=str(payload.get("reason", "")), actor=actor)
         if operation == "research.contradiction.record":
             return findings.record_contradiction(connection, workspace, session_id=session_id,
                                                  description=str(payload.get("description", "")),

@@ -54,6 +54,14 @@ export const SEARCH_FIRST_MESSAGE =
 // Decisions belong to people (typed, in a terminal) or to Dridh's own scripts, never to an agent. A shell call that
 // would record one is refused before it runs; Dridh's commands also refuse when DRIDH_AGENT_SESSION is set.
 export const SHELL_TOOLS = ["bash", "shell"] as const
+/** A research refusal as the model sees it: the message and Dridh's details (what to change), never only a headline. */
+export function researchError(error: BridgeError): Error {
+  const surfaced = new Error() as Error & Record<string, unknown>
+  Object.assign(surfaced, error.toJSON())
+  surfaced.message = [error.message, ...error.details].filter(Boolean).join("\n")
+  return surfaced
+}
+
 export const DECISION_COMMAND =
   /\bdridh\b[^\n;&|]*\b(?:approve|signoff|review-lot|release|deliver\s+merge|execute\s+start|feature\s+complete|automation\s+(?:dependency|signoff|qualify|run|resume)|research\s+(?:reject|request-changes|confirm|stop|resume|close|prune|owner|accept))\b/i
 export const DECISION_REFUSED_MESSAGE =
@@ -229,11 +237,7 @@ export default Plugin.define({
               quietly(client.call("hook.research_event", { agent: "dridh/researcher", session_id: sessionID, type: "tool.abort",
                 research_session: fields.session_id }, { caller: hookCaller("dridh/researcher", sessionID), timeoutMs: 10_000 }))
             }
-            if (error instanceof BridgeError) {
-              const surfaced = new Error(`${error.code}: ${error.message}`) as Error & Record<string, unknown>
-              Object.assign(surfaced, error.toJSON())
-              throw surfaced
-            }
+            if (error instanceof BridgeError) throw researchError(error)
             throw error
           }
         },

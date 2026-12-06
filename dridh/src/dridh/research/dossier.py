@@ -140,6 +140,8 @@ def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
         "plan": plan,
         "sections": {key: sections.get(key) for key in sorted(set(sections) - {"limitations"})},
         "findings": found,
+        "withdrawn_findings": [{"finding_id": f["finding_id"], "claim": f["claim"], **f["withdrawn"]}
+                               for f in findings.list_findings(connection, session_id, withdrawn=True)],
         "contradictions": contradictions,
         "calculations": calculations,
         "evidence": register,
@@ -257,6 +259,9 @@ def render(dossier: dict[str, Any]) -> str:
     contradictions = [f"- {c['contradiction_id']}: {c['description']} ({' vs '.join(', '.join(side) for side in c['sides'])})"
                       for c in dossier["contradictions"]]
     section("Contradictions", contradictions or ["(none recorded)"])
+    if dossier.get("withdrawn_findings"):
+        section("Withdrawn findings", _block([f"{w['finding_id']} (withdrawn by {w['withdrawn_by']}): {w['claim']} Reason: "
+                                       f"{w['reason']}" for w in dossier["withdrawn_findings"]]))
     section("Limitations and unknowns", _block(dossier["limitations"]))
     section("Conclusions and recommendations", [*_block(sections.get("conclusions", "")), "",
                                                 "_Judgement, kept apart from the findings above._"])
@@ -275,6 +280,15 @@ def render(dossier: dict[str, Any]) -> str:
 # -------------------------------------------------------------------------------------------- generation
 
 
+def _recheck_cited(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> None:
+    from dridh.workspace import repositories
+
+    cited = sorted({e["evidence_id"] for f in findings.list_findings(connection, session_id) for e in f["evidence"]})
+    if cited:
+        roots = {r.name: r.root for r in repositories.repositories(workspace)}
+        evidence.check_freshness(connection, workspace, roots, cited)
+
+
 def generate(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id: str, sections: dict[str, Any],
              actor: str, model: dict[str, Any] | None = None) -> dict[str, Any]:
     """`research.generate`: build, check, write and register a new dossier revision; the session goes IN_REVIEW."""
@@ -282,6 +296,7 @@ def generate(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, sessio
     if row["state"] != "OPEN":
         raise _error("A dossier is generated only from an open session.", f"{session_id} is {row['state']}",
                      code=ErrorCode.INVALID_TRANSITION)
+    _recheck_cited(connection, workspace, session_id)  # freshness is re-checked now, also for evidence reused from earlier sessions
     dossier = build(connection, workspace, session_id, sections, model=model or json.loads(row["model_json"] or "{}"))
     problems = [p["message"] for p in dossier["validation"]["mechanical"]["problems"]] + _check_sections(row["mode"], sections)
     if problems:

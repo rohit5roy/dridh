@@ -341,11 +341,12 @@ def status(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
     counts = {
         "captures": connection.execute("SELECT count(*) FROM research_evidence_revision WHERE session_id=?",
                                        (session_id,)).fetchone()[0],
-        "findings": connection.execute("SELECT count(*) FROM research_finding WHERE session_id=?", (session_id,)).fetchone()[0],
+        "findings": connection.execute("SELECT count(*) FROM research_finding WHERE session_id=?"
+                                       " AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=research_finding.session_id AND w.finding_id=research_finding.id)", (session_id,)).fetchone()[0],
     }
     plan = current_plan(connection, session_id)
     answered = {r[0] for r in connection.execute("SELECT DISTINCT question FROM research_finding WHERE session_id=? "
-                                                 "AND question IS NOT NULL", (session_id,))}
+                                                 "AND question IS NOT NULL AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=research_finding.session_id AND w.finding_id=research_finding.id)", (session_id,))}
     open_questions = [q for q in (plan or {}).get("questions", []) if q not in answered]
     counts["open_questions"] = len(open_questions)
     running = connection.execute("SELECT id FROM research_execution WHERE session_id=? AND active=1 AND outcome IS NULL",

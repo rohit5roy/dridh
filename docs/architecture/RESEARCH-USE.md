@@ -56,6 +56,11 @@ to the Researcher's current turn.
   same owner are never independent; a test corroborates what code does, never what it should do. Every number cites an
   observation or a calculation Dridh computed.
 
+Findings are never edited or deleted. The same claim cannot be recorded twice; a wrong finding is **withdrawn** with
+its reason and stays listed under "Withdrawn findings" in the dossier, and a corrected one is recorded. When the
+dossier is generated, Dridh re-checks whether each cited capture still matches the code, including captures reused
+from an earlier session (which keep their original session, capture time and hash).
+
 Mechanical checks prove the evidence exists, matches its hash and contains the quoted words; they do not prove a source
 is true. That judgement is yours.
 

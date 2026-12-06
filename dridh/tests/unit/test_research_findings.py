@@ -81,6 +81,32 @@ def test_verified_needs_an_excerpt_found_in_its_capture(project) -> None:
         find(project, claim="x", classification="VERIFIED", evidence=[])
 
 
+def test_the_same_claim_is_refused_and_a_wrong_finding_is_withdrawn_not_edited(project) -> None:
+    """Seen with a real model: duplicates piled up, and one finding failing validation blocked the dossier for good."""
+    ref = cap(project, "orders/payments.py")
+    find(project, claim="refund() runs 2 times per event.", classification="VERIFIED", evidence=[ref])
+    with pytest.raises(DridhError, match="already recorded as F-001"):
+        find(project, claim="  refund() RUNS 2 times   per event. ", classification="VERIFIED", evidence=[ref])
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        assert findings.validate(connection, project, "RS-001")["problems"][0]["code"] == "NUMBER_WITHOUT_SOURCE"
+        with pytest.raises(DridhError, match="says why"):
+            findings.withdraw_finding(connection, session_id="RS-001", finding_id="F-001", reason=" ", actor=ACTOR)
+        withdrawn = findings.withdraw_finding(connection, session_id="RS-001", finding_id="F-001",
+                                              reason="The number cites no observation.", actor=ACTOR)
+        assert withdrawn["withdrawn"]["reason"] == "The number cites no observation."
+        with pytest.raises(DridhError, match="already withdrawn"):
+            findings.withdraw_finding(connection, session_id="RS-001", finding_id="F-001", reason="again", actor=ACTOR)
+        assert findings.list_findings(connection, "RS-001") == []
+        assert [f["finding_id"] for f in findings.list_findings(connection, "RS-001", withdrawn=True)] == ["F-001"]
+        with pytest.raises(sqlite3.DatabaseError, match="immutable"):
+            connection.execute("DELETE FROM research_finding_withdrawal")
+    corrected = find(project, claim="refund() runs 2 times per event.", classification="VERIFIED", evidence=[ref],
+                     numbers=[{"value": "2", "unit": "times", "observation": ref}])
+    assert corrected["finding_id"] == "F-002"
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        assert findings.validate(connection, project, "RS-001")["ok"]
+
+
 @pytest.mark.parametrize("ref", ["EV-999.1", "EV-001.7", "EV-001", "payments.py:2", "EV-001.1@5"])
 def test_unknown_or_unresolvable_references_are_rejected(project, ref: str) -> None:
     cap(project, "orders/payments.py")
