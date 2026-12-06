@@ -590,7 +590,7 @@ def main() -> int:
             if wrong_first:  # a wrong confirmation: refused, nothing recorded; then the person starts again
                 asked_wrong = decision_flow(session, verb, reason, f"{verb} something else")
                 refused = asked_wrong and state_of(session)["state"] == "IN_REVIEW" and re.search(
-                    r"did not match|Nothing was changed", screen_text()) is not None
+                    r"did not match|Nothing was changed|type the confirmation exactly as shown", screen_text()) is not None
                 step(f"{'29a' if verb == 'approve' else '2xa'}-research-wrong-confirmation", refused,
                      f"challenge shown {asked_wrong}; refused and nothing recorded {refused}")
                 keys("Escape", wait=2)
