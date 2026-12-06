@@ -398,7 +398,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet "$RUNNER_TEMP"/dist/dridh-*.whl
           sudo apt-get update -q
-          sudo apt-get install -y -q xvfb xdotool imagemagick ffmpeg libnss3 libgbm1 libasound2t64 libgtk-3-0t64 libxss1 >/dev/null
+          sudo apt-get install -y -q xvfb xdotool imagemagick tesseract-ocr ffmpeg libnss3 libgbm1 libasound2t64 libgtk-3-0t64 libxss1 >/dev/null
           release=$(gh api "repos/$DESKTOP_REPO/releases/latest")
           tag=$(jq -r '.tag_name' <<<"$release")
           url=$(jq -r --arg name "$DESKTOP_ASSET" '.assets[] | select(.name == $name) | .browser_download_url' <<<"$release")

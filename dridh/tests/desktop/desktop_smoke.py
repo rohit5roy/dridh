@@ -91,7 +91,7 @@ def main() -> int:
     args = parser.parse_args()
     app, dridh, out, repo = Path(args.app).resolve(), Path(args.dridh).resolve(), Path(args.out).resolve(), Path(args.repo).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    for tool in ("Xvfb", "xdotool", "import"):
+    for tool in ("Xvfb", "xdotool", "import", "tesseract"):
         if shutil.which(tool) is None:
             print(f"{tool} is required", file=sys.stderr)
             return 2
@@ -158,6 +158,29 @@ def main() -> int:
     def state() -> dict:
         result = run([str(dridh), "ui", "state", "--json", "--project", str(home)], env=env)
         return json.loads(result.stdout)
+
+    def screen_words() -> list[tuple[str, int, int]]:
+        """What is on screen, read back with OCR (tesseract, the screen enlarged 2x for small text): each word and its
+        centre in screen coordinates. The research journey checks the text the person sees, not only stored state."""
+        shot = out / ".ocr.png"
+        run(["import", "-window", "root", "-resize", "200%", str(shot)], env=env)
+        tsv = run(["tesseract", str(shot), "-", "--psm", "11", "tsv"], env=env).stdout
+        shot.unlink(missing_ok=True)
+        words = []
+        for line in tsv.splitlines()[1:]:
+            cells = line.split("\t")
+            if len(cells) == 12 and cells[11].strip() and float(cells[10]) > 30:
+                left, top, width, height = (int(v) for v in cells[6:10])
+                words.append((cells[11].strip(), (left + width // 2) // 2, (top + height // 2) // 2))
+        return words
+
+    def screen_text() -> str:
+        return " ".join(word for word, _, _ in screen_words())
+
+    def word_at(word: str, below: int = 0, words: list[tuple[str, int, int]] | None = None) -> tuple[int, int] | None:
+        """The first `word` on screen (top to bottom) whose centre lies below `below`."""
+        found = sorted((y, x) for w, x, y in (words or screen_words()) if w.strip(".,:…") == word and y > below)
+        return (found[0][1], found[0][0]) if found else None
 
     try:
         installed = run([str(dridh), "install"], env=env, timeout=300)
@@ -365,22 +388,76 @@ def main() -> int:
         click(JOURNEY_IN_DOCUMENT, 5)
         step("22-journey-to-document")
 
-        # Research (RESEARCH.md §8.4): the Research card reads the same status payload as the terminal panel. Seeded:
-        # one open session and one the person stopped; the card's text and controls come from `research.sessions`.
-        keys("Escape", wait=2)
+        # Research (RESEARCH.md §8.4, §14): the Research cards and the reading view, driven with the mouse and read back
+        # from the screen. Seeded: a dossier in review whose evidence has since changed, an open session, a stopped one.
         seeded = run([str(dridh.with_name("python")), str(repo / "tests" / "e2e" / "research_fixture.py"), "seed", str(home)], env=env)
         if seeded.returncode != 0:
             raise Failed(f"research seeding failed: {seeded.stderr[-1200:]}")
-        time.sleep(7)  # the panel refreshes every 5 seconds
+        ids = json.loads(seeded.stdout)
+        click(BACK, 5)  # from the use cases document back to the overview
+        time.sleep(6)  # the panel refreshes every 5 seconds
         run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
-        for _ in range(30):
-            run(["xdotool", "click", "4"], env=env)
-        time.sleep(2)
-        research = (state().get("research") or {}).get("sessions") or []
-        shown = {r["session_id"]: (r["shown_as"], r["controls"]) for r in research}
-        stopped = json.loads(seeded.stdout)["stopped"]
-        step("23-research-card", shown.get(stopped) == ("Stopped by you", ["resume", "close"])
-             and any(v == ("Open", ["stop", "close"]) for v in shown.values()), f"research sessions {shown}")
+
+        def research_state(session: str) -> tuple[str, list[str]]:
+            rows = {r["session_id"]: r for r in (state().get("research") or {}).get("sessions") or []}
+            return rows[session]["shown_as"], rows[session]["controls"]
+
+        def scroll_to(word: str, near: str) -> list[tuple[str, int, int]]:
+            """Scroll the panel down until `word` and `near` are both on screen."""
+            for _ in range(25):
+                words = screen_words()
+                if word_at(word, words=words) and any(w.startswith(near) for w, _, _ in words):
+                    return words
+                for _ in range(3):
+                    run(["xdotool", "click", "5"], env=env)
+                time.sleep(1)
+            raise Failed(f"'{word}' near '{near}' never came on screen")
+
+        words = scroll_to("Resume", ids["stopped"])
+        text = " ".join(w for w, _, _ in words)
+        shown = {s: research_state(s) for s in (ids["in_review"], ids["open"], ids["stopped"])}
+        expected = {ids["in_review"]: ("Dossier in review", ["close"]), ids["open"]: ("Open", ["stop", "close"]),
+                    ids["stopped"]: ("Stopped by you", ["resume", "close"])}
+        on_screen = {"stopped by you": "Stopped by you" in text, "dossier in review": "Dossier in review" in text,
+                     "decide in a terminal": "terminal" in text and "approve" in text,
+                     "no approve button": "Approve" not in text.replace("approve", "")}
+        step("23-research-card", shown == expected and all(on_screen.values()), f"stored {shown}; on screen {on_screen}")
+
+        heading = word_at(ids["stopped"], words=words)
+        click(word_at("Resume", below=heading[1] if heading else 0, words=words), 4)
+        resumed = research_state(ids["stopped"])
+        step("24-research-resumed", resumed == ("Open", ["stop", "close"]), f"{ids['stopped']} after Resume: {resumed}")
+
+        words = screen_words()
+        heading = word_at(ids["stopped"], words=words)
+        stop = word_at("Stop", below=heading[1] if heading else 0, words=words)
+        if stop is None:
+            raise Failed("no Stop button under the resumed session")
+        click(stop, 4)
+        stopped_again = research_state(ids["stopped"])
+        step("25-research-stopped", stopped_again == ("Stopped by you", ["resume", "close"]), f"after Stop: {stopped_again}")
+
+        words = screen_words()
+        heading = word_at(ids["stopped"], words=words)
+        close = word_at("Close", below=heading[1] if heading else 0, words=words)
+        if close is None:
+            raise Failed("no Close… button under the stopped session")
+        click(close, 2)
+        asked = dialog_open() and f"Close {ids['stopped']}?" in screen_text()
+        keep = word_at("Keep")
+        if keep:
+            click(keep, 2)
+        step("26-research-close-asks", asked and keep is not None and research_state(ids["stopped"])[0] == "Stopped by you",
+             f"confirmation shown {asked}; kept: {research_state(ids['stopped'])}")
+
+        words = scroll_to(ids["in_review"], "stale")  # the All documents tree: the Research group, stale marked
+        row = sorted((y, x) for w, x, y in words if w.startswith(ids["in_review"]))[-1]  # the tree row, below the cards
+        click((row[1], row[0]), 5)
+        text = screen_text()
+        reader = {"dialog": dialog_open(), "status": "review" in text, "stale": "Stale" in text,
+                  "commands": "research approve" in text, "findings": "F-001" in text or "VERIFIED" in text}
+        step("27-research-dossier-reader", all(reader.values()), f"reading view {reader}")
+        keys("Escape", wait=2)
 
         code = 0
     except Failed as failure:

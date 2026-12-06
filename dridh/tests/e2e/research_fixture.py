@@ -60,17 +60,37 @@ def prepare(project: Path) -> dict[str, str]:
 
 
 def seed(project: Path) -> dict[str, str]:
-    """Into an existing workspace (the desktop smoke's): one open research session and one the person stopped."""
-    from dridh.research import sessions
+    """Into an existing workspace (the desktop smoke's): a dossier in review whose evidence has since changed (stale),
+    an open session, and one the person stopped."""
+    from dridh.research import dossier, evidence, findings, sessions
     from dridh.state.store import StateStore
+    from dridh.workspace import repositories
     from dridh.workspace.layout import open_workspace
 
     info = open_workspace(project)
+    repository = repositories.repositories(info)[0]
+    tracked = subprocess.run(["git", "-C", str(repository.root), "ls-files"], check=True, capture_output=True, text=True).stdout.split()
+    path = next(p for p in tracked if p.endswith((".py", ".md")))
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as c:
-        sessions.start(c, info, question="Why do refunds post twice?", mode="codebase", actor=ACTOR, new=True)
-        stopped = sessions.start(c, info, question="Which channels support scheduling?", mode="codebase", actor=ACTOR, new=True)
+        reviewed = sessions.start(c, info, question="Why do refunds post twice?", mode="codebase", actor=ACTOR, new=True)["session_id"]
+        sessions.record_plan(c, reviewed, {"questions": ["Is refund() idempotent?"], "method": "read the code"}, ACTOR)
+        record = evidence.capture_code(c, info, session_id=reviewed, repository=repository.name, root=repository.root,
+                                       path=path, lines=(1, 1), actor=ACTOR)
+        findings.record_finding(c, info, session_id=reviewed, claim=f"{path} is part of the payment flow.",
+                                classification="VERIFIED", evidence=[f"{record['evidence_id']}.1"], actor=ACTOR)
+        dossier.generate(c, info, session_id=reviewed, actor=ACTOR, sections={
+            "brief": "Refunds sometimes post twice.", "method": "Read the code at HEAD.",
+            "analysis": "Nothing de-duplicates a repeated event.", "conclusions": ["Add an idempotency key."],
+            "code_locations": [path]})
+        opened = sessions.start(c, info, question="Which channels support scheduling?", mode="codebase", actor=ACTOR, new=True)
+        stopped = sessions.start(c, info, question="Should orders retry payments?", mode="codebase", actor=ACTOR, new=True)
         sessions.stop(c, stopped["session_id"], "cli:person")
-    return {"project": str(project), "stopped": stopped["session_id"]}
+    target = repository.root / path  # the cited line changes after the dossier: the dossier becomes stale
+    target.write_text("# changed after the research\n" + target.read_text())
+    git(repository.root, "commit", "-q", "-am", "Change after the research")
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as c:
+        evidence.check_freshness(c, info, {repository.name: repository.root})
+    return {"project": str(project), "in_review": reviewed, "open": opened["session_id"], "stopped": stopped["session_id"]}
 
 
 def main(argv: list[str]) -> int:
