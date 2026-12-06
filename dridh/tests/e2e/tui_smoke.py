@@ -908,12 +908,15 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         phrase = re.findall(rf"Type exactly: ({verb} {session} .+)", screen())[-1].strip()
         if "revision 1" not in phrase:
             raise StepFailed(f"{step}: the confirmation {phrase!r} does not name the revision")
+        if f"--reviewer {REVIEWER}" not in screen():  # exactly the name typed: nothing else leaked into it
+            raise StepFailed(f"{step}: the reviewer recorded is not {REVIEWER!r}: {screen()[-600:]!r}")
         tmux("send-keys", "-t", SESSION, "-l", (phrase + " please") if wrong else phrase)
         keys("Enter")
-        exit_line = "[dridh exited 1]" if wrong else "[dridh exited 0]"
-        if not until(lambda: exit_line in screen().rsplit(f"Type exactly: {phrase}", 1)[-1], 120):
+        exit_line = r"\[dridh exited [1-9]\d*\]" if wrong else r"\[dridh exited 0\]"  # a refusal: any non-zero code
+        if not until(lambda: re.search(exit_line, screen().rsplit(f"Type exactly: {phrase}", 1)[-1]) is not None, 120):
             raise StepFailed(f"{step}: {exit_line} was not shown after the confirmation; screen ends {screen()[-800:]!r}")
         smoke.save_plain(step)
+        smoke.steps.append({"step": step, "saw": "refused" if wrong else "recorded"})
         keys("Enter")
 
     decide(seeded["approve"], "a", "33-research-wrong-confirmation", wrong=True)

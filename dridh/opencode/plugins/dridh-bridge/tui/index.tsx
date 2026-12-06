@@ -215,7 +215,12 @@ export default Plugin.define({
 
     // ------------------------------------------------------------------ human acts on the real terminal
 
+    /** A dialog opened by a key press (a, c, x, or the Enter that closed the previous dialog) waits for that press to
+     *  finish; otherwise the same key lands in the new dialog too (a letter typed into it, or an Enter that submits it). */
+    const keySettled = () => new Promise((resolve) => setTimeout(resolve, 50))
+
     async function reviewer(): Promise<string | undefined> {
+      await keySettled()
       const name = await ctx.ui.dialog.prompt({ title: "Reviewer", description: "Recorded with the decision as attribution. Use your own name.", placeholder: "Your name", value: settings.reviewer })
       if (!name?.trim()) return undefined
       await setSettings((draft) => { draft.reviewer = name.trim() })
@@ -378,6 +383,7 @@ export default Plugin.define({
 
     /** Suspend OpenCode's screen and let the human run a Dridh confirmation command on the real terminal. */
     async function onTerminal(title: string, lines: string[], args: string[]): Promise<void> {
+      await keySettled()
       const go = await ctx.ui.dialog.confirm({
         title,
         message: [...lines, "", "OpenCode steps aside and Dridh asks for the typed confirmation in this terminal. You type it; nothing is typed for you."].join("\n"),
@@ -1579,6 +1585,7 @@ export default Plugin.define({
         if (!name) return
         let reason: string | undefined
         if (verb !== "approve") {
+          await keySettled()
           reason = await ctx.ui.dialog.prompt({ title: verb === "reject" ? "Why reject it?" : "What should change?", description: "Recorded with the decision.", placeholder: "Reason" })
           if (!reason?.trim()) return
         }
