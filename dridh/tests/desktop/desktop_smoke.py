@@ -494,8 +494,17 @@ def main() -> int:
                 "the command": f"dridh research approve {ids['in_review']}" in seen,
                 "no approve button": re.search(r"\bApprove\b", seen) is None, "tree stale": "stale" in seen}
         step("26b-research-in-review-card", all(card.values()), f"on screen {card}")
-        words = scroll_to(ids["in_review"], "stale")  # the All documents tree: the Research group, stale marked
-        row = sorted((y, x) for w, x, y in words if w.startswith(ids["in_review"]))[-1]  # the tree row, below the cards
+        rows: list[tuple[int, int]] = []  # the All documents tree's Research row, marked stale: back up until on screen
+        for _ in range(16):
+            words = screen_words()
+            rows = sorted((y, x) for w, x, y in words if w.startswith(ids["in_review"]))
+            if rows and any(w.startswith("stale") for w, _, _ in words):
+                break
+            run(["xdotool", "click", "4"], env=env)
+            time.sleep(1)
+        if not rows:
+            raise Failed(f"the Research row of {ids['in_review']} never came on screen")
+        row = rows[-1]  # the tree row, below the cards
         click((row[1], row[0]), 5)
         text = screen_text()
         reader = {"dialog": dialog_open(), "status": "review" in text, "stale": "Stale" in text,
