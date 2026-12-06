@@ -570,8 +570,9 @@ def main() -> int:
             d = state_of(session)["dossier"]
             return f"{verb.replace('-', ' ')} {session} revision {d['revision']} {d['markdown_sha256'][:12]}"
 
-        def decide_in_app(session: str, verb: str, reason: str = "", wrong_first: bool = False) -> tuple[bool, bool]:
-            """In the open reading view: the decision button, your name (and reason), then Dridh's typed confirmation."""
+        def decision_flow(session: str, verb: str, reason: str, typed: str) -> bool:
+            """In the open reading view: the decision button, your name (and reason), then the typed confirmation.
+            Returns whether Dridh's challenge was shown."""
             click(reader_button(verb), 3)
             keys("ctrl+a")
             type_text(REVIEWER)
@@ -579,16 +580,23 @@ def main() -> int:
                 keys("Tab")
                 type_text(reason)
             keys("Return", wait=6)  # Continue: Dridh starts the command and shows what to type
-            asked = f"{verb.replace('-', ' ')} {session}" in screen_text()
-            refused = True
-            if wrong_first:
-                type_text(f"{verb} something else")
-                keys("Return", wait=5)
-                refused = state_of(session)["state"] == "IN_REVIEW" and "did not match" in screen_text()
-                keys("Return", wait=6)  # Continue again: a fresh challenge
-            type_text(phrase(session, verb))
+            asked = "type exactly" in screen_text()
+            type_text(typed)
             keys("Return", wait=6)
-            return asked, refused
+            return asked
+
+        def decide_in_app(session: str, verb: str, reason: str = "", wrong_first: bool = False) -> tuple[bool, bool]:
+            refused = True
+            if wrong_first:  # a wrong confirmation: refused, nothing recorded; then the person starts again
+                asked_wrong = decision_flow(session, verb, reason, f"{verb} something else")
+                refused = asked_wrong and state_of(session)["state"] == "IN_REVIEW" and re.search(
+                    r"did not match|Nothing was changed", screen_text()) is not None
+                step(f"{'29a' if verb == 'approve' else '2xa'}-research-wrong-confirmation", refused,
+                     f"challenge shown {asked_wrong}; refused and nothing recorded {refused}")
+                keys("Escape", wait=2)
+                if "Request changes" not in screen_text():
+                    open_reader(session)
+            return decision_flow(session, verb, reason, phrase(session, verb)), refused
 
         # 27: the stale dossier in the reading view: status, the stale warning, findings, and Approve disabled.
         text = open_reader(ids["in_review"])
