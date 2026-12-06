@@ -273,7 +273,8 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
         return {"workspace": str(info.project_root), "mode": info.mode, "feature": None, "features": [],
                 "setup": setup, "human_action": action, "code_index": _code_index(info), "metrics": _metrics_summary(info), "models": _models_headline(info),
                 "repositories": _repositories_summary(info), "automation": _automation_summary(info), "jev": _jev_summary(info),
-                "health": health, "activity": activity(info), "discovery": None, "trigger": trigger(info, None, None, ready, why_not)}
+                "health": health, "activity": activity(info), "discovery": None, "trigger": trigger(info, None, None, ready, why_not),
+                "research": research_summary(info)}
     active = [f for f in features if f["stage"] != "COMPLETED"]
     chosen = next((f for f in features if f["slug"] == feature_ref), None) if feature_ref else (active or features)[-1]
     if chosen is None:
@@ -308,7 +309,24 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
         "activity": activity(info),
         "discovery": found,
         "trigger": trigger(info, feature, found, ready, why_not),
+        "research": research_summary(info),
     }
+
+
+def research_summary(info: WorkspaceInfo) -> dict[str, Any]:
+    """Research sessions for the panels (RESEARCH.md §8.4): the same status payload `dridh research status` gives, for
+    every session that is not closed, newest first, plus the most recently closed one. Never fails the whole state."""
+    from dridh.research import sessions
+    from dridh.state.store import StateStore
+
+    try:
+        with StateStore(info.state_db, info.workspace_id) as store:
+            every = sessions.list_sessions(store.read(), info)
+    except Exception:  # noqa: BLE001 - a research problem must not hide the rest of the panel
+        return {"sessions": [], "closed": None, "error": "research status unavailable"}
+    live = [s for s in every if s["state"] != "CLOSED"]
+    closed = [s for s in every if s["state"] == "CLOSED"]
+    return {"sessions": list(reversed(live)), "closed": closed[-1] if closed else None}
 
 
 def _automation_action(automation: dict[str, Any]) -> dict[str, Any] | None:

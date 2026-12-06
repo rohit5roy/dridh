@@ -273,6 +273,7 @@ def main() -> int:
             "ideator.md",
             "planner.md",
             "technical-designer.md",
+            "researcher.md",
             "workers/code-summarizer.md",
             "workers/designer-doc-generator.md",
             "workers/designer-handoff.md",

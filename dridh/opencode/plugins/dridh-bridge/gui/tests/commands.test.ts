@@ -86,3 +86,15 @@ test("the status card may run the full health check, and start a feature or disc
     assert.ok(![READ, RECORD].some((list) => permitted(list, args)), args.join(" "))
   }
 })
+
+test("research stop, resume and close are records; decisions only with the person's typed confirmation", () => {
+  for (const action of ["stop", "resume", "close"]) assert.equal(permitted(RECORD, ["research", action, "RS-001"]), true)
+  for (const action of ["approve", "reject", "request-changes"]) {
+    assert.equal(permitted(RECORD, ["research", action, "RS-001"]), false)  // never as a plain record
+    assert.equal(permitted(CONFIRM, ["research", action, "RS-001", "--reviewer", "Ada"]), true)  // typed confirmation
+  }
+  for (const action of ["confirm", "accept", "owner", "prune"]) {  // the rest stays in the terminal
+    assert.equal(permitted(RECORD, ["research", action, "RS-001"]), false)
+    assert.equal(permitted(CONFIRM, ["research", action, "RS-001"]), false)
+  }
+})

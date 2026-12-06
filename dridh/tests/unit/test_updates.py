@@ -98,8 +98,66 @@ def test_a_release_is_safe_only_when_it_opens_the_same_projects_and_speaks_the_s
 
 
 def test_this_release_describes_what_the_release_workflow_publishes() -> None:
+    from dridh.state.migrations import MIN_MIGRATABLE_SCHEMA
+
     assert updates.this_release() == {"version": dridh.__version__, "schema_version": STATE_SCHEMA_VERSION,
-                                      "bridge_protocol": dridh.BRIDGE_PROTOCOL_VERSION}
+                                      "bridge_protocol": dridh.BRIDGE_PROTOCOL_VERSION,
+                                      "min_migratable_schema": MIN_MIGRATABLE_SCHEMA, "migrations": "automatic"}
+
+
+HERE = STATE_SCHEMA_VERSION
+BRIDGE = dridh.BRIDGE_PROTOCOL_VERSION
+
+
+@pytest.mark.parametrize(("release", "verdict"), [
+    # no release.json at all, or one a release published before release.json existed
+    (None, updates.UNKNOWN),
+    ({"version": "0.14.0"}, updates.UNKNOWN),
+    # a required field missing or invalid
+    ({"version": "0.14.0", "bridge_protocol": BRIDGE}, updates.UNKNOWN),
+    ({"version": "0.14.0", "schema_version": HERE}, updates.UNKNOWN),
+    ({"version": "0.14.0", "schema_version": "21", "bridge_protocol": BRIDGE}, updates.UNKNOWN),
+    ({"version": "0.14.0", "schema_version": True, "bridge_protocol": BRIDGE}, updates.UNKNOWN),
+    ({"version": 14, "schema_version": HERE, "bridge_protocol": BRIDGE}, updates.UNKNOWN),
+    # never a downgrade, whatever else it says
+    ({"version": "0.14.0", "schema_version": HERE - 1, "bridge_protocol": BRIDGE}, updates.BREAKING),
+    ({"version": "0.14.0", "schema_version": HERE - 1, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE - 1,
+      "migrations": "automatic"}, updates.BREAKING),
+    # legacy releases (neither optional field): today's exact-match rule
+    ({"version": "0.14.0", "schema_version": HERE, "bridge_protocol": BRIDGE}, updates.SAFE),
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE}, updates.BREAKING),
+    ({"version": "0.14.0", "schema_version": HERE, "bridge_protocol": BRIDGE + 1}, updates.BREAKING),
+    # migration-aware releases
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE,
+      "migrations": "automatic"}, updates.SAFE),
+    ({"version": "0.14.0", "schema_version": HERE, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE,
+      "migrations": "automatic"}, updates.SAFE),
+    ({"version": "0.14.0", "schema_version": HERE + 2, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE + 1,
+      "migrations": "automatic"}, updates.BREAKING),  # cannot upgrade this install's projects
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE,
+      "migrations": "manual"}, updates.BREAKING),
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE + 1, "min_migratable_schema": HERE,
+      "migrations": "automatic"}, updates.BREAKING),
+    # incomplete or invalid migration metadata
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE}, updates.UNKNOWN),
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "migrations": "automatic"}, updates.UNKNOWN),
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "min_migratable_schema": "20",
+      "migrations": "automatic"}, updates.UNKNOWN),
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE + 2,
+      "migrations": "automatic"}, updates.UNKNOWN),  # a range the wrong way round
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE,
+      "migrations": "sometimes"}, updates.UNKNOWN),
+])
+def test_the_update_decision_matrix(release: dict | None, verdict: str) -> None:
+    assert updates.compatibility(release)[0] == verdict
+
+
+def test_a_migrating_release_installs_itself_automatically(base: Path) -> None:
+    files = {LATEST: json.dumps({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE,
+                                 "min_migratable_schema": HERE, "migrations": "automatic"}).encode(),
+             updates.release_url("v0.14.0", "install.sh"): b"#!/bin/bash\n"}
+    fake = Fake(files, installs="0.14.0")
+    assert updates.auto(base, fake.runtime(), environ=NO_ENV)["action"] == "updated"
 
 
 # ------------------------------------------------------------------------------------------------ automatic

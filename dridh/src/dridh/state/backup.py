@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -20,6 +21,10 @@ from dridh.common.errors import DridhError, ErrorCode
 from dridh.state.store import verify_ledger
 
 _BACKUP_FORMAT = "dridh-workspace-backup-v1"
+# Never backed up (RESEARCH.md §2.4): the lock belongs to the live workspace's open file, and the rollback marker and
+# intent records describe an operation in progress on the live workspace, not its content.
+EXCLUDED_NAMES = frozenset({"dridh.sqlite", "dridh.sqlite-wal", "dridh.sqlite-shm", "workspace.lock",
+                            "ROLLBACK-IN-PROGRESS", "migration-intent.json"})
 _RESERVED_RESTORE_PATHS = {
     (".opencode", "dridh", "state", "dridh.sqlite"),
     (".opencode", "dridh", "state", "dridh.sqlite-wal"),
@@ -27,13 +32,23 @@ _RESERVED_RESTORE_PATHS = {
 }
 
 
-def integrity_check(db_path: Path) -> dict[str, Any]:
-    """Check SQLite structural and foreign-key integrity, including schema metadata."""
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def integrity_check(db_path: Path, *, full: bool = False) -> dict[str, Any]:
+    """Check SQLite structural and foreign-key integrity, including schema metadata.
+
+    ``full`` runs ``PRAGMA integrity_check`` (every index entry checked) instead of ``quick_check``."""
     if not db_path.is_file():
         raise DridhError(ErrorCode.STATE_CORRUPT, "State database does not exist.", details=(str(db_path),))
     try:
         with closing(sqlite3.connect(db_path)) as conn:  # `with connect()` only commits; closing() is what releases the file
-            quick = conn.execute("PRAGMA quick_check").fetchone()[0]
+            quick = conn.execute("PRAGMA integrity_check" if full else "PRAGMA quick_check").fetchone()[0]
             foreign_key_violations = [tuple(row) for row in conn.execute("PRAGMA foreign_key_check").fetchall()]
             row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
             version = int(row[0]) if row else 0
@@ -98,25 +113,82 @@ def backup_workspace(*, workspace_root: Path, db_path: Path, destination: Path, 
                     continue
                 if any(part in {".git", "node_modules", "__pycache__"} for part in candidate.parts):
                     continue
-                if candidate.name in {"dridh.sqlite", "dridh.sqlite-wal", "dridh.sqlite-shm"}:
+                if candidate.name in EXCLUDED_NAMES or candidate.name.startswith("state-discarded-"):
+                    continue
+                if any(part.startswith(("state-discarded-", "state-pre-rollback-", ".state-restore-"))
+                       for part in candidate.relative_to(state_root).parts):
                     continue
                 artefacts.append(candidate)
 
+        files = {"state.sqlite": _sha256_file(snapshot)}
+        for artefact in artefacts:
+            files[artefact.relative_to(workspace_root).as_posix()] = _sha256_file(artefact)
+        metadata["files"] = files
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
             bundle.write(snapshot, "state.sqlite")
             bundle.writestr("backup.json", json.dumps(metadata, indent=2, sort_keys=True))
             for artefact in artefacts:
                 bundle.write(artefact, artefact.relative_to(workspace_root).as_posix())
 
+        with archive.open("rb") as written:  # durable before it is published under its final name
+            os.fsync(written.fileno())
         # The final path is replaced only after the complete archive has been written.
         os.replace(archive, destination)
 
     return {
         "path": str(destination),
+        "sha256": _sha256_file(destination),
         "files": len(artefacts),
         "schema_version": verdict["schema_version"],
         "integrity": "ok",
     }
+
+
+def verify_backup(path: Path, *, expected_schema: int | None = None) -> dict[str, Any]:
+    """Re-open a backup archive and verify it (RESEARCH.md §2.1 step 3).
+
+    The snapshot passes a full ``integrity_check`` and the foreign-key check, reports its schema version (and
+    ``expected_schema`` when given), its ledger chain verifies, and every archive member matches the file list and
+    hashes recorded when it was written, with nothing missing and nothing extra."""
+    path = Path(path)
+    if not path.is_file():
+        raise DridhError(ErrorCode.STATE_CORRUPT, "The backup archive does not exist.", details=(str(path),))
+    try:
+        with zipfile.ZipFile(path, "r") as bundle, tempfile.TemporaryDirectory(prefix=".dridh-verify-") as temporary:
+            members = _validated_members(bundle)
+            metadata = json.loads(bundle.read("backup.json"))
+            recorded = metadata.get("files") if isinstance(metadata, dict) else None
+            if metadata.get("format") != _BACKUP_FORMAT or not isinstance(recorded, dict):
+                raise DridhError(ErrorCode.STATE_CORRUPT, "The backup has no file list to verify against.",
+                                 details=(str(path),))
+            present: dict[str, str] = {}
+            for info, member in members:
+                if info.is_dir() or member.as_posix() == "backup.json":
+                    continue
+                digest = hashlib.sha256()
+                with bundle.open(info, "r") as source:
+                    for block in iter(lambda: source.read(1 << 20), b""):
+                        digest.update(block)
+                present[member.as_posix()] = digest.hexdigest()
+            if present != recorded:
+                raise DridhError(ErrorCode.STATE_CORRUPT, "The backup's files do not match its recorded list.",
+                                 details=(str(path),))
+            snapshot = Path(temporary) / "state.sqlite"
+            with bundle.open("state.sqlite", "r") as source, snapshot.open("xb") as output:
+                shutil.copyfileobj(source, output)
+            verdict = integrity_check(snapshot, full=True)
+    except DridhError:
+        raise
+    except (OSError, zipfile.BadZipFile, ValueError, KeyError, TypeError):
+        raise DridhError(ErrorCode.STATE_CORRUPT, "The backup archive could not be read.", details=(str(path),)) from None
+    if not verdict["ok"]:
+        raise DridhError(ErrorCode.STATE_CORRUPT, "The backup's database failed its integrity checks.", details=(str(path),))
+    if verdict["schema_version"] != metadata.get("schema_version") or (
+            expected_schema is not None and verdict["schema_version"] != expected_schema):
+        raise DridhError(ErrorCode.STATE_CORRUPT, "The backup's database is not at the expected schema version.",
+                         details=(str(path), f"found {verdict['schema_version']}"))
+    return {"path": str(path), "sha256": _sha256_file(path), "schema_version": verdict["schema_version"],
+            "files": len(recorded), "ledger": verdict["ledger"]}
 
 
 def _validated_members(bundle: zipfile.ZipFile) -> list[tuple[zipfile.ZipInfo, PurePosixPath]]:

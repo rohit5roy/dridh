@@ -32,6 +32,7 @@ ROSTER: tuple[AgentProfile, ...] = (
     AgentProfile("dridh/workers/planner-component", "Component Planner", "subagent", "Produces component boundaries, story ownership and component-level plan details."),
     AgentProfile("dridh/workers/planner-testing", "Testing Planner", "subagent", "Produces Table 15 test phases using real dependencies and justified fallback modes only."),
     AgentProfile("dridh/workers/code-summarizer", "Code Summarizer", "subagent", "Writes one-sentence summaries of code with few doc comments for the code index; run only by `dridh code summarize`."),
+    AgentProfile("dridh/researcher", "Researcher", "subagent", "Investigates a question with evidence Dridh captures, records checked findings and writes a Research Dossier; read-only."),
     AgentProfile("dridh/executor", "Executor", "subagent", "Implements one story of a human-approved plan inside its own worktree. Started only by the run controller, never by an agent."),
 )
 PROFILES = {profile.id: profile for profile in ROSTER}

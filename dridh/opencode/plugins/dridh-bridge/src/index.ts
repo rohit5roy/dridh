@@ -14,12 +14,16 @@
  * - session `context`: adds a compact summary of the feature, stage, next human step and blockers to the request;
  * - tool `execute.before`/`execute.after`: records each tool call's metadata (tool, agent, session, status, duration,
  *   input keys and SHA-256, never the input itself) in Dridh's audit table;
- * - the event stream: records execution, idle and compaction events of Dridh sessions for correlation and status.
+ * - the event stream: records execution, idle and compaction events of Dridh sessions for correlation and status, and
+ *   for Researcher conversations keeps an all-events cursor and forwards execution events with their sequence numbers,
+ *   reconciling after every (re)subscription and gap (RESEARCH.md §3.2; see research-events.ts).
  * The experimental idle hook is not used, so no workflow correctness depends on it.
  */
 import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
+import { ResearchEvents, backoff } from "./research-events.js"
+import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
 const DEFAULT_RUNTIME_TIMEOUT_MS = 30_000
@@ -50,8 +54,24 @@ export const SEARCH_FIRST_MESSAGE =
 // Decisions belong to people (typed, in a terminal) or to Dridh's own scripts, never to an agent. A shell call that
 // would record one is refused before it runs; Dridh's commands also refuse when DRIDH_AGENT_SESSION is set.
 export const SHELL_TOOLS = ["bash", "shell"] as const
+export const RESEARCHER = "dridh/researcher"
+
+/** Why a Researcher model call was stopped, in words the person can act on. */
+export function modelRefusal(model: string, message?: string): string {
+  return message || `Dridh could not confirm that research may be sent to ${model}, so the call was stopped. ` +
+    "Check `dridh research status`, then resume the research."
+}
+
+/** A research refusal as the model sees it: the message and Dridh's details (what to change), never only a headline. */
+export function researchError(error: BridgeError): Error {
+  const surfaced = new Error() as Error & Record<string, unknown>
+  Object.assign(surfaced, error.toJSON())
+  surfaced.message = [error.message, ...error.details].filter(Boolean).join("\n")
+  return surfaced
+}
+
 export const DECISION_COMMAND =
-  /\bdridh\b[^\n;&|]*\b(?:approve|signoff|review-lot|release|deliver\s+merge|execute\s+start|feature\s+complete|automation\s+(?:dependency|signoff|qualify|run|resume))\b/i
+  /\bdridh\b[^\n;&|]*\b(?:approve|signoff|review-lot|release|deliver\s+merge|execute\s+start|feature\s+complete|automation\s+(?:dependency|signoff|qualify|run|resume)|research\s+(?:reject|request-changes|confirm|stop|resume|close|prune|owner|accept))\b/i
 export const DECISION_REFUSED_MESSAGE =
   "Agents cannot record approvals, releases or other decisions. Tell the person which Dridh command to run in their terminal."
 
@@ -174,6 +194,58 @@ export default Plugin.define({
               Object.assign(surfaced, payload)
               throw surfaced
             }
+            throw error
+          }
+        },
+      })
+
+      editor.add({
+        name: "research",
+        description:
+          "Dridh research: the only way to research. Dridh captures the evidence and checks every finding; you plan, " +
+          "capture code lines you will cite, record findings citing the excerpt IDs Dridh returns, calculate, validate " +
+          "and generate the dossier. Operations: " + RESEARCH_OPERATIONS.join(", ") + ". Payload fields go in `payload`. " +
+          "Stop, resume, close and every decision belong to the person, not to this tool.",
+        input: {
+          type: "object",
+          properties: {
+            operation: { type: "string", enum: RESEARCH_OPERATIONS, description: "One research operation" },
+            payload: { type: "object", description: "The operation's fields, e.g. {session_id, path, lines, excerpts}" },
+          },
+          required: ["operation"],
+          additionalProperties: false,
+        },
+        options: { namespace: "dridh" },
+        execute: async (input, context: ToolContext) => {
+          const { operation, payload = {} } = input as { operation: string; payload?: Record<string, unknown> }
+          if (!(RESEARCH_OPERATIONS as readonly string[]).includes(operation)) throw new Error(`Not a research operation: ${operation}`)
+          const sessionID = context.sessionID
+          // The time.idle observation comes from OpenCode, never from the model: anything the model put there is dropped.
+          const { observation: _ignored, ...fields } = payload as Record<string, unknown>
+          let observation: unknown = { state: "unavailable" }
+          if (sessionID && context.agent === "dridh/researcher") {
+            markDridh(sessionID, context.agent)
+            try {
+              const info = await Promise.race([ctx.session.get({ sessionID } as never),
+                new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 5_000))])
+              observation = research.classify(sessionID, { ok: true, version: ctx.app?.version, info })
+            } catch {
+              observation = research.classify(sessionID, { ok: false })
+            }
+          }
+          try {
+            const data = await client.call(operation, { ...fields, observation }, {
+              signal: context.signal, timeoutMs: workflowTimeoutMs,
+              caller: { source: "plugin", agent: context.agent, session_id: sessionID },
+            })
+            return { content: [{ type: "text", text: JSON.stringify(data) }], metadata: { operation, protocol_version: 1 } }
+          } catch (error) {
+            if (context.signal?.aborted && sessionID && typeof fields.session_id === "string") {
+              // OpenCode's native interrupt during a research call: the operation was rolled back; pause the session.
+              quietly(client.call("hook.research_event", { agent: "dridh/researcher", session_id: sessionID, type: "tool.abort",
+                research_session: fields.session_id }, { caller: hookCaller("dridh/researcher", sessionID), timeoutMs: 10_000 }))
+            }
+            if (error instanceof BridgeError) throw researchError(error)
             throw error
           }
         },
@@ -313,7 +385,43 @@ export default Plugin.define({
     const pendingEvents = new Map<string, string[]>()
     const recordEvent = (agent: string, sessionID: string, type: string) =>
       quietly(client.call("hook.session_event", { agent, session_id: sessionID, type }, { caller: hookCaller(agent, sessionID), timeoutMs: 10_000 }))
+    const research = new ResearchEvents()
+    const pendingDurable = new Map<string, unknown[]>() // durable events of sessions not yet known, replayed on binding
+    const forwardResearch = (raw: unknown) => {
+      const { forward, gap } = research.onEvent(raw)
+      if (forward) {
+        quietly(client.call("hook.research_event", {
+          agent: "dridh/researcher", session_id: forward.sessionID, type: forward.type, seq: forward.seq,
+          event_id: forward.eventID, continuous_from: Number.isFinite(forward.continuousFrom) ? forward.continuousFrom : null,
+          source: "live", data: forward.data,
+        }, { caller: hookCaller("dridh/researcher", forward.sessionID), timeoutMs: 10_000 }))
+      }
+      if (gap) reconcile(gap)
+    }
+    /** What an activity read can prove; Dridh decides (it never takes a read as an outcome). */
+    const reconcile = (sessionID: string) => quietly((async () => {
+      let read: { ok: boolean; version?: string; info?: unknown } = { ok: false }
+      try {
+        const info = await Promise.race([
+          ctx.session.get({ sessionID } as never),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 5_000)),
+        ])
+        read = { ok: true, version: ctx.app?.version, info }
+      } catch {
+        read = { ok: false }
+      }
+      const busy = (read.info as { time?: { busy?: unknown } } | undefined)?.time?.busy
+      await client.call("hook.research_reconcile", {
+        agent: "dridh/researcher", session_id: sessionID, idle: research.classify(sessionID, read),
+        busy: typeof busy === "number" ? busy : null,
+      }, { caller: hookCaller("dridh/researcher", sessionID), timeoutMs: 10_000 })
+    })())
     const markDridh = (sessionID: string, agent: string) => {
+      if (agent === "dridh/researcher" && !research.bound.has(sessionID)) {
+        research.bind(sessionID)
+        for (const raw of pendingDurable.get(sessionID) ?? []) forwardResearch(raw)
+        pendingDurable.delete(sessionID)
+      }
       if (dridhSessions.has(sessionID)) return
       dridhSessions.set(sessionID, agent)
       for (const type of pendingEvents.get(sessionID) ?? []) recordEvent(agent, sessionID, type)
@@ -323,6 +431,21 @@ export default Plugin.define({
     const started = new Map<string, number>() // tool call ID -> start time
     const searched = new Set<string>() // sessions that have searched with Code Reacher
     const hooks = [
+      // Before every model call of the Researcher: the model OpenCode actually uses must be the one disclosed for the
+      // research it can reach (RESEARCH.md §3.1). A different one is disclosed again and this call is stopped; when
+      // Dridh cannot be asked, the call is stopped too (fail closed), since research data would otherwise leave unseen.
+      await ctx.session.hook("model.request", async (input) => {
+        if (input.agent !== RESEARCHER) return
+        const model = `${String(input.model.providerID)}/${String(input.model.id)}`
+        let reply: { allowed?: boolean; message?: string } | undefined
+        try {
+          reply = await client.call("hook.research_model", { agent: input.agent, session_id: input.sessionID, model },
+            { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 10_000 })
+        } catch {
+          reply = undefined
+        }
+        if (reply?.allowed !== true) throw new Error(modelRefusal(model, reply?.message))
+      }),
       await ctx.session.hook("context", async (input) => {
         if (!isDridh(input.agent)) return
         markDridh(input.sessionID, input.agent)
@@ -379,13 +502,34 @@ export default Plugin.define({
       "session.execution.interrupted", "session.idle", "session.compaction.started", "session.compaction.ended",
       "session.compaction.failed"] as const
     const events = new AbortController()
+    // The plugin owns the subscription: it never waits for server.connected (plugins do not receive it). When the stream
+    // ends or fails it re-subscribes with a growing delay, treats that as a possible loss, and reconciles.
     quietly((async () => {
-      for await (const event of ctx.event.subscribe({ types: RECORDED_EVENTS, signal: events.signal })) {
-        const sessionID = (event as { data?: { sessionID?: string } }).data?.sessionID
-        if (!sessionID) continue
-        const agent = dridhSessions.get(sessionID)
-        if (agent) recordEvent(agent, sessionID, event.type)
-        else if (pendingEvents.size < 100) pendingEvents.set(sessionID, [...(pendingEvents.get(sessionID) ?? []), event.type].slice(-5))
+      for (let attempt = 0; !events.signal.aborted; attempt++) {
+        if (attempt > 0) {
+          research.resubscribed()
+          await new Promise((resolve) => setTimeout(resolve, backoff(attempt - 1)))
+          if (events.signal.aborted) break
+        }
+        for (const sessionID of research.bound) reconcile(sessionID)
+        try {
+          for await (const event of ctx.event.subscribe({ signal: events.signal } as never)) {
+            const raw = event as { type: string; durable?: { aggregateID?: string }; data?: { sessionID?: string } }
+            const aggregate = raw.durable?.aggregateID
+            if (aggregate && research.bound.has(aggregate)) forwardResearch(raw)
+            else if (aggregate && !dridhSessions.has(aggregate) && pendingDurable.size < 100) {
+              pendingDurable.set(aggregate, [...(pendingDurable.get(aggregate) ?? []), raw].slice(-200))
+            }
+            if (!(RECORDED_EVENTS as readonly string[]).includes(raw.type)) continue
+            const sessionID = raw.data?.sessionID
+            if (!sessionID) continue
+            const agent = dridhSessions.get(sessionID)
+            if (agent) recordEvent(agent, sessionID, raw.type)
+            else if (pendingEvents.size < 100) pendingEvents.set(sessionID, [...(pendingEvents.get(sessionID) ?? []), raw.type].slice(-5))
+          }
+        } catch {
+          // the stream failed: re-subscribe below
+        }
       }
     })())
 

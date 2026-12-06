@@ -32,6 +32,7 @@ def test_coordinator_dispatches_designer_operations_but_never_approval() -> None
     assert "Only the Dridh Coordinator" in source
     from dridh.common.protocol import CODE_REACHER_OPERATIONS
     from dridh.hooks import HOOK_OPERATIONS
+    from dridh.research.bridge_ops import RESEARCH_OPERATIONS
 
     assert ALLOWED_OPERATIONS == (set(RUNTIME_OPERATIONS) | set(JEV_OPERATIONS) | set(ORCHESTRATION_OPERATIONS)
-                                  | set(CODE_REACHER_OPERATIONS) | set(HOOK_OPERATIONS))
+                                  | set(CODE_REACHER_OPERATIONS) | set(HOOK_OPERATIONS) | set(RESEARCH_OPERATIONS))

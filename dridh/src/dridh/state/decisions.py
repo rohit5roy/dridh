@@ -28,6 +28,7 @@ HUMAN_DECISION_TYPES = (
     "EXCEPTION_APPROVAL",
     "FEATURE_COMPLETION",
     "QUALIFICATION_SIGNOFF",
+    "RESEARCH_DECISION",         # a Research Dossier revision: approve, reject or request changes (schema 21)
 )
 SYSTEM_DECISION_TYPES = ("PLAN_EXECUTION_READY", "LOT_RELEASE", "AUTOMATION_HOLD", "AUTOMATION_BLOCK")
 HUMAN_SOURCES = ("CLI", "TUI", "DESKTOP", "TEST")
@@ -60,6 +61,8 @@ DECISION_STATEMENTS: tuple[str, ...] = (
       reason TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       CHECK (decision_type <> 'HUMAN_APPROVAL' OR (subject_kind IN ('USE_CASE','TECHNICAL_DESIGN')
+             AND revision_id IS NOT NULL AND content_sha256 IS NOT NULL)),
+      CHECK (decision_type <> 'RESEARCH_DECISION' OR (subject_kind = 'RESEARCH_DOSSIER'
              AND revision_id IS NOT NULL AND content_sha256 IS NOT NULL))
     )""",
     "CREATE INDEX IF NOT EXISTS human_decision_subject ON human_decision(workspace_id, subject_kind, subject_id)",

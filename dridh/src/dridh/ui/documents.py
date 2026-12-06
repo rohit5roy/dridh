@@ -22,6 +22,8 @@ STATUS_LABELS = {
     "in_review": "waiting for review",
     "changes_requested": "changes requested",
     "stale": "changed since approval",
+    "rejected": "rejected",
+    "evidence_stale": "stale: its evidence changed",
     "edited": "edited outside Dridh",
     "recorded": "recorded",
     "missing": "missing on disk",
@@ -104,13 +106,42 @@ def document_tree(workspace: WorkspaceInfo) -> dict[str, Any]:
             result.append({"slug": feature["slug"], "name": feature["name"], "stage": feature["stage"],
                            "stage_label": STAGE_LABELS.get(feature["stage"], feature["stage"]), "folder": folder,
                            "tree": _sort(tree), "counts": counts})
+        research = _research_groups(connection, root, documents, claimed)
         other: list[dict[str, Any]] = []
         for path in sorted(set(documents) - claimed):
             if not path.endswith(".md"):
                 continue
             status = _status(connection, workspace.workspace_id, documents[path], root / path)
             _insert(other, path.split("/"), {"path": path, "status": status, "label": STATUS_LABELS[status]})
-    return {"root": DOCS_ROOT, "features": result, "other": _sort(other)}
+    return {"root": DOCS_ROOT, "features": result, "research": research, "other": _sort(other)}
+
+
+def _research_groups(connection: sqlite3.Connection, root: Path, documents: dict[str, sqlite3.Row],
+                     claimed: set[str]) -> list[dict[str, Any]]:
+    """The Research group (RESEARCH.md §8.3): one entry per session folder under docs/dridh/research/, each showing its
+    **document** status (in review, approved, rejected, stale). A session's activity is shown elsewhere."""
+    from dridh.research import dossier as dossiers
+
+    groups = []
+    for session in connection.execute("SELECT id, question, folder, state FROM research_session ORDER BY number"):
+        folder = dossiers.folder_path(session["folder"])
+        base = root / folder
+        paths = {p.relative_to(root).as_posix() for p in base.rglob("*.md")} if base.is_dir() else set()
+        paths |= {path for path in documents if path.startswith(folder + "/")}
+        latest = dossiers.latest_dossier(connection, session["id"])
+        tree: list[dict[str, Any]] = []
+        counts: dict[str, int] = {}
+        for path in sorted(paths):
+            claimed.add(path)
+            status = _status(connection, "", documents.get(path), root / path)
+            if status not in ("missing", "edited", "untracked") and latest and latest["path"] == path:
+                status = ("evidence_stale" if latest["stale"] else {"APPROVED": "approved", "REJECTED": "rejected",
+                          "CHANGES_REQUESTED": "changes_requested"}.get(latest["status"], "in_review"))
+            counts[status] = counts.get(status, 0) + 1
+            _insert(tree, path[len(folder) + 1:].split("/"), {"path": path, "status": status, "label": STATUS_LABELS[status]})
+        groups.append({"session_id": session["id"], "question": session["question"], "folder": folder,
+                       "activity": session["state"], "dossier": latest, "tree": _sort(tree), "counts": counts})
+    return groups
 
 
 def render_tree(data: dict[str, Any]) -> str:
@@ -137,6 +168,13 @@ def render_tree(data: dict[str, Any]) -> str:
             walk(feature["tree"], "    " if last else "│   ")
             if not feature["tree"]:
                 lines.append(("    " if last else "│   ") + "(no documents yet)")
+    if data.get("research"):
+        lines.append(f"{data['root']}/research/")
+        for index, group in enumerate(data["research"]):
+            last = index == len(data["research"]) - 1
+            status = (group["dossier"] or {}).get("status", "no dossier yet").replace("_", " ").lower()
+            lines.append(f"{'└── ' if last else '├── '}{group['folder'].rsplit('/', 1)[-1]}/    {group['session_id']} · {status}")
+            walk(group["tree"], "    " if last else "│   ")
     if data["other"]:
         if lines:
             lines.append("")

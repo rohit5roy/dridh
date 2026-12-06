@@ -158,8 +158,20 @@ def check_workspace(project: Path | None) -> Check | None:
     if quick and quick[0] != "ok":
         return Check("workspace", "Project workspace", FAIL, "SQLite quick_check reported a problem.", "Run `dridh integrity`; restore from a backup.")
     if version is None or int(version) != STATE_SCHEMA_VERSION:
-        return Check("workspace", "Project workspace", FAIL, f"State schema version is {version}; this Dridh supports {STATE_SCHEMA_VERSION} only.",
-                     "Back up the project and re-create the workspace with `dridh init` (older state is not migrated).")
+        from dridh.state.migrations import MIN_MIGRATABLE_SCHEMA, classify
+
+        found = int(version) if version is not None and str(version).isdigit() else None
+        kind = classify(found)
+        if kind == "migratable":
+            return Check("workspace", "Project workspace", PASS,
+                         f"state schema version {version}; it is upgraded to {STATE_SCHEMA_VERSION} (after a verified "
+                         "backup) the next time Dridh opens the project")
+        if kind == "too_new":
+            return Check("workspace", "Project workspace", FAIL, f"State schema version {version} was written by a newer Dridh.",
+                         "Update Dridh (`dridh update`), or `dridh update rollback` to restore the pre-upgrade state.")
+        return Check("workspace", "Project workspace", FAIL,
+                     f"State schema version is {version}; this Dridh upgrades {MIN_MIGRATABLE_SCHEMA}..{STATE_SCHEMA_VERSION}.",
+                     "Back up the project and re-create the workspace with `dridh init` (state older than that is not migrated).")
     return Check("workspace", "Project workspace", PASS, f"state schema version {version}, integrity ok")
 
 

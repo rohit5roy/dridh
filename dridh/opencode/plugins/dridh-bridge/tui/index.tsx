@@ -467,6 +467,28 @@ export default Plugin.define({
       } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
     }
 
+    /** /dridh-research: open a research session on purpose, show what will receive the research before the Researcher
+     *  runs, then the Coordinator continues it (no routing question). */
+    async function startResearch(raw?: string) {
+      quiet()
+      let question = String(raw ?? "").replace(/^\/?dridh-research\s*/, "").trim()
+      if (!question) question = (await ctx.ui.dialog.prompt({ title: "Research", description: "The question to investigate, in a sentence.", placeholder: "Why do refunds sometimes post twice?" }))?.trim() ?? ""
+      if (!question) return
+      try {
+        const started = await busyWith("opening a research session", () => dridhJson(["research", "start", question, "--mode", "codebase"], root()))
+        if (!started.created) {
+          const open = (started.open_sessions ?? []).map((s: Json) => `${s.session_id} (${String(s.state).toLowerCase()}): ${s.question}`).join("\n")
+          const fresh = await ctx.ui.dialog.confirm({ title: "Research is already open", message: `${open}\n\nOpen another session for this question anyway?`, label: { confirm: "Open another", cancel: "Keep the open one" } })
+          if (!fresh) return
+          Object.assign(started, await busyWith("opening a research session", () => dridhJson(["research", "start", question, "--mode", "codebase", "--new"], root())))
+        }
+        const lines = (started.disclosure?.recipients ?? []).map((r: Json) => `${r.role === "jev" ? "Jev" : "Researcher"}: ${r.model} via ${r.provider} · ${r.label}\n  receives ${r.evidence_scope}`)
+        await ctx.ui.dialog.confirm({ title: `Research ${started.session_id} is open`, message: [...lines, "", started.disclosure?.leaves_the_machine ?? "", "",
+          "Say anything to the Dridh Coordinator (Shift+Tab selects it) and the Researcher starts."].join("\n"), label: { confirm: "OK", cancel: "Close" } })
+        await refresh()
+      } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+    }
+
     /** Choose where Jev's advice comes from: a provider, a model, a test, and whether it goes first. Saves only after a test the person has seen. */
     async function chooseEvaluator() {
       quiet()
@@ -663,7 +685,7 @@ export default Plugin.define({
 
     // ------------------------------------------------------------------ where a view opens
 
-    type View = { name: "overview" | "document" | "checklist" | "lot" | "metrics" | "coverage" | "files"; data?: Record<string, any> }
+    type View = { name: "overview" | "document" | "checklist" | "lot" | "metrics" | "coverage" | "files" | "research"; data?: Record<string, any> }
     const [panelView, setPanelView] = createSignal<View>({ name: "overview" })
 
     /**
@@ -735,12 +757,71 @@ export default Plugin.define({
             <text>{`Discovery ${state().discovery.answered}/${state().discovery.total}  `}<span style={{ fg: c.ok }}>{"█".repeat(state().discovery.answered)}</span><span style={{ fg: c.muted }}>{"░".repeat(state().discovery.total - state().discovery.answered)}</span>
               <span style={{ fg: c.muted }}>{state().discovery.next_label ? `  next: ${state().discovery.next_label}` : ""}</span></text>
           </Show>
+          <For each={state()?.research?.sessions ?? []}>
+            {(r: Json) => <ResearchLines session={r} />}
+          </For>
           <Show when={state()?.trigger?.text}><text fg={c.muted}>{state().trigger.text}</text></Show>
           <Show when={state()?.trigger?.start?.available}><text fg={c.accent}>{state().trigger.start.kind === "feature" ? "/dridh-feature starts a feature now." : "/dridh-feature starts discovery now."}</text></Show>
           <Show when={state()?.trigger?.start && !state().trigger.start.available && state().trigger.start.blocked}><text fg={c.warn}>{state().trigger.start.blocked}</text></Show>
         </box>
       </Show>
     )
+
+    /** One research session in the status block (RESEARCH.md §8.4): state with its reason in plain words, step, budget,
+     *  what to do next, and only the controls the state allows. */
+    function ResearchLines(props: { session: Json }) {
+      const r = () => props.session
+      const colour = () => (r().state === "PAUSED" ? (["failed", "outcome_unknown"].includes(r().pause_reason) ? c.bad : c.warn) : r().running ? c.ok : c.muted)
+      const budget = () => {
+        const b = r().budget_shown
+        return b ? ` · ${Math.round(Number(b.used) * 100) / 100} of ${b.limit} ${b.label} (${b.percent}%)` : ""
+      }
+      const hint = () => (r().controls ?? []).map((x: string) => `/dridh-research-${x}`).join(" · ")
+      return (
+        <box flexDirection="column">
+          <text><span style={{ fg: colour() }}>{`${r().running ? "●" : r().state === "PAUSED" ? "⏸" : "○"} Research ${r().session_id}`}</span>
+            <span style={{ fg: c.muted }}>{`  ${r().shown_as} · ${r().step}`}</span></text>
+          <text fg={c.muted}>{`  ${String(r().question).slice(0, 80)}`}</text>
+          <For each={r().summary ?? []}>{(line: string) => <text fg={c.muted}>{`  ${line}`}</text>}</For>
+          <Show when={budget()}><text fg={c.muted}>{`  ${budget().slice(3)}`}</text></Show>
+          <For each={r().warnings ?? []}>{(w: string) => <text fg={c.warn}>{`  ⚠ ${w}`}</text>}</For>
+          <Show when={r().pause_detail}><text fg={c.muted}>{`  ${String(r().pause_detail).slice(0, 120)}`}</text></Show>
+          <Show when={r().next}><text fg={c.accent}>{`  ${r().next}`}</text></Show>
+          <Show when={hint()}><text fg={c.muted}>{`  ${hint()}`}</text></Show>
+        </box>
+      )
+    }
+
+    /** Stop, resume or close a research session. Stop is stored first, then OpenCode is asked to interrupt the turn. */
+    async function researchControl(action: "stop" | "resume" | "close", raw?: string) {
+      const wanted = String(raw ?? "").replace(/^\/?dridh-research-\w+\s*/, "").trim().toUpperCase()
+      const sessions: Json[] = state()?.research?.sessions ?? []
+      const target = (wanted ? sessions.find((s) => s.session_id === wanted) : sessions.find((s) => (s.controls ?? []).includes(action)))
+      if (!target) {
+        ctx.ui.toast.show({ message: wanted ? `No open research session ${wanted}.` : `No research session can be ${action === "stop" ? "stopped" : action === "resume" ? "resumed" : "closed"} now.`, variant: "warning" })
+        return
+      }
+      if (!(target.controls ?? []).includes(action)) {
+        ctx.ui.toast.show({ message: `${target.session_id} is ${String(target.shown_as).toLowerCase()}: it cannot be ${action === "stop" ? "stopped" : action === "resume" ? "resumed" : "closed"}.`, variant: "warning" })
+        return
+      }
+      if (action === "close") {
+        const ok = await ctx.ui.dialog.confirm({ title: `Close ${target.session_id}?`, message: "It becomes read-only and cannot be resumed. Its evidence, findings and any dossier are kept.", label: { confirm: "Close it", cancel: "Keep it" } })
+        if (!ok) return
+      }
+      try {
+        quiet()
+        await busyWith(`${action === "stop" ? "stopping" : action === "resume" ? "resuming" : "closing"} ${target.session_id}`,
+          () => dridhJson(["research", action, target.session_id, ...(action === "close" ? ["--yes"] : [])], root()))
+        if (action === "stop" && target.conversation) {
+          try { await (ctx.client as any).session.interrupt({ sessionID: target.conversation }) } catch { /* the stored stop already refuses every research call */ }
+        }
+        await refresh()
+        ctx.ui.toast.show({ message: `${target.session_id} ${action === "stop" ? "stopped" : action === "resume" ? "resumed" : "closed"}.`, variant: "success" })
+      } catch (e) {
+        ctx.ui.toast.show({ message: (e as Error).message, variant: "error" })
+      }
+    }
 
     /** Before the first feature: where setup stands, the step in progress and the one thing to do next. */
     const SetupSteps = () => (
@@ -1412,6 +1493,12 @@ export default Plugin.define({
           if (f.tree.length) walk(f.tree, "")
           else out.push({ text: "└── (no documents yet)" })
         }
+        for (const r of view()?.research ?? []) {
+          const status = r.dossier ? `${String(r.dossier.status).replace("_", " ").toLowerCase()}${r.dossier.stale ? " · stale" : ""}` : "no dossier yet"
+          out.push({ text: `${r.folder}/`, label: `Research ${r.session_id} · ${status}`, heading: true })
+          if (r.tree.length) walk(r.tree.map((n: Json) => ({ ...n, session: r.session_id })), "")
+          else out.push({ text: "└── (no dossier yet)" })
+        }
         if (view()?.other?.length) {
           out.push({ text: "Older documents (before feature folders)", heading: true })
           walk(view().other, "")
@@ -1421,7 +1508,8 @@ export default Plugin.define({
       const files = () => lines().filter((l) => l.path)
       const selected = () => files()[Math.min(index(), Math.max(0, files().length - 1))]
       const tone = (status?: string) => status === "approved" ? c.ok : status === "changes_requested" || status === "missing" ? c.bad
-        : status === "in_review" || status === "stale" || status === "edited" ? c.warn : c.muted
+        : status === "rejected" ? c.bad
+        : status === "in_review" || status === "stale" || status === "edited" || status === "evidence_stale" ? c.warn : c.muted
       const stageOf = (path?: string) => Object.entries(state()?.documents ?? {}).find(([, d]: [string, Json]) => d.document === path)?.[0]
       useKeyboard((key) => {
         if (!props.active()) return
@@ -1429,6 +1517,8 @@ export default Plugin.define({
         if (key.name === "down" || key.name === "j") return setIndex((i) => Math.min(files().length - 1, i + 1))
         if (key.name === "up" || key.name === "k") return setIndex((i) => Math.max(0, i - 1))
         if (key.name === "return" || key.name === "enter") {
+          const research = (view()?.research ?? []).find((r: Json) => selected()?.path?.startsWith(r.folder + "/"))
+          if (research) return show({ name: "research", data: { session: research.session_id } })
           const stage = stageOf(selected()?.path)
           if (stage) return show({ name: "document", data: { stage } })
           return ctx.ui.toast.show({ message: selected()?.path ?? "No document selected.", variant: "info" })
@@ -1449,6 +1539,83 @@ export default Plugin.define({
               </For>
             </box>
             <text fg={c.muted}>j/k move · enter open a reviewable document · r refresh · same tree: dridh documents tree</text>
+          </Show>
+        </Show>
+      )
+    }
+
+    /** A Research Dossier in the reader (RESEARCH.md §8.4): rendered text, status, staleness, and the decisions, each
+     *  made on the real terminal with Dridh's typed confirmation naming the revision and its hash. */
+    function ResearchBody(props: { session: string; active: () => boolean; width: () => number }) {
+      const [view, setView] = createSignal<Json>(undefined)
+      const [problem, setProblem] = createSignal<string>()
+      const [rendered, setRendered] = createSignal<Seg[][]>()
+      let scroll: Json
+      const load = () => dridhJson(["ui", "research-dossier", props.session], root()).then((v) => { setView(v); setProblem(undefined) })
+        .catch((e) => setProblem((e as Error).message))
+      void load()
+      createEffect(() => {
+        const v = view()
+        if (!v?.text) return
+        runGlow(v.text, Math.max(40, props.width() - 6), ctx.themeMode).then((out) => setRendered(parseAnsi(out))).catch(() => setRendered(undefined))
+      })
+      const inReview = () => view()?.dossier?.status === "IN_REVIEW"
+      const decide = async (verb: "approve" | "reject" | "request-changes") => {
+        if (!inReview()) return ctx.ui.toast.show({ message: "This dossier revision is not waiting for a decision.", variant: "info" })
+        if (verb === "approve" && view().dossier.stale) {
+          return ctx.ui.toast.show({ message: "Approval is blocked while cited evidence is stale. Request changes (c) or reject (x).", variant: "warning" })
+        }
+        const name = await reviewer()
+        if (!name) return
+        let reason: string | undefined
+        if (verb !== "approve") {
+          reason = await ctx.ui.dialog.prompt({ title: verb === "reject" ? "Why reject it?" : "What should change?", description: "Recorded with the decision.", placeholder: "Reason" })
+          if (!reason?.trim()) return
+        }
+        const d = view().dossier
+        await onTerminal(`${verb === "approve" ? "Approve" : verb === "reject" ? "Reject" : "Request changes to"} research ${props.session}`, [
+          `Dossier    ${d.path}`, `Revision   ${d.revision}`, `SHA-256    ${String(d.markdown_sha256).slice(0, 16)}…`,
+          ...(d.stale ? [`Stale      ${(d.stale_reasons ?? []).join("; ").slice(0, 120)}`] : []), `Reviewer   ${name}`,
+          "", "Approval never makes research an approved requirement or design; a feature is started separately.",
+        ], ["research", verb, props.session, "--reviewer", name, ...(reason ? ["--reason", reason.trim()] : [])])
+        await load()
+      }
+      useKeyboard((key) => {
+        if (!props.active()) return
+        if (scroll && (key.name === "down" || key.name === "j")) return scroll.scrollBy(1)
+        if (scroll && (key.name === "up" || key.name === "k")) return scroll.scrollBy(-1)
+        if (scroll && (key.name === "pagedown" || key.name === "space")) return scroll.scrollBy(20)
+        if (scroll && key.name === "pageup") return scroll.scrollBy(-20)
+        if (key.name === "a") return void decide("approve")
+        if (key.name === "x") return void decide("reject")
+        if (key.name === "c") return void decide("request-changes")
+        if (key.name === "r") return void load()
+      })
+      return (
+        <Show when={view()} fallback={<text fg={problem() ? c.bad : c.muted}>{problem() ?? "Loading…"}</text>}>
+          <Show when={view().dossier} fallback={<text fg={c.muted}>{`${props.session} has no dossier yet. ${view().session?.shown_as ?? ""} · ${view().session?.step ?? ""}`}</text>}>
+            <box flexDirection="column" flexGrow={1}>
+              <text><span style={{ fg: c.heading }}><b>{`Research ${props.session} · revision ${view().dossier.revision}`}</b></span>
+                <span style={{ fg: view().dossier.status === "APPROVED" ? c.ok : view().dossier.status === "REJECTED" ? c.bad : c.warn }}>{`  ${String(view().dossier.status).replace("_", " ").toLowerCase()}`}</span>
+                <span style={{ fg: c.warn }}>{view().dossier.stale ? "  · stale: its evidence changed" : ""}</span></text>
+              <text fg={c.muted}>{`j/k scroll · r refresh${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""}`}</text>
+              <Show when={inReview() && view().dossier.stale}><text fg={c.warn}>Approval is blocked while cited evidence is stale; request changes or reject.</text></Show>
+              <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} border borderColor={c.border} paddingLeft={1}>
+                <box flexDirection="column">
+                  <Show when={rendered()} fallback={<For each={String(view().text).split("\n")}>{(line: string) => <text fg={/^#{1,3}\s/.test(line) ? c.heading : c.text}>{line || " "}</text>}</For>}>
+                    <For each={rendered()}>
+                      {(line: Seg[]) => (
+                        <text>
+                          <Show when={line.length} fallback={" "}>
+                            <For each={line}>{(seg: Seg) => <span style={{ fg: seg.fg, bg: seg.bg, attributes: (seg.bold ? 1 : 0) | (seg.italic ? 4 : 0) | (seg.underline ? 8 : 0) }}>{seg.text}</span>}</For>
+                          </Show>
+                        </text>
+                      )}
+                    </For>
+                  </Show>
+                </box>
+              </scrollbox>
+            </box>
           </Show>
         </Show>
       )
@@ -1489,6 +1656,9 @@ export default Plugin.define({
                 <Show when={panelView().name === "metrics"}><MetricsBody active={active} /></Show>
                 <Show when={panelView().name === "coverage"}><CoverageBody active={active} narrow={input.width < 110} /></Show>
                 <Show when={panelView().name === "files"}><FilesBody active={active} /></Show>
+                <Show when={panelView().name === "research" && panelView().data?.session} keyed>
+                  {(session: string) => <ResearchBody session={session} active={active} width={() => input.width} />}
+                </Show>
                 <Show when={panelView().name === "document" && panelView().data?.stage} keyed>
                   {(stage: string) => <DocumentBody stage={stage} active={active} width={() => input.width} fullscreen={() => input.toggleFullscreen()} />}
                 </Show>
@@ -1528,6 +1698,7 @@ export default Plugin.define({
     ctx.ui.router.register({ name: "metrics", render: () => <Page title="metrics"><MetricsBody active={always} /></Page> })
     ctx.ui.router.register({ name: "coverage", render: () => <Page title="coverage"><CoverageBody active={always} /></Page> })
     ctx.ui.router.register({ name: "files", render: () => <Page title="documents"><FilesBody active={always} /></Page> })
+    ctx.ui.router.register({ name: "research", render: (input) => <Page title="research"><ResearchBody session={input.data?.session} active={always} width={() => (ctx.renderer.width ?? 160) - 4} /></Page> })
 
     /** A view in the home-screen dialog: the same bodies as the pages, closed with esc or q. */
     function homeView(view: View): Json {
@@ -1539,6 +1710,7 @@ export default Plugin.define({
       if (view.name === "metrics") return <Page title="metrics" close={close}><MetricsBody active={always} /></Page>
       if (view.name === "coverage") return <Page title="coverage" close={close}><CoverageBody active={always} /></Page>
       if (view.name === "files") return <Page title="documents" close={close}><FilesBody active={always} /></Page>
+      if (view.name === "research") return <Page title="research" close={close}><ResearchBody session={view.data?.session} active={always} width={width} /></Page>
       return <Page title="overview" close={close}><OverviewBody active={always} /></Page>
     }
 
@@ -1589,6 +1761,14 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-evaluator" }, run: () => void chooseEvaluator() },
         { id: "dridh.repo.clone", title: "Dridh: clone a missing repository", description: "Into a folder you confirm",
           group: "Dridh", palette: true, slash: { name: "dridh-repo-clone" }, run: () => void cloneRepository() },
+        { id: "dridh.research.start", title: "Dridh: start research", description: "Investigate a question with evidence before deciding what to build",
+          group: "Dridh", palette: true, slash: { name: "dridh-research", arguments: true }, run: (raw?: string) => void startResearch(raw) },
+        { id: "dridh.research.stop", title: "Dridh: stop research", description: "Stop a research session now; every research call is refused from this moment",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-stop", arguments: true }, run: (raw?: string) => void researchControl("stop", raw) },
+        { id: "dridh.research.resume", title: "Dridh: resume research", description: "Reopen a paused research session where it stopped",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-resume", arguments: true }, run: (raw?: string) => void researchControl("resume", raw) },
+        { id: "dridh.research.close", title: "Dridh: close research", description: "End a research session for good (asks first)",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-close", arguments: true }, run: (raw?: string) => void researchControl("close", raw) },
         { id: "dridh.metrics", title: "Dridh: metrics", description: "Stories, repairs, model usage and cost, reviews, deviations and the code index, as tables",
           group: "Dridh", palette: true, slash: { name: "dridh-metrics" }, run: () => show({ name: "metrics" }) },
       ],

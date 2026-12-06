@@ -16,6 +16,7 @@ export const READ: readonly (readonly string[])[] = [
   ["ui", "journeys"],
   ["ui", "jev"],
   ["ui", "health"],
+  ["ui", "research-dossier"],
   ["jev", "models"],
   ["jev", "check"],
 ]
@@ -32,6 +33,10 @@ export const RECORD: readonly (readonly string[])[] = [
   ["feature", "create"],
   ["ideator", "start"],
   ["init", "--mode"],
+  ["research", "start"],
+  ["research", "stop"],
+  ["research", "resume"],
+  ["research", "close"],
 ]
 
 /** Records that may take long (a clone); every other command must answer within a minute. */
@@ -46,6 +51,9 @@ export const CONFIRM: readonly (readonly string[])[] = [
   ["designer", "approve"],
   ["planner", "approve"],
   ["deliver", "merge"],
+  ["research", "approve"],
+  ["research", "reject"],
+  ["research", "request-changes"],
 ]
 
 /** Options the panel never passes itself: the project comes from the session, and the output format is fixed. */

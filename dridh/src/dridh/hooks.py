@@ -23,7 +23,8 @@ from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
 
-HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event"})
+HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event", "hook.research_event",
+                             "hook.research_reconcile", "hook.research_model"})
 MAX_CONTEXT_CHARS = 1400
 SETUP_QUESTION = "Set up Dridh here: is this a new codebase or an existing repository?"
 SETUP_CONTEXT = (
@@ -148,6 +149,10 @@ def dispatch_hook(request: Any) -> dict[str, Any]:
             recorded = _record(request, operation=f"opencode.event:{event}", agent=agent, session_id=session_id,
                                ok=not failed, error_code="SESSION_FAILED" if failed else None, payload={}, duration_ms=0)
             return {"recorded": recorded}
+        if request.operation in ("hook.research_event", "hook.research_reconcile"):
+            return _research_hook(request, payload, session_id)
+        if request.operation == "hook.research_model":
+            return _research_model(request, payload, session_id)
     except DridhError as exc:
         if exc.code is ErrorCode.VALIDATION_FAILED:
             raise
@@ -155,3 +160,70 @@ def dispatch_hook(request: Any) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - a hook must never disturb the OpenCode session
         return {"recorded": False, "text": "", "reason": type(exc).__name__}
     raise DridhError(ErrorCode.VALIDATION_FAILED, "Unknown hook operation.")
+
+
+def _idle(value: object) -> dict[str, Any] | None:
+    """A ``time.idle`` observation as the plugin reports it: value, unset or unavailable (RESEARCH.md §3.2)."""
+    if not isinstance(value, dict) or value.get("state") not in ("value", "unset", "unavailable"):
+        return {"state": "unavailable"}
+    if value["state"] == "value":
+        number = value.get("value")
+        return {"state": "value", "value": number} if isinstance(number, int) and not isinstance(number, bool) else {"state": "unavailable"}
+    return {"state": value["state"]}
+
+
+def _research_model(request: Any, payload: dict[str, Any], session_id: str | None) -> dict[str, Any]:
+    """The Researcher's model is checked before each model call; the plugin blocks the call unless ``allowed``."""
+    from dridh.research import disclosure
+    from dridh.state.store import StateStore
+
+    if session_id is None:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "session_id is required.")
+    model = payload.get("model")
+    if not isinstance(model, str) or "/" not in model:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "model must be provider/model.")
+    info = _workspace(request)
+    if info is None:
+        return {"allowed": True, "reason": "no workspace"}
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        return disclosure.observe_model(connection, info, session_id, model)
+
+
+def _research_hook(request: Any, payload: dict[str, Any], session_id: str | None) -> dict[str, Any]:
+    """Execution events and reconciliation reads of OpenCode sessions bound to research sessions (§3.2)."""
+    from dridh.research import executions
+    from dridh.state.store import StateStore
+
+    if session_id is None:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "session_id is required.")
+    info = _workspace(request)
+    if info is None:
+        return {"recorded": False, "reason": "no workspace"}
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        if executions.bound_session(connection, session_id) is None:
+            return {"recorded": False, "reason": "not bound to a research session"}
+        if request.operation == "hook.research_reconcile":
+            busy = payload.get("busy")
+            return {"recorded": True, **executions.reconcile(
+                connection, opencode_session_id=session_id, idle=_idle(payload.get("idle")),
+                busy=busy if isinstance(busy, int) and not isinstance(busy, bool) else None)}
+        event = _name(payload.get("type"), "type")
+        if event == "tool.abort":  # the abort signal of a dridh_research call: its operation was rolled back
+            research_session = _name(payload.get("research_session"), "research_session")
+            executions.on_tool_abort(connection, research_session, session_id)
+            return {"recorded": True, "conclusion": "paused: interrupted"}
+        seq, continuous = payload.get("seq"), payload.get("continuous_from")
+        if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
+            raise DridhError(ErrorCode.VALIDATION_FAILED, "seq must be the event's durable sequence number.")
+        if continuous is not None and (not isinstance(continuous, int) or isinstance(continuous, bool)):
+            raise DridhError(ErrorCode.VALIDATION_FAILED, "continuous_from must be a sequence number.")
+        source = payload.get("source", "live")
+        if source not in ("live", "replay"):
+            raise DridhError(ErrorCode.VALIDATION_FAILED, "source must be live or replay.")
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        safe = {"reason": data.get("reason")} if event.endswith("interrupted") else (
+            {"error": {"type": str((data.get("error") or {}).get("type", ""))[:80],
+                       "message": str((data.get("error") or {}).get("message", ""))[:500]}} if event.endswith("failed") else {})
+        return {"recorded": True, **executions.on_event(
+            connection, opencode_session_id=session_id, type_=event, seq=seq, event_id=_name(payload.get("event_id"), "event_id"),
+            continuous_from=continuous, source=source, data=safe)}

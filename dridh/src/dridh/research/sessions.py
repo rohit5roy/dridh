@@ -1,0 +1,463 @@
+"""Research sessions (RESEARCH.md §3, §3.2, §8.4, §11).
+
+One stored state with a reason; everything the panels show is derived from it:
+
+=========  ==================  =====================================================================
+OPEN       —                   active (running while a Researcher turn is in progress)
+PAUSED     budget              a limit was reached (§11)
+PAUSED     stopped             the person stopped it
+PAUSED     interrupted         OpenCode interrupted the turn (user, shutdown, superseded, inactivity)
+PAUSED     failed              the turn failed (the error is kept, redacted)
+PAUSED     outcome_unknown     an execution event was missed and could not be recovered
+PAUSED     awaiting_resume     a recovered successful turn; waiting for the person to resume
+CLOSED     —                   ended by the person, read-only
+=========  ==================  =====================================================================
+
+A transition happens only from OPEN, and the first reason wins: later signals are logged but never replace it, with
+one exception, ``outcome_unknown`` refined by a correctly paired recovered terminal event (executions.py). Stop,
+resume and close are human-only; the Researcher's only lifecycle operation is pausing itself at a budget limit.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+from datetime import UTC, datetime
+from typing import Any
+
+from dridh.common.errors import DridhError, ErrorCode
+from dridh.common.redaction import redact
+from dridh.config.dridh_yaml import ResearchConfig
+from dridh.state.store import append_ledger, canonical_json, utc_now
+from dridh.workspace.layout import WorkspaceInfo
+
+FIRST_RELEASE_MODES = ("codebase", "problem")
+WEB_MODES = ("build_vs_buy",)  # R8: needs a configured search provider
+GENERAL_MODES = ("comparison", "technology", "feasibility")  # R9
+MARKET_MODES = ("market", "competitive")  # R9, web
+ALL_MODES = (*FIRST_RELEASE_MODES, *WEB_MODES, *GENERAL_MODES, *MARKET_MODES)
+REASON_TEXT = {
+    "budget": "Paused: a budget limit was reached",
+    "stopped": "Stopped by you",
+    "interrupted": "Interrupted",
+    "failed": "The Researcher's turn failed",
+    "outcome_unknown": "Turn outcome unknown: an event was missed and could not be recovered",
+    "awaiting_resume": "Recovered successful turn; waiting for you to resume",
+}
+NEXT_STEP = {
+    "budget": "Raise the limit in dridh.yaml (research.budget) or narrow the question, then resume.",
+    "stopped": "Resume when you want it to continue, or close it.",
+    "interrupted": "Resume to continue where it stopped.",
+    "failed": "Read the error, then resume to try again.",
+    "outcome_unknown": "Check the conversation, then resume; nothing recorded before the pause is lost.",
+    "awaiting_resume": "Resume to continue.",
+}
+
+
+def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED) -> DridhError:
+    return DridhError(code, message, details=details)
+
+
+def _slug(text: str) -> str:
+    words = re.sub(r"[^A-Za-z0-9]+", " ", text).strip().upper().split()
+    return "-".join(words[:6])[:48] or "RESEARCH"
+
+
+def research_config(workspace: WorkspaceInfo) -> ResearchConfig:
+    from dridh.config.dridh_yaml import load_config
+
+    path = workspace.root / "dridh.yaml"
+    return load_config(path).research if path.is_file() else ResearchConfig()
+
+
+# ------------------------------------------------------------------------------------------------ capabilities
+
+
+def capabilities(workspace: WorkspaceInfo) -> dict[str, Any]:
+    """What this installation can research and how it is configured (§3.1). Read-only, no network."""
+    config = research_config(workspace)
+    search = config.search.providers
+    web = bool(search)
+    modes = []
+    for mode in ALL_MODES:
+        if mode in FIRST_RELEASE_MODES or mode in GENERAL_MODES:
+            available, why = True, ""
+        elif mode in WEB_MODES or mode in MARKET_MODES:
+            available, why = web, "" if web else "needs a web search provider in dridh.yaml (research.search)"
+        else:
+            available, why = True, ""
+        modes.append({"mode": mode, "available": available, "reason": why})
+    return {
+        "modes": modes,
+        "web": {"available": web, "providers": [{"name": p.name, "kind": p.kind} for p in search],
+                "fallback": config.search.fallback,
+                "proxy": bool(config.web.proxy.url)},
+        "budget": config.budget.model_dump(),
+        "leaves_the_machine": ("research queries go to the configured search provider" if web
+                               else "nothing goes to a search provider; the Researcher's model receives the captured evidence"),
+    }
+
+
+def _require_mode(workspace: WorkspaceInfo, mode: str) -> None:
+    found = next((m for m in capabilities(workspace)["modes"] if m["mode"] == mode), None)
+    if found is None:
+        raise _error("Unknown research mode.", mode, f"one of {', '.join(ALL_MODES)}")
+    if not found["available"]:
+        raise _error("This research mode is not available here.", mode, found["reason"])
+
+
+# ----------------------------------------------------------------------------------------------- the session
+
+
+def get(connection: sqlite3.Connection, session_id: str) -> sqlite3.Row:
+    row = connection.execute("SELECT * FROM research_session WHERE id=?", (session_id,)).fetchone()
+    if row is None:
+        raise _error("No such research session.", session_id)
+    return row
+
+
+def open_sessions(connection: sqlite3.Connection) -> list[dict[str, Any]]:
+    return [{"session_id": r["id"], "question": r["question"], "mode": r["mode"], "state": r["state"],
+             "pause_reason": r["pause_reason"]}
+            for r in connection.execute("SELECT * FROM research_session WHERE state IN ('OPEN','PAUSED') ORDER BY number")]
+
+
+def _event(connection: sqlite3.Connection, session_id: str, event: str, actor: str, *, from_state: str | None = None,
+           to_state: str | None = None, reason: str | None = None, detail: dict[str, Any] | None = None) -> None:
+    connection.execute("INSERT INTO research_session_event (session_id, event, from_state, to_state, reason, actor, "
+                       "detail_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (session_id, event, from_state, to_state, reason, actor, canonical_json(detail or {}), utc_now()))
+
+
+def start(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, question: str, mode: str, actor: str,
+          new: bool = False, model: dict[str, Any] | None = None) -> dict[str, Any]:
+    """`research.start`: lists open sessions and creates another only when told it is new (§8.2)."""
+    if not question.strip():
+        raise _error("A research session needs a question.")
+    _require_mode(workspace, mode)
+    existing = open_sessions(connection)
+    if existing and not new:
+        return {"created": False, "open_sessions": existing,
+                "next": "Resume one of these, or start again with new=true if this is a different question."}
+    number = connection.execute("SELECT COALESCE(MAX(number), 0) + 1 FROM research_session").fetchone()[0]
+    session_id = f"RS-{number:03d}"
+    folder = f"{number:03d}-{_slug(question)}"
+    budget = research_config(workspace).budget.model_dump()
+    now = utc_now()
+    connection.execute("INSERT INTO research_session (id, workspace_id, number, question, mode, folder, state, "
+                       "budget_json, model_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?)",
+                       (session_id, workspace.workspace_id, number, question.strip(), mode, folder, canonical_json(budget),
+                        canonical_json(model or {}), actor, now, now))
+    _event(connection, session_id, "opened", actor, to_state="OPEN", detail={"mode": mode})
+    append_ledger(connection, "RESEARCH_SESSION_OPENED", actor, {"session_id": session_id, "mode": mode})
+    return {"created": True, "session_id": session_id, "folder": folder, "open_sessions": existing}
+
+
+def _transition(connection: sqlite3.Connection, session_id: str, *, to: str, reason: str | None, actor: str,
+                detail: str | None = None, execution_id: int | None = None, allowed_from: tuple[str, ...]) -> bool:
+    row = get(connection, session_id)
+    if row["state"] not in allowed_from:
+        _event(connection, session_id, "ignored", actor, from_state=row["state"], to_state=to, reason=reason,
+               detail={"why": f"no transition from {row['state']}", "detail": detail})
+        return False
+    clean = None if detail is None else str(redact(detail))[:2000]
+    connection.execute("UPDATE research_session SET state=?, pause_reason=?, pause_detail=?, paused_execution_id=?, "
+                       "updated_at=?, closed_at=CASE WHEN ?='CLOSED' THEN ? ELSE closed_at END WHERE id=?",
+                       (to, reason if to == "PAUSED" else None, clean if to == "PAUSED" else None,
+                        execution_id if to == "PAUSED" else None, utc_now(), to, utc_now(), session_id))
+    _event(connection, session_id, {"PAUSED": "paused", "OPEN": "resumed", "CLOSED": "closed"}.get(to, to.lower()),
+           actor, from_state=row["state"], to_state=to, reason=reason, detail={"detail": clean} if clean else None)
+    append_ledger(connection, "RESEARCH_SESSION_" + {"PAUSED": "PAUSED", "OPEN": "RESUMED", "CLOSED": "CLOSED"}.get(to, to),
+                  actor, {"session_id": session_id, "reason": reason})
+    return True
+
+
+def pause(connection: sqlite3.Connection, session_id: str, reason: str, actor: str, *, detail: str | None = None,
+          execution_id: int | None = None) -> bool:
+    """OPEN → PAUSED with a reason. Idempotent: from any other state it is logged and changes nothing."""
+    return _transition(connection, session_id, to="PAUSED", reason=reason, actor=actor, detail=detail,
+                       execution_id=execution_id, allowed_from=("OPEN",))
+
+
+def refine(connection: sqlite3.Connection, session_id: str, execution_id: int, reason: str, actor: str,
+           detail: str | None = None) -> bool:
+    """The one refinement (§3.2): outcome_unknown, for that same execution, becomes the recovered terminal's reason."""
+    row = get(connection, session_id)
+    if row["state"] != "PAUSED" or row["pause_reason"] != "outcome_unknown" or row["paused_execution_id"] != execution_id:
+        return False
+    connection.execute("UPDATE research_session SET pause_reason=?, pause_detail=?, updated_at=? WHERE id=?",
+                       (reason, None if detail is None else str(redact(detail))[:2000], utc_now(), session_id))
+    _event(connection, session_id, "refined", actor, from_state="PAUSED", to_state="PAUSED", reason=reason,
+           detail={"from": "outcome_unknown", "execution_id": execution_id})
+    return True
+
+
+def agent_pause(connection: sqlite3.Connection, session_id: str, actor: str, unanswered: list[str]) -> dict[str, Any]:
+    """`research.pause`: the Researcher pauses itself at a budget limit, saying what remains unanswered."""
+    paused = pause(connection, session_id, "budget", actor, detail="Unanswered: " + "; ".join(unanswered)[:1800])
+    return status(connection, session_id) | {"paused": paused}
+
+
+def stop(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[str, Any]:
+    """Human-only: PAUSED with reason ``stopped``, in one transaction, before anything asks OpenCode to interrupt."""
+    if not pause(connection, session_id, "stopped", actor):
+        raise _error("Only an open session can be stopped.", f"{session_id} is {get(connection, session_id)['state']}",
+                     code=ErrorCode.INVALID_TRANSITION)
+    return status(connection, session_id)
+
+
+def resume(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[str, Any]:
+    """Human-only: a paused session (whatever the reason) reopens where it stopped; the active execution is cleared."""
+    row = get(connection, session_id)
+    if row["state"] != "PAUSED":
+        raise _error("Only a paused session can be resumed.", f"{session_id} is {row['state']}",
+                     code=ErrorCode.INVALID_TRANSITION)
+    connection.execute("UPDATE research_execution SET active=0 WHERE session_id=? AND active=1", (session_id,))
+    _transition(connection, session_id, to="OPEN", reason=None, actor=actor, allowed_from=("PAUSED",))
+    return status(connection, session_id)
+
+
+def close(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[str, Any]:
+    """Human-only: ends a session for good; read-only afterwards, never resumable."""
+    row = get(connection, session_id)
+    if row["state"] == "CLOSED":
+        raise _error("The session is already closed.", session_id, code=ErrorCode.INVALID_TRANSITION)
+    connection.execute("UPDATE research_execution SET active=0 WHERE session_id=? AND active=1", (session_id,))
+    _transition(connection, session_id, to="CLOSED", reason=None, actor=actor,
+                allowed_from=("OPEN", "PAUSED", "IN_REVIEW", "APPROVED", "REJECTED"))
+    return status(connection, session_id)
+
+
+# --------------------------------------------------------------------------------------------------- plans
+
+
+def record_plan(connection: sqlite3.Connection, session_id: str, plan: dict[str, Any], actor: str) -> dict[str, Any]:
+    """`research.plan`: a new plan revision (mode-specific parts are checked by the dossier contract)."""
+    questions = plan.get("questions")
+    if not isinstance(questions, list) or not questions or not all(isinstance(q, str) and q.strip() for q in questions):
+        raise _error("A plan lists its research questions.")
+    if not str(plan.get("method", "")).strip():
+        raise _error("A plan states its method.")
+    revision = connection.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM research_plan WHERE session_id=?",
+                                  (session_id,)).fetchone()[0]
+    body = canonical_json(plan)
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    connection.execute("INSERT INTO research_plan (session_id, revision, plan_json, plan_sha256, recorded_by, recorded_at) "
+                       "VALUES (?, ?, ?, ?, ?, ?)", (session_id, revision, body, digest, actor, utc_now()))
+    return {"session_id": session_id, "revision": revision, "plan_sha256": digest}
+
+
+def current_plan(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    row = connection.execute("SELECT * FROM research_plan WHERE session_id=? ORDER BY revision DESC LIMIT 1",
+                             (session_id,)).fetchone()
+    return None if row is None else {"revision": row["revision"], "plan_sha256": row["plan_sha256"],
+                                     **json.loads(row["plan_json"])}
+
+
+# ------------------------------------------------------------------------------------------------- budgets
+
+
+def _open_seconds(connection: sqlite3.Connection, session_id: str, now: datetime) -> float:
+    """Time spent OPEN: from each opening or resume to the next pause or close."""
+    total, opened = 0.0, None
+    for row in connection.execute("SELECT event, created_at FROM research_session_event WHERE session_id=? ORDER BY id",
+                                  (session_id,)):
+        at = datetime.fromisoformat(row["created_at"])
+        if row["event"] in ("opened", "resumed"):
+            opened = at
+        elif row["event"] in ("paused", "closed") and opened is not None:
+            total += (at - opened).total_seconds()
+            opened = None
+    if opened is not None:
+        total += (now - opened).total_seconds()
+    return total
+
+
+def usage(connection: sqlite3.Connection, session_id: str, *, now: datetime | None = None) -> dict[str, float]:
+    sums = {kind: amount for kind, amount in connection.execute(
+        "SELECT kind, COALESCE(SUM(amount), 0) FROM research_usage WHERE session_id=? GROUP BY kind", (session_id,))}
+    captures, captured = connection.execute(
+        "SELECT count(*), COALESCE(SUM(byte_size), 0) FROM research_evidence_revision WHERE session_id=?",
+        (session_id,)).fetchone()
+    return {"total_tokens": sums.get("tokens", 0), "model_cost_usd": round(sums.get("cost_usd", 0), 6),
+            "duration_minutes": round(_open_seconds(connection, session_id, now or datetime.now(UTC)) / 60, 2),
+            "captures": captures, "captured_bytes": captured, "operations": sums.get("operation", 0)}
+
+
+_LIMITS = (("total_tokens", "max_total_tokens"), ("model_cost_usd", "max_model_cost_usd"),
+           ("duration_minutes", "max_duration_minutes"), ("captures", "max_captures"),
+           ("captured_bytes", "max_captured_bytes"), ("operations", "max_operations"))
+
+
+def exceeded(connection: sqlite3.Connection, session_id: str, *, now: datetime | None = None) -> list[str]:
+    budget = json.loads(get(connection, session_id)["budget_json"])
+    used = usage(connection, session_id, now=now)
+    return [f"{name.replace('_', ' ')} {used[name]} of {budget[limit]}" for name, limit in _LIMITS
+            if limit in budget and used[name] >= budget[limit]]
+
+
+def record_usage(connection: sqlite3.Connection, session_id: str, kind: str, amount: float, detail: str = "") -> None:
+    connection.execute("INSERT INTO research_usage (session_id, kind, amount, detail, recorded_at) VALUES (?, ?, ?, ?, ?)",
+                       (session_id, kind, amount, detail, utc_now()))
+
+
+def require_open(connection: sqlite3.Connection, session_id: str, actor: str, *, count_operation: bool = True) -> None:
+    """Before every research operation: the session is OPEN and within budget. At a limit it pauses (``budget``) and
+    the operation is refused; it never continues silently. Every refusal changes nothing else."""
+    row = get(connection, session_id)
+    if row["state"] != "OPEN":
+        reason = f" ({REASON_TEXT.get(row['pause_reason'], row['pause_reason'])})" if row["pause_reason"] else ""
+        raise _error("This research session is not open, so research operations are refused.",
+                     f"{session_id} is {row['state']}{reason}", code=ErrorCode.INVALID_TRANSITION)
+    over = exceeded(connection, session_id)
+    if over:
+        pause(connection, session_id, "budget", actor, detail="; ".join(over))
+        from dridh.state.store import RecordedRefusal
+
+        raise RecordedRefusal(ErrorCode.INVALID_TRANSITION, "The research session reached a budget limit and is paused.",
+                              details=over, recovery="Raise the limit in dridh.yaml (research.budget), then resume.")
+    if count_operation:
+        record_usage(connection, session_id, "operation", 1)
+
+
+# --------------------------------------------------------------------------------------------------- status
+
+
+def _step(connection: sqlite3.Connection, row: sqlite3.Row, counts: dict[str, int], dossier: dict[str, Any] | None) -> str:
+    if row["state"] in ("IN_REVIEW", "APPROVED", "REJECTED") or (dossier and dossier.get("status") == "IN_REVIEW"):
+        return "in review"
+    if current_plan(connection, row["id"]) is None:
+        return "planning"
+    if counts["findings"] == 0:
+        return "capturing"
+    return "recording findings"
+
+
+def status(connection: sqlite3.Connection, session_id: str, workspace: WorkspaceInfo | None = None) -> dict[str, Any]:
+    """The one status payload both panels show (§8.4)."""
+    row = get(connection, session_id)
+    counts = {
+        "captures": connection.execute("SELECT count(*) FROM research_evidence_revision WHERE session_id=?",
+                                       (session_id,)).fetchone()[0],
+        "findings": connection.execute("SELECT count(*) FROM research_finding WHERE session_id=?"
+                                       " AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=research_finding.session_id AND w.finding_id=research_finding.id)", (session_id,)).fetchone()[0],
+    }
+    plan = current_plan(connection, session_id)
+    # A question is resolved only by evidence-backed findings: VERIFIED, CORROBORATED or INFERRED. An UNVERIFIED or
+    # CONTESTED finding, or a withdrawn one, leaves its question outstanding.
+    answered = {r[0] for r in connection.execute(
+        "SELECT DISTINCT question FROM research_finding f WHERE session_id=? AND question IS NOT NULL "
+        "AND classification IN ('VERIFIED', 'CORROBORATED', 'INFERRED') AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=f.session_id AND w.finding_id=f.id)", (session_id,))}
+    open_questions = [q for q in (plan or {}).get("questions", []) if q not in answered]
+    counts["open_questions"] = len(open_questions)
+    running = connection.execute("SELECT id FROM research_execution WHERE session_id=? AND active=1 AND outcome IS NULL",
+                                 (session_id,)).fetchone() is not None and row["state"] == "OPEN"
+    try:
+        from dridh.research.dossier import latest_dossier
+
+        dossier = latest_dossier(connection, session_id)
+    except ImportError:  # pragma: no cover - before R5
+        dossier = None
+    for name, count in connection.execute(
+            "SELECT lower(classification), count(*) FROM research_finding f WHERE session_id=? AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=f.session_id AND w.finding_id=f.id) "
+            "GROUP BY classification", (session_id,)):
+        counts[name] = count
+    for name in ("verified", "corroborated", "inferred", "contested", "unverified"):
+        counts.setdefault(name, 0)
+    counts["questions"] = len((plan or {}).get("questions", []))
+    if dossier is not None:
+        counts["validation"] = "passing"  # a dossier is generated only after mechanical validation passes
+    elif counts["findings"] and workspace is not None:
+        from dridh.research.findings import validate
+
+        try:
+            problems = validate(connection, workspace, session_id)["problems"]
+            counts["validation"] = "passing" if not problems else f"{len(problems)} problem{'s' if len(problems) > 1 else ''}"
+        except Exception:  # noqa: BLE001 - the status card never fails because a check could not run
+            counts["validation"] = "not checked"
+    budget = json.loads(row["budget_json"])
+    used = usage(connection, session_id)
+    bound = connection.execute("SELECT opencode_session_id FROM research_binding WHERE session_id=? ORDER BY id DESC LIMIT 1",
+                               (session_id,)).fetchone()
+    reason = row["pause_reason"]
+    shown = ("Closed" if row["state"] == "CLOSED" else REASON_TEXT.get(reason, reason) if row["state"] == "PAUSED"
+             else {"IN_REVIEW": "Dossier in review", "APPROVED": "Dossier approved", "REJECTED": "Dossier rejected"}.get(
+                 row["state"], "Running" if running else "Open"))
+    controls = {"OPEN": ["stop", "close"], "PAUSED": ["resume", "close"], "CLOSED": [],
+                "IN_REVIEW": ["close"], "APPROVED": ["close"], "REJECTED": ["close"]}[row["state"]]
+    return {
+        "session_id": session_id, "question": row["question"], "mode": row["mode"], "folder": row["folder"],
+        "state": row["state"], "pause_reason": reason, "pause_detail": row["pause_detail"], "shown_as": shown,
+        "next": NEXT_STEP.get(reason) if row["state"] == "PAUSED" else None, "running": running,
+        "budget": {name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
+        "model": json.loads(row["model_json"]), "counts": counts, "open_questions": open_questions,
+        "step": _step(connection, row, counts, dossier), "plan_revision": plan["revision"] if plan else None,
+        "summary": _summary(counts, dossier), "warnings": _warnings(counts, dossier),
+        "budget_shown": _budget_shown({name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
+                                      running, row["state"], reason),
+        "dossier": dossier, "controls": controls, "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
+    }
+
+
+BUDGET_LABELS = {"total_tokens": "tokens", "model_cost_usd": "USD", "duration_minutes": "minutes", "captures": "captures",
+                 "captured_bytes": "bytes captured", "operations": "operations"}
+
+
+def _summary(counts: dict[str, Any], dossier: dict[str, Any] | None) -> list[str]:
+    """What the panels show about the research itself, one line each: what it has established (active findings by
+    classification), mechanical validation, and the plan's questions. Validation passing means the mechanical checks
+    passed (§5.6), never that the conclusions are true; a stale dossier always carries its own warning."""
+    found = counts.get("findings", 0)
+    line = [f"{found} finding{'' if found == 1 else 's'}", f"{counts.get('verified', 0)} verified"]
+    line += [f"{counts[k]} {k}" for k in ("corroborated", "inferred") if counts.get(k)]
+    lines = [" · ".join(line)]
+    if counts.get("validation"):
+        lines.append("Validation passing" if counts["validation"] == "passing" else f"Validation: {counts['validation']}")
+    if counts.get("questions"):
+        outstanding = counts.get("open_questions", 0)
+        lines.append(f"{counts['questions'] - outstanding} question{'' if counts['questions'] - outstanding == 1 else 's'} "
+                     f"resolved · {outstanding} outstanding")
+    if dossier:
+        lines.append(f"Dossier {str(dossier['status']).replace('_', ' ').lower()} · revision {dossier['revision']}")
+    return lines
+
+
+def _warnings(counts: dict[str, Any], dossier: dict[str, Any] | None) -> list[str]:
+    """What needs the person's attention: stale evidence first, then contested and unverified findings."""
+    out = []
+    if dossier and dossier.get("stale"):
+        out.append("Evidence changed since capture. Approval is blocked: request changes so the Researcher re-captures it "
+                   "and regenerates the dossier, or reject it.")
+    for kind in ("contested", "unverified"):
+        if counts.get(kind):
+            out.append(f"{counts[kind]} {kind} finding{'' if counts[kind] == 1 else 's'}")
+    return out
+
+
+def _budget_shown(budget: dict[str, dict[str, Any]], running: bool, state: str, reason: str | None) -> dict[str, Any] | None:
+    """At most one budget on the card, the one closest to its limit: while running, at 80% or more of a limit, or
+    after a budget pause; never for a session in review, decided or closed. Budgets are about cost and safety, never
+    research quality; `dridh research status` and the reader have them all."""
+    if state not in ("OPEN", "PAUSED"):
+        return None
+    rows = sorted(((float(b["used"] or 0) / float(b["limit"]), name, b) for name, b in budget.items() if b.get("limit")),
+                  key=lambda row: row[0], reverse=True)
+    if not rows:
+        return None
+    share, name, b = rows[0]
+    budget_pause = state == "PAUSED" and reason == "budget"
+    if not (running or share >= 0.8 or budget_pause):
+        return None
+    return {"name": name, "label": BUDGET_LABELS.get(name, name), "used": b["used"], "limit": b["limit"],
+            "percent": round(100 * share), "reason": "limit reached" if budget_pause else "near limit" if share >= 0.8 else "running"}
+
+
+def list_sessions(connection: sqlite3.Connection, workspace: WorkspaceInfo | None = None) -> list[dict[str, Any]]:
+    return [status(connection, r[0], workspace) for r in connection.execute("SELECT id FROM research_session ORDER BY number")]
+
+
+def research_config_budget(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
+    """The budget recorded with the session when it was opened."""
+    return json.loads(get(connection, session_id)["budget_json"])

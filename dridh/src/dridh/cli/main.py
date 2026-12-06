@@ -432,6 +432,32 @@ update_app = typer.Typer(
          "and install the newest release (asking first when it would not open your current projects).",
     invoke_without_command=True)
 app.add_typer(update_app, name="update")
+recovery_app = typer.Typer(help="Recover a project after an interrupted Dridh upgrade.", no_args_is_help=True)
+app.add_typer(recovery_app, name="recovery")
+
+
+@recovery_app.command("migration")
+def recovery_migration(
+    continue_: bool = typer.Option(False, "--continue", help="Accept the database as it is now as the upgrade's new "
+                                                             "starting point, after every check passes and a typed "
+                                                             "confirmation; the original backup is kept."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """After an interrupted upgrade whose database changed since: restore the backup (`dridh restore`) or continue."""
+    from dridh.state.migrations import continue_after_changed_hash, read_intent
+    from dridh.workspace.layout import open_workspace as _open
+    from dridh.workspace.lock import WorkspaceLock
+
+    _update_human_only()
+    info = _open(_project(project))
+    intent = read_intent(info.state_db)
+    if not continue_:
+        _emit({"interrupted_upgrade": intent is not None, "intent": intent,
+               "next": "dridh recovery migration --continue, or dridh restore <backup> <new folder>" if intent else None})
+        return
+    with WorkspaceLock(info.root, "exclusive"):
+        result = continue_after_changed_hash(info.state_db, info.workspace_id, info.workspace_id, _confirm, _operator())
+    _emit(result)
 
 
 def _update_human_only() -> None:
@@ -443,7 +469,7 @@ def _update_human_only() -> None:
 
 def _update_result(result: dict[str, Any]) -> None:
     _emit(result, "update")
-    if result.get("ok") is False and result.get("action") in ("failed", "busy", "offline"):
+    if result.get("ok") is False and result.get("action") in ("failed", "busy", "offline", "refused"):
         raise typer.Exit(EXIT_PREREQUISITE_MISSING)
 
 
@@ -500,17 +526,27 @@ def update_on() -> None:
 
 
 @update_app.command("rollback")
-def update_rollback(yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask first.")) -> None:
-    """Put back the version the last update replaced; the newer one is not installed again automatically."""
+def update_rollback(
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask first."),
+    discard_changes: bool = typer.Option(False, "--discard-changes",
+                                         help="Also roll back projects that changed since this version upgraded them. "
+                                              "Their newer state is moved aside (state-discarded-…), never deleted, after "
+                                              "a typed confirmation naming each project."),
+) -> None:
+    """Put back the version the last update replaced; the newer one is not installed again automatically.
+
+    Projects this version upgraded are restored from their pre-migration backups as one unit, only when every one is
+    unchanged since (or with --discard-changes) and every backup verifies. An interrupted rollback resumes here."""
     from dridh import updates
 
     _update_human_only()
     previous = updates.status().get("previous")
-    if previous and not yes:
+    resuming = updates.rollback_intent_path(updates.config_dir()).exists()
+    if previous and not yes and not resuming:
         if not sys.stdin.isatty() or not typer.confirm(f"Replace Dridh {dridh.__version__} with {previous}?", default=False):
             _emit({"ok": False, "action": "cancelled", "version": dridh.__version__, "reason": "nothing was changed"}, "update")
             return
-    _update_result(updates.rollback())
+    _update_result(updates.rollback(discard_changes=discard_changes, confirm=_confirm))
 
 
 @app.command("uninstall")
@@ -2316,10 +2352,15 @@ def restore_command(backup: Path = typer.Option(..., "--backup", help="Dridh bac
 
 @app.command("integrity")
 def integrity_command(project: str = PROJECT_OPTION) -> None:
-    """Check SQLite, foreign-key and event-ledger integrity for a workspace."""
+    """Check SQLite, foreign-key and event-ledger integrity for a workspace, and every research capture against its hash."""
+    from dridh.research.evidence import verify_store
     from dridh.state.backup import integrity_check
     info = _workspace(project)
     verdict = integrity_check(info.state_db)
+    if verdict["ok"]:
+        with StateStore(info.state_db, info.workspace_id) as store:
+            research = verify_store(store.read(), info)
+        verdict = {**verdict, "research": research, "ok": research["ok"]}
     _emit(verdict)
     if not verdict["ok"]:
         raise typer.Exit(code=1)
@@ -3095,3 +3136,43 @@ def automation_pilot(
     from dridh.automation.pilot import run_pilot
 
     _emit(run_pilot(_workspace(project), corpus, output))
+
+
+from dridh.cli.research_cli import research_app  # noqa: E402
+
+app.add_typer(research_app, name="research")
+
+
+@ui_app.command("research")
+def ui_research(project: str = PROJECT_OPTION) -> None:
+    """Every research session's status and what this installation can research, for the panels (§8.4)."""
+    from dridh.research import sessions
+    from dridh.state.store import StateStore as _Store
+    from dridh.ui.state import dump
+
+    info = _workspace(project)
+    with _Store(info.state_db, info.workspace_id) as store:
+        typer.echo(dump({"sessions": sessions.list_sessions(store.read()), "capabilities": sessions.capabilities(info)}))
+
+
+@ui_app.command("research-dossier")
+def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJECT_OPTION) -> None:
+    """A session's latest dossier for the panels' reader: its text, status, staleness and the decision commands."""
+    from dridh.research import dossier as dossiers
+    from dridh.research import sessions
+    from dridh.state.store import StateStore as _Store
+    from dridh.ui.state import dump
+
+    info = _workspace(project)
+    with _Store(info.state_db, info.workspace_id) as store:
+        connection = store.read()
+        latest = dossiers.latest_dossier(connection, session)
+        status = sessions.status(connection, session)
+    text = (info.project_root / latest["path"]).read_text(encoding="utf-8") if latest and (info.project_root / latest["path"]).is_file() else ""
+    sections = [{"title": line.lstrip("#").strip(), "level": len(line) - len(line.lstrip("#")), "line": number}
+                for number, line in enumerate(text.splitlines(), start=1) if line.startswith("#")]
+    commands = ([f"dridh research approve {session} --reviewer <your name>",
+                 f"dridh research request-changes {session} --reviewer <your name> --reason \"...\"",
+                 f"dridh research reject {session} --reviewer <your name> --reason \"...\""]
+                if latest and latest["status"] == "IN_REVIEW" else [])
+    typer.echo(dump({"session": status, "dossier": latest, "text": text, "sections": sections, "commands": commands}))
