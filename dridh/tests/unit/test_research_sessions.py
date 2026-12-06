@@ -390,6 +390,26 @@ def test_events_for_an_unbound_conversation_are_ignored(project) -> None:
     assert state(project) == ("OPEN", None)
 
 
+def test_a_turn_that_starts_before_its_first_research_call_is_paired_when_it_ends(project) -> None:
+    """The Researcher's turn starts (and the plugin forwards it) before its first research call binds the conversation:
+    the start is held, adopted at binding, and the turn's interrupted event then pairs with it (seen in the real app)."""
+    start(project)
+    assert event(project, "session.execution.started", 2)["applied"] is False  # not bound yet: held
+    operation(project, UNSET)  # the first research call binds it and adopts the held start
+    assert event(project, "session.execution.interrupted", 9, data={"reason": "user"})["conclusion"] == "paired: interrupted"
+    assert state(project) == ("PAUSED", "interrupted")
+
+
+def test_a_held_start_of_a_turn_that_already_ended_is_not_adopted(project) -> None:
+    start(project)
+    event(project, "session.execution.started", 2)
+    event(project, "session.execution.succeeded", 3)  # that turn ended before any research call
+    operation(project, UNSET)
+    with tx(project) as connection:
+        row = connection.execute("SELECT started_seq FROM research_execution").fetchone()
+    assert row[0] is None
+
+
 # ------------------------------------------------------------------------------- operations and idle
 
 

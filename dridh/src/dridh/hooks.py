@@ -200,7 +200,10 @@ def _research_hook(request: Any, payload: dict[str, Any], session_id: str | None
     if info is None:
         return {"recorded": False, "reason": "no workspace"}
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        if executions.bound_session(connection, session_id) is None:
+        # Turn events go to executions.on_event even before the conversation is bound: a turn starts before its first
+        # research call binds it, and that start is held until then. Everything else needs the binding.
+        unbound = executions.bound_session(connection, session_id) is None
+        if unbound and (request.operation == "hook.research_reconcile" or payload.get("type") == "tool.abort"):
             return {"recorded": False, "reason": "not bound to a research session"}
         if request.operation == "hook.research_reconcile":
             busy = payload.get("busy")

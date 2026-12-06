@@ -862,7 +862,10 @@ def _live_stop(smoke: Smoke, database: Path) -> None:
         raise StepFailed(f"31-research-live-stopped: stored state is {research_state(database, 'RS-006')}")
     outcome = lambda: query(database, "SELECT outcome FROM research_execution WHERE session_id='RS-006' ORDER BY id DESC LIMIT 1")  # noqa: E731
     if not until(lambda: outcome() == [("interrupted",)], 60):
-        raise StepFailed(f"31-research-live-stopped: the Researcher's turn ended as {outcome()}, not interrupted")
+        executions = query(database, "SELECT * FROM research_execution WHERE session_id='RS-006'")
+        signals = query(database, "SELECT seq, type, source, continuous_from, conclusion FROM research_signal WHERE session_id='RS-006'")
+        raise StepFailed(f"31-research-live-stopped: the Researcher's turn ended as {outcome()}, not interrupted; "
+                         f"executions {executions}; signals {signals}")
     keys("/dridh")
     time.sleep(1)
     keys("Enter")
@@ -899,13 +902,17 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
             keys("Enter")
         smoke.wait(f"{step}-dialog", "OpenCode steps aside", capture=False)
         keys("Enter")
-        smoke.wait(f"{step}-confirmation", "Type exactly:", timeout=90, capture=False)
-        phrase = re.search(r"Type exactly: (.+)", screen()).group(1).strip()
-        if session not in phrase or "revision 1" not in phrase:
-            raise StepFailed(f"{step}: the confirmation {phrase!r} does not name the session and revision")
+        verb = {"a": "approve", "c": "request changes", "x": "reject"}[key]
+        # The terminal still shows earlier commands: read only what this decision's own confirmation printed.
+        smoke.wait(f"{step}-confirmation", f"Type exactly: {verb} {session} ", timeout=90, capture=False)
+        phrase = re.findall(rf"Type exactly: ({verb} {session} .+)", screen())[-1].strip()
+        if "revision 1" not in phrase:
+            raise StepFailed(f"{step}: the confirmation {phrase!r} does not name the revision")
         tmux("send-keys", "-t", SESSION, "-l", (phrase + " please") if wrong else phrase)
         keys("Enter")
-        smoke.wait(step, "[dridh exited 1]" if wrong else "[dridh exited 0]", timeout=120, capture=False)
+        exit_line = "[dridh exited 1]" if wrong else "[dridh exited 0]"
+        if not until(lambda: exit_line in screen().rsplit(f"Type exactly: {phrase}", 1)[-1], 120):
+            raise StepFailed(f"{step}: {exit_line} was not shown after the confirmation; screen ends {screen()[-800:]!r}")
         smoke.save_plain(step)
         keys("Enter")
 

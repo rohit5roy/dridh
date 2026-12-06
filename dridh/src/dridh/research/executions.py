@@ -33,6 +33,7 @@ from dridh.state.store import canonical_json, utc_now
 TERMINALS = {"session.execution.succeeded": "succeeded", "session.execution.failed": "failed",
              "session.execution.interrupted": "interrupted"}
 STARTED = "session.execution.started"
+HELD = "held: not bound yet"
 ACTOR = "dridh:executions"
 
 
@@ -91,6 +92,10 @@ def on_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_:
     data = data or {}
     session_id = bound_session(connection, opencode_session_id)
     if session_id is None:
+        if type_ == STARTED or type_ in TERMINALS:  # the turn starts before its first research call binds it: held
+            if not _seen(connection, opencode_session_id, seq):
+                _log(connection, session_id=None, opencode_session_id=opencode_session_id, type_=type_, source=source,
+                     seq=seq, event_id=event_id, continuous_from=continuous_from, detail=data, conclusion=HELD)
         return {"applied": False, "conclusion": "not bound to a research session"}
 
     def done(conclusion: str, **extra: Any) -> dict[str, Any]:
@@ -151,6 +156,19 @@ def on_tool_abort(connection: sqlite3.Connection, session_id: str, opencode_sess
     sessions.pause(connection, session_id, "interrupted", ACTOR, detail="the research call was aborted")
 
 
+def _held_start(connection: sqlite3.Connection, opencode_session_id: str) -> tuple[str, int] | None:
+    """The start of the turn now running in this conversation, if it arrived before the binding: the latest held
+    ``started`` with no held terminal after it (a turn that already ended is not this one)."""
+    rows = connection.execute("SELECT event_id, seq, type FROM research_signal WHERE opencode_session_id=? AND session_id IS NULL "
+                              "AND conclusion=? AND seq IS NOT NULL ORDER BY seq DESC", (opencode_session_id, HELD)).fetchall()
+    for event_id, seq, type_ in rows:
+        if type_ in TERMINALS:
+            return None
+        if type_ == STARTED:
+            return (event_id, seq)
+    return None
+
+
 def _same(first_state: str | None, first_value: int | None, state: str, value: int | None) -> bool | None:
     """True: the same execution; False: it ended; None: cannot be established (unavailable)."""
     if first_state == "unavailable" or state == "unavailable":
@@ -174,9 +192,14 @@ def on_operation(connection: sqlite3.Connection, *, session_id: str, opencode_se
         state, value = "unavailable", None
     execution = _active(connection, session_id, opencode_session_id)
     if execution is None:
-        connection.execute("INSERT INTO research_execution (session_id, opencode_session_id, idle_first_state, "
-                           "idle_first_value, created_at) VALUES (?, ?, ?, ?, ?)",
-                           (session_id, opencode_session_id, state, value, utc_now()))
+        started = _held_start(connection, opencode_session_id)
+        connection.execute("INSERT INTO research_execution (session_id, opencode_session_id, started_event_id, started_seq, "
+                           "idle_first_state, idle_first_value, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (session_id, opencode_session_id, started[0] if started else None,
+                            started[1] if started else None, state, value, utc_now()))
+        if started:
+            _log(connection, session_id=session_id, opencode_session_id=opencode_session_id, type_=STARTED,
+                 source="operation", seq=started[1], event_id=started[0], conclusion="held start adopted at binding")
         return
     if execution["idle_first_state"] is None:
         connection.execute("UPDATE research_execution SET idle_first_state=?, idle_first_value=? WHERE id=?",
