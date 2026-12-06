@@ -293,6 +293,20 @@ def test_install_records_the_dridh_executable_for_the_plugin(tmp_path: Path, sou
     assert recorded and Path(recorded).name == "dridh"
 
 
+def test_a_relative_dridh_path_is_recorded_as_absolute(tmp_path: Path, monkeypatch) -> None:
+    """Run as `.venv/bin/dridh install`, the record must still be a path OpenCode can start, not a bare `dridh`."""
+    import sys
+
+    from dridh.install.installer import _dridh_executable
+
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "dridh").write_text("#!/bin/sh\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["bin/dridh", "install"])
+    monkeypatch.setenv("PATH", "")
+    assert _dridh_executable() == str(tmp_path / "bin" / "dridh")
+
+
 def test_config_dir_must_be_absolute(tmp_path: Path) -> None:
     with pytest.raises(DridhError) as relative:
         resolve_layout("relative/path")
