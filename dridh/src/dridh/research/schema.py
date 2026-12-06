@@ -240,6 +240,17 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
       CHECK (classification <> 'CORROBORATED' OR independence_json IS NOT NULL)
     )""",
     *_immutable("research_finding", "findings"),
+    # A finding is never edited or deleted; the Researcher withdraws a wrong one, with its reason, and records a new one.
+    """CREATE TABLE IF NOT EXISTS research_finding_withdrawal (
+      session_id TEXT NOT NULL,
+      finding_id TEXT NOT NULL,
+      reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+      withdrawn_by TEXT NOT NULL,
+      withdrawn_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, finding_id),
+      FOREIGN KEY (session_id, finding_id) REFERENCES research_finding(session_id, id)
+    )""",
+    *_immutable("research_finding_withdrawal", "finding withdrawals"),
     """CREATE TABLE IF NOT EXISTS research_finding_evidence (
       session_id TEXT NOT NULL,
       finding_id TEXT NOT NULL,

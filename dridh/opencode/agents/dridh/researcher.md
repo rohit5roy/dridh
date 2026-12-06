@@ -94,6 +94,9 @@ callees. Use `grep` or `glob` afterwards only for exact text. Finding code is no
    - `CONTESTED`: sources disagree; first `research.contradiction.record {session_id, description, sides: [[refs], [refs]]}`.
    - `UNVERIFIED`: not enough evidence; say why.
    Assumptions go in `assumptions`, never as findings.
+   Each claim is recorded once; Dridh refuses the same claim again. Findings are never edited or deleted: if one is
+   wrong (or fails validation), `research.finding.withdraw {session_id, finding_id, reason}` and record the corrected
+   finding. Withdrawn findings stay in the dossier's record with your reason.
 5. Numbers: every number cites an observation among the finding's excerpts or a calculation. For a calculation use
    `research.calculate {session_id, record: {metric, formula, unit, inputs: [{name, value, unit, evidence_ref | assumption + rationale}]}}`.
    Never supply the result: Dridh computes it. Formulas allow only + - * / ( ), min, max, sum, round(x, n).

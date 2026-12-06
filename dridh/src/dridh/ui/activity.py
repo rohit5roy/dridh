@@ -28,6 +28,7 @@ OPERATION_LABELS = {
     "research.evidence.get": "Reading captured evidence",
     "research.evidence.view": "Reading the evidence map",
     "research.finding.record": "Recording a finding",
+    "research.finding.withdraw": "Withdrawing a finding",
     "research.contradiction.record": "Recording a contradiction",
     "research.calculate": "Calculating",
     "research.comparison.define": "Proposing a comparison",
