@@ -275,6 +275,12 @@ def test_the_scorecard_follows_the_rules(project) -> None:
     assert results["build"]["total"][0] != results["build"]["total"][1]  # a range: missing counts 0..1, assumption range
     assert card["confirmed"]["confirmed_by"] == "human:Ada" and card["engine_version"].startswith("dridh-scorecard")
     assert run(project, comparison.score, "RS-001", ACTOR)["results"] == card["results"]  # reproducible
+    # build leads only through its assumption and missing cells (10 to 60); both vendors overlap it, so neither is
+    # separable from the leader, and the lead is reported as depending on assumptions (§5.7).
+    assert card["leader"] == "build" and results["build"]["total"] == ["10.00", "60.00"]
+    assert results["vendor-a"]["not_separable_from_leader"] and results["vendor-b"]["not_separable_from_leader"]
+    assert card["lead_depends_on_assumptions"] is True
+    assert "not separable from the leader" in "\n".join(comparison.scorecard_markdown(card))
 
 
 def test_a_price_in_another_currency_is_refused_unless_calculated_with_a_confirmed_rate(project) -> None:
