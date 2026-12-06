@@ -335,7 +335,7 @@ def _step(connection: sqlite3.Connection, row: sqlite3.Row, counts: dict[str, in
     return "recording findings"
 
 
-def status(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
+def status(connection: sqlite3.Connection, session_id: str, workspace: WorkspaceInfo | None = None) -> dict[str, Any]:
     """The one status payload both panels show (§8.4)."""
     row = get(connection, session_id)
     counts = {
@@ -357,6 +357,20 @@ def status(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
         dossier = latest_dossier(connection, session_id)
     except ImportError:  # pragma: no cover - before R5
         dossier = None
+    counts["verified"] = connection.execute(
+        "SELECT count(*) FROM research_finding f WHERE session_id=? AND classification IN ('VERIFIED', 'CORROBORATED') "
+        "AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=f.session_id AND w.finding_id=f.id)",
+        (session_id,)).fetchone()[0]
+    if dossier is not None:
+        counts["validation"] = "passing"  # a dossier is generated only after mechanical validation passes
+    elif counts["findings"] and workspace is not None:
+        from dridh.research.findings import validate
+
+        try:
+            problems = validate(connection, workspace, session_id)["problems"]
+            counts["validation"] = "passing" if not problems else f"{len(problems)} problem{'s' if len(problems) > 1 else ''}"
+        except Exception:  # noqa: BLE001 - the status card never fails because a check could not run
+            counts["validation"] = "not checked"
     budget = json.loads(row["budget_json"])
     used = usage(connection, session_id)
     bound = connection.execute("SELECT opencode_session_id FROM research_binding WHERE session_id=? ORDER BY id DESC LIMIT 1",
@@ -374,12 +388,46 @@ def status(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
         "budget": {name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
         "model": json.loads(row["model_json"]), "counts": counts, "open_questions": open_questions,
         "step": _step(connection, row, counts, dossier), "plan_revision": plan["revision"] if plan else None,
+        "summary": _summary(counts, dossier),
+        "budget_shown": _budget_shown({name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
+                                      running, row["state"] == "PAUSED" and reason == "budget"),
         "dossier": dossier, "controls": controls, "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
     }
 
 
-def list_sessions(connection: sqlite3.Connection) -> list[dict[str, Any]]:
-    return [status(connection, r[0]) for r in connection.execute("SELECT id FROM research_session ORDER BY number")]
+BUDGET_LABELS = {"total_tokens": "tokens", "model_cost_usd": "USD", "duration_minutes": "minutes", "captures": "captures",
+                 "captured_bytes": "bytes captured", "operations": "operations"}
+
+
+def _summary(counts: dict[str, Any], dossier: dict[str, Any] | None) -> str:
+    """What the panels show about the research itself: findings, how many are verified, validation, the dossier."""
+    findings = counts.get("findings", 0)
+    parts = [f"{findings} finding{'' if findings == 1 else 's'}", f"{counts.get('verified', 0)} verified"]
+    if counts.get("validation"):
+        parts.append("validation passing" if counts["validation"] == "passing" else f"validation: {counts['validation']}")
+    if counts.get("open_questions"):
+        parts.append(f"{counts['open_questions']} open question{'' if counts['open_questions'] == 1 else 's'}")
+    if dossier:
+        parts.append(f"Dossier {str(dossier['status']).replace('_', ' ').lower()}{' · stale' if dossier.get('stale') else ''}")
+    return " · ".join(parts)
+
+
+def _budget_shown(budget: dict[str, dict[str, Any]], running: bool, budget_pause: bool) -> dict[str, Any] | None:
+    """The one budget the panels show: the closest to its limit, only while running, at 80% or more, or after a budget
+    pause. Budgets are about cost and safety, not accuracy; `dridh research status` has them all."""
+    rows = sorted(((float(b["used"] or 0) / float(b["limit"]), name, b) for name, b in budget.items() if b.get("limit")),
+                  key=lambda row: row[0], reverse=True)
+    if not rows:
+        return None
+    share, name, b = rows[0]
+    if not (running or share >= 0.8 or budget_pause):
+        return None
+    return {"name": name, "label": BUDGET_LABELS.get(name, name), "used": b["used"], "limit": b["limit"],
+            "percent": round(100 * share)}
+
+
+def list_sessions(connection: sqlite3.Connection, workspace: WorkspaceInfo | None = None) -> list[dict[str, Any]]:
+    return [status(connection, r[0], workspace) for r in connection.execute("SELECT id FROM research_session ORDER BY number")]
 
 
 def research_config_budget(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:

@@ -125,7 +125,8 @@ def test_status_is_the_one_payload_both_panels_show(project) -> None:
                                                     "method": "read the payment code"}, "agent")
         payload = sessions.status(connection, "RS-001")
     assert payload["state"] == "OPEN" and payload["shown_as"] == "Open" and payload["step"] == "capturing"
-    assert payload["counts"] == {"captures": 0, "findings": 0, "open_questions": 2}
+    assert payload["counts"] == {"captures": 0, "findings": 0, "open_questions": 2, "verified": 0}
+    assert payload["summary"] == "0 findings · 0 verified · 2 open questions" and payload["budget_shown"] is None
     assert set(payload["budget"]) == {"total_tokens", "model_cost_usd", "duration_minutes", "captures", "captured_bytes",
                                       "operations"}
     assert payload["controls"] == ["stop", "close"] and payload["plan_revision"] == 1
@@ -473,3 +474,20 @@ def test_both_panels_read_the_same_research_status_from_ui_state(project) -> Non
         sessions.close(connection, "RS-001", "cli:person")
     after = research_summary(project)
     assert after["sessions"] == [] and after["closed"]["controls"] == []  # no control a closed session cannot use
+
+
+def test_the_panels_show_the_research_and_a_budget_only_when_it_matters() -> None:
+    """Budgets are about cost and safety, not accuracy: one bar, only while running, at 80% or more, or after a budget
+    pause. What the panels show instead is the research itself: findings, verified, validation and the dossier."""
+    from dridh.research.sessions import _budget_shown, _summary
+
+    assert _summary({"findings": 3, "verified": 2, "validation": "passing"}, None) == "3 findings · 2 verified · validation passing"
+    assert _summary({"findings": 1, "verified": 1, "validation": "passing"}, {"status": "IN_REVIEW", "stale": True}) \
+        == "1 finding · 1 verified · validation passing · Dossier in review · stale"
+    idle = {"operations": {"used": 5, "limit": 1000}, "total_tokens": {"used": 100, "limit": 400000}}
+    assert _budget_shown(idle, running=False, budget_pause=False) is None
+    assert _budget_shown(idle, running=True, budget_pause=False)["name"] == "operations"
+    near = {"operations": {"used": 850, "limit": 1000}, "total_tokens": {"used": 10, "limit": 400000}}
+    assert _budget_shown(near, running=False, budget_pause=False) == {
+        "name": "operations", "label": "operations", "used": 850, "limit": 1000, "percent": 85}
+    assert _budget_shown(idle, running=False, budget_pause=True)["name"] == "operations"

@@ -679,7 +679,7 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
     keys("Enter")
     smoke.wait("23-research-status", "Research RS-002", forbid=raw_json)
     shown = screen()
-    for needle in ("Research RS-001  Dossier in review", "/dridh-research-stop", "captures 2 · findings 2"):
+    for needle in ("Research RS-001  Dossier in review", "/dridh-research-stop", "2 findings · 2 verified · validation passing"):
         if needle not in shown:
             raise StepFailed(f"23-research-status: {needle!r} is not shown")
     keys("Escape")

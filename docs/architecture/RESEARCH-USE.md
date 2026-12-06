@@ -97,8 +97,14 @@ dridh research reject RS-001 --reviewer "Your Name" --reason "The evidence does 
 ```
 
 Each asks you to type a confirmation naming the revision and its hash. The terminal panel runs the same commands on
-the real terminal (keys `a`, `c`, `x` in the reader); the desktop app shows the commands but has no decision buttons in
-this release. A dossier whose evidence changed is marked stale.
+the real terminal (keys `a`, `c`, `x` in the reader). The desktop app has **Approve…**, **Request changes…** and
+**Reject…** on the research card and in the reading view: it runs the same command in a private terminal of its own and
+shows Dridh's confirmation in a dialog, where you type it. Agents cannot use any of these. A dossier whose evidence
+changed is marked stale.
+
+The research card shows what matters about the research: findings, how many are verified, whether validation passes,
+and the dossier's state. A budget bar appears only while the research runs, when a limit is 80% used or more, or when
+it paused at a limit; `dridh research status` shows every budget.
 
 ## Build versus buy
 

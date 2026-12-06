@@ -381,10 +381,9 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
   const [busy, setBusy] = createSignal<string>()
   const r = () => props.session
   const tone = () => (r().state === "PAUSED" ? (["failed", "outcome_unknown"].includes(r().pause_reason) ? "danger" : "attention") : r().running ? "success" : "neutral")
-  const bar = (key: string, label: string) => {
-    const b = r().budget?.[key]
-    return b && b.limit ? <Meter done={Math.min(Number(b.used), Number(b.limit))} total={Number(b.limit)} unit={label} /> : null
-  }
+  const decide = (verb: "approve" | "request-changes" | "reject") => ctx.dialogs.open((dialog) => (
+    <ResearchDecisionDialog env={props.env} project={props.project} session={r()} verb={verb} close={() => dialog.close()} done={props.refresh} />
+  ))
   const run = async (action: "stop" | "resume" | "close") => {
     setBusy(action)
     const reply = readReply<Json>(await desk.record({ project: props.project, args: ["research", action, r().session_id, ...(action === "close" ? ["--yes"] : [])] })
@@ -412,16 +411,16 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
         <span class="dridh-muted dridh-small">{r().step}</span>
       </div>
       <p class="dridh-small">{r().question}</p>
-      <p class="dridh-muted dridh-small">{r().counts?.captures ?? 0} captures · {r().counts?.findings ?? 0} findings · {r().counts?.open_questions ?? 0} open questions</p>
-      {bar("operations", "operations")}
-      {bar("duration_minutes", "minutes")}
-      {bar("total_tokens", "tokens")}
+      <p class="dridh-muted dridh-small">{r().summary}</p>
+      <Show when={r().budget_shown}>{(b) => <Meter done={Math.min(Number(b().used), Number(b().limit))} total={Number(b().limit)} unit={b().label} />}</Show>
       <Show when={r().pause_detail}><p class="dridh-muted dridh-small">{r().pause_detail}</p></Show>
       <Show when={r().next}><p class="dridh-small">{r().next}</p></Show>
-      <Show when={r().dossier?.status === "IN_REVIEW"}>
-        <p class="dridh-small">Decide in a terminal: <code>dridh research approve {r().session_id}</code> (or reject, request-changes).</p>
-      </Show>
       <div class="dridh-actions">
+        <Show when={r().dossier?.status === "IN_REVIEW"}>
+          <ui.Button variant="contrast" size="small" icon="check" onClick={() => decide("approve")}>Approve…</ui.Button>
+          <ui.Button variant="ghost" size="small" onClick={() => decide("request-changes")}>Request changes…</ui.Button>
+          <ui.Button variant="ghost" size="small" onClick={() => decide("reject")}>Reject…</ui.Button>
+        </Show>
         <Show when={(r().controls ?? []).includes("stop")}><ui.Button variant="ghost" size="small" busy={busy() === "stop"} onClick={() => void run("stop")}>Stop</ui.Button></Show>
         <Show when={(r().controls ?? []).includes("resume")}><ui.Button variant="contrast" size="small" busy={busy() === "resume"} onClick={() => void run("resume")}>Resume</ui.Button></Show>
         <Show when={(r().controls ?? []).includes("close")}><ui.Button variant="ghost" size="small" busy={busy() === "close"} onClick={close}>Close…</ui.Button></Show>
@@ -1166,10 +1165,15 @@ function ResearchReader(props: { env: Env; project: string; session: string; clo
             <Show when={view().dossier.stale}>
               <div class="dridh-callout dridh-callout--attention" role="alert">Stale: {(view().dossier.stale_reasons ?? []).join("; ")}</div>
             </Show>
-            <Show when={(view().commands ?? []).length}>
-              <div class="dridh-callout">
-                <strong class="dridh-small">Decide in a terminal (typed confirmation):</strong>
-                <For each={view().commands}>{(command: string) => <pre class="dridh-mono dridh-small">{command}</pre>}</For>
+            <Show when={view().dossier.status === "IN_REVIEW"}>
+              <div class="dridh-actions">
+                <For each={[["approve", "Approve…"], ["request-changes", "Request changes…"], ["reject", "Reject…"]] as const}>
+                  {([verb, label]) => <ui.Button variant={verb === "approve" ? "contrast" : "ghost"} size="small"
+                    onClick={() => ctx.dialogs.open((dialog) => (
+                      <ResearchDecisionDialog env={props.env} project={props.project} session={{ session_id: props.session, dossier: view().dossier }}
+                        verb={verb} close={() => dialog.close()} done={async () => { props.close() }} />
+                    ))}>{label}</ui.Button>}
+                </For>
               </div>
             </Show>
             <ui.Markdown text={view().text} />
@@ -1375,6 +1379,95 @@ function DocumentView(props: {
         </Show>
       </Show>
     </div>
+  )
+}
+
+/** A research decision in the app: the person's name (and reason), then Dridh's own typed confirmation naming the
+ *  session, the dossier revision and its hash. Dridh runs the same command as in a terminal (`dridh research approve`,
+ *  `reject`, `request-changes`) in a private pseudo-terminal; agents cannot reach it (RESEARCH.md §9). */
+function ResearchDecisionDialog(props: { env: Env; project: string; session: Json; verb: "approve" | "request-changes" | "reject"; close: () => void; done: () => Promise<void> }) {
+  const { ctx, desk, reviewer } = props.env
+  const ui = ctx.ui
+  const WORDS = { approve: ["Approve", "approved"], "request-changes": ["Request changes to", "sent back for changes"], reject: ["Reject", "rejected"] } as const
+  const [name, setName] = createSignal(reviewer.value?.name ?? "")
+  const [reason, setReason] = createSignal("")
+  const [step, setStep] = createSignal<"who" | "starting" | "type" | "saving">("who")
+  const [challenge, setChallenge] = createSignal<Challenge>()
+  const [typed, setTyped] = createSignal("")
+  const [error, setError] = createSignal<Failure>()
+  const needsReason = props.verb !== "approve"
+  let finished = false
+  onCleanup(() => { const c = challenge(); if (c && !finished) void desk.cancel(c.id) })
+  const d = () => props.session.dossier ?? {}
+  const start = async () => {
+    const who = name().trim()
+    if (!who || (needsReason && !reason().trim())) return
+    reviewer.set({ name: who })
+    setError(undefined)
+    setStep("starting")
+    const args = ["research", props.verb, props.session.session_id, "--reviewer", who, ...(needsReason ? ["--reason", reason().trim()] : [])]
+    const reply = readReply<Json>(await desk.begin({ project: props.project, args }).catch((e: unknown) => failure(e)))
+    if (!reply.ok) { setError(reply.error); return setStep("who") }
+    if (reply.data.done) { finished = true; await props.done(); return props.close() }
+    setChallenge(reply.data as Challenge)
+    setStep("type")
+  }
+  const confirm = async () => {
+    const c = challenge()
+    if (!c || !typed().trim()) return
+    setStep("saving")
+    finished = true
+    const reply = readReply(await desk.finish({ id: c.id, typed: typed() }).catch((e: unknown) => failure(e)))
+    if (!reply.ok) {
+      setChallenge(undefined)
+      setTyped("")
+      setError(reply.error.code === "APPROVAL_REQUIRED" ? { ...reply.error, recovery: "Press Continue and type the confirmation exactly as shown." } : reply.error)
+      return setStep("who")
+    }
+    ctx.toast.show({ title: `Research ${props.session.session_id} ${WORDS[props.verb][1]}`, description: `Recorded by Dridh under ${name().trim()}.`, variant: "success" })
+    await props.done()
+    props.close()
+  }
+  const matches = () => Boolean(challenge()) && typed() === challenge()!.expected
+  return (
+    <ui.Dialog title={`${WORDS[props.verb][0]} research ${props.session.session_id}`}
+      description="Recorded under your name. Agents cannot decide on research; only you can, by typing the confirmation." size="fit"
+      footer={<><ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
+        <Show when={step() === "who" || step() === "starting"} fallback={
+          <ui.Button variant="contrast" busy={step() === "saving"} disabled={!typed().trim()} onClick={() => void confirm()}>{WORDS[props.verb][0].split(" ")[0]}</ui.Button>}>
+          <ui.Button variant="contrast" busy={step() === "starting"} disabled={!name().trim() || (needsReason && !reason().trim())} onClick={() => void start()}>Continue</ui.Button>
+        </Show></>}>
+      <div class="dridh-dialog">
+        <Show when={error()}><Problem error={error()!} /></Show>
+        <dl class="dridh-facts">
+          <dt>Dossier</dt><dd class="dridh-mono">{d().path}</dd>
+          <dt>Revision</dt><dd class="dridh-mono">{d().revision} · {String(d().markdown_sha256 ?? "").slice(0, 16)}…</dd>
+          <Show when={d().stale}><dt>Stale</dt><dd>{(d().stale_reasons ?? []).join("; ") || "its evidence changed"}</dd></Show>
+        </dl>
+        <Show when={step() === "who" || step() === "starting"}>
+          <label class="dridh-field">
+            <span class="dridh-field__label">Your name</span>
+            <ui.TextInput value={name()} onInput={setName} onSubmit={() => void start()} label="Your name" placeholder="Recorded with the decision" size="large" class="dridh-wide" autofocus />
+          </label>
+          <Show when={needsReason}>
+            <label class="dridh-field">
+              <span class="dridh-field__label">{props.verb === "reject" ? "Why reject it?" : "What should change?"}</span>
+              <ui.TextInput value={reason()} onInput={setReason} onSubmit={() => void start()} label="Reason" placeholder="Recorded with the decision" size="large" class="dridh-wide" />
+            </label>
+          </Show>
+        </Show>
+        <Show when={challenge()}>
+          <Show when={challenge()!.summary}><pre class="dridh-summary">{challenge()!.summary}</pre></Show>
+          <div class="dridh-field" ref={(el) => setTimeout(() => el.querySelector("input")?.focus(), 50)}>
+            <span class="dridh-field__label">To confirm, type exactly</span>
+            <code class="dridh-phrase">{challenge()!.expected}</code>
+            <ui.TextInput value={typed()} onInput={setTyped} onSubmit={() => void confirm()} label="Confirmation" placeholder="Type the text above" size="large" class="dridh-wide" autofocus invalid={Boolean(typed()) && !challenge()!.expected.startsWith(typed())} />
+            <span class={`dridh-field__hint ${matches() ? "dridh-field__hint--ok" : ""}`}>{matches() ? "Matches." : "Dridh checks the text exactly; it is not filled in for you."}</span>
+          </div>
+        </Show>
+        <p class="dridh-muted dridh-small">Approval never makes research an approved requirement or design; a feature is started separately.</p>
+      </div>
+    </ui.Dialog>
   )
 }
 
