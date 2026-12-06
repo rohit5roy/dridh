@@ -32,7 +32,12 @@ PROMPT = ("Investigate research session RS-001 in this project. Record a plan, c
 
 
 def run(argv: list[str], env: dict[str, str], cwd: Path | None = None, timeout: int = 600) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, env=env, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)  # noqa: S603
+    if cwd is not None:  # OpenCode takes its project from PWD, which the parent's would otherwise be
+        env = env | {"PWD": str(cwd)}
+    try:
+        return subprocess.run(argv, env=env, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)  # noqa: S603
+    except subprocess.TimeoutExpired as exc:
+        return subprocess.CompletedProcess(argv, 124, str(exc.stdout or ""), f"timed out after {timeout}s")
 
 
 def one(case_id: str, mode: str, question: str, model: str, args: argparse.Namespace, work: Path) -> dict:
@@ -101,6 +106,8 @@ def main() -> int:
     parser.add_argument("--opencode", required=True)
     parser.add_argument("--model", action="append", required=True, help="repeat for several models")
     parser.add_argument("--case", action="append", help="limit to these cases (default: all)")
+    parser.add_argument("--fallback", action="store_true",
+                        help="treat --model as a fallback chain: a case moves to the next model only when one is out of quota")
     parser.add_argument("--trials", type=int, default=1)
     parser.add_argument("--turn-timeout", type=int, default=1500)
     parser.add_argument("--out", required=True)
@@ -110,11 +117,16 @@ def main() -> int:
     listed = json.loads(run([args.dridh, "research", "benchmark", "list", "--json"], dict(os.environ)).stdout)
     cases = [c for c in listed.get("cases", listed) if not args.case or c["id"] in args.case]
     results: list[dict] = []
+    chains = [args.model] if args.fallback else [[m] for m in args.model]
     for trial in range(1, args.trials + 1):
-        for model in args.model:
+        for chain in chains:
             for c in cases:
-                work = Path(tempfile.mkdtemp(prefix=f"eval-{c['id']}-"))
-                result = one(c["id"], c["mode"], c["question"], model, args, work)
+                for model in chain:
+                    work = Path(tempfile.mkdtemp(prefix=f"eval-{c['id']}-"))
+                    result = one(c["id"], c["mode"], c["question"], model, args, work)
+                    if result.get("error") != "free usage limit":
+                        break
+                    shutil.rmtree(work, ignore_errors=True)
                 result["trial"] = trial
                 keep = out / f"{c['id']}-{model.replace('/', '_')}-t{trial}"
                 keep.mkdir(exist_ok=True)
