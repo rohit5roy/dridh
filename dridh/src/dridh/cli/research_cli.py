@@ -75,7 +75,7 @@ def research_status(session: str | None = typer.Argument(None, help="RS-NNN; all
             with store.transaction() as connection:
                 evidence.check_freshness(connection, info, _roots(info))
         connection = store.read()
-        payload = sessions.status(connection, session) if session else {"sessions": sessions.list_sessions(connection),
+        payload = sessions.status(connection, session, info) if session else {"sessions": sessions.list_sessions(connection, info),
                                                                          "capabilities": sessions.capabilities(info)}
     _cli()._emit(payload)
 

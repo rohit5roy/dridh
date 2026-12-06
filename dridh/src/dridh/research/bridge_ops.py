@@ -148,7 +148,7 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
 
             return handoff.evidence_view(connection, workspace, session_id)
         if operation == "research.status":
-            return sessions.status(connection, session_id)
+            return sessions.status(connection, session_id, workspace)
         if operation == "research.validate":
             roots = {r.name: r.root for r in repositories.repositories(workspace)}
             evidence.check_freshness(connection, workspace, roots)

@@ -51,6 +51,9 @@ export const CONFIRM: readonly (readonly string[])[] = [
   ["designer", "approve"],
   ["planner", "approve"],
   ["deliver", "merge"],
+  ["research", "approve"],
+  ["research", "reject"],
+  ["research", "request-changes"],
 ]
 
 /** Options the panel never passes itself: the project comes from the session, and the output format is fixed. */

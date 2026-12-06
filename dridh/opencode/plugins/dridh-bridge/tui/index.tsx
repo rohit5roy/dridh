@@ -772,9 +772,9 @@ export default Plugin.define({
     function ResearchLines(props: { session: Json }) {
       const r = () => props.session
       const colour = () => (r().state === "PAUSED" ? (["failed", "outcome_unknown"].includes(r().pause_reason) ? c.bad : c.warn) : r().running ? c.ok : c.muted)
-      const used = (k: string) => {
-        const b = r().budget?.[k]
-        return b && b.limit ? `${Math.round(Number(b.used) * 100) / 100}/${b.limit}` : "?"
+      const budget = () => {
+        const b = r().budget_shown
+        return b ? ` · ${Math.round(Number(b.used) * 100) / 100} of ${b.limit} ${b.label} (${b.percent}%)` : ""
       }
       const hint = () => (r().controls ?? []).map((x: string) => `/dridh-research-${x}`).join(" · ")
       return (
@@ -782,7 +782,7 @@ export default Plugin.define({
           <text><span style={{ fg: colour() }}>{`${r().running ? "●" : r().state === "PAUSED" ? "⏸" : "○"} Research ${r().session_id}`}</span>
             <span style={{ fg: c.muted }}>{`  ${r().shown_as} · ${r().step}`}</span></text>
           <text fg={c.muted}>{`  ${String(r().question).slice(0, 80)}`}</text>
-          <text fg={c.muted}>{`  captures ${r().counts?.captures ?? 0} · findings ${r().counts?.findings ?? 0} · open questions ${r().counts?.open_questions ?? 0} · operations ${used("operations")} · minutes ${used("duration_minutes")} · tokens ${used("total_tokens")}`}</text>
+          <text fg={c.muted}>{`  ${r().summary ?? ""}${budget()}`}</text>
           <Show when={r().pause_detail}><text fg={c.muted}>{`  ${String(r().pause_detail).slice(0, 120)}`}</text></Show>
           <Show when={r().next}><text fg={c.accent}>{`  ${r().next}`}</text></Show>
           <Show when={hint()}><text fg={c.muted}>{`  ${hint()}`}</text></Show>

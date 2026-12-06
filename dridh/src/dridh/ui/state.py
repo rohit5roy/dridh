@@ -321,7 +321,7 @@ def research_summary(info: WorkspaceInfo) -> dict[str, Any]:
 
     try:
         with StateStore(info.state_db, info.workspace_id) as store:
-            every = sessions.list_sessions(store.read())
+            every = sessions.list_sessions(store.read(), info)
     except Exception:  # noqa: BLE001 - a research problem must not hide the rest of the panel
         return {"sessions": [], "closed": None, "error": "research status unavailable"}
     live = [s for s in every if s["state"] != "CLOSED"]
