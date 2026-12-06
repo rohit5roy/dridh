@@ -682,7 +682,7 @@ def main() -> int:
         suggested = False
         for _ in range(20):
             time.sleep(3)
-            if "Shall I start research" in screen_text():
+            if re.search(r"Shall \S{1,2} start research", screen_text()):  # OCR reads "I" as "|" or "l"
                 suggested = True
                 break
         nothing_started = {r["session_id"] for r in (state().get("research") or {}).get("sessions") or []} == before
