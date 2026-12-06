@@ -154,7 +154,7 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
         "recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (session_id, finding_id, claim.strip(), claim_kind, classification, (reasoning or "").strip() or None,
          (why_unverified or "").strip() or None, contradiction_id if classification == "CONTESTED" else None,
-         canonical_json(list(limitations or [])), canonical_json(list(assumptions or [])), canonical_json(checked_numbers),
+         canonical_json(_texts(limitations)), canonical_json(_texts(assumptions)), canonical_json(checked_numbers),
          canonical_json(analysis) if analysis else None, question, actor, utc_now()))
     for ordinal, ref in enumerate(cited, start=1):
         connection.execute("INSERT INTO research_finding_evidence (session_id, finding_id, ordinal, evidence_id, revision, "
@@ -181,6 +181,13 @@ def withdraw_finding(connection: sqlite3.Connection, *, session_id: str, finding
     append_ledger(connection, "RESEARCH_FINDING_WITHDRAWN", actor,
                   {"session_id": session_id, "finding_id": finding_id, "reason": reason.strip()})
     return get_finding(connection, session_id, finding_id)
+
+
+def _texts(value: Any) -> list[str]:
+    """A list of texts; one text given on its own is one item, never split into characters."""
+    if value is None:
+        return []
+    return [value] if isinstance(value, str) else [str(item) for item in value]
 
 
 def _check_numbers(connection: sqlite3.Connection, session_id: str, numbers: list[dict[str, Any]],
