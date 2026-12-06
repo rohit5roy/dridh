@@ -397,6 +397,9 @@ def main() -> int:
         click(BACK, 5)  # from the use cases document back to the overview
         time.sleep(6)  # the panel refreshes every 5 seconds
         run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+        for _ in range(60):  # the research cards are in the status card near the top: start there and read downwards
+            run(["xdotool", "click", "4"], env=env)
+        time.sleep(1)
 
         def research_state(session: str) -> tuple[str, list[str]]:
             rows = {r["session_id"]: r for r in (state().get("research") or {}).get("sessions") or []}
@@ -404,11 +407,11 @@ def main() -> int:
 
         def scroll_to(word: str, near: str) -> list[tuple[str, int, int]]:
             """Scroll the panel down until `word` and `near` are both on screen."""
-            for _ in range(25):
+            for _ in range(30):
                 words = screen_words()
                 if word_at(word, words=words) and any(w.startswith(near) for w, _, _ in words):
                     return words
-                for _ in range(3):
+                for _ in range(2):
                     run(["xdotool", "click", "5"], env=env)
                 time.sleep(1)
             raise Failed(f"'{word}' near '{near}' never came on screen")
