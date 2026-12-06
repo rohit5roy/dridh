@@ -69,7 +69,14 @@ def test_a_dossier_is_generated_written_registered_and_in_review(project) -> Non
     assert result["path"] == path.relative_to(project.project_root).as_posix() and result["status"] == "IN_REVIEW"
     text = path.read_text()
     assert "## Findings in detail" in text and "### F-001: " in text and "**Confidence:** Verified" in text
-    assert "## Appendix D: Reproducibility" in text and text.index("## Summary") < text.index("## Appendix A")
+    assert "## Appendix D: Reproducibility" in text
+    story = ["## At a glance", "## 1. The problem", "## 2. What we set out to achieve", "## 3. What we looked for",
+             "## 4. Where we looked: the sources of truth", "## 5. What we found", "## 6. How we reached the answer",
+             "## 7. The answer", "## 8. What we recommend", "## 9. How sure we are, and what we do not know",
+             "## 10. How the research was done", "## Findings in detail", "## Appendix A: Evidence register"]
+    assert [text.index(h) for h in story] == sorted(text.index(h) for h in story)  # told in this order
+    assert "pie title Findings by confidence" in text and "flowchart LR" in text
+    assert "| `orders/payments.py` lines 1–2 | Source code | Committed code" in text  # the sources of truth, in words
     assert "test-model via test" in text and "Mechanical validation proves what Dridh can check" in text
     data = json.loads(path.with_suffix(".json").read_text())
     assert data["standards_version"] == dossier.STANDARDS_VERSION and data["reproducibility"]["plan_revision"] == 1
