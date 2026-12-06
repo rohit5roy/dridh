@@ -85,6 +85,22 @@ def seed(project: Path) -> dict[str, str]:
             "brief": "Refunds sometimes post twice.", "method": "Read the code at HEAD.",
             "analysis": "Nothing de-duplicates a repeated event.", "conclusions": ["Add an idempotency key."],
             "code_locations": [path]})
+        fresh = []  # two more dossiers in review whose evidence does not change: one to approve, one to reject
+        fees = "research/fees.py"
+        (repository.root / fees).write_text("def fee(amount):\n    return round(amount * 0.029, 2)\n")
+        git(repository.root, "add", fees)
+        git(repository.root, "commit", "-q", "-m", "Fee code for the research journey")
+        for question in ("How are card fees rounded?", "Do fees apply to refunds?"):
+            sid = sessions.start(c, info, question=question, mode="codebase", actor=ACTOR, new=True)["session_id"]
+            sessions.record_plan(c, sid, {"questions": [question], "method": "read the code"}, ACTOR)
+            ref = evidence.capture_code(c, info, session_id=sid, repository=repository.name, root=repository.root,
+                                        path=fees, lines=(2, 2), actor=ACTOR)
+            findings.record_finding(c, info, session_id=sid, claim="fee() rounds the fee to the cent.", classification="VERIFIED",
+                                    evidence=[f"{ref['evidence_id']}.1"], question=question, actor=ACTOR)
+            dossier.generate(c, info, session_id=sid, actor=ACTOR, sections={
+                "brief": question, "method": "Read the code at HEAD.", "analysis": "fee() rounds with round().",
+                "conclusions": ["Rounding is half to even."], "code_locations": [fees]})
+            fresh.append(sid)
         opened = sessions.start(c, info, question="Which channels support scheduling?", mode="codebase", actor=ACTOR, new=True)
         stopped = sessions.start(c, info, question="Should orders retry payments?", mode="codebase", actor=ACTOR, new=True)
         sessions.stop(c, stopped["session_id"], "cli:person")
@@ -93,7 +109,8 @@ def seed(project: Path) -> dict[str, str]:
     git(repository.root, "commit", "-q", "-am", "Change after the research")
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as c:
         evidence.check_freshness(c, info, {repository.name: repository.root})
-    return {"project": str(project), "in_review": reviewed, "open": opened["session_id"], "stopped": stopped["session_id"]}
+    return {"project": str(project), "in_review": reviewed, "open": opened["session_id"], "stopped": stopped["session_id"],
+            "to_approve": fresh[0], "to_reject": fresh[1]}
 
 
 def main(argv: list[str]) -> int:

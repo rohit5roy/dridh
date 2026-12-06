@@ -411,13 +411,14 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
         <span class="dridh-muted dridh-small">{r().step}</span>
       </div>
       <p class="dridh-small">{r().question}</p>
-      <p class="dridh-muted dridh-small">{r().summary}</p>
+      <For each={r().summary ?? []}>{(line: string) => <p class="dridh-muted dridh-small">{line}</p>}</For>
+      <For each={r().warnings ?? []}>{(w: string) => <div class="dridh-callout dridh-callout--attention dridh-small" role="alert">{w}</div>}</For>
       <Show when={r().budget_shown}>{(b) => <Meter done={Math.min(Number(b().used), Number(b().limit))} total={Number(b().limit)} unit={b().label} />}</Show>
       <Show when={r().pause_detail}><p class="dridh-muted dridh-small">{r().pause_detail}</p></Show>
       <Show when={r().next}><p class="dridh-small">{r().next}</p></Show>
       <div class="dridh-actions">
         <Show when={r().dossier?.status === "IN_REVIEW"}>
-          <ui.Button variant="contrast" size="small" icon="check" onClick={() => decide("approve")}>Approve…</ui.Button>
+          <ui.Button variant="contrast" size="small" icon="check" disabled={Boolean(r().dossier?.stale)} onClick={() => decide("approve")}>Approve…</ui.Button>
           <ui.Button variant="ghost" size="small" onClick={() => decide("request-changes")}>Request changes…</ui.Button>
           <ui.Button variant="ghost" size="small" onClick={() => decide("reject")}>Reject…</ui.Button>
         </Show>
@@ -1139,8 +1140,9 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
   )
 }
 
-/** A Research Dossier in a reading dialog: rendered text, status and staleness. Research decisions are not made in the
- *  desktop app in the first release (RESEARCH.md §9): it shows the exact commands to run in a terminal instead. */
+/** A Research Dossier in a reading dialog: rendered text, status, staleness and the person's decision (Approve, Request
+ *  changes, Reject) with Dridh's typed confirmation, as amended in RESEARCH.md §9. Approval is disabled while cited
+ *  evidence is stale; Dridh refuses it too. */
 function ResearchReader(props: { env: Env; project: string; session: string; close: () => void }) {
   const { ctx, desk } = props.env
   const ui = ctx.ui
@@ -1166,9 +1168,13 @@ function ResearchReader(props: { env: Env; project: string; session: string; clo
               <div class="dridh-callout dridh-callout--attention" role="alert">Stale: {(view().dossier.stale_reasons ?? []).join("; ")}</div>
             </Show>
             <Show when={view().dossier.status === "IN_REVIEW"}>
+              <p class="dridh-small"><strong>Your decision.</strong>{view().dossier.stale
+                ? " Approval is disabled while cited evidence is stale; you can request changes or reject."
+                : " Approve, request changes or reject this revision; you type a confirmation that names it."}</p>
               <div class="dridh-actions">
                 <For each={[["approve", "Approve…"], ["request-changes", "Request changes…"], ["reject", "Reject…"]] as const}>
                   {([verb, label]) => <ui.Button variant={verb === "approve" ? "contrast" : "ghost"} size="small"
+                    disabled={verb === "approve" && Boolean(view().dossier.stale)}
                     onClick={() => ctx.dialogs.open((dialog) => (
                       <ResearchDecisionDialog env={props.env} project={props.project} session={{ session_id: props.session, dossier: view().dossier }}
                         verb={verb} close={() => dialog.close()} done={async () => { props.close() }} />

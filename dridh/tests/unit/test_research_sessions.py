@@ -125,8 +125,10 @@ def test_status_is_the_one_payload_both_panels_show(project) -> None:
                                                     "method": "read the payment code"}, "agent")
         payload = sessions.status(connection, "RS-001")
     assert payload["state"] == "OPEN" and payload["shown_as"] == "Open" and payload["step"] == "capturing"
-    assert payload["counts"] == {"captures": 0, "findings": 0, "open_questions": 2, "verified": 0}
-    assert payload["summary"] == "0 findings · 0 verified · 2 open questions" and payload["budget_shown"] is None
+    assert payload["counts"] == {"captures": 0, "findings": 0, "open_questions": 2, "verified": 0, "corroborated": 0,
+                                 "inferred": 0, "contested": 0, "unverified": 0, "questions": 2}
+    assert payload["summary"] == ["0 findings · 0 verified", "0 questions resolved · 2 outstanding"]
+    assert payload["warnings"] == [] and payload["budget_shown"] is None
     assert set(payload["budget"]) == {"total_tokens", "model_cost_usd", "duration_minutes", "captures", "captured_bytes",
                                       "operations"}
     assert payload["controls"] == ["stop", "close"] and payload["plan_revision"] == 1
@@ -476,18 +478,37 @@ def test_both_panels_read_the_same_research_status_from_ui_state(project) -> Non
     assert after["sessions"] == [] and after["closed"]["controls"] == []  # no control a closed session cannot use
 
 
-def test_the_panels_show_the_research_and_a_budget_only_when_it_matters() -> None:
-    """Budgets are about cost and safety, not accuracy: one bar, only while running, at 80% or more, or after a budget
-    pause. What the panels show instead is the research itself: findings, verified, validation and the dossier."""
-    from dridh.research.sessions import _budget_shown, _summary
+def test_the_panels_show_what_the_research_established_by_classification() -> None:
+    from dridh.research.sessions import _summary, _warnings
 
-    assert _summary({"findings": 3, "verified": 2, "validation": "passing"}, None) == "3 findings · 2 verified · validation passing"
-    assert _summary({"findings": 1, "verified": 1, "validation": "passing"}, {"status": "IN_REVIEW", "stale": True}) \
-        == "1 finding · 1 verified · validation passing · Dossier in review · stale"
-    idle = {"operations": {"used": 5, "limit": 1000}, "total_tokens": {"used": 100, "limit": 400000}}
-    assert _budget_shown(idle, running=False, budget_pause=False) is None
-    assert _budget_shown(idle, running=True, budget_pause=False)["name"] == "operations"
-    near = {"operations": {"used": 850, "limit": 1000}, "total_tokens": {"used": 10, "limit": 400000}}
-    assert _budget_shown(near, running=False, budget_pause=False) == {
-        "name": "operations", "label": "operations", "used": 850, "limit": 1000, "percent": 85}
-    assert _budget_shown(idle, running=False, budget_pause=True)["name"] == "operations"
+    counts = {"findings": 6, "verified": 2, "corroborated": 1, "inferred": 1, "contested": 1, "unverified": 1,
+              "validation": "passing", "questions": 3, "open_questions": 1}
+    assert _summary(counts, None) == ["6 findings · 2 verified · 1 corroborated · 1 inferred", "Validation passing",
+                                      "2 questions resolved · 1 outstanding"]
+    assert _warnings(counts, None) == ["1 contested finding", "1 unverified finding"]
+    stale = {"status": "IN_REVIEW", "stale": True, "revision": 1}
+    assert _summary(counts, stale)[-1] == "Dossier in review · revision 1"
+    assert _warnings(counts, stale)[0].startswith("Evidence changed since capture. Approval is blocked")  # never silent
+
+
+@pytest.mark.parametrize(("used", "running", "state", "reason", "shown"), [
+    (790, False, "OPEN", None, None),               # idle, 79%: hidden
+    (800, False, "OPEN", None, "near limit"),        # 80%: shown
+    (1000, False, "OPEN", None, "near limit"),       # 100%
+    (100, True, "OPEN", None, "running"),            # running: one compact indicator
+    (1000, False, "PAUSED", "budget", "limit reached"),
+    (100, False, "PAUSED", "stopped", None),         # paused by the person, far from a limit
+    (900, True, "IN_REVIEW", None, None),            # in review, decided or closed: never
+    (900, False, "APPROVED", None, None),
+    (900, False, "REJECTED", None, None),
+    (900, False, "CLOSED", None, None),
+])
+def test_one_budget_shows_only_when_it_matters(used, running, state, reason, shown) -> None:
+    """Budgets are about cost and safety, never research quality."""
+    from dridh.research.sessions import _budget_shown
+
+    budget = {"operations": {"used": used, "limit": 1000}, "total_tokens": {"used": 10, "limit": 400000}}
+    result = _budget_shown(budget, running, state, reason)
+    assert (result or {}).get("reason") == shown
+    if result:
+        assert result["name"] == "operations" and result["percent"] == round(used / 10)  # the one closest to its limit

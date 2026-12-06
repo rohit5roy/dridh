@@ -345,8 +345,11 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
                                        " AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=research_finding.session_id AND w.finding_id=research_finding.id)", (session_id,)).fetchone()[0],
     }
     plan = current_plan(connection, session_id)
-    answered = {r[0] for r in connection.execute("SELECT DISTINCT question FROM research_finding WHERE session_id=? "
-                                                 "AND question IS NOT NULL AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=research_finding.session_id AND w.finding_id=research_finding.id)", (session_id,))}
+    # A question is resolved only by evidence-backed findings: VERIFIED, CORROBORATED or INFERRED. An UNVERIFIED or
+    # CONTESTED finding, or a withdrawn one, leaves its question outstanding.
+    answered = {r[0] for r in connection.execute(
+        "SELECT DISTINCT question FROM research_finding f WHERE session_id=? AND question IS NOT NULL "
+        "AND classification IN ('VERIFIED', 'CORROBORATED', 'INFERRED') AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=f.session_id AND w.finding_id=f.id)", (session_id,))}
     open_questions = [q for q in (plan or {}).get("questions", []) if q not in answered]
     counts["open_questions"] = len(open_questions)
     running = connection.execute("SELECT id FROM research_execution WHERE session_id=? AND active=1 AND outcome IS NULL",
@@ -357,10 +360,13 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         dossier = latest_dossier(connection, session_id)
     except ImportError:  # pragma: no cover - before R5
         dossier = None
-    counts["verified"] = connection.execute(
-        "SELECT count(*) FROM research_finding f WHERE session_id=? AND classification IN ('VERIFIED', 'CORROBORATED') "
-        "AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=f.session_id AND w.finding_id=f.id)",
-        (session_id,)).fetchone()[0]
+    for name, count in connection.execute(
+            "SELECT lower(classification), count(*) FROM research_finding f WHERE session_id=? AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=f.session_id AND w.finding_id=f.id) "
+            "GROUP BY classification", (session_id,)):
+        counts[name] = count
+    for name in ("verified", "corroborated", "inferred", "contested", "unverified"):
+        counts.setdefault(name, 0)
+    counts["questions"] = len((plan or {}).get("questions", []))
     if dossier is not None:
         counts["validation"] = "passing"  # a dossier is generated only after mechanical validation passes
     elif counts["findings"] and workspace is not None:
@@ -388,9 +394,9 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "budget": {name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
         "model": json.loads(row["model_json"]), "counts": counts, "open_questions": open_questions,
         "step": _step(connection, row, counts, dossier), "plan_revision": plan["revision"] if plan else None,
-        "summary": _summary(counts, dossier),
+        "summary": _summary(counts, dossier), "warnings": _warnings(counts, dossier),
         "budget_shown": _budget_shown({name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
-                                      running, row["state"] == "PAUSED" and reason == "budget"),
+                                      running, row["state"], reason),
         "dossier": dossier, "controls": controls, "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
     }
 
@@ -399,31 +405,53 @@ BUDGET_LABELS = {"total_tokens": "tokens", "model_cost_usd": "USD", "duration_mi
                  "captured_bytes": "bytes captured", "operations": "operations"}
 
 
-def _summary(counts: dict[str, Any], dossier: dict[str, Any] | None) -> str:
-    """What the panels show about the research itself: findings, how many are verified, validation, the dossier."""
-    findings = counts.get("findings", 0)
-    parts = [f"{findings} finding{'' if findings == 1 else 's'}", f"{counts.get('verified', 0)} verified"]
+def _summary(counts: dict[str, Any], dossier: dict[str, Any] | None) -> list[str]:
+    """What the panels show about the research itself, one line each: what it has established (active findings by
+    classification), mechanical validation, and the plan's questions. Validation passing means the mechanical checks
+    passed (§5.6), never that the conclusions are true; a stale dossier always carries its own warning."""
+    found = counts.get("findings", 0)
+    line = [f"{found} finding{'' if found == 1 else 's'}", f"{counts.get('verified', 0)} verified"]
+    line += [f"{counts[k]} {k}" for k in ("corroborated", "inferred") if counts.get(k)]
+    lines = [" · ".join(line)]
     if counts.get("validation"):
-        parts.append("validation passing" if counts["validation"] == "passing" else f"validation: {counts['validation']}")
-    if counts.get("open_questions"):
-        parts.append(f"{counts['open_questions']} open question{'' if counts['open_questions'] == 1 else 's'}")
+        lines.append("Validation passing" if counts["validation"] == "passing" else f"Validation: {counts['validation']}")
+    if counts.get("questions"):
+        outstanding = counts.get("open_questions", 0)
+        lines.append(f"{counts['questions'] - outstanding} question{'' if counts['questions'] - outstanding == 1 else 's'} "
+                     f"resolved · {outstanding} outstanding")
     if dossier:
-        parts.append(f"Dossier {str(dossier['status']).replace('_', ' ').lower()}{' · stale' if dossier.get('stale') else ''}")
-    return " · ".join(parts)
+        lines.append(f"Dossier {str(dossier['status']).replace('_', ' ').lower()} · revision {dossier['revision']}")
+    return lines
 
 
-def _budget_shown(budget: dict[str, dict[str, Any]], running: bool, budget_pause: bool) -> dict[str, Any] | None:
-    """The one budget the panels show: the closest to its limit, only while running, at 80% or more, or after a budget
-    pause. Budgets are about cost and safety, not accuracy; `dridh research status` has them all."""
+def _warnings(counts: dict[str, Any], dossier: dict[str, Any] | None) -> list[str]:
+    """What needs the person's attention: stale evidence first, then contested and unverified findings."""
+    out = []
+    if dossier and dossier.get("stale"):
+        out.append("Evidence changed since capture. Approval is blocked: request changes so the Researcher re-captures it "
+                   "and regenerates the dossier, or reject it.")
+    for kind in ("contested", "unverified"):
+        if counts.get(kind):
+            out.append(f"{counts[kind]} {kind} finding{'' if counts[kind] == 1 else 's'}")
+    return out
+
+
+def _budget_shown(budget: dict[str, dict[str, Any]], running: bool, state: str, reason: str | None) -> dict[str, Any] | None:
+    """At most one budget on the card, the one closest to its limit: while running, at 80% or more of a limit, or
+    after a budget pause; never for a session in review, decided or closed. Budgets are about cost and safety, never
+    research quality; `dridh research status` and the reader have them all."""
+    if state not in ("OPEN", "PAUSED"):
+        return None
     rows = sorted(((float(b["used"] or 0) / float(b["limit"]), name, b) for name, b in budget.items() if b.get("limit")),
                   key=lambda row: row[0], reverse=True)
     if not rows:
         return None
     share, name, b = rows[0]
+    budget_pause = state == "PAUSED" and reason == "budget"
     if not (running or share >= 0.8 or budget_pause):
         return None
     return {"name": name, "label": BUDGET_LABELS.get(name, name), "used": b["used"], "limit": b["limit"],
-            "percent": round(100 * share)}
+            "percent": round(100 * share), "reason": "limit reached" if budget_pause else "near limit" if share >= 0.8 else "running"}
 
 
 def list_sessions(connection: sqlite3.Connection, workspace: WorkspaceInfo | None = None) -> list[dict[str, Any]]:

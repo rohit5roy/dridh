@@ -782,7 +782,9 @@ export default Plugin.define({
           <text><span style={{ fg: colour() }}>{`${r().running ? "●" : r().state === "PAUSED" ? "⏸" : "○"} Research ${r().session_id}`}</span>
             <span style={{ fg: c.muted }}>{`  ${r().shown_as} · ${r().step}`}</span></text>
           <text fg={c.muted}>{`  ${String(r().question).slice(0, 80)}`}</text>
-          <text fg={c.muted}>{`  ${r().summary ?? ""}${budget()}`}</text>
+          <For each={r().summary ?? []}>{(line: string) => <text fg={c.muted}>{`  ${line}`}</text>}</For>
+          <Show when={budget()}><text fg={c.muted}>{`  ${budget().slice(3)}`}</text></Show>
+          <For each={r().warnings ?? []}>{(w: string) => <text fg={c.warn}>{`  ⚠ ${w}`}</text>}</For>
           <Show when={r().pause_detail}><text fg={c.muted}>{`  ${String(r().pause_detail).slice(0, 120)}`}</text></Show>
           <Show when={r().next}><text fg={c.accent}>{`  ${r().next}`}</text></Show>
           <Show when={hint()}><text fg={c.muted}>{`  ${hint()}`}</text></Show>
@@ -1560,6 +1562,9 @@ export default Plugin.define({
       const inReview = () => view()?.dossier?.status === "IN_REVIEW"
       const decide = async (verb: "approve" | "reject" | "request-changes") => {
         if (!inReview()) return ctx.ui.toast.show({ message: "This dossier revision is not waiting for a decision.", variant: "info" })
+        if (verb === "approve" && view().dossier.stale) {
+          return ctx.ui.toast.show({ message: "Approval is blocked while cited evidence is stale. Request changes (c) or reject (x).", variant: "warning" })
+        }
         const name = await reviewer()
         if (!name) return
         let reason: string | undefined
@@ -1593,7 +1598,8 @@ export default Plugin.define({
               <text><span style={{ fg: c.heading }}><b>{`Research ${props.session} · revision ${view().dossier.revision}`}</b></span>
                 <span style={{ fg: view().dossier.status === "APPROVED" ? c.ok : view().dossier.status === "REJECTED" ? c.bad : c.warn }}>{`  ${String(view().dossier.status).replace("_", " ").toLowerCase()}`}</span>
                 <span style={{ fg: c.warn }}>{view().dossier.stale ? "  · stale: its evidence changed" : ""}</span></text>
-              <text fg={c.muted}>{`j/k scroll · r refresh${inReview() ? " · a approve… · c request changes… · x reject…" : ""}`}</text>
+              <text fg={c.muted}>{`j/k scroll · r refresh${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""}`}</text>
+              <Show when={inReview() && view().dossier.stale}><text fg={c.warn}>Approval is blocked while cited evidence is stale; request changes or reject.</text></Show>
               <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} border borderColor={c.border} paddingLeft={1}>
                 <box flexDirection="column">
                   <Show when={rendered()} fallback={<For each={String(view().text).split("\n")}>{(line: string) => <text fg={/^#{1,3}\s/.test(line) ? c.heading : c.text}>{line || " "}</text>}</For>}>

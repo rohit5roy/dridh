@@ -402,6 +402,22 @@ def latest_dossier(connection: sqlite3.Connection, session_id: str) -> dict[str,
     return revisions[-1] if revisions else None
 
 
+def refuse_stale_approval(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> None:
+    """A dossier whose cited evidence is stale cannot be approved: freshness is checked again now, and a stale dossier
+    can only be sent back for changes (the Researcher re-captures and regenerates) or rejected. Call in a write
+    transaction; the freshness check is recorded."""
+    _recheck_cited(connection, workspace, session_id)
+    current = latest_dossier(connection, session_id)
+    if current is not None and current["stale"]:
+        from dridh.state.store import RecordedRefusal
+
+        raise RecordedRefusal(ErrorCode.INVALID_TRANSITION,  # the freshness check stays recorded; no decision is
+                              "Approval is blocked while cited evidence is stale. Request changes so the Researcher "
+                              "re-captures the evidence and regenerates the dossier, or reject it.",
+                              details=tuple(current["stale_reasons"]),
+                              recovery="Request changes or reject the dossier; approve the regenerated revision.")
+
+
 def confirmation_text(session_id: str, dossier: dict[str, Any], decision: str) -> str:
     verb = {"APPROVED": "approve", "REJECTED": "reject", "CHANGES_REQUESTED": "request changes"}[decision]
     return f"{verb} {session_id} revision {dossier['revision']} {dossier['markdown_sha256'][:12]}"
@@ -433,6 +449,8 @@ def decide(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_
                      code=ErrorCode.APPROVAL_REQUIRED)
     if decision != "APPROVED" and not reason.strip():
         raise _error("Rejecting or requesting changes needs a reason.")
+    if decision == "APPROVED":
+        refuse_stale_approval(connection, workspace, session_id)
     decision_id = record_human_decision(
         connection, workspace.workspace_id, decision_type="RESEARCH_DECISION", reviewer=reviewer, decision=decision,
         subject_kind="RESEARCH_DOSSIER", subject_id=session_id, revision_id=dossier["document_revision_id"],
