@@ -612,7 +612,7 @@ def main() -> int:
         seen = text
         run(["xdotool", "mousemove", "640", "450"], env=env)
         for _ in range(12):
-            if "VERIFIED" in seen:
+            if re.search(r"(?i)\bverified\b", seen):  # the dossier's own words: "1 verified", "Verified"
                 break
             for _ in range(3):
                 run(["xdotool", "click", "5"], env=env)
@@ -625,7 +625,7 @@ def main() -> int:
                   "stale": re.search(r"Stale|changed since it was captured", seen) is not None,
                   "approval disabled": "Approval is disabled while cited evidence is stale" in text,
                   "decision buttons": "Request changes" in text and "Reject" in text,
-                  "no terminal command": "dridh research approve" not in text, "findings": "VERIFIED" in seen}
+                  "no terminal command": "dridh research approve" not in text, "findings": re.search(r"(?i)\bverified\b", seen) is not None}
         step("27-research-dossier-reader", all(reader.values()), f"reading view {reader}")
 
         # 28: request changes on the stale dossier, in the app.
@@ -660,7 +660,10 @@ def main() -> int:
 
         # 32–33: the Coordinator suggests research in the app's own conversation and the person answers (RESEARCH.md
         # §3.1). The messages go to the app's server as its message box sends them; the model is the scripted one.
-        conversation = json.loads(created.stdout)["id"]
+        made = json.loads(created.stdout)
+        conversation = made.get("id") or (made.get("data") or {}).get("id") or (made.get("info") or {}).get("id")
+        if not conversation:
+            raise Failed(f"the session's ID is not in the server's answer: {created.stdout[:300]}")
 
         def say(text: str, calls: list, reply: str) -> None:
             body = f"{text} ROUTE:{json.dumps({'calls': calls, 'reply': reply})}"
