@@ -505,10 +505,24 @@ def main() -> int:
         if not rows:
             raise Failed(f"the Research row of {ids['in_review']} never came on screen")
         row = rows[-1]  # the tree row, below the cards
-        click((row[1], row[0]), 5)
-        text = screen_text()
-        reader = {"dialog": dialog_open(), "status": "review" in text, "stale": "Stale" in text,
-                  "commands": "research approve" in text, "findings": "F-001" in text or "VERIFIED" in text}
+        click((row[1], row[0]), 3)
+        text = ""
+        for _ in range(8):  # the reading view loads the dossier after it opens
+            text = screen_text()
+            if "Stale:" in text and "research approve" in text:
+                break
+            time.sleep(2)
+        seen = text
+        run(["xdotool", "mousemove", "640", "450"], env=env)  # over the reading view: scroll it to the findings
+        for _ in range(12):
+            if re.search(r"F-0+1 . VERIFIED|VERIFIED", seen):
+                break
+            for _ in range(3):
+                run(["xdotool", "click", "5"], env=env)
+            time.sleep(1)
+            seen += " " + screen_text()
+        reader = {"dialog": dialog_open(), "status": "in review" in text, "stale": "Stale:" in text,
+                  "commands": "research approve" in text, "findings": "VERIFIED" in seen}
         step("27-research-dossier-reader", all(reader.values()), f"reading view {reader}")
         keys("Escape", wait=2)
 
