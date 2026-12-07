@@ -707,9 +707,11 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
         seen += screen()
         if "Appendix A: Evidence register" in seen and "Appendix B: Evidence map" in seen:
             break
-        keys("space")
+        keys("NPage")  # Page Down in the reader
     if "Appendix A: Evidence register" not in seen or "Appendix B: Evidence map" not in seen:
-        raise StepFailed("25b-research-evidence-in-reader: the evidence register and map are not reachable in the reader")
+        smoke.save_failure("25b-research-evidence-in-reader-FAILED", seen)
+        raise StepFailed("25b-research-evidence-in-reader: the evidence register and map are not reachable in the reader; "
+                         f"last screen ends {screen()[-600:]!r}")
     smoke.save("25b-research-evidence-in-reader")
     smoke.steps.append({"step": "25b-research-evidence-in-reader", "saw": "Appendix B: Evidence map"})
     keys("Escape")

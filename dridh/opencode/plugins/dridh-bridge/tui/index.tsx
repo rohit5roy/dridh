@@ -1671,13 +1671,14 @@ export default Plugin.define({
       return (
         <Show when={view()} fallback={<text fg={problem() ? c.bad : c.muted}>{problem() ?? "Loading…"}</text>}>
           <Show when={view().dossier} fallback={<text fg={c.muted}>{`${props.session} has no dossier yet. ${view().session?.shown_as ?? ""} · ${view().session?.step ?? ""}`}</text>}>
-            <box flexDirection="column" flexGrow={1}>
+            <box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0}>
               <text flexShrink={0}><span style={{ fg: c.heading }}><b>{`Research ${props.session} · revision ${view().dossier.revision}`}</b></span>
                 <span style={{ fg: view().dossier.status === "APPROVED" ? c.ok : view().dossier.status === "REJECTED" ? c.bad : c.warn }}>{`  ${String(view().dossier.status).replace("_", " ").toLowerCase()}`}</span>
                 <span style={{ fg: c.warn }}>{view().dossier.stale ? "  · stale: its evidence changed" : ""}</span></text>
               <text fg={c.muted} flexShrink={0}>{`j/k scroll · r refresh${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""}`}</text>
               <Show when={inReview() && view().dossier.stale}><text fg={c.warn} flexShrink={0}>Approval is blocked while cited evidence is stale; request changes or reject.</text></Show>
-              <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} border borderColor={c.border} paddingLeft={1}>
+              {/* fills the space left and scrolls inside it; without shrinking it grows to the dossier's height and cannot scroll */}
+              <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} flexShrink={1} minHeight={0} border borderColor={c.border} paddingLeft={1}>
                 <box flexDirection="column">
                   <Show when={rendered()} fallback={<For each={String(view().text).split("\n")}>{(line: string) => <text fg={/^#{1,3}\s/.test(line) ? c.heading : c.text}>{line || " "}</text>}</For>}>
                     <For each={rendered()}>
@@ -1758,7 +1759,7 @@ export default Plugin.define({
         else ctx.ui.router.navigate({ type: "home" })
       })
       return (
-        <box flexDirection="column" flexGrow={1} paddingLeft={2} paddingRight={2} paddingTop={1} gap={1}>
+        <box flexDirection="column" flexGrow={1} height="100%" paddingLeft={2} paddingRight={2} paddingTop={1} gap={1}>
           <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
             <text><span style={{ fg: c.accent, attributes: 1 }}>Dridh</span>{"   "}<b>{feature()?.name ?? ""}</b><span style={{ fg: c.muted }}>{feature() ? ` · ${feature().stage_label} · ${props.title}` : ""}</span></text>
             <text fg={c.muted}>esc back</text>
