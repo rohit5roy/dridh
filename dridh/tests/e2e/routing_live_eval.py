@@ -101,7 +101,7 @@ def main() -> int:
                     work = Path(tempfile.mkdtemp(dir=base))
                     project = workspace(work, dridh, env)
                     began = time.time()
-                    turn = run([args.opencode, "run", "--agent", "dridh/coordinator", "-m", model, request["text"]], oc_env,
+                    turn = run([args.opencode, "--standalone", "run", "--agent", "dridh/coordinator", "-m", model, request["text"]], oc_env,
                                cwd=project, timeout=600)
                     reply = turn.stdout
                     if "Free usage limit" not in turn.stdout + turn.stderr:

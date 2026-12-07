@@ -226,6 +226,11 @@ def decide(request: dict) -> dict:
     role = _role(system)
     last_index = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
     user_text = _text(messages[last_index]) if messages else ""
+    if len(user_text) > 1 and user_text.startswith('"') and user_text.endswith('"'):  # some OpenCode releases send it JSON-quoted
+        try:
+            user_text = json.loads(user_text, strict=False)
+        except ValueError:
+            pass
     results = [m for m in messages[last_index + 1 :] if m.get("role") == "tool"]
     step = len(results)
     last_result = _text(results[-1]) if results else ""
@@ -233,8 +238,13 @@ def decide(request: dict) -> dict:
     _state["results"] = [_text(r)[:600] for r in results]
 
     route = re.search(r"ROUTE:(\{.*\})\s*$", user_text, re.S)
+    packed = re.search(r"ROUTE64:([A-Za-z0-9+/=]+)", user_text)  # a script inside another (a subagent's prompt), base64
+    if packed and route is None:  # the Coordinator's own message carries it too, inside its plain ROUTE
+        import base64
+
+        route = re.match(r"(.*)", base64.b64decode(packed.group(1)).decode(), re.S)
     if route and role in ("dridh/coordinator", "dridh/ideator", "dridh/researcher"):  # a scenario: the agent's scripted choices
-        script = json.loads(route.group(1))
+        script = json.loads(route.group(1), strict=False)
         calls = script.get("calls", [])
         if step < len(calls):
             call = calls[step]

@@ -73,11 +73,18 @@ def project(tmp_path: Path, rig) -> Path:
     return root
 
 
+def b64(script: dict) -> str:
+    """A script for a subagent, inside the Coordinator's: base64, so no quoting can change it on the way."""
+    import base64
+
+    return base64.b64encode(json.dumps(script).encode()).decode()
+
+
 def route(rig, project: Path, calls: list[dict], *, reply: str = "", agent: str = COORDINATOR, said: str = "") -> list[str]:
     """Run one scripted turn through OpenCode; returns each tool call's result as the model saw it."""
     before = rig["log"].read_text().count("\n") if rig["log"].exists() else 0
     message = f"{said}\nROUTE:{json.dumps({'calls': calls, 'reply': reply})}"
-    done = subprocess.run([OPENCODE, "run", "--agent", agent, "-m", "dridhtest/scripted", message], cwd=project,  # noqa: S603
+    done = subprocess.run([OPENCODE, "--standalone", "run", "--agent", agent, "-m", "dridhtest/scripted", message], cwd=project,  # noqa: S603
                           env=rig["env"] | {"PWD": str(project)}, capture_output=True, text=True, timeout=240)
     assert "ROUTE_DONE" in done.stdout + done.stderr, (done.stdout[-2000:], done.stderr[-2000:])
     entries = [json.loads(line) for line in rig["log"].read_text().splitlines()[before:] if line.strip()]
@@ -185,7 +192,7 @@ def test_research_is_handed_to_the_researcher_which_records_its_plan(rig, projec
                   "reply": "Plan recorded."}
     route(rig, project, [research("research.start", question="Why do refunds post twice?", mode="codebase"),
                          {"tool": "subagent", "arguments": {"agent": "dridh/researcher", "description": "Research refunds",
-                                                            "prompt": f"Investigate research session RS-001.\nROUTE:{json.dumps(researcher)}"}}],
+                                                            "prompt": f"Investigate research session RS-001.\nROUTE64:{b64(researcher)}"}}],
           reply="RS-001 is with the Researcher.", said="Yes, research it.")
     from dridh.research import sessions
 
