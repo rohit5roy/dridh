@@ -50,7 +50,7 @@ def rig(tmp_path_factory):
     settings = json.loads((config / "opencode.json").read_text())
     settings.update({"model": "dridhtest/scripted", "small_model": "dridhtest/scripted", "enabled_providers": ["dridhtest"],
                      "providers": {"dridhtest": {"name": "Routing stub", "package": "@opencode/ai/providers/openai-compatible",
-                                                 "settings": {"baseURL": f"http://127.0.0.1:{port}/v1", "apiKey": "stub-not-a-credential"},
+                                                 "settings": {"baseURL": f"http://127.0.0.1:{port}/v1", "apiKey": "e2e-placeholder-not-a-credential"},
                                                  "models": {"scripted": {"name": "Scripted"}}}}})
     (config / "opencode.json").write_text(json.dumps(settings, indent=2))
     log, control = base / "stub.jsonl", base / "control.json"
