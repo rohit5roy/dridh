@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The research acceptance report: every §14 item of the research design (docs/architecture/RESEARCH.md, revision 29)
+"""The research acceptance report: every §14 item of the research design (docs/architecture/RESEARCH.md, revision 30)
 mapped to the code and the tests that prove it, with the result of actually running those tests.
 
     python3 tests/acceptance/research_acceptance.py --out RESEARCH-ACCEPTANCE.md [--desktop steps.json] [--tui dir]
@@ -223,6 +223,19 @@ def items_from_design(design: Path) -> list[str]:
     return items
 
 
+def routing_status(results: Path) -> str:
+    """The routing live evaluation's verdict from its results, by its own versioned threshold."""
+    sys.path.insert(0, str(ROOT / "tests" / "e2e"))
+    import routing_live_eval
+
+    spec = json.loads((ROOT / "tests" / "e2e" / "routing_requests.json").read_text())
+    recorded = json.loads(results.read_text())
+    if recorded.get("spec") != spec["version"]:
+        return f"FAIL (results are for {recorded.get('spec')}, the request set is {spec['version']})"
+    overall = re.search(r"\*\*Overall: ([a-z]+)", routing_live_eval.summary(spec, recorded["results"])).group(1)
+    return {"pass": "PASS (live)", "fail": "FAIL"}.get(overall, "NOT VERIFIED (live run incomplete)")
+
+
 def run_python(nodes: list[str]) -> dict[str, bool]:
     report = ROOT / ".acceptance-junit.xml"
     subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report}", *sorted(set(nodes))],
@@ -232,7 +245,7 @@ def run_python(nodes: list[str]) -> dict[str, bool]:
     for case in re.finditer(r'<testcase classname="([^"]+)" name="([^"]+)"[^>]*?(/>|>(.*?)</testcase>)', xml, re.S):
         module = case.group(1).replace(".", "/") + ".py"
         name = re.sub(r"\[.*\]$", "", case.group(2))
-        ok = case.group(3) == "/>" or not re.search(r"<(failure|error)", case.group(4) or "")
+        ok = case.group(3) == "/>" or not re.search(r"<(failure|error|skipped)", case.group(4) or "")  # a skip is no proof
         key = f"{module}::{name}"
         passed[key] = passed.get(key, True) and ok
     report.unlink()
@@ -251,6 +264,7 @@ def main() -> int:
     parser.add_argument("--out", required=True)
     parser.add_argument("--desktop", help="steps.json of a desktop smoke run")
     parser.add_argument("--tui", help="folder of a terminal-panel smoke run's screens (names of the passed steps)")
+    parser.add_argument("--routing", help="results.json of a routing live evaluation (tests/e2e/routing_live_eval.py)")
     args = parser.parse_args()
     texts = items_from_design(Path(args.design))
     if len(texts) != len(ITEMS):
@@ -259,13 +273,16 @@ def main() -> int:
     py = run_python([n for _, nodes, _, _, _ in ITEMS for n in nodes])
     plugin = run_plugin()
     desktop = {s["step"]: s["passed"] for s in json.loads(Path(args.desktop).read_text())["steps"]} if args.desktop else {}
-    tui = {p.stem: True for p in Path(args.tui).glob("*.png")} if args.tui else {}
+    tui = {p.stem: True for pattern in ("*.png", "*.json") for p in Path(args.tui).glob(pattern)} if args.tui else {}
+    routing = routing_status(Path(args.routing)) if args.routing else "NOT VERIFIED (no routing results given)"
     rows, counts = [], {}
     for number, (text, (override, nodes, plugs, steps, note)) in enumerate(zip(texts, ITEMS, strict=True), start=1):
         results = [py.get(n) for n in nodes] + [plugin.get(p) for p in plugs]
         app = [(desktop if s.startswith("desktop:") else tui).get(s.split(":", 1)[1]) for s in steps]
         if any(r is False for r in results + app) or any(r is None for r in results):
             status = "FAIL" if any(r is False for r in results + app) else "FAIL (test not found)"
+        elif override == "ROUTING":
+            status = routing
         elif override:
             status = override
         elif steps and any(a is None for a in app):
@@ -280,7 +297,7 @@ def main() -> int:
     summary = " · ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
     Path(args.out).write_text("\n".join([
         "# Research acceptance report", "",
-        "Every item of the research design's §14 (revision 29), the proof for it, and the result of running that proof.",
+        "Every item of the research design's §14 (revision 30), the proof for it, and the result of running that proof.",
         "PASS means every referenced test passed in this run; DESIGN items are agreements, shown with the code that "
         "follows them and tests that hold it; PARTIAL and NOT BUILT say what is missing.", "",
         f"**{summary}**", "",
