@@ -29,6 +29,23 @@ services:
     # One-shot runs (`docker compose run --rm test …`); nothing listens here.
     command: ["bash"]
 
+  desktop:
+    # The real OpenCode desktop app (linux-x86_64 AppImage) on a virtual screen,
+    # like CI's desktop-e2e job. Always amd64; emulated on arm64 hosts.
+    build:
+      context: ..
+      dockerfile: docker/dridh-desktop/Dockerfile
+    image: dridh-local-desktop:latest
+    platform: linux/amd64
+    working_dir: /repo
+    volumes:
+      - type: bind
+        source: ..
+        target: /repo
+      - appimage-cache:/opt/appimage
+    shm_size: "1gb"
+    command: ["bash"]
+
   searxng:
     # Pinned by digest (see docs/LOCAL-DOCKER-TESTING.md). JSON search is enabled
     # by the mounted settings file; upstream engines still need the internet.
@@ -49,3 +66,4 @@ volumes:
   uv-cache:
   npm-cache:
   venv:
+  appimage-cache:

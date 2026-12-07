@@ -1247,8 +1247,9 @@ number of research operations. Usage is recorded the way agent runs are today. A
 the evidence registry; findings and contradictions; safe calculations; the dossier; deterministic validation;
 human approval with a typed confirmation (terminal, terminal panel, desktop app; §9); Code Reacher integration.
 
-**Out of scope at first:** web search and capture and the build-versus-buy comparison (R8), the general research modes (R9), market and competitive research, external data integrations, approval
-from the desktop panel, automated research-to-feature hand-off, evidence views (R10), the accuracy benchmark (R11).
+**Out of scope at first:** web search and capture and the build-versus-buy comparison (R8), the general research modes (R9), market and competitive research, external data integrations,
+automated research-to-feature hand-off, evidence views (R10), the accuracy benchmark (R11). (Approval from the desktop
+panel was listed here until revision 29 moved it into the first release; see §9.)
 
 ## 13. Release and compatibility
 

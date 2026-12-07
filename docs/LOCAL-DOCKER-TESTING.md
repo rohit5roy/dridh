@@ -26,14 +26,16 @@ refresh the OpenCode CLI.
 
 ```bash
 ./scripts/test-local.sh lint                          # ruff, like CI stage 1
+./scripts/test-local.sh ci-checks                     # docs, secret scan, shellcheck, actionlint, version guard
 ./scripts/test-local.sh py tests/unit/test_foo.py -q  # one file; extra args pass through
 ./scripts/test-local.sh py tests/unit/test_foo.py::test_bar -q
 ./scripts/test-local.sh research                       # Researcher unit + integration suites
 ./scripts/test-local.sh security                       # security tests
 ./scripts/test-local.sh plugin                         # plugin build + TypeScript tests
-./scripts/test-local.sh py                             # whole mandatory suite (CI's `-m "not live and not docker"`)
+./scripts/test-local.sh py                             # whole mandatory suite, judged by CI's own pass rule
 ./scripts/test-local.sh wheel                          # clean-room wheel install + bridge smoke
-./scripts/test-local.sh full                           # build + lint + mandatory pytest + plugin + wheel
+./scripts/test-local.sh full                           # build + ci-checks + lint + mandatory pytest + plugin + wheel
+./scripts/test-local.sh compat 2.2.5                   # oldest supported OpenCode (also 2.2.6), like CI's opencode-compat
 ```
 
 Run only the relevant test while implementing a small change; run `full`
@@ -54,17 +56,26 @@ allows 75 minutes); run it before declaring application-level work complete.
 
 ## Desktop E2E
 
-The desktop smoke drives the real Linux desktop app (AppImage) on a virtual
-screen with `xdotool`. It runs in CI (`desktop-e2e` job) and on a Linux host:
+CI's `desktop-e2e` job drives the real OpenCode desktop app (the newest
+`linux-x86_64` AppImage) on a virtual screen with Xvfb, `xdotool` and
+tesseract OCR. Locally:
 
 ```bash
-python3 dridh/tests/desktop/desktop_smoke.py --app <extracted AppImage> --dridh <dridh> --out <dir>
+./scripts/test-local.sh desktop
 ```
 
-It does **not** run from this macOS checkout and is not containerised here:
-the AppImage is `linux-x86_64` and this project's Docker daemon is `arm64`,
-so it cannot execute locally even under emulation. GitHub Actions remains the
-verification for desktop. Do not mark desktop tests passed without a CI run.
+This builds the wheel in the test container, then runs the same smoke in an
+Ubuntu 24.04 **amd64** container with the same packages as the CI runner. The
+app is downloaded on first use, checked against the digest GitHub publishes
+for it, and cached per release tag in the `appimage-cache` volume. Evidence
+(screenshots, `steps.json`) goes to `.local-evidence/desktop/`.
+
+On an arm64 host (Apple silicon), Docker runs this amd64 image under
+emulation, which is far slower than CI. The smoke reads the screen at fixed
+positions with OCR, so slowness can fail steps that pass on a native runner.
+Treat an emulated local run as a strong signal, and the CI job as the
+verification. Never report desktop steps as passed without one of the two
+actually having run.
 
 ## Real SearXNG
 
@@ -101,7 +112,9 @@ and the discovery record — never specific result contents.
 ## Inspecting evidence and cleaning up
 
 - pytest runs print to the terminal; pass `-rs` (already the default) to list
-  skip reasons. JUnit XML is a CI artifact; locally, read the log.
+  skip reasons. The full `py`, `compat` and `desktop` runs keep their JUnit,
+  summaries, screenshots and `steps.json` in `.local-evidence/` (git-ignored;
+  scanned for credential material like CI's evidence).
 - `./scripts/test-local.sh clean` removes disposable containers and keeps the
   `uv-cache`, `npm-cache` and `venv` volumes. Add `--caches` to drop them too
   (next run re-downloads everything).
@@ -112,14 +125,14 @@ and the discovery record — never specific result contents.
 
 | CI job | Local equivalent | Notes |
 |---|---|---|
-| docs, security (scan/shellcheck/actionlint/version) | host tools | No container needed; run the same scripts |
+| docs, security (scan/shellcheck/actionlint/version) | `ci-checks` | Same scripts and pinned tools, in the test container |
 | build (ruff, plugin build, assets, wheel) | `lint`, `plugin`, `wheel` | Same commands; plugin uses the locked SDK locally instead of newest |
-| python-tests | `py` (default args = CI's `-m "not live and not docker"`) | `DRIDH_OPENCODE_BIN` points at the container's CLI; open a shell with `docker compose -f docker/compose.yml run --rm test bash` for anything custom |
+| python-tests | `py` (default args = CI's `-m "not live and not docker"`) | Writes JUnit to `.local-evidence/` and applies CI's own pass rule (`summarize_results.py`): a mandatory skip fails |
 | plugin-tests | `plugin` | Full `node --test` + gui typecheck/test, as CI |
 | packaging | `wheel` | Clean venv outside the checkout, bridge ping, init smoke |
 | docker-e2e (+ TUI) | `e2e` | Same `run_docker_e2e.py`, from the host |
-| desktop-e2e | CI only (from macOS) | Linux AppImage + virtual screen; see above |
-| opencode-compat | CI only | Needs several installed CLI versions; the container carries newest only |
+| desktop-e2e | `desktop` | Same smoke, same OS packages; emulated (slow) on arm64 hosts |
+| opencode-compat | `compat 2.2.5`, `compat 2.2.6` | Exact CLI version, the OpenCode tests and both terminal journeys |
 | live-models / live evals | `live` + `searxng-*` | Explicit, credentialed, never automatic |
 
 When a local test passes but CI fails (or the reverse), suspect the
