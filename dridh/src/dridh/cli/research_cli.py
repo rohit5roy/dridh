@@ -7,10 +7,13 @@ restricted ``dridh_research`` tool, never these commands.
 
 from __future__ import annotations
 
+import json
 import sys
 from typing import Any
 
 import typer
+
+from dridh.state.store import canonical_json
 
 research_app = typer.Typer(help="Research sessions: evidence-first investigation before deciding what to build.",
                            no_args_is_help=True)
@@ -70,6 +73,31 @@ def research_start(question: str = typer.Argument(..., help="What to investigate
         if result.get("created"):
             sessions._event(connection, result["session_id"], "disclosed", _cli()._operator(), detail={"disclosure": shown})
     _cli()._emit({**result, "disclosure": shown})
+
+
+@research_app.command("review")
+def research_review(session: str = typer.Argument(..., help="RS-NNN"),
+                    revision: int | None = typer.Option(None, "--revision", help="A dossier revision (default: the latest)."),
+                    project: str | None = PROJECT) -> None:
+    """Ask Jev for an advisory review of a dossier revision now (one more than the automatic limit, if you want it).
+    The review is advice: it never approves, rejects or blocks. A new revision needs a new review."""
+    from dridh.research import disclosure, review, sessions
+
+    info, store = _store(project)
+    if not review.enabled(info):
+        from dridh.common.errors import DridhError, ErrorCode
+
+        raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "Assisted review is not available: no Jev provider is configured, "
+                         "or research.review.enabled is off.", recovery="Configure one with `dridh jev setup`.")
+    shown = disclosure.disclosure(info)
+    with store, store.transaction() as connection:  # asking for it is the person's consent to what receives the dossier
+        row = sessions.get(connection, session)
+        if json.loads(row["model_json"] or "{}").get("fingerprint") != shown["fingerprint"]:
+            connection.execute("UPDATE research_session SET model_json=?, updated_at=updated_at WHERE id=?",
+                               (canonical_json(shown), session))
+            sessions._event(connection, session, "disclosed", _cli()._operator(), detail={"disclosure": shown})
+    result = review.run(info, session, revision=revision, trigger="person", actor=_cli()._operator())
+    _cli()._emit({**result, "disclosure": shown["recipients"]})
 
 
 @research_app.command("status")

@@ -413,6 +413,7 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
       <p class="dridh-small">{r().question}</p>
       <Show when={r().disclosure && ["OPEN", "PAUSED"].includes(r().state)}><p class="dridh-muted dridh-small">{r().disclosure}</p></Show>
       <For each={r().summary ?? []}>{(line: string) => <p class="dridh-muted dridh-small">{line}</p>}</For>
+      <Show when={r().review?.headline}><p class={r().review.reviewed && r().review.counts?.concerns ? "dridh-small" : "dridh-muted dridh-small"}>Jev review (advice only): {r().review.headline}</p></Show>
       <For each={r().warnings ?? []}>{(w: string) => <div class="dridh-callout dridh-callout--attention dridh-small" role="alert">{w}</div>}</For>
       <Show when={r().budget_shown}>{(b) => <Meter done={Math.min(Number(b().used), Number(b().limit))} total={Number(b().limit)} unit={b().label} />}</Show>
       <Show when={r().pause_detail}><p class="dridh-muted dridh-small">{r().pause_detail}</p></Show>

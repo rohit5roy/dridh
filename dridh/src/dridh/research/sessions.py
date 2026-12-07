@@ -461,8 +461,16 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "disclosure": _disclosure_line(json.loads(row["model_json"] or "{}")),
         "budget_shown": _budget_shown({name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
                                       running, row["state"], reason),
-        "dossier": dossier, "controls": controls, "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
+        "dossier": dossier, "review": _review(connection, session_id, workspace), "controls": controls,
+        "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
     }
+
+
+def _review(connection: sqlite3.Connection, session_id: str, workspace: WorkspaceInfo | None) -> dict[str, Any] | None:
+    """Jev's advisory review of the latest dossier revision, as both panels show it (RESEARCH.md §5.6)."""
+    from dridh.research import review
+
+    return review.summary(connection, session_id, workspace)
 
 
 BUDGET_LABELS = {"total_tokens": "tokens", "model_cost_usd": "USD", "duration_minutes": "minutes", "captures": "captures",
@@ -493,8 +501,8 @@ def _disclosure_line(model: dict[str, Any]) -> str:
     recipients = model.get("recipients") or []
     if not recipients:
         return ""
-    parts = [f"{r.get('model') or 'unknown model'} via {r.get('provider') or 'unknown provider'} ({r.get('label')})"
-             for r in recipients]
+    parts = [f"{'Jev (advice only): ' if r.get('role') == 'jev' else ''}{r.get('model') or 'unknown model'} via "
+             f"{r.get('provider') or 'unknown provider'} ({r.get('label')})" for r in recipients]
     return "Research goes to: " + "; ".join(parts)
 
 

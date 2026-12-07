@@ -1,7 +1,7 @@
 """What leaves the machine, disclosed before the Researcher receives anything (RESEARCH.md §3.1).
 
-Only what actually receives research is disclosed: the Researcher's model and, for web research, the search provider.
-Jev does not review research in this release, so it is never listed as a recipient (as built; see RESEARCH-USE.md).
+Only what actually receives research is disclosed: the Researcher's model, Jev when its advisory review applies (a Jev
+provider is configured and ``research.review.enabled`` is on), and, for web research, the search provider.
 
 For each model that will receive research data: the model, its provider, the endpoint and whether it is on this
 machine, what the person **declared** about where the model actually runs (upstream) and whether a proxy is involved,
@@ -22,8 +22,12 @@ from urllib.parse import urlparse
 from dridh.workspace.layout import WorkspaceInfo
 
 RESEARCHER = "dridh/researcher"
-PURPOSE = {RESEARCHER: "plans the research, reads captured evidence and writes findings"}
-SCOPE = {RESEARCHER: "the question, the plan, captured code and (from R8) captured web text, findings and calculations"}
+PURPOSE = {RESEARCHER: "plans the research, reads captured evidence and writes findings",
+           "jev": "advisory review of each dossier: whether the cited excerpts support the claims, and whether the "
+                  "conclusions follow (advice only; it never approves, rejects or blocks)"}
+SCOPE = {RESEARCHER: "the question, the plan, captured code and (from R8) captured web text, findings and calculations",
+         "jev": "the claims, their classifications, the excerpts cited for them and the dossier's conclusions, in bounded "
+                "requests; nothing else from the workspace"}
 FULLY_LOCAL = "Declared fully local — not independently verified"
 
 
@@ -94,12 +98,26 @@ def describe(workspace: WorkspaceInfo, agent: str, model: str | None = None) -> 
 
 
 def disclosure(workspace: WorkspaceInfo, researcher_model: str | None = None) -> dict[str, Any]:
-    """Every model that receives research: the Researcher's (the search provider is in ``web``). ``researcher_model``
-    is the model OpenCode actually calls for the Researcher, when it has been observed; otherwise the configured one.
-    Jev is not a recipient: it does not review research in this release, whether or not it is configured."""
+    """Every model that receives research: the Researcher's, and Jev's when its advisory review applies (the search
+    provider is in ``web``). ``researcher_model`` is the model OpenCode actually calls for the Researcher, when it has been
+    observed; otherwise the configured one."""
     from dridh.research.sessions import capabilities
 
     recipients = [describe(workspace, RESEARCHER, researcher_model)]
+    try:
+        from dridh.jev import providers
+        from dridh.research import review
+
+        if review.enabled(workspace):  # Jev receives dossiers only when its review applies
+            first = (providers.status(workspace).get("providers") or [{}])[0]
+            url = first.get("base_url")
+            where = locality(url)
+            recipients.append({"role": "jev", "model": first.get("model"), "provider": first.get("name"), "endpoint": url,
+                               "endpoint_locality": where, "upstream": "unknown", "upstream_declared": False,
+                               "proxy": None, "label": label(where, "unknown", None), "purpose": PURPOSE["jev"],
+                               "evidence_scope": SCOPE["jev"]})
+    except Exception:  # noqa: BLE001 - an unreadable Jev configuration: nothing goes to Jev
+        pass
     caps = capabilities(workspace)
     return {"recipients": recipients, "web": caps["web"], "leaves_the_machine": caps["leaves_the_machine"],
             "observed_model": researcher_model,

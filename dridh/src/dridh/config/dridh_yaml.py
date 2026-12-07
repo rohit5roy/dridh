@@ -332,6 +332,17 @@ class ResearchWebConfig(BaseModel):
     github_token_env: str | None = Field(default=None, pattern=r"^[A-Z_][A-Z0-9_]{0,63}$")
 
 
+class ResearchReviewConfig(BaseModel):
+    """Jev's advisory review of a dossier (RESEARCH.md §5.6, R12). It runs only when a Jev provider is configured, and
+    only for a session whose disclosure named Jev. It is advice: it never approves, rejects or blocks anything."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    max_rounds: int = Field(default=2, ge=0, le=5)  # dossier revisions reviewed automatically per session
+    max_findings: int = Field(default=16, ge=1, le=60)  # findings sent to Jev per review, most consequential first
+
+
 class ResearchModelDeclaration(BaseModel):
     """What the person declares about a model's locality; shown as declared, never as verified (§3.1)."""
 
@@ -347,6 +358,7 @@ class ResearchConfig(BaseModel):
     budget: ResearchBudgetConfig = Field(default_factory=ResearchBudgetConfig)
     search: ResearchSearchConfig = Field(default_factory=ResearchSearchConfig)
     web: ResearchWebConfig = Field(default_factory=ResearchWebConfig)
+    review: ResearchReviewConfig = Field(default_factory=ResearchReviewConfig)
     models: dict[str, ResearchModelDeclaration] = Field(default_factory=dict)
 
 

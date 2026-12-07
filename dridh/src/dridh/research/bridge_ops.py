@@ -44,6 +44,7 @@ ALLOWED: dict[str, frozenset[str]] = {
     "research.handoff.context": frozenset({COORDINATOR, "dridh/ideator", "dridh/technical-designer"}),
     "research.validate": frozenset({RESEARCHER, COORDINATOR}),
     "research.generate": frozenset({RESEARCHER, COORDINATOR}),
+    "research.review.respond": frozenset({RESEARCHER}),  # a person asks for a review with `dridh research review`
 }
 RESEARCH_OPERATIONS = frozenset(ALLOWED)
 # Operations that change a session and therefore pass the execution, open-session and budget checks first.
@@ -104,6 +105,20 @@ def _check_disclosure(connection: Any, workspace: WorkspaceInfo, session_id: str
 
 
 def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
+    """Run a research operation. A generated dossier is then reviewed by Jev when its advisory review applies, after the
+    operation's transaction has closed (the Jev calls take time and must not hold the database), and the concerns come
+    back in the same result for the Researcher. The review never fails the call that generated the dossier."""
+    result = _dispatch_research(request, workspace)
+    if request.operation == "research.generate" and isinstance(result, dict):
+        from dridh.research import review
+
+        outcome = review.after_generate(workspace, str((request.payload or {}).get("session_id", "")))
+        if outcome is not None:
+            result = {**result, "review": outcome}
+    return result
+
+
+def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
     from dridh.research import calculator, disclosure, dossier, evidence, executions, findings, sessions
     from dridh.state.store import StateStore, canonical_json
     from dridh.workspace import repositories
@@ -138,6 +153,13 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
             from dridh.research import handoff
 
             return handoff.context(connection, str(payload.get("feature", "")))
+        if operation == "research.status" and not payload.get("session_id"):
+            # Existing state first (§3.1): every research session of this project, so the Coordinator can offer one back
+            # instead of starting a duplicate.
+            return {"sessions": [{k: r[k] for k in ("session_id", "question", "mode", "state", "pause_reason", "shown_as", "step")}
+                                 for r in sessions.list_sessions(connection, workspace)],
+                    "next": "Offer a matching session back (resume it, or review its dossier); start another only for a "
+                            "genuinely different question."}
         session_id = _session_id(payload)
         if operation == "research.handoff.link":
             from dridh.research import handoff
@@ -149,6 +171,10 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
             return handoff.evidence_view(connection, workspace, session_id)
         if operation == "research.status":
             return sessions.status(connection, session_id, workspace)
+        if operation == "research.review.respond":
+            from dridh.research import review
+
+            return review.respond(connection, session_id, list(payload.get("responses") or []), actor, payload.get("review_id"))
         if operation == "research.validate":
             roots = {r.name: r.root for r in repositories.repositories(workspace)}
             evidence.check_freshness(connection, workspace, roots)

@@ -850,6 +850,7 @@ export default Plugin.define({
           <text fg={c.muted}>{`  ${String(r().question).slice(0, 80)}`}</text>
           <Show when={r().disclosure && ["OPEN", "PAUSED"].includes(r().state)}><text fg={c.muted}>{`  ${String(r().disclosure).slice(0, 160)}`}</text></Show>
           <For each={r().summary ?? []}>{(line: string) => <text fg={c.muted}>{`  ${line}`}</text>}</For>
+          <Show when={r().review?.headline}><text fg={r().review.reviewed && r().review.counts?.concerns ? c.warn : c.muted}>{`  Jev review (advice only): ${r().review.headline}`}</text></Show>
           <Show when={budget()}><text fg={c.muted}>{`  ${budget().slice(3)}`}</text></Show>
           <For each={r().warnings ?? []}>{(w: string) => <text fg={c.warn}>{`  ⚠ ${w}`}</text>}</For>
           <Show when={r().pause_detail}><text fg={c.muted}>{`  ${String(r().pause_detail).slice(0, 120)}`}</text></Show>

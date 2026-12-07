@@ -295,6 +295,36 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
       PRIMARY KEY (session_id, revision)
     )""",
     *_immutable("research_dossier", "dossier revisions"),
+    # ------------------------------------------------------------------ Jev's advisory review of a dossier (R12)
+    """CREATE TABLE IF NOT EXISTS research_review (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      dossier_revision INTEGER NOT NULL CHECK (dossier_revision >= 1),
+      dossier_sha256 TEXT NOT NULL CHECK (length(dossier_sha256) = 64),
+      status TEXT NOT NULL CHECK (status IN ('COMPLETED','PARTIAL','UNAVAILABLE','FAILED','SKIPPED')),
+      detail TEXT NOT NULL DEFAULT '',
+      provider TEXT,
+      model TEXT,
+      confidence_basis TEXT CHECK (confidence_basis IN ('model_probabilities','self_reported')),
+      fallback_used INTEGER NOT NULL DEFAULT 0,
+      trigger TEXT NOT NULL CHECK (trigger IN ('automatic','person')),
+      items_json TEXT NOT NULL DEFAULT '[]',
+      not_reviewed_json TEXT NOT NULL DEFAULT '[]',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS research_review_by_session ON research_review(session_id, dossier_revision)",
+    *_immutable("research_review", "advisory reviews"),
+    """CREATE TABLE IF NOT EXISTS research_review_response (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      review_id INTEGER NOT NULL REFERENCES research_review(id),
+      item_key TEXT NOT NULL,
+      response TEXT NOT NULL CHECK (response IN ('ADDRESSED','DISAGREE')),
+      note TEXT NOT NULL CHECK (length(trim(note)) > 0),
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL
+    )""",
+    *_immutable("research_review_response", "responses to an advisory review"),
     # ------------------------------------------------------------------ web research and comparisons (R8)
     """CREATE TABLE IF NOT EXISTS research_discovery (
       session_id TEXT NOT NULL REFERENCES research_session(id),

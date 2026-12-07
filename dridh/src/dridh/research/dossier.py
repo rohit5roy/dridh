@@ -50,8 +50,8 @@ MODE_SECTIONS = {
 VALIDATION_NOTE = ("Mechanical validation proves what Dridh can check: every cited evidence ID exists at its revision, "
                    "each capture still matches its hash, every quoted excerpt is in its capture, calculations reproduce, "
                    "and required parts are present. It does not prove a source is true or that an excerpt fully "
-                   "supports the claim built on it; that is the reviewer's judgement. No model reviews it for you: Jev does not "
-                   "review research in this release.")
+                   "supports the claim built on it; that is the reviewer's judgement. Jev's advisory review, when it applies, is "
+                   "advice kept apart from this document; it never approves or blocks.")
 
 
 def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED) -> DridhError:
@@ -174,6 +174,16 @@ def _researcher(model: dict[str, Any]) -> str:
     item = next((r for r in model.get("recipients") or [] if r.get("role") == "dridh/researcher"), model)
     return f"{item.get('model') or 'unknown'} via {item.get('provider') or 'unknown'}" + (
         f" ({item['label']})" if item.get("label") else "")
+
+
+def _reviewer(model: dict[str, Any]) -> str:
+    """Whether a model reviews this dossier, as disclosed: Jev's advice is a separate record, never part of the document."""
+    item = next((r for r in model.get("recipients") or [] if r.get("role") == "jev"), None)
+    if item is None:
+        return "none: no model reviews this dossier"
+    return (f"Jev, {item.get('model') or 'unknown'} via {item.get('provider') or 'unknown'}"
+            + (f" ({item['label']})" if item.get("label") else "")
+            + "; its advice is kept as a separate record for each revision and is not part of this document")
 
 
 def _item(item: Any) -> str:
@@ -505,6 +515,7 @@ def render(dossier: dict[str, Any]) -> str:
         f"- Dridh {reproducibility['dridh_version']}, Research Standards {reproducibility['research_standards']}, "
         f"calculation engine {reproducibility['calculation_engine']}",
         f"- Researcher model: {_researcher(model)}",
+        f"- Advisory review: {_reviewer(model)}",
         f"- Plan revision {reproducibility['plan_revision']}, validated {str(reproducibility['validated_at'])[:19]}",
         "- Content hashes (SHA-256) of the captured evidence:",
         *[f"  - {e['id']}: `{e['content_sha256']}`" for e in reproducibility["evidence"]],

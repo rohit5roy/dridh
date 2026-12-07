@@ -153,16 +153,23 @@ def test_the_cli_needs_the_kind_of_research_and_lists_what_is_available(project)
     assert json.loads(explicit.stdout)["sources"] == ["code"]
 
 
-def test_the_disclosure_names_only_what_receives_research_never_jev(project, monkeypatch) -> None:
-    """Jev does not review research in this release: even when Jev is configured it is not a recipient."""
+def test_the_disclosure_lists_jev_only_when_its_advisory_review_applies(project, monkeypatch) -> None:
+    """Jev reviews dossiers when a provider is configured and research.review.enabled is on; only then does it receive
+    research, so only then is it a recipient. Unconfigured, or switched off, it receives nothing and is not listed."""
+    from dridh.config.dridh_yaml import ResearchConfig, ResearchReviewConfig
     from dridh.jev import providers
     from dridh.research import disclosure
 
-    monkeypatch.setattr(providers, "status", lambda workspace: {"configured": True, "providers": [
-        {"name": "remote-judge", "model": "judge-1", "base_url": "https://judge.example/v1"}]})
+    configured = {"configured": True, "providers": [{"name": "remote-judge", "model": "judge-1", "base_url": "https://judge.example/v1"}]}
+    monkeypatch.setattr(providers, "status", lambda workspace: configured)
     shown = disclosure.disclosure(project)
-    assert [r["role"] for r in shown["recipients"]] == ["dridh/researcher"]
-    assert "jev" not in json.dumps(shown).lower()
+    assert [r["role"] for r in shown["recipients"]] == ["dridh/researcher", "jev"]
+    assert shown["recipients"][1]["model"] == "judge-1" and "advice" in shown["recipients"][1]["purpose"]
+    monkeypatch.setattr(sessions, "research_config", lambda workspace: ResearchConfig(review=ResearchReviewConfig(enabled=False)))
+    assert [r["role"] for r in disclosure.disclosure(project)["recipients"]] == ["dridh/researcher"]
+    monkeypatch.undo()
+    monkeypatch.setattr(providers, "status", lambda workspace: {"configured": False, "providers": []})
+    assert [r["role"] for r in disclosure.disclosure(project)["recipients"]] == ["dridh/researcher"]
 
 
 def test_an_unavailable_mode_is_refused(project) -> None:

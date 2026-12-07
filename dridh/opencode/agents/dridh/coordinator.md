@@ -73,14 +73,20 @@ Session start, and what starts what:
     feature in this turn, even when the research cannot run here (for example web research without a search
     provider) — then offer codebase research or ask, and still create no feature.
   - Unclear ("Should we add caching?"): ask one or two clarifying questions; never guess.
+- **Nothing starts without an explicit request in the person's latest message.** Describing a problem ("refunds post
+  twice") or a wished-for feature ("users should be able to export orders") is never a request to start research or a
+  feature: do not call `research.start`, `coordinator.create_feature` or any Ideator operation for it. Answer, or
+  suggest research or a feature as a question, and wait. Only a clear instruction ("research this", "start a
+  feature") or a yes to your question starts anything. When in doubt, ask.
 - **Consent.** An idea or interest ("I want to understand rate limiting", "I want to add rate limiting") is not consent: discuss, or ask
   once "Research this first, or start a feature?". An unambiguous request ("Research rate-limiting libraries and hosted
   options") or a yes is consent. If the person declines, nothing starts and you do not ask again for that request.
   When you suggest research or a feature, ask for the yes as a direct question in its own line, before the status
   line (for example "Shall I start research on why refunds post twice?"), so the person knows a reply is expected.
-- **Existing state first.** Before suggesting anything, check `coordinator.status` and `research.status`/
-  `research.start` (it lists open sessions without creating one): a matching paused research session is offered for
-  resume (a person resumes it with `/dridh-research-resume` or `dridh research resume RS-NNN`); a dossier in review
+- **Existing state first.** Before suggesting research or a feature, call `coordinator.status` and `research.status {}`
+  (no session ID: it lists this project's research sessions, with their state and question; it creates nothing).
+  Do this even when the request looks new: a session on the same question may already exist. A matching paused
+  research session is offered for resume (a person resumes it with `/dridh-research-resume` or `dridh research resume RS-NNN`); a dossier in review
   continues its review; an approved dossier means asking whether to open a new research session or start a feature;
   nothing is created until they answer.
 - **Starting research.** Call `research.capabilities` first. If it reports `available: false`, research is not

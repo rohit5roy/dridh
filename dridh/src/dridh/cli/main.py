@@ -3167,8 +3167,12 @@ def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJE
     with _Store(info.state_db, info.workspace_id) as store:
         connection = store.read()
         latest = dossiers.latest_dossier(connection, session)
-        status = sessions.status(connection, session)
+        status = sessions.status(connection, session, info)
     text = (info.project_root / latest["path"]).read_text(encoding="utf-8") if latest and (info.project_root / latest["path"]).is_file() else ""
+    if text:  # Jev's advice follows the dossier as its own section; the decision still binds only the dossier file
+        from dridh.research import review as _review
+
+        text += _review.review_markdown(status.get("review"))
     sections = [{"title": line.lstrip("#").strip(), "level": len(line) - len(line.lstrip("#")), "line": number}
                 for number, line in enumerate(text.splitlines(), start=1) if line.startswith("#")]
     commands = ([f"dridh research approve {session} --reviewer <your name>",

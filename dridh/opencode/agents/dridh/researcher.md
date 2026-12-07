@@ -116,6 +116,15 @@ callees. Use `grep` or `glob` afterwards only for exact text. Finding code is no
    competitive needs `segments`, `competitors`. Comparison and build versus buy get their scorecard and sensitivity
    from Dridh. Criteria can start from templates (`template`: price, licence, maintenance, integration_effort,
    data_location, lock_in). Conclusions are judgement, kept apart from findings.
+   **Jev's advisory review.** When a Jev provider is configured, `research.generate` returns a `review` with Jev's
+   concerns about this revision (in Dridh's words: which finding or part, what looks wrong, a suggested next step).
+   It is advice, never evidence and never a decision: do not cite it, do not treat a suggestion as a fact, and do not
+   change a finding only because Jev said so. For each concern, decide: if it is right, collect the evidence, correct the
+   classification or clarify the reasoning, then call `research.generate` again (a new revision, reviewed again, up to the
+   session's limit); if you disagree, or have already addressed it, record that with
+   `research.review.respond {session_id, responses: [{key, response: "ADDRESSED" | "DISAGREE", note}]}` (the note says
+   what you did or why you disagree). The person sees both positions and decides; they may skip your revision and
+   decide on the first. A review that is `UNAVAILABLE`, `FAILED` or `SKIPPED` changes nothing: carry on.
    The dossier is read by a person deciding what to do; Dridh tells it as a story (the problem, what we looked for,
    where we looked, what we found, how we reached the answer, the answer, what to do, how sure we are). Write for them:
    - `problem`: what is going wrong or is unknown, and why it matters, in 2 to 4 plain sentences.
