@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# Local Docker test runner for Dridh. Mirrors the CI jobs in
+# .github/workflows/ci.yml as closely as a laptop reasonably can; see
+# docs/LOCAL-DOCKER-TESTING.md for the CI-to-local mapping and limitations.
+#
+# Usage (from the repository root):
+#   ./scripts/test-local.sh build            # build (or refresh) the test image
+#   ./scripts/test-local.sh lint             # ruff, like CI stage 1
+#   ./scripts/test-local.sh py [PYTEST...]   # pytest in the container (default: mandatory suite)
+#   ./scripts/test-local.sh research        # Researcher unit + integration suites
+#   ./scripts/test-local.sh security        # security tests
+#   ./scripts/test-local.sh plugin          # plugin build + TypeScript tests, like CI
+#   ./scripts/test-local.sh wheel           # clean-room wheel install + bridge smoke, like CI
+#   ./scripts/test-local.sh e2e             # full-system Docker E2E from the host
+#   ./scripts/test-local.sh searxng-up      # start a real SearXNG (JSON enabled) on 127.0.0.1:8888
+#   ./scripts/test-local.sh searxng-test    # run the live SearXNG test against it
+#   ./scripts/test-local.sh searxng-down    # stop it again
+#   ./scripts/test-local.sh live            # print the opt-in live-evaluation commands
+#   ./scripts/test-local.sh full            # build + lint + mandatory pytest + plugin + wheel
+#   ./scripts/test-local.sh clean [--caches] # remove disposable containers (and, with --caches, the caches too)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+COMPOSE=("$ROOT/docker/compose.yml")
+SEARXNG_URL="http://127.0.0.1:8888"
+
+compose() { docker compose -f "${COMPOSE[@]}" "$@"; }
+
+# Sync Python deps against the mounted lock files (fast when nothing changed)
+# and build the plugin once, like the CI jobs do before testing.
+sync_container() {
+  compose run --rm --no-deps test bash -lc '
+    set -euo pipefail
+    uv lock --check
+    uv sync --frozen
+    uv run python scripts/build_assets.py >/dev/null
+  '
+}
+
+cmd_build() { compose build test; }
+
+cmd_lint() {
+  sync_container
+  compose run --rm --no-deps test uv run --no-sync ruff check src tests
+}
+
+cmd_py() {
+  sync_container
+  if [ "$#" -eq 0 ]; then
+    set -- -m "not live and not docker" -q -rs
+  fi
+  # OPENCODE_CONFIG_DIR is left alone: the container has no developer config,
+  # so capability detection behaves like a clean CI runner.
+  compose run --rm --no-deps test uv run --no-sync pytest "$@"
+}
+
+cmd_research() {
+  cmd_py tests/unit/test_research_sessions.py tests/unit/test_research_dossier.py \
+    tests/unit/test_research_evidence.py tests/unit/test_research_findings.py \
+    tests/unit/test_research_calculator.py tests/unit/test_research_review.py \
+    tests/unit/test_migrations.py tests/unit/test_rollback_projects.py tests/unit/test_updates.py \
+    tests/integration/test_research_bridge.py tests/integration/test_research_web.py \
+    tests/integration/test_research_searxng_live.py tests/integration/test_research_routing.py \
+    tests/integration/test_research_codebase.py tests/integration/test_research_handoff.py \
+    tests/integration/test_research_benchmark.py "$@"
+}
+
+cmd_security() { cmd_py tests/security "$@"; }
+
+cmd_plugin() {
+  # Same steps as CI's plugin-tests job (locked SDK locally instead of newest).
+  compose run --rm --no-deps test bash -lc '
+    set -euo pipefail
+    export DRIDH_BIN=/opt/venv/bin/dridh
+    cd opencode/plugins/dridh-bridge
+    npm ci --no-audit --no-fund
+    npx tsc -p tsconfig.json
+    npm run build
+    node --test --test-reporter=spec tests/*.test.mjs
+  '
+}
+
+cmd_wheel() {
+  # Same shape as CI's packaging job: build the wheel, install it into a clean
+  # venv outside the checkout, and smoke-test install/bridge/init from there.
+  compose run --rm --no-deps test bash -lc '
+    set -euo pipefail
+    mkdir -p /tmp/local-dist
+    DRIDH_SKIP_ASSET_BUILD=1 uv build --wheel --out-dir /tmp/local-dist
+    python3 -m venv /tmp/clean-venv
+    /tmp/clean-venv/bin/python -m pip install --quiet /tmp/local-dist/dridh-*.whl
+    /tmp/clean-venv/bin/dridh --version
+    mkdir -p /tmp/smoke-config /tmp/smoke-workspace /tmp/smoke-project
+    /tmp/clean-venv/bin/dridh install --config-dir /tmp/smoke-config --dry-run
+    test ! -e /tmp/smoke-config/opencode.json
+    printf "%s" "{\"protocol_version\":1,\"request_id\":\"3f0d6f1e-2f7a-4c39-9f31-2a8c2f6f2a01\",\"workspace_root\":\"/tmp/smoke-workspace\",\"operation\":\"runtime.ping\",\"payload\":{}}" \
+      | /tmp/clean-venv/bin/dridh bridge | grep -q "\"status\":\"healthy\""
+    /tmp/clean-venv/bin/dridh init --project /tmp/smoke-project --mode new > /dev/null
+    echo "wheel smoke passed"
+  '
+}
+
+cmd_e2e() {
+  # The deterministic full-system E2E builds and drives its own image; it only
+  # needs Docker on the host, so it runs from the host like CI does.
+  python3 dridh/tests/e2e/run_docker_e2e.py --evidence-dir "${E2E_EVIDENCE_DIR:-/tmp/dridh-e2e}" \
+    --run-id "${E2E_RUN_ID:-local-$(date +%H%M%S)}"
+}
+
+cmd_searxng_up() {
+  compose up -d searxng
+  for _ in $(seq 1 30); do
+    if curl -fsS --max-time 5 "$SEARXNG_URL/search?q=test&format=json" | grep -q '"results"'; then
+      echo "SearXNG is answering JSON at $SEARXNG_URL"
+      return 0
+    fi
+    sleep 2
+  done
+  echo "SearXNG did not answer JSON in time" >&2
+  compose logs searxng | tail -20
+  return 1
+}
+
+cmd_searxng_test() {
+  sync_container
+  compose run --rm --no-deps -e DRIDH_SEARXNG_URL=http://searxng:8080 test \
+    uv run --no-sync pytest -q -rs "tests/integration/test_research_searxng_live.py::test_a_real_searxng_returns_results_that_become_a_discovery_record"
+}
+
+cmd_searxng_down() { compose stop searxng; compose rm -f searxng; }
+
+cmd_live() {
+  cat <<'EOF'
+Live evaluations are opt-in: they need a real model or service and are never
+part of the mandatory suite (CI runs `-m "not live and not docker"`).
+
+  Coordinator routing (55 trials, needs a model + quota):
+    python3 dridh/tests/e2e/routing_live_eval.py --dridh dridh/.venv/bin/dridh \
+      --opencode "$(command -v opencode)" --model <model> --out <dir> --trials 5
+
+  R11 Researcher known-answer cases / R12 Jev review corpus:
+    python3 dridh/tests/e2e/research_live_eval.py --help
+    python3 dridh/tests/e2e/review_live_eval.py --help
+
+  Real SearXNG (needs ./scripts/test-local.sh searxng-up first):
+    DRIDH_SEARXNG_URL=http://127.0.0.1:8888 pytest tests/integration/test_research_searxng_live.py
+
+Record the provider, model, trial results and errors with the results; never
+reuse older results as proof for a newer request set or revision.
+EOF
+}
+
+cmd_full() {
+  cmd_build
+  cmd_lint
+  cmd_py
+  cmd_plugin
+  cmd_wheel
+}
+
+cmd_clean() {
+  compose down --remove-orphans
+  if [ "${1:-}" = "--caches" ]; then
+    compose down --volumes --remove-orphans
+  fi
+}
+
+usage() {
+  sed -n '2,/^set -euo/p' "$0" | sed 's/^# \{0,1\}//'
+  echo "Run './scripts/test-local.sh <command>'."
+}
+
+command="${1:-}"; shift || true
+case "$command" in
+  build) cmd_build ;;
+  lint) cmd_lint ;;
+  py) cmd_py "$@" ;;
+  research) cmd_research "$@" ;;
+  security) cmd_security "$@" ;;
+  plugin) cmd_plugin ;;
+  wheel) cmd_wheel ;;
+  e2e) cmd_e2e ;;
+  searxng-up) cmd_searxng_up ;;
+  searxng-test) cmd_searxng_test ;;
+  searxng-down) cmd_searxng_down ;;
+  live) cmd_live ;;
+  full) cmd_full ;;
+  clean) cmd_clean "$@" ;;
+  *) usage; exit 2 ;;
+esac

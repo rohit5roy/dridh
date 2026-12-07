@@ -1,0 +1,65 @@
+# syntax=docker/dockerfile:1
+#
+# Local Dridh test image. Mirrors the CI toolchain (`.github/actions/setup` and
+# `dridh/tests/e2e/Dockerfile`): Python 3.13, uv 0.13.7, Node.js 24.22.2, the
+# newest OpenCode CLI from npm, plus tmux and screenshot fonts for the TUI smoke.
+# Dependency layers (uv, npm, OpenCode) are separated from the repository mount,
+# so code changes never trigger a rebuild: the image holds the toolchain, while
+# `uv sync --frozen` runs inside the container against the mounted lock files.
+#
+# Build context: the repository root.
+#   docker build -f docker/dridh-test/Dockerfile -t dridh-test .
+# Normal use is through compose (`docker/compose.yml`) and `scripts/test-local.sh`,
+# which mount the checkout at /repo and keep caches in named volumes.
+
+ARG PYTHON_VERSION=3.13.18
+ARG NODE_VERSION=24.22.2
+ARG UV_VERSION=0.13.7
+
+FROM python:${PYTHON_VERSION}-slim-bookworm AS base
+
+ARG NODE_VERSION
+ARG UV_VERSION
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_CACHE_DIR=/opt/uv-cache \
+    npm_config_cache=/opt/npm-cache
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils procps git tmux fonts-dejavu-core \
+ && rm -rf /var/lib/apt/lists/*
+
+# Node.js 24, pinned and checksum-verified like the E2E image.
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) NODE_ARCH=x64 ;; \
+      arm64) NODE_ARCH=arm64 ;; \
+      *) echo "unsupported architecture" >&2; exit 1 ;; \
+    esac; \
+    base="https://nodejs.org/dist/v${NODE_VERSION}"; \
+    file="node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz"; \
+    cd /tmp; \
+    curl -fsSLO "${base}/${file}"; \
+    curl -fsSL -o SHASUMS256.txt "${base}/SHASUMS256.txt"; \
+    grep " ${file}\$" SHASUMS256.txt | sha256sum -c -; \
+    tar -xJf "${file}" -C /usr/local --strip-components=1; \
+    rm -f "${file}" SHASUMS256.txt; \
+    test "$(node --version)" = "v${NODE_VERSION}"
+
+RUN pip install --no-cache-dir "uv==${UV_VERSION}" \
+ && test "$(uv --version | cut -d' ' -f2)" = "${UV_VERSION}"
+
+# Newest OpenCode CLI from npm, as CI installs it per run. Refresh with a rebuild.
+RUN mkdir -p /opt/opencode-cli && cd /opt/opencode-cli \
+ && npm init -y >/dev/null \
+ && npm install --no-audit --no-fund "@opencode/cli@latest" \
+ && ./node_modules/.bin/opencode --version
+
+ENV DRIDH_OPENCODE_BIN=/opt/opencode-cli/node_modules/.bin/opencode \
+    PATH=/opt/venv/bin:/usr/local/bin:/usr/bin:/bin
+
+WORKDIR /repo/dridh
+CMD ["bash"]
