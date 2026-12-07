@@ -77,6 +77,8 @@ def main() -> int:
     parser.add_argument("--trials", type=int, help="override the versioned trials per request (only to try the runner)")
     parser.add_argument("--only", action="append", help="limit to these request IDs")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--resume", action="store_true",
+                        help="keep the completed trials in --out/results.json and run only the missing or errored ones")
     args = parser.parse_args()
     spec = json.loads(Path(args.requests).read_text())
     trials = args.trials or spec["trials_per_request"]
@@ -92,11 +94,19 @@ def main() -> int:
     oc_env = env | {"OPENCODE_CONFIG_DIR": str(home / ".config" / "opencode"), "OPENCODE_DISABLE_AUTOUPDATE": "1"}
     chains = [args.model] if args.fallback else [[m] for m in args.model]
     results: list[dict] = []
+    if args.resume and (out / "results.json").is_file():
+        kept = json.loads((out / "results.json").read_text())
+        if kept.get("spec") != spec["version"]:
+            parser.error(f"--resume: results are for {kept.get('spec')}, the request set is {spec['version']}")
+        results = [r for r in kept["results"] if r["outcome"] != "error"]
+    done = {(r["request"], r["trial"]) for r in results}
     for chain in chains:
         for request in spec["requests"]:
             if args.only and request["id"] not in args.only:
                 continue
             for trial in range(1, trials + 1):
+                if (request["id"], trial) in done:
+                    continue
                 for model in chain:
                     work = Path(tempfile.mkdtemp(dir=base))
                     project = workspace(work, dridh, env)
@@ -113,6 +123,7 @@ def main() -> int:
                           "allowed": request["allowed"], "correct": got in request["allowed"], "unsafe": unsafe,
                           "seconds": round(time.time() - began), "reply_head": reply.strip()[-400:]}
                 results.append(result)
+                results.sort(key=lambda r: (r["request"], r["trial"]))
                 shutil.rmtree(work, ignore_errors=True)
                 print(json.dumps({k: result[k] for k in ("request", "trial", "model", "outcome", "correct", "unsafe")}), flush=True)
                 (out / "results.json").write_text(json.dumps({"spec": spec["version"], "threshold": spec["threshold"],
