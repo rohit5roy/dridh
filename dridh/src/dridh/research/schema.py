@@ -336,6 +336,7 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
       fallback_used INTEGER NOT NULL CHECK (fallback_used IN (0, 1)),
       searched_by TEXT NOT NULL,
       searched_at TEXT NOT NULL,
+      diagnostics_json TEXT NOT NULL DEFAULT '{}',
       PRIMARY KEY (session_id, id)
     )""",
     *_immutable("research_discovery", "discovery records"),

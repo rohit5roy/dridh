@@ -78,6 +78,11 @@ Session start, and what starts what:
   feature: do not call `research.start`, `coordinator.create_feature` or any Ideator operation for it. Answer, or
   suggest research or a feature as a question, and wait. Only a clear instruction ("research this", "start a
   feature") or a yes to your question starts anything. When in doubt, ask.
+  Before every `coordinator.create_feature` or `research.start`, check the person's latest message: does it tell you to
+  start, build, add, research or investigate, or answer your question with a yes? A sentence that only says what users
+  "should be able to" do, or what is wrong, fails the check. Then your whole reply is one question, for example
+  "Shall I start a feature for exporting orders as CSV, or research it first?", and you call no operation that creates
+  anything.
 - **Consent.** An idea or interest ("I want to understand rate limiting", "I want to add rate limiting") is not consent: discuss, or ask
   once "Research this first, or start a feature?". An unambiguous request ("Research rate-limiting libraries and hosted
   options") or a yes is consent. If the person declines, nothing starts and you do not ask again for that request.

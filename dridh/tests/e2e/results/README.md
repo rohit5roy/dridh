@@ -26,5 +26,22 @@ left out of these files.
 | [run 3](routing-live-eval/run-3.md) | before the "then define the feature" rule | R01–R07, R09, R10 passed; R08 failed with two unsafe trials (a feature created when research was asked for first). The Coordinator's instructions were fixed |
 | [run 4](routing-live-eval/run-4.md) | with that rule | R01–R09 passed with no unsafe trials; R10 incomplete (2 of 5 trials, both correct) when the quota ran out |
 
+## Jev's advisory review (`review_live_eval.py`, eight known-answer dossiers, three trials, two free models)
+
+[run 1](jev-review-eval/run-1.md) (full data in `run-1.json`): `beam-contributor` and `subq-savant-1.4-free` through
+OpenCode Go, 48 reviews (42 with one planted defect, 6 of a sound dossier).
+
+| Measure | Result |
+|---|---|
+| Planted defects found | 40 of 42 (95%) |
+| Sound checks wrongly flagged | 9 of 51 (18%); all nine from `beam-contributor` on the well-supported dossier (conclusion, coverage, reasoning, in each of three trials); `subq-savant-1.4-free` flagged none of the sound checks |
+| Concerns raised on dossiers with a defect that were the planted one | 35% precision (113 raised) |
+| Unusable or missing answers | 107 of 342 (31%): the review still completes as partial |
+
+An earlier run on a thinner state (before the excerpts and the question grouping were added) found 71% of defects and
+flagged 30% of sound checks; it is not kept. These numbers describe these two models on these eight dossiers. Jev is
+advice only: its concerns are shown to the Researcher and the person, never counted as evidence, and a model's own
+confidence is not treated as accuracy. A more careful model, or a larger corpus, may differ.
+
 The Coordinator's instructions changed again after run 4 (it now chooses the kind of research and its evidence
 sources, or asks), so a complete run on the current instructions is still to do.

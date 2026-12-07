@@ -36,7 +36,8 @@ from dridh.workspace.layout import WorkspaceInfo
 PRIORITY = {"CORROBORATED": 0, "INFERRED": 1, "VERIFIED": 2, "CONTESTED": 3, "UNVERIFIED": 4}
 STATE_BUDGET = 3700  # characters of state per call (Jev's own limit is 4000)
 EXCERPT_CHARS = 350
-CALL_SECONDS = 45  # no new Jev call after this long in one review
+CALL_SECONDS = 60  # no new Jev call after this long in one review
+WHOLE_PER_CALL = 3  # whole-dossier questions per Jev call
 
 # dimension, question text, choice -> (what it means to Jev, severity, concern, suggested next step); severity "ok" is no concern
 FINDING_QUESTIONS: dict[str, dict[str, Any]] = {
@@ -236,31 +237,51 @@ def dossier_questions(dossier: dict[str, Any]) -> list[str]:
     return keys
 
 
+def _block(label: str, text: str, cap: int) -> str:
+    return f"{label}: {_clip(text, cap)}" if text else ""
+
+
 def dossier_state(dossier: dict[str, Any]) -> str:
+    """The whole dossier in one bounded state: the question, how each research question is answered, the findings, the
+    excerpts they cite (so a disagreement or an unsupported input can be seen), the conclusions, assumptions and
+    calculation inputs. Each part has its own cap so the early parts cannot crowd out the later ones."""
     sections = dossier.get("sections") or {}
     plan = dossier.get("plan") or {}
-    lines = [DATA_NOTICE, "", f"Research question: {_clip((dossier.get('session') or {}).get('question') or sections.get('brief'), 300)}"]
+    ordered = _ordered(dossier)
+    lines = [DATA_NOTICE, "", f"Research question: {_clip((dossier.get('session') or {}).get('question') or sections.get('brief'), 240)}"]
     for number, question in enumerate(plan.get("questions") or [], start=1):
-        answered = sorted(str(f["finding_id"]) for f in _ordered(dossier) if f.get("question") == question and
+        answered = sorted(str(f["finding_id"]) for f in ordered if f.get("question") == question and
                           f.get("classification") in ("VERIFIED", "CORROBORATED", "INFERRED"))
-        lines.append(f"Question Q{number}: {_clip(question, 200)} (answered by: {', '.join(answered) or 'no finding'})")
+        lines.append(f"Question Q{number}: {_clip(question, 140)} (answered by: {', '.join(answered) or 'no finding'})")
     lines.append("Findings:")
-    for finding in _ordered(dossier)[:24]:
-        lines.append(f"- {finding['finding_id']} [{finding.get('classification')}] {_clip(finding.get('claim'), 140)}")
-    for label, key in (("Analysis", "analysis"), ("Conclusions", "conclusions"), ("Recommendations", "recommendations")):
+    for finding in ordered[:10]:
+        cites = ", ".join(str(e.get("ref", "")).split("@")[0] for e in finding.get("evidence") or [])
+        lines.append(f"- {finding['finding_id']} [{finding.get('classification')}] {_clip(finding.get('claim'), 110)} (cites {cites or 'nothing'})")
+    excerpts, shown = _excerpts(dossier), []
+    for finding in ordered:
+        for e in finding.get("evidence") or []:
+            ref = str(e.get("ref", "")).split("@")[0]
+            if ref in excerpts and ref not in shown:
+                shown.append(ref)
+    if shown:
+        lines.append("Excerpts cited:")
+        lines.extend(f'- {ref}: "{_clip(excerpts[ref], 150)}"' for ref in shown[:10])
+    for label, key, cap in (("Analysis", "analysis", 250), ("Conclusions", "conclusions", 380), ("Recommendations", "recommendations", 250)):
         value = sections.get(key)
         if value:
-            lines.append(f"{label}: {_clip(' | '.join(map(str, value)) if isinstance(value, list) else value, 500)}")
+            lines.append(_block(label, " | ".join(map(str, value)) if isinstance(value, list) else str(value), cap))
     if dossier.get("limitations"):
-        lines.append(f"Limitations: {_clip(' | '.join(map(str, dossier['limitations'])), 300)}")
-    assumptions = [a for f in _ordered(dossier) for a in f.get("assumptions") or []]
+        lines.append(_block("Limitations", " | ".join(map(str, dossier["limitations"])), 200))
+    assumptions = [a for f in ordered for a in f.get("assumptions") or []]
     if assumptions:
-        lines.append(f"Assumptions: {_clip(' | '.join(map(str, assumptions)), 300)}")
-    if dossier.get("contradictions"):
-        lines.append(f"Recorded contradictions: {len(dossier['contradictions'])}")
+        lines.append(_block("Assumptions", " | ".join(map(str, assumptions)), 200))
+    for finding in ordered:
+        if finding.get("reasoning"):
+            lines.append(f"Reasoning for {finding['finding_id']}: {_clip(finding['reasoning'], 200)}")
+    lines.append(f"Recorded contradictions: {len(dossier.get('contradictions') or [])}")
     if dossier.get("calculations"):
-        lines.append(f"Calculations: {_clip(json.dumps(dossier['calculations'], default=str), 400)}")
-    text = "\n".join(lines)
+        lines.append(_block("Calculations", json.dumps(dossier["calculations"], default=str), 330))
+    text = "\n".join(line for line in lines if line)
     return text if len(text) <= STATE_BUDGET else text[:STATE_BUDGET]
 
 
@@ -351,8 +372,11 @@ def ask(dossier: dict[str, Any], chain: Any, limit: int) -> dict[str, Any]:
             for name, spec in FINDING_QUESTIONS.items():
                 keys[f"{finding['finding_id']}.{name}"] = (str(finding["finding_id"]), spec)
         calls.append((state, [_question(k, spec) for k, (_, spec) in keys.items()], keys))
-    whole = {key: ("dossier", DOSSIER_QUESTIONS[key]) for key in dossier_questions(dossier)}
-    calls.append((dossier_state(dossier), [_question(k, spec) for k, (_, spec) in whole.items()], whole))
+    state = dossier_state(dossier)
+    whole_keys = dossier_questions(dossier)
+    for at in range(0, len(whole_keys), WHOLE_PER_CALL):  # a few questions at a time: long answers break some providers
+        group = {key: ("dossier", DOSSIER_QUESTIONS[key]) for key in whole_keys[at:at + WHOLE_PER_CALL]}
+        calls.append((state, [_question(k, spec) for k, (_, spec) in group.items()], group))
 
     def targets(keys: dict[str, tuple[str, dict[str, Any]]]) -> list[str]:
         return sorted({target for target, _ in keys.values() if target != "dossier"})

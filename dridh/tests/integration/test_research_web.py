@@ -69,7 +69,7 @@ def test_only_the_first_provider_is_asked_unless_fallback_is_on(project) -> None
         asked.append(request.full_url.split("/")[2])
         raise urllib.error.URLError("down")
 
-    with pytest.raises(DridhError, match="did not answer"):
+    with pytest.raises(DridhError, match="could not be reached"):
         run(project, search.search, session_id="RS-001", query="hosted search API", actor=ACTOR,
             providers=[provider("first"), provider("second")], fallback=False, transport=down)
     assert asked == ["first.example"]
@@ -86,6 +86,77 @@ def test_only_the_first_provider_is_asked_unless_fallback_is_on(project) -> None
     assert asked == ["first.example", "second.example"] and record["fallback_used"] and record["provider"] == "second"
     assert record["results"][0] == {"rank": 1, "url": "https://vendor-a.example/pricing", "title": "Pricing",
                                     "snippet": "Search from USD 500"}
+
+
+def _search_with(project, transport, **kwargs):
+    return run(project, search.search, session_id="RS-001", query="hosted search API", actor=ACTOR,
+               providers=[provider("local")], fallback=False, transport=transport, **kwargs)
+
+
+def _http_error(code: int):
+    def transport(request, _timeout):
+        raise urllib.error.HTTPError(request.full_url, code, "refused", {}, None)
+    return transport
+
+
+def test_a_searxng_403_says_that_json_is_probably_disabled_and_how_to_enable_it(project) -> None:
+    with pytest.raises(DridhError) as caught:
+        _search_with(project, _http_error(403))
+    assert "HTTP 403" in str(caught.value) and "JSON format is probably disabled" in str(caught.value)
+    assert "search.formats" in (caught.value.recovery or "")
+
+
+@pytest.mark.parametrize(("code", "needle"), [(429, "rate-limiting"), (404, "without /search"), (500, "HTTP 500")])
+def test_other_http_statuses_keep_their_status_and_their_own_advice(project, code: int, needle: str) -> None:
+    with pytest.raises(DridhError) as caught:
+        _search_with(project, _http_error(code))
+    assert needle in f"{caught.value} {caught.value.recovery}"
+
+
+def test_an_html_answer_is_not_mistaken_for_an_empty_search(project) -> None:
+    with pytest.raises(DridhError) as caught:
+        _search_with(project, lambda _r, _t: b"<html><body>Sign in</body></html>")
+    assert "not with JSON" in str(caught.value)
+
+
+@pytest.mark.parametrize("body", [b"{}", b'{"results": null}', b'{"error": "x"}', b"[]", b'"ok"'])
+def test_json_without_a_results_list_is_a_malformed_answer_not_an_empty_search(project, body: bytes) -> None:
+    with pytest.raises(DridhError, match="does not recognise"):
+        _search_with(project, lambda _r, _t: body)
+    assert run(project, search.discoveries, "RS-001") == []  # nothing was recorded as a successful search
+
+
+def test_an_empty_result_list_is_recorded_with_a_warning_and_the_failed_engines(project) -> None:
+    body = json.dumps({"results": [], "unresponsive_engines": [["google", "CAPTCHA"], ["duckduckgo", "timeout"]]}).encode()
+    record = _search_with(project, lambda _r, _t: body)
+    diagnostics = record["diagnostics"]
+    assert record["results"] == [] and diagnostics["engines_unresponsive"] == ["duckduckgo: timeout", "google: CAPTCHA"]
+    assert "No results came back" in diagnostics["warning"] and "google: CAPTCHA" in diagnostics["warning"]
+    assert run(project, search.discoveries, "RS-001")[0]["diagnostics"] == diagnostics  # kept with the record
+
+
+def test_a_healthy_search_has_no_warning(project) -> None:
+    record = _search_with(project, lambda _r, _t: answer([{"url": "https://vendor-a.example/pricing", "title": "P", "content": "c"}]))
+    assert record["diagnostics"]["warning"] == "" and record["diagnostics"]["engines_unresponsive"] == []
+
+
+def test_supported_filters_reach_searxng_and_unsupported_ones_do_not(project) -> None:
+    seen: list[str] = []
+
+    def transport(request, _timeout):
+        seen.append(request.full_url)
+        return answer([])
+
+    record = _search_with(project, transport, filters={"language": "en", "time_range": "year", "safesearch": 1,
+                                                       "categories": ["it", "science"], "time_range_x": "day", "bogus": "1"})
+    url = seen[0]
+    assert "language=en" in url and "time_range=year" in url and "safesearch=1" in url and "categories=it%2Cscience" in url
+    assert "bogus" not in url and "time_range_x" not in url and "format=json" in url
+    assert record["diagnostics"]["filters_applied"] == {"language": "en", "time_range": "year", "safesearch": "1",
+                                                        "categories": "it,science"}
+    seen.clear()
+    _search_with(project, transport, filters={"time_range": "decade"})  # a value SearXNG does not define is not sent
+    assert "time_range" not in seen[0]
 
 
 def test_keys_come_only_from_the_named_variable(project, monkeypatch: pytest.MonkeyPatch) -> None:

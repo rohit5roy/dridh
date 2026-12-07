@@ -229,3 +229,49 @@ research:
 ```
 
 Install the optional extra for better page text, PDFs, domains and copy detection: `dridh[research-web]`.
+
+### Checking a SearXNG instance
+
+A self-hosted SearXNG needs no key, but Dridh asks it for JSON and SearXNG only answers JSON when its `settings.yml`
+allows it (restart it after the change):
+
+```yaml
+search:
+  formats:
+    - html
+    - json
+```
+
+Point Dridh at the instance's own address; Dridh adds `/search` itself, so `/search` must not be in `base_url`:
+
+```yaml
+research:
+  search:
+    providers:
+      - name: local-searxng
+        kind: searxng
+        base_url: http://127.0.0.1:8080     # from another container, use its service name, not localhost
+```
+
+Check it from the machine where Dridh runs:
+
+```bash
+curl -sS -i -G "http://127.0.0.1:8080/search" --data-urlencode 'q=OpenCode AI coding agents' --data-urlencode 'format=json'
+```
+
+| What comes back | Meaning |
+|---|---|
+| 200, JSON with a non-empty `results` list | Working |
+| 403 | JSON is not enabled (or a proxy refused it); Dridh says so and names `search.formats` |
+| 429 | Rate limiting |
+| 200 with HTML | Wrong address, a proxy or login page in front, or the HTML format only |
+| JSON with `results: []` | The search ran but found nothing; look at `unresponsive_engines` |
+
+Dridh never records a malformed answer (JSON without a `results` list, or HTML) as an empty search: the search fails with
+what happened and what to do. A real but thin answer is recorded with a warning and the names of the engines that did not
+answer. These filters in a search are sent to SearXNG: `language`, `categories`, `time_range` (`day`, `month`, `year`),
+`safesearch` (`0`–`2`) and `pageno`; the discovery record lists the ones that were applied.
+
+The automated tests use a stand-in server and canned answers; they do not prove that your SearXNG works. To run the one
+test that does, start a SearXNG with JSON enabled and run
+`DRIDH_SEARXNG_URL=http://127.0.0.1:8080 pytest tests/integration/test_research_searxng_live.py`. It is skipped otherwise.

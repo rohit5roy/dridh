@@ -613,7 +613,7 @@ def main() -> int:
         seen = text
         run(["xdotool", "mousemove", "640", "450"], env=env)
         for _ in range(30):  # the dossier is long and Jev's section is at its end
-            if re.search(r"(?i)\bverified\b", seen) and re.search(r"(?i)advisory\s+review", seen):  # the dossier's words, then Jev's section
+            if re.search(r"(?i)\bverified\b", seen) and re.search(r"(?i)advisory\s+review", seen) and re.search(r"(?i)not\s+part\s+of", seen):  # the dossier's words, then Jev's section
                 break
             for _ in range(3):
                 run(["xdotool", "click", "5"], env=env)

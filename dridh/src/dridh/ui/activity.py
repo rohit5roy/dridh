@@ -38,6 +38,7 @@ OPERATION_LABELS = {
     "research.handoff.context": "Reading accepted research findings",
     "research.validate": "Checking the research",
     "research.generate": "Writing the Research Dossier",
+    "research.review.respond": "Answering Jev's review",
     "runtime.health": "Checking that Dridh is ready",
     "runtime.ping": "Checking that Dridh is reachable",
     "runtime.info": "Reading Dridh's version",

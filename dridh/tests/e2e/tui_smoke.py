@@ -706,7 +706,8 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
     seen = ""
     for _ in range(30):
         seen += screen()
-        if all(part in seen for part in ("Appendix A: Evidence register", "Appendix B: Evidence map", "Jev advisory review")):
+        if all(part in seen for part in ("Appendix A: Evidence register", "Appendix B: Evidence map", "Jev advisory review",
+                                         "not part of the dossier", "Needs attention")):
             break
         keys("NPage")  # Page Down in the reader
     if not all(part in seen for part in ("Appendix A: Evidence register", "Appendix B: Evidence map", "Jev advisory review")):
