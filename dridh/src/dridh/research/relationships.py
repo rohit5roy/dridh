@@ -12,7 +12,8 @@ already in the session:
 ``copied_from``       identical file content in another path or repository, a header naming its origin, or code that
                       Code Reacher's duplicate detection finds near-identical (comments, docstrings and layout aside)
 ``tests_symbol``      a test that calls a symbol the other evidence defines, by Code Reacher's call graph; without an
-                      index of the repository, a test naming the symbol (the reason says which)
+                      index of the repository, a test naming the symbol (the reason says which). A name match
+                      only ever counts against independence: it never makes the test a second source (unknown)
 ``documents_symbol``  documentation naming a symbol the other evidence defines
 
 Each relationship records how it was decided, so a reviewer can see why two sources are, or are not, independent.
@@ -238,6 +239,12 @@ def independence(connection: sqlite3.Connection, a: tuple[str, int], b: tuple[st
     if "tests_symbol" in kinds and claim_kind != "BEHAVIOUR":
         return {"independent": False, "relationships": found,
                 "reason": "a test confirms only what the implementation does, not what it should do"}
+    if "tests_symbol" in kinds and not any(r["kind"] == "tests_symbol" and r["detail"].startswith("Code Reacher call graph")
+                                           for r in found):
+        # Without an index only the name matched: that the test exercises the code is not established, so it is not a
+        # second source for behaviour (unknown never counts towards CORROBORATED).
+        return {"independent": None, "relationships": found,
+                "reason": "the test only names the symbol (the code is not indexed), so it is not shown to exercise it"}
     types = {row[0] for row in connection.execute(
         "SELECT type FROM research_evidence_revision WHERE (evidence_id=? AND revision=?) OR (evidence_id=? AND revision=?)",
         (*a, *b))}

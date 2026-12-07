@@ -65,8 +65,10 @@ def indexed(tmp_path: Path):
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(text)
     git(root, "init", "-q", "-b", "main")
-    git(root, "add", ".")
+    git(root, "add", "orders")
     git(root, "commit", "-q", "-m", "shop")
+    git(root, "add", "tests")  # the tests come in their own change: not the same change as the code
+    git(root, "commit", "-q", "-m", "tests")
     info, _ = init_workspace(root, mode="existing")
     done = subprocess.run([str(DRIDH), "index", "--project", str(root)], capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stderr[-500:]
@@ -126,8 +128,10 @@ def test_without_an_index_the_name_match_is_used_and_says_so(tmp_path: Path) -> 
     (root / "orders" / "payments.py").write_text(REFUND)
     (root / "tests" / "test_payments.py").write_text(CALLING_TEST)
     git(root, "init", "-q", "-b", "main")
-    git(root, "add", ".")
+    git(root, "add", "orders")
     git(root, "commit", "-q", "-m", "plain")
+    git(root, "add", "tests")
+    git(root, "commit", "-q", "-m", "tests")
     info, _ = init_workspace(root, mode="existing")
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
         now = utc_now()
@@ -140,4 +144,15 @@ def test_without_an_index_the_name_match_is_used_and_says_so(tmp_path: Path) -> 
                                   path="tests/test_payments.py", lines=(4, 5), actor=ACTOR)
     found = {r["kind"]: r["detail"] for r in related(info, (a["evidence_id"], 1), (b["evidence_id"], 1))}
     assert "name match; the code is not indexed" in found["tests_symbol"]
+    with StateStore(info.state_db, info.workspace_id) as store:
+        verdict = relationships.independence(store.read(), (a["evidence_id"], 1), (b["evidence_id"], 1), "BEHAVIOUR")
+    assert verdict["independent"] is None  # a name match never counts like the call graph towards corroboration
+
+
+def test_a_test_the_call_graph_shows_exercising_the_code_is_a_second_source_for_behaviour(indexed) -> None:
+    impl = capture(indexed, "orders/payments.py", (4, 10))
+    test = capture(indexed, "tests/test_payments.py", (4, 5))
+    with StateStore(indexed.state_db, indexed.workspace_id) as store:
+        assert relationships.independence(store.read(), impl, test, "BEHAVIOUR")["independent"] is True
+        assert relationships.independence(store.read(), impl, test, "INTENT")["independent"] is False
     assert findings  # the module under test is findings' independence analysis; imported for its registration

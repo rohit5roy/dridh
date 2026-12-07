@@ -15,7 +15,7 @@ from dridh.workspace.layout import init_workspace
 
 ACTOR = "agent:dridh/researcher"
 IMPL = "def refund(order_id, amount):\n    if amount <= 0:\n        raise ValueError(amount)\n    return amount\n"
-TEST = "from orders.payments import refund\n\n\ndef test_refund_rejects_zero():\n    assert refund\n"
+TEST = "from orders.payments import refund\n\n\ndef test_refund_rejects_zero():\n    assert refund('o1', 0) is None\n"
 DOC = "# Payments\n\n`refund` returns the refunded amount and rejects amounts of zero or less.\n"
 
 
@@ -55,6 +55,15 @@ def project(tmp_path: Path):
                            "created_at, updated_at) VALUES ('RS-001', ?, 1, 'Refunds', 'codebase', '001-refunds', 'cli:t', ?, ?)",
                            (info.workspace_id, now, now))
     return info
+
+
+def index(info) -> None:
+    """Code Reacher's index of the project: whether a test exercises code is the call graph's to say (§5.4)."""
+    import sys
+
+    done = subprocess.run([str(Path(sys.executable).with_name("dridh")), "index", "--project", str(info.project_root)],
+                          capture_output=True, text=True, timeout=300, check=False)
+    assert done.returncode == 0, done.stderr[-500:]
 
 
 def cap(info, path: str, lines: tuple[int, int] | None = None, excerpts=None) -> str:
@@ -192,6 +201,7 @@ def test_lines_from_the_same_commit_are_one_change(project) -> None:
 
 
 def test_an_implementation_and_its_test_corroborate_behaviour_but_never_intent(project) -> None:
+    index(project)
     impl, test = cap(project, "orders/payments.py"), cap(project, "tests/test_payments.py")
     finding = corroborate(project, [impl, test], "BEHAVIOUR")
     assert finding["independence"]["qualifies"] is True
@@ -240,7 +250,15 @@ def test_two_repositories_are_independent_unless_one_vendors_or_copies_the_other
     assert corroborate(project, [impl, unrelated], "FACT")["independence"]["qualifies"]
 
 
+def test_without_an_index_a_test_that_names_the_code_is_no_second_source(project) -> None:
+    impl, test = cap(project, "orders/payments.py"), cap(project, "tests/test_payments.py")
+    with pytest.raises(DridhError) as refused:
+        corroborate(project, [impl, test], "BEHAVIOUR")
+    assert "not independent" in str(refused.value)
+
+
 def test_every_corroborated_finding_stores_the_analysis_that_qualified_it(project) -> None:
+    index(project)
     impl, test = cap(project, "orders/payments.py"), cap(project, "tests/test_payments.py")
     analysis = corroborate(project, [impl, test])["independence"]
     assert analysis["claim_kind"] == "BEHAVIOUR" and analysis["pairs"][0]["a"] == "EV-001@1"
