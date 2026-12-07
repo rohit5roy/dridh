@@ -619,8 +619,11 @@ def main() -> int:
                 run(["xdotool", "click", "5"], env=env)
             time.sleep(1)
             seen += " " + screen_text()
-        for _ in range(12):  # back to the top, where the decision buttons are
+        for _ in range(30):  # back to the top, where the decision buttons are
             run(["xdotool", "click", "4"], env=env)
+            time.sleep(0.5)
+            if "Request changes" in screen_text():
+                break
         time.sleep(1)
         reader = {"dialog": dialog_open(), "status": re.search(r"in revie|revision \d+\W+SHA-?2", seen) is not None,
                   "stale": re.search(r"Stale|changed since it was captured", seen) is not None,
