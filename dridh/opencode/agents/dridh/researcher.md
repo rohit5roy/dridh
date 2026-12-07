@@ -98,7 +98,7 @@ callees. Use `grep` or `glob` afterwards only for exact text. Finding code is no
    - `support`: how well the cited evidence substantiates the claim, apart from its classification: DIRECT (the source
      states it; required for VERIFIED and CORROBORATED), PARTIAL or INDIRECT (for INFERRED), CONTRADICTORY (for
      CONTESTED), NONE (for UNVERIFIED). If the evidence supports a claim only in part, record it INFERRED.
-   - A claim that something is absent ("nothing reads the timezone field") uses `claim_kind: ABSENCE` and `scope`: what
+   - A claim that something is absent ("nothing references the legacy configuration field") uses `claim_kind: ABSENCE` and `scope`: what
      you searched (files, folders, patterns). Absence is established only within that scope.
    - Keep observation, interpretation and recommendation apart: what a source says is VERIFIED; what you conclude
      from it is INFERRED; what should be done goes in `conclusions`, never in a finding.
