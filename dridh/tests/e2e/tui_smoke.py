@@ -691,8 +691,16 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
         keys("j")
     keys("Enter")
     smoke.wait("25-research-dossier", "Research RS-001 · revision 1", forbid=raw_json)
-    if "a approve" not in screen():
-        raise StepFailed("25-research-dossier: the decision keys are not offered for a dossier in review")
+    status = subprocess.run([str(dridh), "research", "status", "RS-001", "--json", "--project", str(project)],  # noqa: S603
+                            capture_output=True, text=True, timeout=60, check=False)
+    stored = json.loads(status.stdout or "{}")
+    stored = (stored.get("data", stored).get("dossier") or {})
+    shown = screen()
+    # c and x are always offered for a dossier in review; a only when its evidence is not stale (stale blocks approval).
+    offered = "c request changes" in shown and "x reject" in shown and (("a approve" in shown) != bool(stored.get("stale")))
+    if not offered:
+        raise StepFailed(f"25-research-dossier: the decision keys do not match the stored dossier (stale {stored.get('stale')}, "
+                         f"reasons {stored.get('stale_reasons')}); screen: {' / '.join(line.strip() for line in shown.splitlines() if 'scroll' in line)}")
     keys("Escape")
     keys("/dridh-research-stop RS-002")
     time.sleep(1)
