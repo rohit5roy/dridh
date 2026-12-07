@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The research acceptance report: every §14 item of the research design (docs/architecture/RESEARCH.md, revision 32)
+"""The research acceptance report: every §14 item of the research design (docs/architecture/RESEARCH.md, revision 33)
 mapped to the code and the tests that prove it, with the result of actually running those tests.
 
     python3 tests/acceptance/research_acceptance.py --out RESEARCH-ACCEPTANCE.md [--desktop steps.json] [--tui dir]
@@ -61,7 +61,7 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
     (None, t("SE", "start_lists_open_sessions_and_creates_another_only_when_told", "an_unavailable_mode_is_refused") + t("RO", "yes_to_research_starts_a_research_session_only", "a_research_problem_described_is_asked_about_and_nothing_is_created", "the_scenarios_cover_the_design_table", "an_explicit_comparison_from_the_codebase_starts_a_comparison_session", "a_comparison_needing_the_web_without_a_provider_opens_nothing_and_says_how_to_add_one") + t("SE", "the_cli_needs_the_kind_of_research_and_lists_what_is_available", "a_comparison_needing_the_web_without_a_search_provider_is_refused_with_how_to_set_one_up", "a_comparison_from_the_codebase_or_what_the_person_provides_works_without_a_search_provider"), [], [], "agents/dridh/coordinator.md; every routing row runs against the real OpenCode with a scripted model"),
     ("DESIGN", t("SE", "after_stop_every_operation_is_refused_earlier_work_stays_and_resume_continues", "status_is_the_one_payload_both_panels_show"), [], [], ""),
     ("DESIGN", t("SE", "b_missed_then_c_live_is_not_paired_with_b_but_replay_recovers_both"), ["the idle observation contract classifies each case exactly"], [], "research/executions.py"),
-    ("DESIGN", [], [], ["desktop:23-research-card", "tui:23-research-status"], "Both panels; decisions in both (revision 29)"),
+    ("DESIGN", [], [], ["desktop:23a-research-summary-on-overview", "desktop:23-research-card", "tui:23a-research-summary-on-overview", "tui:23-research-status"], "Both panels, each with its own Research tab (revision 33); decisions in both (revision 29)"),
     ("DESIGN", t("BR", "a_codebase_research_session_end_to_end_through_the_tool"), [], [], "First release adds no required dependency; research-web is an optional extra"),
     # --- agreed before R8 (24-28)
     ("DESIGN", t("WE", "only_the_first_provider_is_asked_unless_fallback_is_on", "a_discovery_record_can_never_be_cited"), [], [], "research/search.py"),
@@ -170,10 +170,10 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
     (None, t("DO", "the_cli_needs_an_interactive_terminal_and_records_nothing_otherwise", "decisions_are_refused_to_agents"), [], ["tui:33-research-wrong-confirmation", "tui:34-research-approved", "tui:35-research-changes-requested", "tui:36-research-rejected"], "a, c and x pressed; a wrong confirmation records nothing"),
     # --- UI desktop (121-126)
     (None, [], [], ["desktop:32-research-suggested-by-coordinator", "desktop:33-research-started-on-yes"], "The app's own conversation with the Dridh Coordinator on a scripted model: a suggestion starts nothing; the yes starts research with the disclosure on its card"),
-    (None, t("SE", "status_is_the_one_payload_both_panels_show"), [], ["desktop:23-research-card", "desktop:34-research-paused-cards"], "Open, stopped, in review, budget, interrupted, failed, outcome_unknown and awaiting_resume cards"),
+    (None, t("SE", "status_is_the_one_payload_both_panels_show"), [], ["desktop:23-research-card", "desktop:34a-research-paused-budget", "desktop:34b-research-paused-interrupted", "desktop:34c-research-paused-failed", "desktop:34d-research-paused-outcome-unknown", "desktop:34e-research-paused-awaiting-resume", "desktop:34-research-paused-cards"], "Open, stopped, in review, and each paused card on its own screen: budget, interrupted, failed, outcome_unknown and awaiting_resume"),
     (None, [], [], ["desktop:24-research-resumed", "desktop:25-research-stopped", "desktop:26-research-close-asks", "desktop:26a-research-kept"], ""),
-    (None, [], [], ["desktop:27-research-dossier-reader"], ""),
-    (None, t("DO", "stale_evidence_blocks_approval_but_not_request_changes_or_reject", "the_cli_refuses_a_stale_approval_before_asking_for_a_confirmation"), [], ["desktop:27-research-dossier-reader", "desktop:28-research-changes-requested-in-app", "desktop:29a-research-wrong-confirmation", "desktop:29-research-approved-in-app", "desktop:30-research-rejected-in-app"], ""),
+    (None, [], [], ["desktop:23b-research-in-all-documents", "desktop:27-research-dossier-reader"], "All documents keeps the Research group; the dossier opens from the Research tab"),
+    (None, t("DO", "stale_evidence_blocks_approval_but_not_request_changes_or_reject", "the_cli_refuses_a_stale_approval_before_asking_for_a_confirmation"), [], ["desktop:27-research-dossier-reader", "desktop:28-research-changes-requested-in-app-dialog", "desktop:28-research-changes-requested-in-app-challenge", "desktop:28-research-changes-requested-in-app", "desktop:29a-research-wrong-confirmation", "desktop:29-research-approved-in-app-challenge", "desktop:29-research-approved-in-app", "desktop:30-research-rejected-in-app"], "Each decision's dialog, Dridh's challenge and the result on the dossier's row are saved as screenshots"),
     (None, t("SE", "the_panels_show_what_the_research_established_by_classification", "one_budget_shows_only_when_it_matters") + t("DO", "an_unverified_finding_does_not_resolve_its_question"), [], ["desktop:26b-research-in-review-card"], ""),
     # --- both (127-128)
     (None, t("SE", "both_panels_read_the_same_research_status_from_ui_state"), [], ["tui:29-research-pause-reasons", "desktop:34-research-paused-cards"], "The same seeded state (research_fixture.py lifecycle) read on both panels against the one payload"),
@@ -216,7 +216,7 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
     (None, t("RV", "automatic_reviews_are_bounded_per_session_and_a_person_can_ask_for_one_more", "a_paused_or_over_budget_session_is_not_reviewed", "only_the_most_consequential_findings_up_to_the_cap_are_sent_and_the_rest_are_listed"), [], [], ""),
     (None, t("RV", "jev_is_disclosed_as_a_recipient_with_its_purpose_and_scope_before_it_receives_anything", "jev_enabled_after_the_session_started_is_not_sent_anything_until_it_has_been_shown", "a_model_change_for_jev_is_a_new_disclosure") + t("SE", "the_disclosure_lists_jev_only_when_its_advisory_review_applies"), [], [], "the dossier's Appendix D names the reviewer"),
     (None, t("RV", "generating_a_dossier_through_the_bridge_returns_the_review_for_the_researcher", "a_new_dossier_revision_needs_a_new_review_and_the_old_one_is_not_carried_forward"), [], [], "agents/dridh/researcher.md: what to do with a concern"),
-    (None, t("RV", "research_status_without_a_session_lists_the_projects_research_for_the_coordinator"), [], ["tui:23-research-status", "tui:25b-research-evidence-in-reader", "desktop:26b-research-in-review-card", "desktop:27-research-dossier-reader"], "One stored review, read by both panels: the card's headline and the reader's separate section (research_fixture.py seed_review)"),
+    (None, t("RV", "research_status_without_a_session_lists_the_projects_research_for_the_coordinator"), [], ["tui:23-research-status", "tui:25b-research-evidence-in-reader", "desktop:26b-research-in-review-card", "desktop:27a-research-jev-review-in-reader", "desktop:27-research-dossier-reader"], "One stored review, read by both panels: the card's headline and the reader's separate section (research_fixture.py seed_review)"),
     (None, t("RV", "the_review_corpus_can_be_answered_correctly_and_is_not_passed_by_calling_everything_fine"), [], [], "The live run on a real provider is recorded apart (tests/e2e/results/jev-review-eval); a scripted oracle shows the corpus can be answered, not that a model does"),
 ]
 
@@ -240,6 +240,10 @@ AS_BUILT = [
     "- Revision 32 builds Jev's advisory review of each dossier (R12): typed questions only, bound to the revision and hash, bounded, "
     "optional and never a decision, with the Researcher's feedback loop and a known-answer review corpus. It reverses revision 31, "
     "which had left Jev out; Jev is disclosed as a recipient only when its review applies.",
+    "- Revision 33 gives research its own Research tab in both panels (terminal key e; a side-panel tab beside Dridh in the "
+    "desktop app), with or without a feature; the Dridh overview keeps one summary line that opens it, and All documents "
+    "keeps the Research group. The real-app smokes save a screenshot of every research step, including each decision's "
+    "dialog and Dridh's typed confirmation.",
     "- Evidence views (R10): in the panels the evidence is shown inside the dossier (Appendix A, the evidence register; "
     "Appendix B, the evidence map), which the terminal smoke reaches in the reader; `dridh research evidence-view` gives "
     "the same as data with relationships and the graph. There is no separate evidence screen in the panels.",
@@ -347,7 +351,7 @@ def main() -> int:
     summary = " · ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
     Path(args.out).write_text("\n".join([
         "# Research acceptance report", "",
-        "Every item of the research design's §14 (revision 32), the proof for it, and the result of running that proof.",
+        "Every item of the research design's §14 (revision 33), the proof for it, and the result of running that proof.",
         "PASS means every referenced test passed in this run; DESIGN items are agreements, shown with the code that "
         "follows them and tests that hold it; PARTIAL and NOT BUILT say what is missing.", "",
         f"**{summary}**", "", *AS_BUILT, "",

@@ -123,7 +123,8 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
             onBack={() => setOpen(undefined)} refresh={live.refresh} onJourneys={() => setOpen("journeys")} />
         </Match>
         <Match when={live.state()}>
-          <Overview env={props.env} project={project()} state={live.state()} refresh={live.refresh} onOpen={(stage) => openDocument(stage)} onJourneys={() => setOpen("journeys")} />
+          <Overview env={props.env} project={project()} state={live.state()} refresh={live.refresh} onOpen={(stage) => openDocument(stage)} onJourneys={() => setOpen("journeys")}
+            onResearch={() => props.env.ctx.layout.open(`${props.env.ctx.id}:${RESEARCH_TAB}`, props.session)} />
         </Match>
       </Switch>
     </div>
@@ -133,7 +134,7 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
 /** The stages where discovery is what a person is waiting on: the status card shows in full. */
 const EARLY_STAGES = new Set(["INITIALISED", "CODEBASE_INDEXING", "IDEATION", "USE_CASE_REVIEW"])
 
-function Overview(props: { env: Env; project: string; state: Json; refresh: () => Promise<void>; onOpen: (stage: string) => void; onJourneys: () => void }) {
+function Overview(props: { env: Env; project: string; state: Json; refresh: () => Promise<void>; onOpen: (stage: string) => void; onJourneys: () => void; onResearch: () => void }) {
   const ui = props.env.ctx.ui
   const feature = () => props.state.feature
   const timeline = (): Json[] => props.state.timeline ?? []
@@ -213,7 +214,7 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
         </Show>
       </section>
 
-      <ResearchSection env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
+      <ResearchSummary env={props.env} state={props.state} onResearch={props.onResearch} />
 
       <DocumentTree env={props.env} project={props.project} state={props.state} onOpen={props.onOpen} />
 
@@ -355,23 +356,98 @@ function StatusCard(props: { env: Env; project: string; state: Json; refresh: ()
   )
 }
 
-/** One research session (RESEARCH.md §8.4): its state and reason in plain words, step, budget bars, what to do next,
- *  and only the controls its state allows. Stop is stored first, then OpenCode is asked to interrupt the turn. Research
- *  decisions are not made here in the first release: the panel shows the command instead. */
-/** Research on the overview at every stage of a feature: research is independent of features (RESEARCH.md §8.4). */
-function ResearchSection(props: { env: Env; project: string; state: Json; refresh: () => Promise<void> }) {
+/** The side-panel tab for research (revision 33), beside the Dridh tab. */
+export const RESEARCH_TAB = "research"
+
+/** The Dridh tab's one line about research: how many sessions and what waits for the person, and a button to the tab. */
+function ResearchSummary(props: { env: Env; state: Json; onResearch: () => void }) {
+  const ui = props.env.ctx.ui
+  const sessions = (): Json[] => props.state.research?.sessions ?? []
+  const waiting = () => sessions().filter((s) => s.state === "IN_REVIEW").length
+  const paused = () => sessions().filter((s) => s.state === "PAUSED").length
+  const line = () => sessions().length
+    ? [`${sessions().length} session${sessions().length === 1 ? "" : "s"}`, waiting() ? `${waiting()} dossier${waiting() === 1 ? "" : "s"} waiting for you` : "", paused() ? `${paused()} paused` : ""].filter(Boolean).join(" · ")
+    : "No research yet"
+  return (
+    <section class="dridh-status__line" aria-label="Research">
+      <strong class="dridh-small">Research</strong>
+      <span class="dridh-muted dridh-small">{line()}</span>
+      <ui.Button variant="ghost" size="small" icon="file-document" onClick={props.onResearch}>Open the Research tab</ui.Button>
+    </section>
+  )
+}
+
+/** The Research tab (RESEARCH.md §8.4, revision 33): research is its own lifecycle, not a stage of a feature, so its
+ *  sessions, dossiers and decisions have their own tab, with or without a feature. */
+export function ResearchPanel(props: { env: Env; session: MountedSession; screen: SessionScreen }) {
+  const ui = props.env.ctx.ui
+  const project = () => props.session.directory
+  const live = useDridhState(props.env, project)
+  return (
+    <div class="dridh">
+      <Switch>
+        <Match when={live.loading() && !live.state()}>
+          <div class="dridh-center"><ui.Loader size="large" /><span>Reading Dridh…</span></div>
+        </Match>
+        <Match when={live.error()?.code === "WORKSPACE_NOT_FOUND"}>
+          <div class="dridh-pad"><p class="dridh-muted">Set up Dridh for this project in the Dridh tab first.</p></div>
+        </Match>
+        <Match when={!live.state() && live.error()}>
+          <div class="dridh-pad"><Problem error={live.error()!} /></div>
+        </Match>
+        <Match when={live.state()}>
+          <ResearchTab env={props.env} project={project()} state={live.state()} refresh={live.refresh} />
+        </Match>
+      </Switch>
+    </div>
+  )
+}
+
+function ResearchTab(props: { env: Env; project: string; state: Json; refresh: () => Promise<void> }) {
   const { ctx } = props.env
   const ui = ctx.ui
+  const sessions = (): Json[] => props.state.research?.sessions ?? []
+  const dossiers = () => sessions().filter((s) => s.dossier)
+  const read = (session: string) => ctx.dialogs.open((dialog) => (
+    <ResearchReader env={props.env} project={props.project} session={session} close={() => dialog.close()} />
+  ))
   return (
-    <section class="dridh-stack dridh-stack--tight" aria-label="Research">
-      <h2 class="dridh-h2">Research</h2>
-      <For each={props.state.research?.sessions ?? []}>
-        {(r: Json) => <ResearchCard env={props.env} project={props.project} session={r} refresh={props.refresh} />}
-      </For>
-      <div><ui.Button variant="ghost" icon="file-document" onClick={() => ctx.dialogs.open((dialog) => (
+    <div class="dridh-pad dridh-stack">
+      <header class="dridh-head">
+        <div class="dridh-eyebrow">Dridh</div>
+        <h1 class="dridh-title">Research</h1>
+        <p class="dridh-muted">Evidence first, decisions second. Research is its own lifecycle, with or without a feature.</p>
+      </header>
+      <div><ui.Button variant="contrast" icon="plus" onClick={() => ctx.dialogs.open((dialog) => (
         <ResearchStartDialog env={props.env} project={props.project} close={() => dialog.close()} done={props.refresh} />
       ))}>Start research</ui.Button></div>
-    </section>
+      <section class="dridh-stack dridh-stack--tight" aria-labelledby="dridh-research-sessions">
+        <h2 class="dridh-h2" id="dridh-research-sessions">Sessions</h2>
+        <Show when={sessions().length} fallback={<p class="dridh-muted">No research yet. Start research, or ask the Coordinator: it suggests research when a question needs evidence.</p>}>
+          <For each={sessions()}>
+            {(r: Json) => <ResearchCard env={props.env} project={props.project} session={r} refresh={props.refresh} />}
+          </For>
+        </Show>
+      </section>
+      <section class="dridh-stack dridh-stack--tight" aria-labelledby="dridh-research-dossiers">
+        <h2 class="dridh-h2" id="dridh-research-dossiers">Dossiers</h2>
+        <Show when={dossiers().length} fallback={<p class="dridh-muted">No dossier yet. A dossier appears when the Researcher has generated one for your decision.</p>}>
+          <div class="dridh-tree-card" role="list" aria-label="Research dossiers">
+            <For each={dossiers()}>
+              {(r: Json) => (
+                <button type="button" role="listitem" class="dridh-tree__row" onClick={() => read(r.session_id)} title={`Read the dossier of ${r.session_id}`}>
+                  <ui.Icon name="file-document" size="small" />
+                  <span class="dridh-mono dridh-tree__name">{String(r.folder).split("/").at(-1)}/</span>
+                  <span class="dridh-muted">{r.session_id} · revision {r.dossier.revision}</span>
+                  <span class={`dridh-tree__status dridh-tree__status--${r.dossier.stale ? "attention" : r.dossier.status === "APPROVED" ? "success" : r.dossier.status === "REJECTED" ? "danger" : "attention"}`}>
+                    {String(r.dossier.status).replace("_", " ").toLowerCase()}{r.dossier.stale ? " · stale" : ""}</span>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+      </section>
+    </div>
   )
 }
 

@@ -1,6 +1,6 @@
 # Research (design, R0)
 
-> **Status: built. Revision 32.** This is the R0 deliverable: the decisions, contracts and boundaries agreed before any
+> **Status: built. Revision 33.** This is the R0 deliverable: the decisions, contracts and boundaries agreed before any
 > code was written. It is implemented in the same change (M and R1–R12); how to use it is in
 > [RESEARCH-USE.md](RESEARCH-USE.md), and every §14 item with its proof is in
 > [RESEARCH-ACCEPTANCE.md](RESEARCH-ACCEPTANCE.md). Revision 2 added migrations and migration-aware
@@ -75,6 +75,9 @@
 > a session opens when no search provider is configured (§3.1, §8.4). Revision 32 builds Jev's advisory review of each
 > dossier (R12, §5.6), reversing revision 31's decision to leave it out: Jev reviews analytically, after Dridh's
 > deterministic validation and before the person decides, and is disclosed as a recipient only when its review applies.
+> Revision 33 gives research its own **Research tab** in both panels (§8.3, §8.4): research is a lifecycle of its own (§1),
+> not a stage of a feature, so its sessions, dossiers and decisions no longer sit inside a feature's overview; the
+> overview keeps a one-line summary that opens the tab, and the document tree keeps its Research group.
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -1130,8 +1133,8 @@ everything it cites must have been captured and registered by Dridh.
 The tree (`dridh documents tree`, `/dridh-files`, All documents) gains a **Research** group beside the features, one
 entry per session folder, each showing its **document** status: in review, approved, rejected, or **stale** (§5.2).
 
-The **activity** of a session is shown separately, in `dridh research status` and in the panels' Dridh status (as
-other work is today): running, paused (with the reason), stopped, or closed, with the **Stop** and **Resume** controls
+The **activity** of a session is shown separately, in `dridh research status` and in each panel's **Research tab**
+(revision 33; the Dridh overview shows only a one-line summary that opens it): running, paused (with the reason), stopped, or closed, with the **Stop** and **Resume** controls
 of §3.2, derived from the one stored state and its reason (§3.2): open or running, paused for a budget, stopped by
 you, interrupted, or closed. A session's document status and its activity are different things: a dossier can be
 approved while its session is closed, and a running session has no dossier yet.
@@ -1169,9 +1172,10 @@ needs the person:
 |---|---|---|
 | Start | The Coordinator suggests research and the person answers (§3.1); or `/dridh-research` with the question, which asks the kind of research (and, for comparison, technology and feasibility, where the evidence comes from) unless `--mode`/`--source` give them (revision 31) | The Coordinator suggests research and the person answers (§3.1). A **Start research** button comes with R6, beside Start a feature; its dialog asks the same (revision 31) |
 | Disclosure before the first invocation | Shown in the panel and in the Coordinator's start line (§3.1) | Shown in the panel's research card before the Researcher runs (§3.1) |
-| Live status | The DRIDH status block shows the research session: step, the card's lines above, running or paused with its reason | A **Research** section on the overview at every stage of a feature, one card per session with the same lines |
+| Where research lives (revision 33) | A **Research** tab in the panel (key `e`), beside Overview, with or without a feature: every session, the dossiers, start and decisions. The overview keeps one summary line that names the tab | A **Research** tab in the side panel, beside the Dridh tab, with or without a feature. The overview keeps one summary line with a button that opens the tab |
+| Live status | The Research tab shows each session: step, the card's lines above, running or paused with its reason | The Research tab shows one card per session with the same lines |
 | Stop, resume, close | Panel actions and `/dridh-research-stop`, `-resume`, `-close`, each naming the session | **Stop**, **Resume** and **Close** buttons on the research card (close asks for confirmation) |
-| Documents | `/dridh-files` shows the **Research** group (§8.3) | **All documents** shows the **Research** group (§8.3) |
+| Documents | The Research tab lists every dossier with its document status; `/dridh-files` still shows the **Research** group (§8.3) | The Research tab lists every dossier with its document status; **All documents** still shows the **Research** group (§8.3) |
 | Reading a dossier | Opens in the panel's reader: sections, findings with their classification, evidence references with location and capture time, validation status, stale markers | Opens in the panel's reading view, with the same content, Mermaid diagrams drawn |
 | Decide | Approve, reject, request changes with the typed confirmation (§9) | **Approve**, **Request changes** and **Reject** on the research card and in the reading view, with the same typed confirmation in the app (§9). Approve is disabled while cited evidence is stale |
 | Comparison (R8) | The scorecard as a table: score ranges, missing cells, assumptions | The scorecard with ranges drawn, missing cells and assumptions marked |
@@ -1515,7 +1519,7 @@ it:
   that builds it (§12):
   - Terminal panel:
     - [ ] `/dridh-research` starts the correct workflow, and the disclosure is on screen before the Researcher runs
-    - [ ] The status block shows running, paused (each reason), and closed exactly as stored
+    - [ ] The Research tab shows running, paused (each reason), and closed exactly as stored
     - [ ] Stop, resume and close from the panel change the stored state, and only the allowed controls are offered
     - [ ] `/dridh-files` shows the Research group with the right document status, including stale
     - [ ] A dossier opens in the reader with findings, classifications, evidence references and validation status

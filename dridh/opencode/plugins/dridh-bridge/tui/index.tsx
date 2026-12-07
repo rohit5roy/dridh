@@ -823,9 +823,7 @@ export default Plugin.define({
             <text>{`Discovery ${state().discovery.answered}/${state().discovery.total}  `}<span style={{ fg: c.ok }}>{"█".repeat(state().discovery.answered)}</span><span style={{ fg: c.muted }}>{"░".repeat(state().discovery.total - state().discovery.answered)}</span>
               <span style={{ fg: c.muted }}>{state().discovery.next_label ? `  next: ${state().discovery.next_label}` : ""}</span></text>
           </Show>
-          <For each={state()?.research?.sessions ?? []}>
-            {(r: Json) => <ResearchLines session={r} />}
-          </For>
+          <Show when={researchSummary()}><text fg={c.muted}>{researchSummary()}</text></Show>
           <Show when={state()?.trigger?.text}><text fg={c.muted}>{state().trigger.text}</text></Show>
           <Show when={state()?.trigger?.start?.available}><text fg={c.accent}>{state().trigger.start.kind === "feature" ? "/dridh-feature starts a feature now." : "/dridh-feature starts discovery now."}</text></Show>
           <Show when={state()?.trigger?.start && !state().trigger.start.available && state().trigger.start.blocked}><text fg={c.warn}>{state().trigger.start.blocked}</text></Show>
@@ -833,7 +831,44 @@ export default Plugin.define({
       </Show>
     )
 
-    /** One research session in the status block (RESEARCH.md §8.4): state with its reason in plain words, step, budget,
+    /** The overview's one line about research (revision 33): how many sessions, what waits for the person, and the tab. */
+    const researchSummary = () => {
+      const sessions: Json[] = state()?.research?.sessions ?? []
+      if (!sessions.length) return ""
+      const waiting = sessions.filter((s) => s.state === "IN_REVIEW").length
+      const paused = sessions.filter((s) => s.state === "PAUSED").length
+      const parts = [`${sessions.length} session${sessions.length === 1 ? "" : "s"}`, waiting ? `${waiting} dossier${waiting === 1 ? "" : "s"} waiting for you` : "", paused ? `${paused} paused` : ""]
+      return `Research: ${parts.filter(Boolean).join(" · ")} · e opens the Research tab`
+    }
+
+    /** The Research tab (RESEARCH.md §8.4, revision 33): every research session with its state and next step, and every
+     *  dossier with its document status, with or without a feature. 1-9 open a session's dossier in the reader. */
+    function ResearchListBody(props: { active: () => boolean }) {
+      const sessions = (): Json[] => state()?.research?.sessions ?? []
+      useKeyboard((key) => {
+        if (!props.active()) return
+        const n = Number(key.name)
+        if (Number.isInteger(n) && n >= 1 && n <= sessions().length) show({ name: "research", data: { session: sessions()[n - 1].session_id } })
+      })
+      return (
+        <box flexDirection="column" gap={1}>
+          <text><b>Research</b><span style={{ fg: c.muted }}>{"  evidence first, decisions second · its own lifecycle, not a stage of a feature"}</span></text>
+          <Show when={sessions().length} fallback={<text fg={c.muted}>No research yet. /dridh-research with a question starts a session; the Coordinator can also suggest one.</text>}>
+            <For each={sessions()}>
+              {(r: Json, i) => (
+                <box flexDirection="column">
+                  <text fg={c.accent}>{`${i() + 1}.`}<span style={{ fg: c.muted }}>{r.dossier ? `  dossier revision ${r.dossier.revision}: ${String(r.dossier.status ?? "").replace("_", " ").toLowerCase()}${r.dossier.stale ? " · stale" : ""}` : "  no dossier yet"}</span></text>
+                  <ResearchLines session={r} />
+                </box>
+              )}
+            </For>
+          </Show>
+          <text fg={c.muted}>{`${sessions().length ? `1-${Math.min(9, sessions().length)} read a dossier · ` : ""}/dridh-research starts research · /dridh-files lists every document`}</text>
+        </box>
+      )
+    }
+
+    /** One research session in the Research tab (RESEARCH.md §8.4): state with its reason in plain words, step, budget,
      *  what to do next, and only the controls the state allows. */
     function ResearchLines(props: { session: Json }) {
       const r = () => props.session
@@ -1668,6 +1703,7 @@ export default Plugin.define({
         if (key.name === "x") return void decide("reject")
         if (key.name === "c") return void decide("request-changes")
         if (key.name === "r") return void load()
+        if (key.name === "b") return show({ name: "research" })
       })
       return (
         <Show when={view()} fallback={<text fg={problem() ? c.bad : c.muted}>{problem() ?? "Loading…"}</text>}>
@@ -1676,7 +1712,7 @@ export default Plugin.define({
               <text flexShrink={0}><span style={{ fg: c.heading }}><b>{`Research ${props.session} · revision ${view().dossier.revision}`}</b></span>
                 <span style={{ fg: view().dossier.status === "APPROVED" ? c.ok : view().dossier.status === "REJECTED" ? c.bad : c.warn }}>{`  ${String(view().dossier.status).replace("_", " ").toLowerCase()}`}</span>
                 <span style={{ fg: c.warn }}>{view().dossier.stale ? "  · stale: its evidence changed" : ""}</span></text>
-              <text fg={c.muted} flexShrink={0}>{`j/k scroll · r refresh${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""}`}</text>
+              <text fg={c.muted} flexShrink={0}>{`j/k scroll · r refresh · b research list${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""}`}</text>
               <Show when={inReview() && view().dossier.stale}><text fg={c.warn} flexShrink={0}>Approval is blocked while cited evidence is stale; request changes or reject.</text></Show>
               {/* fills the space left and scrolls inside it; without shrinking it grows to the dossier's height and cannot scroll */}
               <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} flexShrink={1} minHeight={0} border borderColor={c.border} paddingLeft={1}>
@@ -1702,7 +1738,7 @@ export default Plugin.define({
 
     // ------------------------------------------------------------------ the session panel
 
-    const TABS: [View["name"], string][] = [["overview", "Overview"], ["document", "Document"], ["checklist", "Checklist"], ["lot", "Lots"], ["coverage", "Coverage"], ["files", "Files"], ["metrics", "Metrics"]]
+    const TABS: [View["name"], string][] = [["overview", "Overview"], ["research", "Research"], ["document", "Document"], ["checklist", "Checklist"], ["lot", "Lots"], ["coverage", "Coverage"], ["files", "Files"], ["metrics", "Metrics"]]
 
     ctx.ui.slot({
       append: "session.panel",
@@ -1713,7 +1749,7 @@ export default Plugin.define({
             useKeyboard((key) => {
               if (!input.focused) return
               if (key.name === "escape") return input.close()
-              const tab = { o: "overview", ...(panelView().name === "document" ? {} : { d: "document" }), h: "checklist", ...(panelView().name === "lot" ? {} : { l: "lot" }), m: "metrics", v: "coverage", t: "files" }[key.name as "o"] as View["name"] | undefined
+              const tab = { o: "overview", e: "research", ...(panelView().name === "document" ? {} : { d: "document" }), h: "checklist", ...(panelView().name === "lot" ? {} : { l: "lot" }), m: "metrics", v: "coverage", t: "files" }[key.name as "o"] as View["name"] | undefined
               if (tab && tab !== panelView().name) {
                 if (tab === "lot") return openLot()
                 if (tab === "document") return show({ name: "document", data: { stage: openReviewKey() ?? action()?.stage_key ?? "design" } })
@@ -1735,6 +1771,7 @@ export default Plugin.define({
                 <Show when={panelView().name === "metrics"}><MetricsBody active={active} /></Show>
                 <Show when={panelView().name === "coverage"}><CoverageBody active={active} narrow={input.width < 110} /></Show>
                 <Show when={panelView().name === "files"}><FilesBody active={active} /></Show>
+                <Show when={panelView().name === "research" && !panelView().data?.session}><ResearchListBody active={active} /></Show>
                 <Show when={panelView().name === "research" && panelView().data?.session} keyed>
                   {(session: string) => <ResearchBody session={session} active={active} width={() => input.width} />}
                 </Show>
@@ -1777,7 +1814,7 @@ export default Plugin.define({
     ctx.ui.router.register({ name: "metrics", render: () => <Page title="metrics"><MetricsBody active={always} /></Page> })
     ctx.ui.router.register({ name: "coverage", render: () => <Page title="coverage"><CoverageBody active={always} /></Page> })
     ctx.ui.router.register({ name: "files", render: () => <Page title="documents"><FilesBody active={always} /></Page> })
-    ctx.ui.router.register({ name: "research", render: (input) => <Page title="research"><ResearchBody session={input.data?.session} active={always} width={() => (ctx.renderer.width ?? 160) - 4} /></Page> })
+    ctx.ui.router.register({ name: "research", render: (input) => <Page title="research">{input.data?.session ? <ResearchBody session={input.data.session} active={always} width={() => (ctx.renderer.width ?? 160) - 4} /> : <ResearchListBody active={always} />}</Page> })
 
     /** A view in the home-screen dialog: the same bodies as the pages, closed with esc or q. */
     function homeView(view: View): Json {
@@ -1789,7 +1826,7 @@ export default Plugin.define({
       if (view.name === "metrics") return <Page title="metrics" close={close}><MetricsBody active={always} /></Page>
       if (view.name === "coverage") return <Page title="coverage" close={close}><CoverageBody active={always} /></Page>
       if (view.name === "files") return <Page title="documents" close={close}><FilesBody active={always} /></Page>
-      if (view.name === "research") return <Page title="research" close={close}><ResearchBody session={view.data?.session} active={always} width={width} /></Page>
+      if (view.name === "research") return <Page title="research" close={close}>{view.data?.session ? <ResearchBody session={view.data.session} active={always} width={width} /> : <ResearchListBody active={always} />}</Page>
       return <Page title="overview" close={close}><OverviewBody active={always} /></Page>
     }
 

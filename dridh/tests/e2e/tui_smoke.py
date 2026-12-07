@@ -51,7 +51,8 @@ WIDTH, HEIGHT = 320, 87
 SESSION = "dridh-tui-smoke"
 OPENCODE_SESSION = "ses_0123456789abcdef0123456789"
 OTHER_FILES = 1500
-PANEL_HEADER = re.compile(r"Dridh\s+Overview\s+Document\s+Checklist\s+Lots\s+Coverage\s+(Files\s+)?Metrics")
+# The panel's tab row; Research has its own tab beside Overview (RESEARCH.md §8.4, revision 33).
+PANEL_HEADER = re.compile(r"Dridh\s+Overview\s+Research\s+Document\s+Checklist\s+Lots\s+Coverage\s+(Files\s+)?Metrics")
 
 # --------------------------------------------------------------------------- rendering
 
@@ -661,7 +662,8 @@ def research_state(database: Path, session: str) -> tuple[str, str | None]:
 
 
 def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
-    """Research in the terminal panel (RESEARCH.md §8.4): the status block shows each session as stored, the Files view
+    """Research in the terminal panel (RESEARCH.md §8.4): the overview keeps one line about research, the Research tab
+    (revision 33) shows each session as stored, the Files view
     lists the Research group with the dossier's status, the reader opens the dossier, and /dridh-research-stop and
     -resume change the stored state, which the panel then shows."""
     raw_json = ('"ok"', '"error":')
@@ -677,6 +679,10 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
     keys("/dridh")
     time.sleep(1)
     keys("Enter")
+    smoke.wait("23a-research-summary-on-overview", "Research: 2 sessions", forbid=raw_json)
+    if "e opens the Research tab" not in screen() or "Research RS-002" in screen():
+        raise StepFailed("23a-research-summary-on-overview: the overview should name the Research tab, not list the sessions")
+    research_tab()
     smoke.wait("23-research-status", "Research RS-002", forbid=raw_json)
     shown = screen()
     for needle in ("Research RS-001  Dossier in review", "/dridh-research-stop", "2 findings · 2 verified", "Validation passing",
@@ -733,6 +739,7 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
     keys("/dridh")
     time.sleep(1)
     keys("Enter")
+    research_tab()
     smoke.wait("26-research-stopped", "Stopped by you", forbid=raw_json)
     keys("Escape")
     keys("/dridh-research-resume RS-002")
@@ -757,6 +764,18 @@ def fixture(dridh: Path, kind: str, project: Path, step: str) -> dict:
     if done.returncode != 0:
         raise StepFailed(f"{step}: seeding failed: {done.stderr[-800:]}")
     return json.loads(done.stdout)
+
+
+def research_tab() -> None:
+    """The panel's Research tab (key e): research has its own tab beside Overview (RESEARCH.md §8.4, revision 33).
+    Waits for the panel to be open (it takes the keys only once it is), then for the tab's own heading line."""
+    if not until(lambda: PANEL_HEADER.search(screen()) is not None, 30):
+        raise StepFailed(f"research tab: the Dridh panel did not open; screen ends {screen()[-600:]!r}")
+    for _ in range(3):
+        keys("e")
+        if until(lambda: "evidence first, decisions second" in screen(), 10):
+            return
+    raise StepFailed(f"research tab: the Research tab did not open; screen ends {screen()[-600:]!r}")
 
 
 def open_panel(project: Path) -> None:
@@ -833,6 +852,7 @@ def capture_research_start(smoke: Smoke, database: Path) -> None:
     keys("/dridh")
     time.sleep(1)
     keys("Enter")
+    research_tab()
     smoke.wait("28b-research-disclosed-in-status", "Research goes to:", forbid=raw_json)
 
 
@@ -848,6 +868,7 @@ def capture_research_pauses(smoke: Smoke, project: Path, dridh: Path) -> None:
     raw_json = ('"ok"', '"error":')
     seeded = fixture(dridh, "lifecycle", project, "29-research-pause-reasons")
     open_panel(project)
+    research_tab()
     smoke.wait("29-research-pause-reasons", "Research RS-005", forbid=raw_json)
     shown = screen()
     for reason, text in PAUSE_TEXT.items():
@@ -910,6 +931,7 @@ def _live_stop(smoke: Smoke, database: Path) -> None:
     keys("/dridh")
     time.sleep(1)
     keys("Enter")
+    research_tab()
     smoke.wait("30-research-live-turn", "● Research RS-006")
     keys("Escape")
     keys("/dridh-research-stop RS-006")
@@ -926,6 +948,7 @@ def _live_stop(smoke: Smoke, database: Path) -> None:
     keys("/dridh")
     time.sleep(1)
     keys("Enter")
+    research_tab()
     smoke.wait("31-research-live-stopped", "Stopped by you")
 
 
@@ -940,6 +963,7 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
     seeded = fixture(dridh, "decisions", project, "32-research-decision")
     database = project / ".opencode" / "dridh" / "state" / "dridh.sqlite"
     open_panel(project)
+    research_tab()
     smoke.wait("32-research-decision", "Research RS-004", forbid=raw_json)
 
     def decide(session: str, key: str, step: str, *, reason: str = "", wrong: bool = False) -> None:
@@ -948,23 +972,29 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         time.sleep(1)
         keys("Enter")
         smoke.wait(f"{step}-reader", f"Research {session} · revision 1", forbid=raw_json, capture=False)
+        smoke.save_plain(f"{step}-reader")  # the dossier with its decision keys
         keys(key)
         smoke.wait(f"{step}-reviewer", "Reviewer", capture=False)
         if REVIEWER not in screen():
             type_fully(REVIEWER)
+        smoke.save_plain(f"{step}-reviewer")  # the reviewer's name typed, before it is submitted
         keys("Enter")
         if reason:
             smoke.wait(f"{step}-reason", "Recorded with the decision.", capture=False)
-            for _ in range(3):  # the reason must reach the dialog before Enter submits it
+            for attempt in range(3):  # the reason must reach the dialog before Enter submits it
                 type_fully(reason)
+                if attempt == 0:
+                    smoke.save_plain(f"{step}-reason")  # the reason typed, before it is submitted
                 keys("Enter")
                 if until(lambda: "OpenCode steps aside" in screen(), 10) or "Recorded with the decision." not in screen():
                     break
         smoke.wait(f"{step}-dialog", "OpenCode steps aside", capture=False)
+        smoke.save_plain(f"{step}-dialog")
         keys("Enter")
         verb = {"a": "approve", "c": "request changes", "x": "reject"}[key]
         # The terminal still shows earlier commands: read only what this decision's own confirmation printed.
         smoke.wait(f"{step}-confirmation", f"Type exactly: {verb} {session} ", timeout=90, capture=False)
+        smoke.save_plain(f"{step}-confirmation")  # Dridh's challenge, before anything is typed
         phrase = re.findall(rf"Type exactly: ({verb} {session} .+)", screen())[-1].strip()
         if "revision 1" not in phrase:
             raise StepFailed(f"{step}: the confirmation {phrase!r} does not name the revision")

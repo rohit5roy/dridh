@@ -429,10 +429,50 @@ def main() -> int:
         hold("research")
         click(BACK, 5)  # from the use cases document back to the overview
         time.sleep(6)  # the panel refreshes every 5 seconds
-        run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
-        for _ in range(60):  # the research cards are in the status card near the top: start there and read downwards
-            run(["xdotool", "click", "4"], env=env)
-        time.sleep(1)
+
+        def ocr_ids(text: str) -> str:
+            """Session IDs as OCR read them, with the usual misreadings in their digits undone (RS-OOS is RS-005)."""
+            return re.sub(r"RS-[0-9OSDo]{3}", lambda m: "RS-" + m.group(0)[3:].upper().translate(str.maketrans("OSD", "050")), text)
+
+        def to_top() -> None:
+            run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+            for _ in range(60):
+                run(["xdotool", "click", "4"], env=env)
+            time.sleep(1)
+
+        def bring_into_view(*patterns: str, scrolls: int = 30) -> str:
+            """Scroll the panel from the top until every regular expression matches the screen being shown, and return
+            that screen's text: a step's screenshot then shows what the step checks."""
+            to_top()
+            for _ in range(scrolls):
+                text = ocr_ids(screen_text())
+                if all(re.search(p, text) for p in patterns):
+                    return text
+                for _ in range(2):
+                    run(["xdotool", "click", "5"], env=env)
+                time.sleep(1)
+            return ""
+
+        # 23a: the Dridh tab keeps one line about research and a button to the Research tab; no research cards here.
+        overview = bring_into_view(r"Open the Research tab")
+        summary = {"summary line": re.search(r"Research\W+\d+ sessions?", overview) is not None,
+                   "button": "Open the Research tab" in overview, "no cards on the overview": "Stopped by you" not in overview}
+        step("23a-research-summary-on-overview", all(summary.values()), f"on screen {summary}")
+        # 23b: All documents on the Dridh tab still has the Research group, with the stale dossier marked (§8.3).
+        tree = bring_into_view(r"in review\W+stale", r"stale: its evidence changed")
+        group = {"research group": re.search(r"RS-\d{3} · in review · stale|RS-\d{3}\W+in review\W+stale", tree) is not None,
+                 "stale marker": "stale: its evidence changed" in tree}
+        step("23b-research-in-all-documents", all(group.values()), f"on screen {group}")
+
+        def research_tab() -> None:
+            """Click the side panel's Research tab, found by OCR in the tab strip above the tab's own heading."""
+            tab = sorted((x, y) for w, x, y in screen_words() if w.strip(".,:…") == "Research" and y < 95)
+            if not tab:
+                raise Failed("no Research tab in the side panel")
+            click(tab[0], 4)
+            to_top()
+
+        research_tab()
 
         def research_state(session: str) -> tuple[str, list[str]]:
             rows = {r["session_id"]: r for r in (state().get("research") or {}).get("sessions") or []}
@@ -500,18 +540,12 @@ def main() -> int:
         step("26a-research-kept", not dialog_open() and kept == ("Stopped by you", ["resume", "close"]),
              f"dialog closed {not dialog_open()}; {ids['stopped']} kept: {kept}")
 
-        seen = ""  # down from the cards to the All documents tree, reading every screen on the way
-        for _ in range(12):
-            seen += " " + screen_text()
-            if "stale: its evidence changed" in seen:
-                break
-            for _ in range(2):
-                run(["xdotool", "click", "5"], env=env)
-            time.sleep(1)
+        seen = bring_into_view(r"Jev review.*advice", r"Request changes")  # the in-review card, all on one screen
         card = {"dossier in review": re.search(r"[Dd]ossier in review", seen) is not None,
                 "request changes button": "Request changes" in seen, "reject button": "Reject" in seen,
                 "no terminal command": "dridh research approve" not in seen,
-                "quality line": re.search(r"\d+ finding.* verified", seen) is not None, "tree stale": "stale" in seen,
+                "quality line": re.search(r"\d+ finding.* verified", seen) is not None,
+                "stale warning": re.search(r"Evidence changed since capture|stale", seen) is not None,
                 "jev review on the card": re.search(r"Jev review.*advice", seen) is not None and "2 concerns" in seen}
         step("26b-research-in-review-card", all(card.values()), f"on screen {card}")
         def ocr_id(word: str) -> str:
@@ -580,33 +614,40 @@ def main() -> int:
             d = state_of(session)["dossier"]
             return f"{verb.replace('-', ' ')} {session} revision {d['revision']} {d['markdown_sha256'][:12]}"
 
-        def decision_flow(session: str, verb: str, reason: str, typed: str) -> bool:
-            """In the open reading view: the decision button, your name (and reason), then the typed confirmation.
-            Returns whether Dridh's challenge was shown."""
+        def decision_flow(session: str, verb: str, reason: str, typed: str, label: str) -> bool:
+            """In the open reading view: the decision button, your name (and reason), then the typed confirmation, each
+            screen saved as a step of `label`. Returns whether Dridh's challenge was shown."""
             click(reader_button(verb), 3)
             keys("ctrl+a")
             type_text(REVIEWER)
             if reason:
                 keys("Tab")
                 type_text(reason)
+            step(f"{label}-dialog", dialog_open(), f"{verb}: reviewer {REVIEWER!r}{f' and reason {reason!r}' if reason else ''} typed")
             keys("Return", wait=6)  # Continue: Dridh starts the command and shows what to type
             asked = "type exactly" in screen_text()
+            step(f"{label}-challenge", asked, "Dridh's typed confirmation is asked, naming the session, revision and hash")
             type_text(typed)
+            step(f"{label}-typed", dialog_open(), f"typed {typed!r}")
             keys("Return", wait=6)
             return asked
 
-        def decide_in_app(session: str, verb: str, reason: str = "", wrong_first: bool = False) -> tuple[bool, bool]:
+        def decide_in_app(session: str, verb: str, label: str, reason: str = "", wrong_first: bool = False) -> tuple[bool, bool]:
             refused = True
             if wrong_first:  # a wrong confirmation: refused, nothing recorded; then the person starts again
-                asked_wrong = decision_flow(session, verb, reason, f"{verb} something else")
+                wrong = f"{label.split('-')[0]}a-research-wrong-confirmation"
+                asked_wrong = decision_flow(session, verb, reason, f"{verb} something else", wrong)
                 refused = asked_wrong and state_of(session)["state"] == "IN_REVIEW" and re.search(
                     r"did not match|Nothing was changed|type the confirmation exactly as shown", screen_text()) is not None
-                step(f"{'29a' if verb == 'approve' else '2xa'}-research-wrong-confirmation", refused,
-                     f"challenge shown {asked_wrong}; refused and nothing recorded {refused}")
+                step(wrong, refused, f"challenge shown {asked_wrong}; refused and nothing recorded {refused}")
                 keys("Escape", wait=2)
                 if "Request changes" not in screen_text():
                     open_reader(session)
-            return decision_flow(session, verb, reason, phrase(session, verb)), refused
+            return decision_flow(session, verb, reason, phrase(session, verb), label), refused
+
+        def row_shows(session: str, status: str) -> bool:
+            """After a decision: the dossier's row on the Research tab, brought into view, shows its new status."""
+            return bool(bring_into_view(rf"{session}\W+revision \d+\W+{status}"))
 
         # 27: the stale dossier in the reading view: status, the stale warning, findings, and Approve disabled.
         text = open_reader(ids["in_review"])
@@ -619,6 +660,12 @@ def main() -> int:
                 run(["xdotool", "click", "5"], env=env)
             time.sleep(1)
             seen += " " + screen_text()
+        # 27a: a picture of Jev's separate section with the Researcher's answer, as the person sees it (bottom of the
+        # reader), checked on the screen being saved, not on everything read while scrolling.
+        current = screen_text()
+        review_on_screen = {"researcher response": re.search(r"(?i)addressed", current) is not None,
+                            "jev's table": re.search(r"(?i)\bjev", current) is not None}
+        step("27a-research-jev-review-in-reader", all(review_on_screen.values()), f"on screen {review_on_screen}")
         for _ in range(30):  # back to the top, where the decision buttons are
             run(["xdotool", "click", "4"], env=env)
             time.sleep(0.5)
@@ -635,34 +682,42 @@ def main() -> int:
         step("27-research-dossier-reader", all(reader.values()), f"reading view {reader}")
 
         # 28: request changes on the stale dossier, in the app.
-        asked, _ = decide_in_app(ids["in_review"], "request-changes", reason="Re-capture the changed refund code")
+        asked, _ = decide_in_app(ids["in_review"], "request-changes", "28-research-changes-requested-in-app",
+                                 reason="Re-capture the changed refund code")
         after = state_of(ids["in_review"])
-        step("28-research-changes-requested-in-app", asked and after["state"] == "OPEN",
-             f"challenge shown {asked}; {ids['in_review']} is {after['state']}")
+        keys("Escape", wait=2)
+        shown_row = row_shows(ids["in_review"], "changes requested")
+        step("28-research-changes-requested-in-app", asked and after["state"] == "OPEN" and shown_row,
+             f"challenge shown {asked}; {ids['in_review']} is {after['state']}; row shows it {shown_row}")
         keys("Escape", wait=2)
 
         # 29: approve a fresh dossier: a wrong confirmation records nothing, the right one approves.
         open_reader(ids["to_approve"])
-        asked, refused = decide_in_app(ids["to_approve"], "approve", wrong_first=True)
+        asked, refused = decide_in_app(ids["to_approve"], "approve", "29-research-approved-in-app", wrong_first=True)
         after = state_of(ids["to_approve"])
-        step("29-research-approved-in-app", asked and refused and after["state"] == "APPROVED",
-             f"challenge shown {asked}; wrong confirmation refused {refused}; {ids['to_approve']} is {after['state']}")
+        keys("Escape", wait=2)
+        shown_row = row_shows(ids["to_approve"], "approved")
+        step("29-research-approved-in-app", asked and refused and after["state"] == "APPROVED" and shown_row,
+             f"challenge shown {asked}; wrong confirmation refused {refused}; {ids['to_approve']} is {after['state']}; row shows it {shown_row}")
         keys("Escape", wait=2)
 
         # 30: reject another, with its reason.
         open_reader(ids["to_reject"])
-        asked, _ = decide_in_app(ids["to_reject"], "reject", reason="The evidence does not cover refunds")
+        asked, _ = decide_in_app(ids["to_reject"], "reject", "30-research-rejected-in-app", reason="The evidence does not cover refunds")
         after = state_of(ids["to_reject"])
-        step("30-research-rejected-in-app", asked and after["state"] == "REJECTED",
-             f"challenge shown {asked}; {ids['to_reject']} is {after['state']}")
+        keys("Escape", wait=2)
+        shown_row = row_shows(ids["to_reject"], "rejected")
+        step("30-research-rejected-in-app", asked and after["state"] == "REJECTED" and shown_row,
+             f"challenge shown {asked}; {ids['to_reject']} is {after['state']}; row shows it {shown_row}")
         keys("Escape", wait=2)
 
         # 31: the decisions as stored: one RESEARCH_DECISION each, under the reviewer's name, bound to the revision.
         ledger = json.loads(run([str(dridh), "ui", "state", "--json", "--project", str(home)], env=env).stdout)
         shown = {r["session_id"]: r["shown_as"] for r in (ledger.get("research") or {}).get("sessions") or []}
+        listed = bring_into_view(rf"{ids['to_approve']}\W+revision \d+\W+approved", rf"{ids['to_reject']}\W+revision \d+\W+rejected")
         step("31-research-decisions-shown", shown.get(ids["to_approve"]) == "Dossier approved"
-             and shown.get(ids["to_reject"]) == "Dossier rejected" and shown.get(ids["in_review"]) in ("Open", "Running"),
-             f"both panels' payload: {shown}")
+             and shown.get(ids["to_reject"]) == "Dossier rejected" and shown.get(ids["in_review"]) in ("Open", "Running") and bool(listed),
+             f"both panels' payload: {shown}; both on the Dossiers list {bool(listed)}")
 
         # 32–33: the Coordinator suggests research in the app's own conversation and the person answers (RESEARCH.md
         # §3.1). The messages go to the app's server as its message box sends them; the model is the scripted one.
@@ -706,20 +761,10 @@ def main() -> int:
         if not started:
             raise Failed("the person's yes did not start research")
         new_session = state_of(started[0])
-        run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
-        for _ in range(60):
-            run(["xdotool", "click", "4"], env=env)
         time.sleep(6)
-        seen = ""
-        for _ in range(12):
-            seen += " " + screen_text()
-            if started[0] in seen.upper().replace("RS-O", "RS-0") and "goes to" in seen:
-                break
-            for _ in range(2):
-                run(["xdotool", "click", "5"], env=env)
-            time.sleep(1)
-        card = {"session open": new_session.get("state") == "OPEN", "card": started[0] in seen.upper().replace("RS-O", "RS-0"),
-                "disclosure before the Researcher runs": "Research goes to" in seen or "goes to" in seen}
+        seen = bring_into_view(rf"Research {started[0]}", r"goes to")
+        card = {"session open": new_session.get("state") == "OPEN", "card": started[0] in seen,
+                "disclosure before the Researcher runs": "goes to" in seen}
         step("33-research-started-on-yes", all(card.values()), f"{started[0]}: {card}")
 
         # 34: every way a Researcher's turn can end paused, seeded through the product's own code; the cards say each
@@ -730,13 +775,17 @@ def main() -> int:
         reasons = {k: v for k, v in json.loads(seeded.stdout).items() if k != "project"}
         payload = {r["session_id"]: r for r in (state().get("research") or {}).get("sessions") or []}
         time.sleep(6)
-        for _ in range(60):
-            run(["xdotool", "click", "4"], env=env)
-        time.sleep(1)
+        for letter, (reason, sid) in zip("abcde", reasons.items(), strict=False):  # each paused card, on its own screen
+            words = " ".join(payload[sid]["shown_as"].split(":")[0].split()[:4])
+            detail = str(payload[sid].get("pause_detail") or "")[:30]
+            either = re.escape(words) + (f"|{re.escape(detail)}" if detail else "")  # OCR can miss a one-word badge
+            shown_card = bring_into_view(rf"Research {sid}", f"(?:{either})")
+            step(f"34{letter}-research-paused-{reason.replace('_', '-')}", bool(shown_card), f"{sid}: {payload[sid]['shown_as']!r} on screen {bool(shown_card)}")
+        to_top()
         seen = ""
         for _ in range(20):
             seen += " " + screen_text()
-            if "All documents" in seen:
+            if "Dossiers" in seen:
                 break
             for _ in range(2):
                 run(["xdotool", "click", "5"], env=env)

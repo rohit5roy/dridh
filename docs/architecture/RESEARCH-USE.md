@@ -92,10 +92,23 @@ Stop is recorded first, then OpenCode is asked to interrupt the turn; every rese
 A turn OpenCode interrupts or that fails pauses the session with that reason. If Dridh cannot tell how a turn ended, it
 pauses with "outcome unknown" rather than guess.
 
+## Where research is in the panels
+
+Research has its own **Research** tab in both panels, beside the feature's tabs, because it is its own lifecycle, not a
+stage of a feature. It works with or without a feature:
+
+- **Terminal panel:** press `e` (or pick **Research** in the tab row). Every session is listed with its state, step and
+  next action; press `1`–`9` to open that session's dossier, and `b` in the reader to come back to the list.
+- **Desktop app:** the **Research** tab beside the **Dridh** tab in the side panel (or the palette command
+  *Dridh: Open research*): **Start research**, a card per session, and the **Dossiers** list.
+
+The Dridh overview keeps one line about research (how many sessions, how many dossiers wait for you) that names, or
+in the app opens, the Research tab.
+
 ## Deciding
 
-The dossier is in `docs/dridh/research/NNN-TITLE/001-RESEARCH-DOSSIER.md` (with its JSON), in the **Research** group of
-`/dridh-files` and **All documents**.
+The dossier is in `docs/dridh/research/NNN-TITLE/001-RESEARCH-DOSSIER.md` (with its JSON), on the **Research** tab, and
+in the **Research** group of `/dridh-files` and **All documents**.
 
 ```bash
 dridh research approve RS-001 --reviewer "Your Name"
