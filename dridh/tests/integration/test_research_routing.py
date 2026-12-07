@@ -279,11 +279,34 @@ def test_an_interest_starts_nothing(rig, project) -> None:
 
 
 def test_an_unambiguous_research_request_starts_and_is_announced(rig, project) -> None:
-    results = route(rig, project, [research("research.start", question="Which hosted search providers and open-source options exist?",
-                                            mode="technology")],
-                    reply="Started RS-001: technology research, default budget, no web, model disclosed above.",
-                    said="Research hosted search providers and open-source options.")
-    assert sessions_of(project) == [("RS-001", "OPEN")] and "recipients" in results[0]
+    results = route(rig, project, [research("research.start", question="What can the payment code's retry helper do, and what not?",
+                                            mode="technology", sources=["code"])],
+                    reply="Started RS-001: technology research from this codebase, default budget, model disclosed above.",
+                    said="Research what our payment retry helper can and cannot do.")
+    assert sessions_of(project) == [("RS-001", "OPEN")] and "recipients" in results[0] and '"sources":["code"]' in results[0]
+
+
+def test_an_explicit_comparison_from_the_codebase_starts_a_comparison_session(rig, project) -> None:
+    results = route(rig, project, [research("research.start", question="Which of our two retry helpers should payments use?",
+                                            mode="comparison", sources=["code"])],
+                    reply="Started RS-001: a comparison from this codebase.", said="Compare our two retry helpers for payments.")
+    assert sessions_of(project) == [("RS-001", "OPEN")] and '"created":true' in results[0]
+    from dridh.state.store import StateStore
+
+    info = info_of(project)
+    with StateStore(info.state_db, info.workspace_id) as store:
+        assert store.read().execute("SELECT mode FROM research_session").fetchone()[0] == "comparison"
+
+
+def test_a_comparison_needing_the_web_without_a_provider_opens_nothing_and_says_how_to_add_one(rig, project) -> None:
+    """Which browser is best for agentic development: outside products, so public web pages; none can be found here."""
+    results = route(rig, project, [research("research.capabilities"),
+                                   research("research.start", question="Which browser is best for agentic development?",
+                                            mode="comparison", sources=["web"])],
+                    reply="This needs web sources and no web search provider is configured; add one under research.search.",
+                    said="Research which browser is best for agentic development.")
+    assert sessions_of(project) == [] and "no web search provider is configured" in results[1]
+    assert "research.search" in results[1]
 
 
 def test_a_matching_active_feature_is_continued_not_duplicated(rig, project) -> None:
@@ -335,5 +358,5 @@ def test_no_research_capability_offers_nothing_and_start_refuses(rig, project) -
 
 def test_the_scenarios_cover_the_design_table() -> None:
     names = [n for n in globals() if n.startswith("test_") and n != "test_the_scenarios_cover_the_design_table"]
-    assert len(names) == 24  # one per row of §14's routing table, and the hand-off to the Researcher
+    assert len(names) == 26  # one per row of §14's routing table, the hand-off to the Researcher, and mode and sources
     assert shutil.which("git")

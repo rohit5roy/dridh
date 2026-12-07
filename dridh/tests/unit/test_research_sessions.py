@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from dridh.common.errors import DridhError
+from dridh.common.errors import DridhError, ErrorCode
 from dridh.research import evidence, executions, findings, sessions
 from dridh.state.store import StateStore
 from dridh.workspace.layout import init_workspace
@@ -106,6 +106,63 @@ def test_start_lists_open_sessions_and_creates_another_only_when_told(project) -
     assert start(project, "Something else", new=True) == "RS-002"
     with tx(project) as connection:
         assert sessions.get(connection, "RS-002")["folder"] == "002-SOMETHING-ELSE"
+
+
+def test_a_comparison_needing_the_web_without_a_search_provider_is_refused_with_how_to_set_one_up(project) -> None:
+    """A comparison of outside products (browsers, vendors) needs public web pages; with no search provider such a
+    session could cite nothing, so none is opened and the person is told how to configure one."""
+    for sources in (["web"], ["web", "code"]):
+        with pytest.raises(DridhError) as refused:
+            start(project, "Which browser is best for agentic development?", mode="comparison", sources=sources)
+        assert refused.value.code is ErrorCode.DEPENDENCY_UNAVAILABLE
+        assert "no web search provider is configured" in refused.value.message
+        assert "research.search" in refused.value.recovery and "dridh.yaml" in refused.value.recovery
+    with tx(project) as connection:
+        assert connection.execute("SELECT count(*) FROM research_session").fetchone()[0] == 0
+
+
+def test_a_comparison_from_the_codebase_or_what_the_person_provides_works_without_a_search_provider(project) -> None:
+    with tx(project) as connection:
+        code = sessions.start(connection, project, question="Which retry helper should the payment code use?",
+                              mode="comparison", actor="a", sources=["code"])
+        given = sessions.start(connection, project, question="Which of the two vendors' quotes is cheaper?",
+                               mode="comparison", actor="a", sources=["provided"], new=True)
+        silent = sessions.start(connection, project, question="Compare the two caches", mode="comparison", actor="a",
+                                new=True)
+    assert code["created"] and code["sources"] == ["code"] and given["sources"] == ["provided"]
+    assert "can cite only this codebase and what you provide" in silent["note"]  # not said: told what it can use
+
+
+def test_each_mode_records_where_its_evidence_comes_from_and_unknown_sources_are_refused(project) -> None:
+    with tx(project) as connection:
+        assert sessions.start(connection, project, question="Q", mode="codebase", actor="a")["sources"] == ["code"]
+        events = connection.execute("SELECT detail_json FROM research_session_event WHERE event='opened'").fetchall()
+    assert '"sources":["code"]' in events[0][0]
+    with pytest.raises(DridhError, match="Unknown evidence source"):
+        start(project, "Q2", mode="comparison", sources=["rumour"], new=True)
+
+
+def test_the_cli_needs_the_kind_of_research_and_lists_what_is_available(project) -> None:
+    dridh = str(Path(sys.executable).with_name("dridh"))
+    missing = subprocess.run([dridh, "research", "start", "Which cache?", "--json", "--project", str(project.project_root)],
+                             capture_output=True, text=True, check=False)
+    assert missing.returncode != 0 and "Say which kind of research" in missing.stderr and "comparison: available" in missing.stderr
+    explicit = subprocess.run([dridh, "research", "start", "Which cache?", "--mode", "comparison", "--source", "code",
+                               "--json", "--project", str(project.project_root)], capture_output=True, text=True, check=False)
+    assert explicit.returncode == 0, explicit.stderr
+    assert json.loads(explicit.stdout)["sources"] == ["code"]
+
+
+def test_the_disclosure_names_only_what_receives_research_never_jev(project, monkeypatch) -> None:
+    """Jev does not review research in this release: even when Jev is configured it is not a recipient."""
+    from dridh.jev import providers
+    from dridh.research import disclosure
+
+    monkeypatch.setattr(providers, "status", lambda workspace: {"configured": True, "providers": [
+        {"name": "remote-judge", "model": "judge-1", "base_url": "https://judge.example/v1"}]})
+    shown = disclosure.disclosure(project)
+    assert [r["role"] for r in shown["recipients"]] == ["dridh/researcher"]
+    assert "jev" not in json.dumps(shown).lower()
 
 
 def test_an_unavailable_mode_is_refused(project) -> None:

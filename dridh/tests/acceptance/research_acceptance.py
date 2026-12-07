@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The research acceptance report: every §14 item of the research design (docs/architecture/RESEARCH.md, revision 30)
+"""The research acceptance report: every §14 item of the research design (docs/architecture/RESEARCH.md, revision 31)
 mapped to the code and the tests that prove it, with the result of actually running those tests.
 
     python3 tests/acceptance/research_acceptance.py --out RESEARCH-ACCEPTANCE.md [--desktop steps.json] [--tui dir]
@@ -55,10 +55,10 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
     ("DESIGN", t("DO", "approval_is_bound_to_the_revision_and_its_hash"), [], [], "state/decisions.py RESEARCH_DECISION"),
     ("DESIGN", [], [], [], "One commit per increment on the branch (M, R1 … R11); R1 captures code only, R7 adds call paths and history"),
     ("DESIGN", t("SE", "an_unavailable_mode_is_refused"), [], [], "sessions.capabilities: web modes need a provider"),
-    ("DESIGN", t("BE", "the_cli_scores_a_dossier"), [], [], "dossier VALIDATION_NOTE; Jev is not wired into research"),
+    ("DESIGN", t("BE", "the_cli_scores_a_dossier") + t("SE", "the_disclosure_names_only_what_receives_research_never_jev"), [], [], "dossier VALIDATION_NOTE says no model reviews it; revision 31: Jev does not review research in this release"),
     ("DESIGN", t("BR", "the_researcher_profile_is_deny_by_default_with_exactly_its_tools"), [], [], "agents/dridh/researcher.md + bridge_ops"),
     ("DESIGN", t("DO", "request_changes_reopens_and_the_next_dossier_is_a_new_revision_needing_its_own_decision", "a_new_session_reusing_evidence_keeps_its_original_provenance_and_rechecks_freshness"), [], [], ""),
-    (None, t("SE", "start_lists_open_sessions_and_creates_another_only_when_told", "an_unavailable_mode_is_refused") + t("RO", "yes_to_research_starts_a_research_session_only", "a_research_problem_described_is_asked_about_and_nothing_is_created", "the_scenarios_cover_the_design_table"), [], [], "agents/dridh/coordinator.md; every routing row runs against the real OpenCode with a scripted model"),
+    (None, t("SE", "start_lists_open_sessions_and_creates_another_only_when_told", "an_unavailable_mode_is_refused") + t("RO", "yes_to_research_starts_a_research_session_only", "a_research_problem_described_is_asked_about_and_nothing_is_created", "the_scenarios_cover_the_design_table", "an_explicit_comparison_from_the_codebase_starts_a_comparison_session", "a_comparison_needing_the_web_without_a_provider_opens_nothing_and_says_how_to_add_one") + t("SE", "the_cli_needs_the_kind_of_research_and_lists_what_is_available", "a_comparison_needing_the_web_without_a_search_provider_is_refused_with_how_to_set_one_up", "a_comparison_from_the_codebase_or_what_the_person_provides_works_without_a_search_provider"), [], [], "agents/dridh/coordinator.md; every routing row runs against the real OpenCode with a scripted model"),
     ("DESIGN", t("SE", "after_stop_every_operation_is_refused_earlier_work_stays_and_resume_continues", "status_is_the_one_payload_both_panels_show"), [], [], ""),
     ("DESIGN", t("SE", "b_missed_then_c_live_is_not_paired_with_b_but_replay_recovers_both"), ["the idle observation contract classifies each case exactly"], [], "research/executions.py"),
     ("DESIGN", [], [], ["desktop:23-research-card", "tui:23-research-status"], "Both panels; decisions in both (revision 29)"),
@@ -73,7 +73,7 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
     (None, t("RO", "a_simple_question_starts_nothing", "a_potential_feature_described_is_asked_about_and_nothing_is_created", "yes_to_a_feature_creates_it_and_starts_the_ideator", "a_research_problem_described_is_asked_about_and_nothing_is_created", "yes_to_research_starts_a_research_session_only", "research_is_handed_to_the_researcher_which_records_its_plan", "research_then_implementation_starts_research_first_and_no_feature", "an_approved_dossier_creates_no_feature", "a_declined_suggestion_starts_nothing", "the_research_command_starts_a_session_without_a_routing_question", "the_feature_command_creates_a_feature_without_a_routing_question", "the_ideators_own_research_start_is_refused", "mid_feature_research_declined_records_the_topic_as_unresolved", "a_matching_open_session_is_resumed_not_duplicated", "an_ambiguous_request_creates_nothing", "web_research_without_a_provider_is_refused_and_codebase_research_offered", "an_interest_starts_nothing", "an_unambiguous_research_request_starts_and_is_announced", "a_matching_active_feature_is_continued_not_duplicated", "a_question_about_an_active_features_subject_is_answered_without_resuming", "a_matching_paused_session_is_offered_back_not_duplicated", "a_matching_dossier_in_review_continues_its_review", "a_matching_approved_dossier_creates_nothing_until_the_person_answers", "no_research_capability_offers_nothing_and_start_refuses", "the_scenarios_cover_the_design_table"), [], [], "test_research_routing.py: the real OpenCode, a scripted model, outcomes read from persisted state"),
     ("ROUTING", [], [], [], "tests/e2e/routing_live_eval.py with the versioned request set tests/e2e/routing_requests.json"),
     (None, t("SE", "after_stop_every_operation_is_refused_earlier_work_stays_and_resume_continues", "stop_resume_and_close_are_refused_to_agents", "a_turn_that_starts_before_its_first_research_call_is_paired_when_it_ends") + t("EV", "an_interrupted_capture_leaves_no_record_and_no_temporary_file"), [], ["tui:31-research-live-stopped"], "Revision 30: a live Researcher turn is interrupted from the panel; the stored state is stopped and the turn is recorded as interrupted"),
-    (None, t("BR", "a_changed_model_is_disclosed_again_before_it_receives_anything", "the_model_opencode_actually_calls_is_disclosed_before_it_receives_anything", "locality_is_never_overstated"), [], [], ""),
+    (None, t("BR", "a_changed_model_is_disclosed_again_before_it_receives_anything", "the_model_opencode_actually_calls_is_disclosed_before_it_receives_anything") + t("SE", "the_disclosure_names_only_what_receives_research_never_jev", "locality_is_never_overstated"), [], [], ""),
     (None, t("BR", "a_tool_abort_pauses_the_session_as_interrupted"), [], [], ""),
     (None, t("SE", "events_pause_only_the_bound_session_with_the_right_reason"), [], [], ""),
     (None, t("SE", "a_failed_turn_pauses_with_the_redacted_error"), [], [], ""),
@@ -162,7 +162,7 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
     (None, t("WE", "only_the_first_provider_is_asked_unless_fallback_is_on"), [], [], ""),
     (None, t("WE", "a_discovery_record_can_never_be_cited") + t("BR", "a_model_supplied_observation_never_reaches_dridh_as_evidence"), [], [], ""),
     # --- UI terminal panel (115-120)
-    (None, [], [], ["tui:28-research-start-disclosure", "tui:28b-research-disclosed-in-status"], "/dridh-research typed; the disclosure is shown before any Researcher turn"),
+    (None, t("SE", "the_cli_needs_the_kind_of_research_and_lists_what_is_available"), [], ["tui:28c-research-kind-asked", "tui:28d-research-needs-a-search-provider", "tui:28-research-start-disclosure", "tui:28b-research-disclosed-in-status"], "/dridh-research asks the kind of research when none is given, refuses web research without a provider, and shows the disclosure before any Researcher turn"),
     (None, [], [], ["tui:26-research-stopped", "tui:29-research-pause-reasons", "tui:31-research-live-stopped"], "Every pause reason, each reached through the product's own code (research_fixture.py lifecycle)"),
     (None, [], [], ["tui:26-research-stopped"], ""),
     (None, [], [], ["tui:24-research-documents"], ""),
@@ -217,12 +217,24 @@ AS_BUILT = [
     "only once findings do (R2). Its behaviour is as §6 and §15 decision 1 say.",
     "- Stopping follows revision 30: the Researcher is an OpenCode agent with no process of its own, so a stop is "
     "stored first and the running turn is interrupted natively; the turn is then recorded as interrupted.",
-    "- The 24 routing scenarios (item 29) script the model's choices. They prove that every route ends in the right "
+    "- The routing scenarios (item 29) script the model's choices. They prove that every route ends in the right "
     "persisted state, that Dridh enforces it (refusals, consent, no duplicate sessions or features) and that the agents "
     "can reach the tools they need. Whether the Coordinator's own instructions choose the right route is proved by the "
     "routing live evaluation on real models (item 30), with its versioned request set, trials and threshold.",
     "- A test that names code without an index of the repository is recorded as related but is never a second source; "
     "only Code Reacher's call graph makes a test a second source for behaviour (§5.4).",
+    "- Revision 31: every research start names its kind (no silent codebase default); comparison, technology and "
+    "feasibility name their evidence sources, and research needing the web is refused before a session opens when no "
+    "search provider is configured. Jev does not review research in this release and is never disclosed as a recipient.",
+    "", "## What this report does and does not show", "",
+    "- **Scripted tests** (unit, integration, the routing scenarios with a scripted model, the real-app smokes) prove that "
+    "Dridh enforces its rules and that each journey ends in the right stored state. They say nothing about how well a "
+    "real model researches or routes.",
+    "- **Live evaluations** on real models (the routing evaluation, item 30, and the Researcher's known-answer benchmark) "
+    "measure behaviour on a fixed, versioned set of cases with a stated number of trials. They are evidence about those "
+    "cases and models, not proof of accuracy on any other question.",
+    "- Neither is proof of universal research accuracy. Dridh checks that evidence exists, matches and is quoted "
+    "exactly; whether a conclusion is right stays the reviewer's judgement.",
 ]
 
 
@@ -313,7 +325,7 @@ def main() -> int:
     summary = " · ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
     Path(args.out).write_text("\n".join([
         "# Research acceptance report", "",
-        "Every item of the research design's §14 (revision 30), the proof for it, and the result of running that proof.",
+        "Every item of the research design's §14 (revision 31), the proof for it, and the result of running that proof.",
         "PASS means every referenced test passed in this run; DESIGN items are agreements, shown with the code that "
         "follows them and tests that hold it; PARTIAL and NOT BUILT say what is missing.", "",
         f"**{summary}**", "", *AS_BUILT, "",

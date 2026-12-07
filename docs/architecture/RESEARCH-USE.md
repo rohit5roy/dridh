@@ -10,21 +10,29 @@ records findings that Dridh checks mechanically, and you decide on the Research 
 
 | How | What happens |
 |---|---|
-| Ask the Coordinator ("Investigate why refunds post twice") | It suggests research and asks; a clear request starts it at once, announced in one line |
-| `/dridh-research <question>` in the terminal panel | A session opens; what will receive the research is shown before the Researcher runs |
-| **Start research** in the desktop app | The same, in a dialog |
-| `dridh research start "<question>" --mode codebase` | The same, from a terminal |
+| Ask the Coordinator ("Investigate why refunds post twice") | It suggests research and asks; a clear request starts it at once, announced in one line. It chooses the kind of research from your request, or asks you when that is unclear |
+| `/dridh-research [--mode M] [--source S] <question>` in the terminal panel | Without `--mode`, it asks what kind of research; for a comparison, technology assessment or feasibility study it also asks where the evidence comes from. What will receive the research is shown before the Researcher runs |
+| **Start research** in the desktop app | The same, in a dialog: the question, the kind of research and, when needed, where the evidence comes from |
+| `dridh research start "<question>" --mode M [--source S]` | The same, from a terminal; `--mode` is required |
 
-Nothing starts by itself, and an approved dossier never starts a feature.
+Nothing starts by itself, nothing starts in a kind of research you did not choose, and an approved dossier never starts
+a feature.
 
-**Modes:** `codebase` and `problem` always; `comparison`, `technology` and `feasibility`; `build_vs_buy`, `market` and
-`competitive` only when a web search provider is configured.
+**Kinds of research (`--mode`):** `codebase` (how this code behaves) and `problem` (why something goes wrong here) use
+this code; `comparison`, `technology` and `feasibility` use the sources you name; `build_vs_buy`, `market` and
+`competitive` use public web pages and need a web search provider.
+
+**Where the evidence comes from (`--source`)**, for comparison, technology and feasibility: `web` (public pages),
+`code` (this repository) and `provided` (what you give the Researcher in the conversation); repeat for several. Research
+that needs the web is refused **before a session opens** when no web search provider is configured, with how to add one
+(see Web research setup below): such a session could not find or capture any source. A comparison of things in this
+codebase, or of information you provide, works without one.
 
 ## What leaves your machine
 
-Before the Researcher receives anything, Dridh shows each model that will (the Researcher's, and Jev's when
-configured): model, provider, endpoint, whether the endpoint is on this machine, and what you **declared** about where
-the model really runs. A local endpoint can forward to a remote model, so "fully local" is shown only as "Declared fully
+Before the Researcher receives anything, Dridh shows the model that will (the Researcher's): model, provider,
+endpoint, whether the endpoint is on this machine, and what you **declared** about where the model really runs. Jev
+does not review research in this release, so it receives nothing and is not listed, even when it is configured. A local endpoint can forward to a remote model, so "fully local" is shown only as "Declared fully
 local — not independently verified", and only when you declared it in `dridh.yaml`:
 
 ```yaml
@@ -110,12 +118,32 @@ The research card shows what matters about the research: findings, how many are 
 and the dossier's state. A budget bar appears only while the research runs, when a limit is 80% used or more, or when
 it paused at a limit; `dridh research status` shows every budget.
 
-## Build versus buy
+## The plan, comparisons and the dossier, as built
 
-1. The Researcher proposes options (including building in house), criteria, weights summing to 100 and assumptions.
-2. You confirm them together: `dridh research confirm RS-001 --reviewer "Your Name"`. Any change needs confirming again.
-3. Dridh scores from the evidence map: missing values count from worst to best, prices are never converted between
-   currencies, and a sensitivity line says whether the leader changes when one weight moves by 10 points.
+**The plan** (`research.plan`) must list the research questions and state the method; each change is a new plan
+revision. Anything else in it (sources to look at, exclusions, options) is the Researcher's own notes: Dridh records it
+but does not require it. The dossier cites the plan revision that produced it.
+
+**A comparison** (comparison and build versus buy) has three steps, each a separate operation:
+
+1. **Define** (`research.comparison.define`): the Researcher proposes the options (for build versus buy, including
+   building in house), the criteria with their definitions, weights summing to 100, the scoring rules and the
+   assumptions. You confirm them together: `dridh research confirm RS-001 --reviewer "Your Name"`; the confirmation is
+   bound to their hash, and any change needs confirming again.
+2. **Map** (`research.comparison.map`): one cell per option and criterion, each SUPPORTED (by findings that cite
+   evidence), ASSUMPTION (a confirmed assumption) or MISSING (with why).
+3. **Score** (`research.comparison.score`): Dridh computes the result, never the model. A missing value counts from
+   worst to best, a criterion no option has a value for is unscored and its weight is not handed to the others, prices
+   are never converted between currencies, overlapping results are reported as not separable, and a sensitivity line
+   says whether the leader changes when one weight moves by 10 points.
+
+**The dossier** reads as a story: *At a glance*, then 1 The problem, 2 What we set out to achieve, 3 What we looked
+for, 4 Where we looked (the sources of truth), 5 What we found, 6 How we reached the answer (with any calculations),
+7 The answer, 8 What we recommend (and where in the code), 9 How sure we are and what we do not know, 10 How the
+research was done; then every finding in detail and the appendices (evidence register, evidence map, withdrawn findings,
+reproducibility: the Dridh version, research standards, calculation engine, the Researcher's model and the plan
+revision). A comparison adds its scorecard and sensitivity. The Markdown is generated from the dossier's JSON, which
+is the record.
 
 Record who owns a publisher when it matters for independence: `dridh research owner vendor.example "Vendor Inc."`.
 

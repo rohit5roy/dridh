@@ -431,19 +431,42 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
   )
 }
 
+/** The kinds of research (RESEARCH.md §4); Dridh refuses one that is not available here and says why. */
+const RESEARCH_MODE_CHOICES = [
+  { value: "codebase", label: "Codebase investigation: how this code behaves" },
+  { value: "problem", label: "Problem investigation: why something goes wrong here" },
+  { value: "comparison", label: "Comparison: options against criteria you confirm" },
+  { value: "technology", label: "Technology assessment: what a technology can and cannot do" },
+  { value: "feasibility", label: "Feasibility study: whether it can be done here" },
+  { value: "build_vs_buy", label: "Build versus buy (needs a web search provider)" },
+  { value: "market", label: "Market research (needs a web search provider)" },
+  { value: "competitive", label: "Competitive analysis (needs a web search provider)" },
+]
+const RESEARCH_SOURCE_CHOICES = [
+  { value: "web", label: "Public web pages (needs a web search provider)" },
+  { value: "web,code", label: "Public web pages and this codebase" },
+  { value: "code", label: "This codebase" },
+  { value: "provided", label: "Information I provide" },
+]
+
 /** Start research on purpose: the question, then what will receive the research, shown before the Researcher runs. */
 function ResearchStartDialog(props: { env: Env; project: string; close: () => void; done: () => Promise<void> }) {
   const { ctx, desk } = props.env
   const ui = ctx.ui
   const [question, setQuestion] = createSignal("")
+  const [mode, setMode] = createSignal<string>()
+  const [sources, setSources] = createSignal<string>()
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<Failure>()
   const [started, setStarted] = createSignal<Json>()
+  const needsSources = () => ["comparison", "technology", "feasibility"].includes(mode() ?? "")
+  const ready = () => Boolean(question().trim() && mode() && (!needsSources() || sources()))
   const submit = async (fresh = false) => {
-    if (!question().trim() || busy()) return
+    if (!ready() || busy()) return
     setBusy(true)
     setError(undefined)
-    const reply = readReply<Json>(await desk.record({ project: props.project, args: ["research", "start", question().trim(), "--mode", "codebase", ...(fresh ? ["--new"] : [])] })
+    const from = needsSources() ? (sources() ?? "").split(",").flatMap((x) => ["--source", x]) : []
+    const reply = readReply<Json>(await desk.record({ project: props.project, args: ["research", "start", question().trim(), "--mode", mode()!, ...from, ...(fresh ? ["--new"] : [])] })
       .catch((e: unknown) => failure(e)))
     setBusy(false)
     if (!reply.ok) return setError(reply.error)
@@ -454,12 +477,18 @@ function ResearchStartDialog(props: { env: Env; project: string; close: () => vo
     <ui.Dialog title="Start research" description="Dridh captures the evidence, the Researcher records checked findings, and you decide on the dossier." size="fit"
       footer={<Show when={started()?.created} fallback={<><ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
         <Show when={started() && !started().created}><ui.Button variant="ghost" busy={busy()} onClick={() => void submit(true)}>Open another session</ui.Button></Show>
-        <ui.Button variant="contrast" busy={busy()} onClick={() => void submit()}>Start</ui.Button></>}>
+        <ui.Button variant="contrast" busy={busy()} disabled={!ready()} onClick={() => void submit()}>Start</ui.Button></>}>
         <ui.Button variant="contrast" onClick={props.close}>Done</ui.Button></Show>}>
       <div class="dridh-dialog dridh-stack">
         <Show when={!started()?.created}>
           <ui.TextInput value={question()} onInput={setQuestion} onSubmit={() => void submit()} label="Question"
             placeholder="Why do refunds sometimes post twice?" size="large" class="dridh-wide" />
+          <ui.Select label="Kind of research" placeholder="Kind of research…" value={mode()} onChange={(v: string) => { setMode(v); setSources(undefined) }}
+            options={RESEARCH_MODE_CHOICES} />
+          <Show when={needsSources()}>
+            <ui.Select label="Where the evidence comes from" placeholder="Where the evidence comes from…" value={sources()} onChange={setSources}
+              options={RESEARCH_SOURCE_CHOICES} />
+          </Show>
         </Show>
         <Show when={started() && !started().created}>
           <div class="dridh-callout">Research is already open: <For each={started().open_sessions}>{(s: Json) => <div class="dridh-small">{s.session_id}: {s.question}</div>}</For></div>
@@ -469,7 +498,7 @@ function ResearchStartDialog(props: { env: Env; project: string; close: () => vo
           <div class="dridh-callout" role="note">
             <strong class="dridh-small">What receives the research</strong>
             <For each={started().disclosure?.recipients ?? []}>
-              {(r: Json) => <p class="dridh-small">{r.role === "jev" ? "Jev" : "Researcher"}: {r.model} via {r.provider} · {r.label}<br /><span class="dridh-muted">receives {r.evidence_scope}</span></p>}
+              {(r: Json) => <p class="dridh-small">Researcher: {r.model} via {r.provider} · {r.label}<br /><span class="dridh-muted">receives {r.evidence_scope}</span></p>}
             </For>
             <p class="dridh-muted dridh-small">{started().disclosure?.leaves_the_machine}</p>
           </div>

@@ -38,6 +38,12 @@ WEB_MODES = ("build_vs_buy",)  # R8: needs a configured search provider
 GENERAL_MODES = ("comparison", "technology", "feasibility")  # R9
 MARKET_MODES = ("market", "competitive")  # R9, web
 ALL_MODES = (*FIRST_RELEASE_MODES, *WEB_MODES, *GENERAL_MODES, *MARKET_MODES)
+SOURCES = ("web", "code", "provided")  # where a session's evidence comes from: public web pages, this code, the person
+IMPLIED_SOURCES = {"codebase": ("code",), "problem": ("code",), "build_vs_buy": ("web",), "market": ("web",),
+                   "competitive": ("web",)}  # comparison, technology and feasibility say theirs
+WEB_SETUP = ("Add a web search provider under research.search in dridh.yaml (SearXNG, Brave, Tavily or Exa: a name, its "
+             "kind and the environment variable holding its key), then start again. Or research what this codebase or "
+             "information you provide can establish.")
 REASON_TEXT = {
     "budget": "Paused: a budget limit was reached",
     "stopped": "Stopped by you",
@@ -160,11 +166,15 @@ def _event(connection: sqlite3.Connection, session_id: str, event: str, actor: s
 
 
 def start(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, question: str, mode: str, actor: str,
-          new: bool = False, model: dict[str, Any] | None = None) -> dict[str, Any]:
-    """`research.start`: lists open sessions and creates another only when told it is new (§8.2)."""
+          new: bool = False, model: dict[str, Any] | None = None, sources: list[str] | None = None) -> dict[str, Any]:
+    """`research.start`: lists open sessions and creates another only when told it is new (§8.2).
+
+    ``sources`` says where the evidence will come from (``web``, ``code``, ``provided``). Research that needs the web
+    is refused before a session opens when no search provider is configured: such a session could cite nothing."""
     if not question.strip():
         raise _error("A research session needs a question.")
     _require_mode(workspace, mode)
+    sources = _sources(workspace, mode, sources)
     existing = existing_research(connection)
     if existing and not new:  # existing state first (§3.1): research in progress, in review or decided is offered back
         return {"created": False, "open_sessions": existing,
@@ -179,9 +189,29 @@ def start(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, question:
                        "budget_json, model_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?)",
                        (session_id, workspace.workspace_id, number, question.strip(), mode, folder, canonical_json(budget),
                         canonical_json(model or {}), actor, now, now))
-    _event(connection, session_id, "opened", actor, to_state="OPEN", detail={"mode": mode})
+    _event(connection, session_id, "opened", actor, to_state="OPEN", detail={"mode": mode, "sources": sources})
     append_ledger(connection, "RESEARCH_SESSION_OPENED", actor, {"session_id": session_id, "mode": mode})
-    return {"created": True, "session_id": session_id, "folder": folder, "open_sessions": existing}
+    result = {"created": True, "session_id": session_id, "folder": folder, "open_sessions": existing, "sources": sources}
+    if mode in GENERAL_MODES and not sources:
+        result["note"] = ("Where the evidence comes from was not said. Without a web search provider this session can cite "
+                          "only this codebase and what you provide. " + WEB_SETUP.split(". Or ")[0] + " for public web sources.")
+    return result
+
+
+def _sources(workspace: WorkspaceInfo, mode: str, sources: list[str] | None) -> list[str]:
+    """The sources a session will use: the mode's own, or those stated (for comparison, technology, feasibility).
+    Web sources without a configured search provider are refused with how to configure one."""
+    stated = [str(s).strip().lower() for s in (sources or []) if str(s).strip()]
+    unknown = [s for s in stated if s not in SOURCES]
+    if unknown:
+        raise _error("Unknown evidence source.", f"got {', '.join(unknown)}; use {', '.join(SOURCES)}")
+    chosen = list(dict.fromkeys(stated or IMPLIED_SOURCES.get(mode, ())))
+    if "web" in chosen and not research_config(workspace).search.providers:
+        raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE,
+                         "This research needs public web sources, and no web search provider is configured, so the "
+                         "Researcher could not find or capture any. No session was opened.",
+                         details=(f"mode: {mode}", "sources: " + ", ".join(chosen)), recovery=WEB_SETUP)
+    return chosen
 
 
 def _transition(connection: sqlite3.Connection, session_id: str, *, to: str, reason: str | None, actor: str,

@@ -767,8 +767,30 @@ def capture_research_start(smoke: Smoke, database: Path) -> None:
     """/dridh-research opens a session and shows, before the Researcher runs, which model and provider receive what
     (RESEARCH.md §3.1). Research is already open here, so it first asks whether to open another."""
     raw_json = ('"ok"', '"error":')
+    sessions_before = query(database, "SELECT count(*) FROM research_session")
+    # No kind of research given: the panel asks, never assuming codebase. Escape leaves nothing opened.
     keys("Escape")
-    tmux("send-keys", "-t", SESSION, "-l", "/dridh-research Which payment events can repeat?")
+    tmux("send-keys", "-t", SESSION, "-l", "/dridh-research Which cache should the API use?")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("28c-research-kind-asked", "What kind of research?", forbid=raw_json)
+    if "Comparison" not in screen() or "Codebase investigation" not in screen():
+        raise StepFailed("28c-research-kind-asked: the kinds of research are not offered")
+    keys("Escape")
+    # A comparison of outside products needs the web; with no search provider nothing opens, and the panel says how
+    # to add one.
+    tmux("send-keys", "-t", SESSION, "-l", "/dridh-research --mode comparison --source web Which browser is best for agentic development?")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("28d-research-needs-a-search-provider", "Research was not started", forbid=raw_json)
+    shown = screen()  # the dialog wraps its text: check words that stay on one line
+    if not all(word in shown for word in ("public web sources", "is configured", "research.search", "SearXNG")):
+        raise StepFailed("28d-research-needs-a-search-provider: the refusal does not say how to add a provider")
+    if query(database, "SELECT count(*) FROM research_session") != sessions_before:
+        raise StepFailed("28d-research-needs-a-search-provider: a session was opened")
+    keys("Enter")
+    # An explicit kind of research starts it.
+    tmux("send-keys", "-t", SESSION, "-l", "/dridh-research --mode codebase Which payment events can repeat?")
     time.sleep(1)
     keys("Enter")
     smoke.wait("28a-research-already-open", "Research is already open", capture=False)

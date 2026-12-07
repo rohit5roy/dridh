@@ -42,21 +42,31 @@ def _roots(info: Any) -> dict[str, Any]:
 
 
 PROJECT = typer.Option(None, "--project", "--workspace", help="The project folder (default: the current one).")
+SOURCE = typer.Option(None, "--source", help="Where the evidence comes from (comparison, technology, feasibility): "
+                      "web, code or provided; repeat for several.")
 
 
 @research_app.command("start")
 def research_start(question: str = typer.Argument(..., help="What to investigate."),
-                   mode: str = typer.Option("codebase", "--mode", help="codebase or problem (more modes when configured)."),
+                   mode: str | None = typer.Option(None, "--mode", help="The kind of research: codebase, problem, comparison, "
+                                                   "technology, feasibility, build_vs_buy, market or competitive."),
+                   source: list[str] | None = SOURCE,
                    new: bool = typer.Option(False, "--new", help="Open another session even if one is open."),
                    project: str | None = PROJECT) -> None:
     """Open a research session (or list the open ones first). The Researcher then works in OpenCode."""
+    from dridh.common.errors import DridhError, ErrorCode
     from dridh.research import disclosure, sessions
 
     info, store = _store(project)
+    if not mode:  # never a silent default: the kind of research decides what the Researcher may use
+        modes = sessions.capabilities(info)["modes"]
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "Say which kind of research this is.",
+                         details=tuple(f"{m['mode']}: {'available' if m['available'] else m['reason']}" for m in modes),
+                         recovery='Run it again with --mode, for example --mode comparison --source web.')
     shown = disclosure.disclosure(info)
     with store, store.transaction() as connection:
         result = sessions.start(connection, info, question=question, mode=mode, actor=_cli()._operator(), new=new,
-                                model=shown)
+                                model=shown, sources=source or [])
         if result.get("created"):
             sessions._event(connection, result["session_id"], "disclosed", _cli()._operator(), detail={"disclosure": shown})
     _cli()._emit({**result, "disclosure": shown})

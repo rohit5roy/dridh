@@ -90,6 +90,9 @@ test("a research refusal reaches the model with Dridh's details, not only its he
     details: ["computed h, declared hours"] })
   const surfaced = researchError(error)
   assert.equal(surfaced.message, "The result's unit is not the declared unit.\ncomputed h, declared hours")
+  const withRecovery = researchError(new BridgeError("DEPENDENCY_UNAVAILABLE", "No web search provider is configured.", {
+    details: ["mode: comparison"], recovery: "Add one under research.search in dridh.yaml." }))
+  assert.equal(withRecovery.message, "No web search provider is configured.\nmode: comparison\nWhat to do: Add one under research.search in dridh.yaml.")
   assert.equal(surfaced.code, "VALIDATION_ERROR")
 })
 

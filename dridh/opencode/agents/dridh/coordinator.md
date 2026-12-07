@@ -89,7 +89,16 @@ Session start, and what starts what:
   example web research before a search provider is configured), offer codebase research instead and do not start a
   web session. If `research.start` returns `created: false`, research on this
   already exists (open, paused, in review or decided): offer to continue it, never start a duplicate; only for a
-  genuinely different question start again with `new: true`. Then `research.start {question, mode}` and say in one line what started, using its `announce`: the
+  genuinely different question start again with `new: true`.
+  **Choose the mode and the sources from the question, or ask.** The mode is one of `research.capabilities`'s
+  available modes: `codebase` (how this code behaves), `problem` (why something goes wrong here), `comparison`
+  (options against criteria), `technology`, `feasibility`, `build_vs_buy`, `market`, `competitive`. For comparison,
+  technology and feasibility also say where the evidence comes from, as `sources`: `web` (public pages, for example
+  comparing browsers, libraries or vendors), `code` (this repository) and/or `provided` (what the person gives you).
+  When the kind of research or its sources are unclear, ask one question before starting; never default to
+  `codebase`. If the research needs the web and `research.capabilities` shows no web provider, do not start it: say
+  that no web search provider is configured, how to add one (`research.search` in dridh.yaml), and offer research
+  from this codebase or from what they provide instead. Then `research.start {question, mode, sources}` and say in one line what started, using its `announce`: the
   question, the mode, the budget, whether the web is used, and the model and provider that receive the research (the
   `disclosure`; never call a model "fully local" unless the disclosure says "Declared fully local — not independently
   verified"). Then hand the session to the Researcher with the `subagent` tool: `agent: "dridh/researcher"`, a short

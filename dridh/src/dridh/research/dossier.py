@@ -50,7 +50,8 @@ MODE_SECTIONS = {
 VALIDATION_NOTE = ("Mechanical validation proves what Dridh can check: every cited evidence ID exists at its revision, "
                    "each capture still matches its hash, every quoted excerpt is in its capture, calculations reproduce, "
                    "and required parts are present. It does not prove a source is true or that an excerpt fully "
-                   "supports the claim built on it; that is the reviewer's judgement (Jev may advise; it never decides).")
+                   "supports the claim built on it; that is the reviewer's judgement. No model reviews it for you: Jev does not "
+                   "review research in this release.")
 
 
 def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED) -> DridhError:

@@ -1,6 +1,6 @@
 # Research (design, R0)
 
-> **Status: built. Revision 30.** This is the R0 deliverable: the decisions, contracts and boundaries agreed before any
+> **Status: built. Revision 31.** This is the R0 deliverable: the decisions, contracts and boundaries agreed before any
 > code was written. It is implemented in the same change (M and R1–R11); how to use it is in
 > [RESEARCH-USE.md](RESEARCH-USE.md), and every §14 item with its proof is in
 > [RESEARCH-ACCEPTANCE.md](RESEARCH-ACCEPTANCE.md). Revision 2 added migrations and migration-aware
@@ -69,7 +69,11 @@
 > research cards show what the research established, with at most one budget indicator (§8.4). Revision 30 states the
 > execution model as built: the Researcher is an OpenCode agent with no separate process, so Stop interrupts its
 > conversation's turn with the same guarantees (§3.2, §14); and the examples use neutral subjects, since Dridh is the
-> researcher and no subject is part of its scope.
+> researcher and no subject is part of its scope. Revision 31 records three decisions made on review of the build:
+> every research start names its kind (mode), never defaulting to codebase, and comparison, technology and feasibility
+> research also name where the evidence comes from (web, code, provided); research that needs the web is refused before
+> a session opens when no search provider is configured (§3.1, §8.4). Jev does not review research in this release, so
+> it is never disclosed as a recipient; assisted review (§5.6) is not part of the first release.
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -395,10 +399,11 @@ consequences instead: every start is announced in the panels and can be stopped 
 cost (§11).
 
 **What leaves the machine.** Before R8, Dridh does not send research queries to external search providers or capture
-external web sources. However, the Researcher and, when enabled, Jev still use their configured model providers. When
-these are remote, prompts and relevant evidence (including captured code) may leave the machine, under the provider's
-data-handling policies. A fully local research path needs a local endpoint for the Researcher's model, **and** for
-Jev's when Jev is enabled (Jev is optional).
+external web sources. However, the Researcher still uses its configured model provider. When it is remote, prompts and
+relevant evidence (including captured code) may leave the machine, under the provider's data-handling policies. A
+fully local research path needs a local endpoint for the Researcher's model. (Revision 31: Jev does not review research
+in this release, so it receives nothing and is not a recipient; the Jev column below applies only if a later release
+adds that review.)
 
 **Disclosure, before any data is sent.** `research.start` returns a disclosure for **every model that will receive
 research data**, and nothing is sent to a model until it has been shown:
@@ -428,8 +433,8 @@ research data**, and nothing is sent to a model until it has been shown:
 - **Before the first invocation:** the panels show the disclosure when the session starts (the plugin shows it itself,
   not the model), and the Coordinator's one-line start statement repeats it. The Researcher is invoked only after
   that.
-- **Changes are disclosed again:** a change of model or provider during a session, or Jev being enabled later, is a
-  new disclosure before that model receives anything.
+- **Changes are disclosed again:** a change of model or provider during a session is a new disclosure before that
+  model receives anything.
 - The dossier's reproducibility block records every disclosure in force, with times.
 
 **Capability first.** The Coordinator suggests only what the installed Dridh can do, never what a release number
@@ -889,6 +894,7 @@ Validation therefore has two separate parts, reported separately and never merge
 
 - **Mechanical validation** (Dridh, deterministic): the left column. A failure blocks the dossier.
 - **Assisted review** (Jev, advisory): whether excerpts support their claims. It never blocks or passes anything.
+  (Revision 31: not part of the first release; Jev does not review research, and the dossier says no model reviews it.)
 
 The person's review and approval decide. Research Standards v1.0 states this distinction, and every dossier repeats
 it in its method section.
@@ -1135,7 +1141,7 @@ needs the person:
 
 | Journey | Terminal panel (TUI) | Desktop app panel |
 |---|---|---|
-| Start | The Coordinator suggests research and the person answers (§3.1); or `/dridh-research` with the question | The Coordinator suggests research and the person answers (§3.1). A **Start research** button comes with R6, beside Start a feature |
+| Start | The Coordinator suggests research and the person answers (§3.1); or `/dridh-research` with the question, which asks the kind of research (and, for comparison, technology and feasibility, where the evidence comes from) unless `--mode`/`--source` give them (revision 31) | The Coordinator suggests research and the person answers (§3.1). A **Start research** button comes with R6, beside Start a feature; its dialog asks the same (revision 31) |
 | Disclosure before the first invocation | Shown in the panel and in the Coordinator's start line (§3.1) | Shown in the panel's research card before the Researcher runs (§3.1) |
 | Live status | The DRIDH status block shows the research session: step, the card's lines above, running or paused with its reason | A **Research** section on the overview at every stage of a feature, one card per session with the same lines |
 | Stop, resume, close | Panel actions and `/dridh-research-stop`, `-resume`, `-close`, each naming the session | **Stop**, **Resume** and **Close** buttons on the research card (close asks for confirmation) |
@@ -1302,9 +1308,9 @@ it:
       no separate Researcher process); an interrupted capture leaves no record and no temporary file; earlier evidence and findings remain; no dossier is generated; `resume` continues and a closed session
       cannot resume; stop, resume and close are refused to agents
 - [ ] Disclosure: `research.start` returns, and the panels show before the first invocation, the model, provider,
-      endpoint locality, purpose and evidence scope for the Researcher and, when enabled, Jev (including a remote Jev
-      provider); a model or provider change, or Jev enabled later, is disclosed again before it receives anything; the
-      dossier records every disclosure
+      endpoint locality, purpose and evidence scope for the Researcher, and only what actually receives research (Jev,
+      which does not review research in this release, is never listed, even when configured); a model or provider change
+      is disclosed again before it receives anything; the dossier records every disclosure
 - [ ] OpenCode's native interrupt during a research call: the operation is rolled back, the session is stored `PAUSED`
       with reason `interrupted`, and later research operations are refused until the person resumes
 - [ ] `session.execution.interrupted` received between calls pauses the **correct** research session (the one bound to

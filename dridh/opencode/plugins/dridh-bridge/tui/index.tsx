@@ -126,6 +126,16 @@ function palette(mode: "dark" | "light") {
 
 const REPO_STATE: Record<string, string> = { ready: "ready", missing: "not on this computer", not_git: "not a Git repository", different_remote: "different remote" }
 const MARK = { done: "✓", current: "●", todo: "○" } as const
+/** The kinds of research (RESEARCH.md §4), named as people say them. */
+const RESEARCH_MODES: Record<string, string> = {
+  codebase: "Codebase investigation", problem: "Problem investigation", comparison: "Comparison", technology: "Technology assessment",
+  feasibility: "Feasibility study", build_vs_buy: "Build versus buy", market: "Market research", competitive: "Competitive analysis",
+}
+const RESEARCH_MODE_HELP: Record<string, string> = {
+  codebase: "how this code behaves", problem: "why something goes wrong here", comparison: "options against criteria you confirm",
+  technology: "what a technology can and cannot do", feasibility: "whether something can be done here, and what blocks it",
+  build_vs_buy: "build it or use a product (web)", market: "a market, from public sources (web)", competitive: "competitors, from public sources (web)",
+}
 
 export default Plugin.define({
   id: "dridh",
@@ -477,22 +487,72 @@ export default Plugin.define({
      *  runs, then the Coordinator continues it (no routing question). */
     async function startResearch(raw?: string) {
       quiet()
-      let question = String(raw ?? "").replace(/^\/?dridh-research\s*/, "").trim()
+      const parsed = parseResearchArgs(String(raw ?? "").replace(/^\/?dridh-research\s*/, ""))
+      let question = parsed.question
       if (!question) question = (await ctx.ui.dialog.prompt({ title: "Research", description: "The question to investigate, in a sentence.", placeholder: "Why do refunds sometimes post twice?" }))?.trim() ?? ""
       if (!question) return
       try {
-        const started = await busyWith("opening a research session", () => dridhJson(["research", "start", question, "--mode", "codebase"], root()))
+        const caps = (await dridhJson(["research", "status"], root())).capabilities ?? {}
+        const modes: Json[] = caps.modes ?? []
+        let mode = parsed.mode
+        if (!mode) {  // never a silent default: the person says what kind of research it is
+          await keySettled()
+          mode = await ctx.ui.dialog.select<string>({
+            title: "What kind of research?",
+            options: modes.map((m: Json) => ({ title: `${RESEARCH_MODES[m.mode] ?? m.mode}${m.available ? "" : " (not available)"}`, value: m.mode, description: m.available ? RESEARCH_MODE_HELP[m.mode] ?? "" : m.reason })),
+          }) ?? ""
+          if (!mode) return
+        }
+        const chosen = modes.find((m: Json) => m.mode === mode)
+        if (!chosen) return ctx.ui.toast.show({ message: `Unknown kind of research: ${mode}. One of: ${modes.map((m: Json) => m.mode).join(", ")}.`, variant: "warning" })
+        if (!chosen.available) return ctx.ui.toast.show({ title: `${RESEARCH_MODES[mode] ?? mode} is not available here`, message: chosen.reason, variant: "warning", duration: 9000 })
+        let sources = parsed.sources
+        if (!sources.length && ["comparison", "technology", "feasibility"].includes(mode)) {
+          await keySettled()
+          const picked = await ctx.ui.dialog.select<string>({
+            title: "Where will the evidence come from?",
+            options: [
+              { title: "Public web pages", value: "web", description: caps.web?.available ? "found with your web search provider" : "needs a web search provider in dridh.yaml" },
+              { title: "Public web pages and this codebase", value: "web,code", description: caps.web?.available ? "" : "needs a web search provider in dridh.yaml" },
+              { title: "This codebase", value: "code", description: "the code in this project" },
+              { title: "Information I provide", value: "provided", description: "what you give the Researcher in the conversation" },
+            ],
+          })
+          if (!picked) return
+          sources = picked.split(",")
+        }
+        const args = ["research", "start", question, "--mode", mode, ...sources.flatMap((x) => ["--source", x])]
+        const started = await busyWith("opening a research session", () => dridhJson(args, root()))
         if (!started.created) {
           const open = (started.open_sessions ?? []).map((s: Json) => `${s.session_id} (${String(s.state).toLowerCase()}): ${s.question}`).join("\n")
           const fresh = await ctx.ui.dialog.confirm({ title: "Research is already open", message: `${open}\n\nOpen another session for this question anyway?`, label: { confirm: "Open another", cancel: "Keep the open one" } })
           if (!fresh) return
-          Object.assign(started, await busyWith("opening a research session", () => dridhJson(["research", "start", question, "--mode", "codebase", "--new"], root())))
+          Object.assign(started, await busyWith("opening a research session", () => dridhJson([...args, "--new"], root())))
         }
-        const lines = (started.disclosure?.recipients ?? []).map((r: Json) => `${r.role === "jev" ? "Jev" : "Researcher"}: ${r.model} via ${r.provider} · ${r.label}\n  receives ${r.evidence_scope}`)
+        const lines = (started.disclosure?.recipients ?? []).map((r: Json) => `Researcher: ${r.model} via ${r.provider} · ${r.label}\n  receives ${r.evidence_scope}`)
         await ctx.ui.dialog.confirm({ title: `Research ${started.session_id} is open`, message: [...lines, "", started.disclosure?.leaves_the_machine ?? "", "",
           "Say anything to the Dridh Coordinator (Shift+Tab selects it) and the Researcher starts."].join("\n"), label: { confirm: "OK", cancel: "Close" } })
         await refresh()
-      } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+      } catch (e) {
+        const recovery = (e as { recovery?: string }).recovery
+        if (!recovery) return ctx.ui.toast.show({ message: (e as Error).message, variant: "error" })
+        await ctx.ui.dialog.confirm({ title: "Research was not started", message: `${(e as Error).message}\n\n${recovery}`, label: { confirm: "OK", cancel: "Close" } })
+      }
+    }
+
+    /** `/dridh-research [--mode M] [--source web|code|provided ...] question` */
+    function parseResearchArgs(text: string): { question: string; mode: string; sources: string[] } {
+      const words = text.trim().split(/\s+/).filter(Boolean)
+      let mode = ""
+      const sources: string[] = []
+      const rest: string[] = []
+      for (let i = 0; i < words.length; i++) {
+        const [flag, inline] = words[i].split("=", 2)
+        if (flag === "--mode") { mode = inline ?? words[++i] ?? ""; continue }
+        if (flag === "--source") { sources.push(...String(inline ?? words[++i] ?? "").split(",").filter(Boolean)); continue }
+        rest.push(words[i])
+      }
+      return { question: rest.join(" "), mode, sources }
     }
 
     /** Choose where Jev's advice comes from: a provider, a model, a test, and whether it goes first. Saves only after a test the person has seen. */
@@ -1612,11 +1672,11 @@ export default Plugin.define({
         <Show when={view()} fallback={<text fg={problem() ? c.bad : c.muted}>{problem() ?? "Loading…"}</text>}>
           <Show when={view().dossier} fallback={<text fg={c.muted}>{`${props.session} has no dossier yet. ${view().session?.shown_as ?? ""} · ${view().session?.step ?? ""}`}</text>}>
             <box flexDirection="column" flexGrow={1}>
-              <text><span style={{ fg: c.heading }}><b>{`Research ${props.session} · revision ${view().dossier.revision}`}</b></span>
+              <text flexShrink={0}><span style={{ fg: c.heading }}><b>{`Research ${props.session} · revision ${view().dossier.revision}`}</b></span>
                 <span style={{ fg: view().dossier.status === "APPROVED" ? c.ok : view().dossier.status === "REJECTED" ? c.bad : c.warn }}>{`  ${String(view().dossier.status).replace("_", " ").toLowerCase()}`}</span>
                 <span style={{ fg: c.warn }}>{view().dossier.stale ? "  · stale: its evidence changed" : ""}</span></text>
-              <text fg={c.muted}>{`j/k scroll · r refresh${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""}`}</text>
-              <Show when={inReview() && view().dossier.stale}><text fg={c.warn}>Approval is blocked while cited evidence is stale; request changes or reject.</text></Show>
+              <text fg={c.muted} flexShrink={0}>{`j/k scroll · r refresh${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""}`}</text>
+              <Show when={inReview() && view().dossier.stale}><text fg={c.warn} flexShrink={0}>Approval is blocked while cited evidence is stale; request changes or reject.</text></Show>
               <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} border borderColor={c.border} paddingLeft={1}>
                 <box flexDirection="column">
                   <Show when={rendered()} fallback={<For each={String(view().text).split("\n")}>{(line: string) => <text fg={/^#{1,3}\s/.test(line) ? c.heading : c.text}>{line || " "}</text>}</For>}>

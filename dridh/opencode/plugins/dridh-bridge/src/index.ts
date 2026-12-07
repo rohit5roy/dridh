@@ -66,7 +66,8 @@ export function modelRefusal(model: string, message?: string): string {
 export function researchError(error: BridgeError): Error {
   const surfaced = new Error() as Error & Record<string, unknown>
   Object.assign(surfaced, error.toJSON())
-  surfaced.message = [error.message, ...error.details].filter(Boolean).join("\n")
+  // What to do next travels with the refusal: the model relays Dridh's own words, not a guess.
+  surfaced.message = [error.message, ...error.details, error.recovery ? `What to do: ${error.recovery}` : ""].filter(Boolean).join("\n")
   return surfaced
 }
 

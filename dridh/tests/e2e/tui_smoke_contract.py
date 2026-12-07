@@ -49,6 +49,8 @@ MULTI_ONLY_REQUIRED_SCREENSHOTS = (
     "24-research-documents",
     "25-research-dossier",
     "26-research-stopped",
+    "28c-research-kind-asked",
+    "28d-research-needs-a-search-provider",
     "28-research-start-disclosure",
     "28b-research-disclosed-in-status",
     "29-research-pause-reasons",

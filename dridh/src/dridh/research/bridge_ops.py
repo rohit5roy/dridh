@@ -85,7 +85,7 @@ def _session_id(payload: dict[str, Any]) -> str:
 
 
 def _check_disclosure(connection: Any, workspace: WorkspaceInfo, session_id: str, agent: str) -> None:
-    """A model or provider change, or Jev enabled later, is disclosed again before it receives anything."""
+    """A model or provider change is disclosed again before it receives anything."""
     from dridh.research import disclosure, sessions
     from dridh.state.store import RecordedRefusal, canonical_json
 
@@ -118,8 +118,8 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
         if operation == "research.start":
             shown = disclosure.disclosure(workspace)
             result = sessions.start(connection, workspace, question=str(payload.get("question", "")),
-                                    mode=str(payload.get("mode", "codebase")), actor=actor, new=payload.get("new") is True,
-                                    model=shown)
+                                    mode=str(payload.get("mode", "")), actor=actor, new=payload.get("new") is True,
+                                    model=shown, sources=[str(x) for x in payload.get("sources") or []])
             if result.get("created"):
                 sessions._event(connection, result["session_id"], "disclosed", actor, detail={"disclosure": shown})
                 if agent == RESEARCHER and opencode_session:
