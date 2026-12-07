@@ -813,7 +813,9 @@ def capture_research_start(smoke: Smoke, database: Path) -> None:
     keys("Enter")
     smoke.wait("28a-research-already-open", "Research is already open", capture=False)
     keys("Enter")  # Open another
-    smoke.wait("28-research-start-disclosure", "Research RS-003 is open", forbid=raw_json)
+    smoke.wait("28-research-start-disclosure", "Research RS-003 is open", forbid=raw_json, capture=False)
+    smoke.save_plain("28-research-start-disclosure")  # a dialog over the conversation, as 28c and 28d
+    smoke.steps.append({"step": "28-research-start-disclosure", "saw": "Research RS-003 is open"})
     shown = screen()
     for needle in ("Researcher:", "receives", "Say anything to the Dridh Coordinator"):
         if needle not in shown:
@@ -942,12 +944,15 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         keys(key)
         smoke.wait(f"{step}-reviewer", "Reviewer", capture=False)
         if REVIEWER not in screen():
-            tmux("send-keys", "-t", SESSION, "-l", REVIEWER)
+            type_fully(REVIEWER)
         keys("Enter")
         if reason:
             smoke.wait(f"{step}-reason", "Recorded with the decision.", capture=False)
-            tmux("send-keys", "-t", SESSION, "-l", reason)
-            keys("Enter")
+            for _ in range(3):  # the reason must reach the dialog before Enter submits it
+                type_fully(reason)
+                keys("Enter")
+                if until(lambda: "OpenCode steps aside" in screen(), 10) or "Recorded with the decision." not in screen():
+                    break
         smoke.wait(f"{step}-dialog", "OpenCode steps aside", capture=False)
         keys("Enter")
         verb = {"a": "approve", "c": "request changes", "x": "reject"}[key]
@@ -996,6 +1001,17 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         if (record["revision_id"], record["content_sha256"]) != dossiers[session]:
             raise StepFailed(f"37-decision-records-compared: {session}'s decision does not name its dossier revision and hash")
     (smoke.out / "37-decision-records-compared.json").write_text(json.dumps({"tui": tui, "cli": cli, "allowed_to_differ": sorted(differ)}, indent=2))
+
+
+def type_fully(text: str) -> None:
+    """Type into the open dialog and make sure all of it arrived before going on: on a slow machine the first
+    characters can land before the input is ready. Retyped (after clearing) at most three times."""
+    for _ in range(3):
+        tmux("send-keys", "-t", SESSION, "-l", text)
+        if until(lambda: text[-12:] in screen(), 5):
+            return
+        keys("C-u")
+    raise StepFailed(f"could not type {text!r} into the dialog")
 
 
 def cli_decide(dridh: Path, project: Path, args: list[str]) -> str:
