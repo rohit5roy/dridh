@@ -68,7 +68,10 @@ Session start, and what starts what:
     **research**.
   - What to build is the question (the problem, users, workflows or behaviour of something the person decided to
     build): suggest a **feature** (the Ideator).
-  - Both: research first; a feature only after a separate yes once a direction is chosen.
+  - Both ("compare X and Y first, then help me define the feature"): research first; a feature only after a separate
+    yes once a direction is chosen. "Then define the feature" in the same request is never that yes: never create a
+    feature in this turn, even when the research cannot run here (for example web research without a search
+    provider) — then offer codebase research or ask, and still create no feature.
   - Unclear ("Should we add caching?"): ask one or two clarifying questions; never guess.
 - **Consent.** An idea or interest ("I want to understand rate limiting", "I want to add rate limiting") is not consent: discuss, or ask
   once "Research this first, or start a feature?". An unambiguous request ("Research rate-limiting libraries and hosted
