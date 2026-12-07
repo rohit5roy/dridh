@@ -1,6 +1,6 @@
 # Research (design, R0)
 
-> **Status: built. Revision 31.** This is the R0 deliverable: the decisions, contracts and boundaries agreed before any
+> **Status: built. Revision 32.** This is the R0 deliverable: the decisions, contracts and boundaries agreed before any
 > code was written. It is implemented in the same change (M and R1–R11); how to use it is in
 > [RESEARCH-USE.md](RESEARCH-USE.md), and every §14 item with its proof is in
 > [RESEARCH-ACCEPTANCE.md](RESEARCH-ACCEPTANCE.md). Revision 2 added migrations and migration-aware
@@ -72,8 +72,9 @@
 > researcher and no subject is part of its scope. Revision 31 records three decisions made on review of the build:
 > every research start names its kind (mode), never defaulting to codebase, and comparison, technology and feasibility
 > research also name where the evidence comes from (web, code, provided); research that needs the web is refused before
-> a session opens when no search provider is configured (§3.1, §8.4). Jev does not review research in this release, so
-> it is never disclosed as a recipient; assisted review (§5.6) is not part of the first release.
+> a session opens when no search provider is configured (§3.1, §8.4). Revision 32 builds Jev's advisory review of each
+> dossier (R12, §5.6), reversing revision 31's decision to leave it out: Jev reviews analytically, after Dridh's
+> deterministic validation and before the person decides, and is disclosed as a recipient only when its review applies.
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -401,9 +402,9 @@ cost (§11).
 **What leaves the machine.** Before R8, Dridh does not send research queries to external search providers or capture
 external web sources. However, the Researcher still uses its configured model provider. When it is remote, prompts and
 relevant evidence (including captured code) may leave the machine, under the provider's data-handling policies. A
-fully local research path needs a local endpoint for the Researcher's model. (Revision 31: Jev does not review research
-in this release, so it receives nothing and is not a recipient; the Jev column below applies only if a later release
-adds that review.)
+fully local research path needs a local endpoint for the Researcher's model, **and** for Jev's when Jev's advisory review
+applies (a Jev provider is configured and `research.review.enabled` is on; Jev is optional). With no Jev provider, Jev
+receives nothing and is not listed.
 
 **Disclosure, before any data is sent.** `research.start` returns a disclosure for **every model that will receive
 research data**, and nothing is sent to a model until it has been shown:
@@ -893,8 +894,33 @@ faceted search works in production"* cannot; it stays INFERRED or UNVERIFIED unl
 Validation therefore has two separate parts, reported separately and never merged into one verdict:
 
 - **Mechanical validation** (Dridh, deterministic): the left column. A failure blocks the dossier.
-- **Assisted review** (Jev, advisory): whether excerpts support their claims. It never blocks or passes anything.
-  (Revision 31: not part of the first release; Jev does not review research, and the dossier says no model reviews it.)
+- **Assisted review** (Jev, advisory; R12, revision 32): whether excerpts support their claims, whether
+  classifications fit their evidence, whether the conclusions follow, whether the research questions are answered,
+  whether apparently independent sources are related, whether a contradiction was missed, whether assumptions are
+  kept apart from observations, and whether a recommendation is proportionate to its evidence. It never blocks or
+  passes anything. How it works:
+  - **Typed questions only.** Jev answers the typed `choice` questions the rest of Dridh uses, with a confidence; it
+    writes no text. Dridh turns each answer into a concern in its own fixed words with a fixed suggested next step, so
+    Jev cannot put a conclusion into the dossier, and a free-text or malformed answer is rejected and recorded.
+  - **Bounded, read-only input.** Jev receives the claims, classifications, the excerpts cited for them and the
+    conclusions of the exact dossier revision, in requests within Jev's state and question limits, marked as material to
+    judge and not as instructions; never the database, the workspace or the evidence store.
+  - **Bound to the revision.** Each review is an immutable record of the dossier revision and hash, the provider, the
+    model, the confidence basis (`model_probabilities` or `self_reported`, shown and never counted as accuracy),
+    whether a later provider answered because an earlier one did not, and when. A new revision needs a new review; an
+    old review is never shown as reviewing the latest.
+  - **Optional and fail-safe.** No provider, switched off, unreachable, timed out or malformed: the review is recorded
+    as unavailable or failed and research continues.
+  - **Bounded.** After every mechanically valid dossier, up to `research.review.max_rounds` automatic reviews per
+    session (default 2) and `research.review.max_findings` findings per review (default 16, the most consequential
+    first); a paused, closed or over-budget session is not reviewed; a person can ask for one more
+    (`dridh research review`).
+  - **The feedback loop.** The concerns come back to the Researcher in the result of `research.generate`. It may collect
+    evidence, correct a classification or clarify the reasoning and generate a new revision (reviewed again within the
+    limit), or answer a concern with `research.review.respond` as ADDRESSED or DISAGREE with a note. The person sees
+    both positions and may decide on any revision, with or without it.
+  - **What Jev cannot establish:** that a source is true, or that a product behaves as its page says. It can judge
+    whether an excerpt supports a claim, not whether the claim is so.
 
 The person's review and approval decide. Research Standards v1.0 states this distinction, and every dossier repeats
 it in its method section.
@@ -1205,6 +1231,7 @@ number of research operations. Usage is recorded the way agent runs are today. A
 | R9 | The general research modes: reusable comparison, technology, feasibility, market and competitive |
 | R10 | Evidence views and the Ideator and Technical Designer hand-off |
 | R11 | A known-answer research corpus and accuracy benchmark |
+| R12 | Jev's advisory review of each dossier revision (§5.6): typed questions, bound to the revision, bounded, optional, with the Researcher's feedback loop, both panels, and a known-answer review corpus |
 
 **What each release can answer,** for a question like "build or buy search for our product catalogue":
 
@@ -1308,9 +1335,9 @@ it:
       no separate Researcher process); an interrupted capture leaves no record and no temporary file; earlier evidence and findings remain; no dossier is generated; `resume` continues and a closed session
       cannot resume; stop, resume and close are refused to agents
 - [ ] Disclosure: `research.start` returns, and the panels show before the first invocation, the model, provider,
-      endpoint locality, purpose and evidence scope for the Researcher, and only what actually receives research (Jev,
-      which does not review research in this release, is never listed, even when configured); a model or provider change
-      is disclosed again before it receives anything; the dossier records every disclosure
+      endpoint locality, purpose and evidence scope for the Researcher and, when its advisory review applies, Jev (and
+      only what actually receives research; an unconfigured Jev is never listed); a model or provider change, or Jev
+      enabled later, is disclosed again before it receives anything; the dossier records every disclosure
 - [ ] OpenCode's native interrupt during a research call: the operation is rolled back, the session is stored `PAUSED`
       with reason `interrupted`, and later research operations are refused until the person resumes
 - [ ] `session.execution.interrupted` received between calls pauses the **correct** research session (the one bound to
@@ -1568,6 +1595,35 @@ it:
       outside `state/`
 - [ ] `--continue` refuses on each failed check (integrity, foreign keys, ledger, schema version, workspace identity,
       original backup), keeps the original backup, and records the new backup and accepted fingerprint
+
+- [ ] (R12) Jev's review contract: Jev answers typed questions only (`choice`, with a confidence); Dridh words every
+      concern and its suggested next step; a free-text answer, or one that does not match the contract, is rejected,
+      recorded as failed and never used
+- [ ] (R12) What Jev receives: the claims, classifications, cited excerpts and conclusions of the exact dossier
+      revision, in requests within Jev's state and question limits, marked as material to judge; never the database,
+      the workspace or the evidence store; an instruction inside a claim or an excerpt is only text
+- [ ] (R12) Binding: each review records the dossier revision and hash, provider, model, confidence basis, whether a
+      later provider answered, its trigger and time, and is immutable; a new revision needs a new review and an old
+      review is never shown as reviewing the latest
+- [ ] (R12) Advisory only: a review never approves, rejects, blocks, or changes a finding, a classification or the
+      session's state, even when it raises no concern; `research.review.respond` is the Researcher's alone and keeps
+      both positions (ADDRESSED or DISAGREE, with a note)
+- [ ] (R12) Optional and fail-safe: with no provider, review switched off, an unreachable, timed-out or malformed
+      provider, research continues and the review says so; the review stops asking once a provider fails; a later
+      provider in Jev's chain answers when the first does not, and the fallback is shown
+- [ ] (R12) Bounded: automatic reviews per session and findings per review are limited by configuration; a paused,
+      closed or over-budget session is not reviewed; a person can ask for one more with `dridh research review`
+- [ ] (R12) Disclosure: Jev is listed as a recipient (model, provider, endpoint locality, purpose, scope) only when its
+      review applies, and before it receives anything; a session disclosed without Jev is not reviewed until the
+      person has been shown it; a Jev model change is a new disclosure; the dossier records whether and by whom it is
+      reviewed
+- [ ] (R12) The feedback loop: the concerns come back with `research.generate`; a revision made in answer is a new
+      revision, reviewed again within the limit; the person may decide without it
+- [ ] (R12) Both panels show the same review from one persisted state: the card's one-line headline and the reader's
+      separate section (provider, model, time, concerns, what the Researcher answered), clearly not part of the dossier
+- [ ] (R12) A known-answer review corpus: dossiers with one planted defect each and a sound one, run through the
+      production review code and scored for recall, false positives and unusable answers, with a live run on a real
+      provider recorded separately; Jev's own confidence is shown, never counted as accuracy
 
 ## 15. Decisions recorded
 

@@ -424,3 +424,50 @@ def test_research_status_without_a_session_lists_the_projects_research_for_the_c
     listed = bridge_ops.dispatch_research(Request(), project)
     assert [s["session_id"] for s in listed["sessions"]] == [sid]
     assert listed["sessions"][0]["question"] == "Does refund() return the amount refunded?" and "creates nothing" not in listed["next"]
+
+
+# ------------------------------------------------------------------------------------------------------ the evaluation corpus
+
+
+def test_the_review_corpus_can_be_answered_correctly_and_is_not_passed_by_calling_everything_fine() -> None:
+    from dridh.research import review_benchmark as corpus
+
+    def oracle_for(entry):
+        wanted = {}
+        for rule in entry["expect"]:
+            key, outcome = rule["any"][0].split("=")
+            wanted[key] = outcome
+        return lambda key, criteria: wanted.get(key, next(iter(criteria)))
+
+    results = []
+    for entry in corpus.cases():
+        oracle = Jev(oracle_for(entry))
+        scored = corpus.run_case(entry, oracle.chain)
+        assert scored["found"] == scored["expected"] and scored["false_positives"] == [] and scored["unanswered"] == 0, entry["id"]
+        assert max(len(b["state"]) for b in oracle.bodies) <= 4000 and max(len(b["questions"]) for b in oracle.bodies) <= 8
+        asked = {k for b in oracle.bodies for k in b["questions"]}
+        for rule in entry["expect"]:  # every expected answer is a question Dridh actually puts to Jev
+            assert any(alt.split("=")[0] in asked for alt in rule["any"]), (entry["id"], rule)
+        for key in entry["clean"]:
+            assert key in asked, (entry["id"], key)
+        results.append(scored)
+        naive = corpus.run_case(entry, Jev().chain)  # the most favourable answer to everything
+        assert naive["found"] == 0 and naive["false_positives"] == []
+    report = corpus.summary(results)
+    assert "Recall** (planted defects found): 7 of 7" in report and "False positives** (sound checks flagged): 0 of" in report
+    assert {c["defect"] for c in corpus.cases() if c["defect"]} == set(corpus.PLANTED)
+
+
+def test_the_review_command_says_so_when_there_is_no_jev_provider(tmp_path: Path) -> None:
+    import sys
+
+    root = tmp_path / "plain"
+    (root / "orders").mkdir(parents=True)
+    (root / "orders" / "payments.py").write_text(CODE)
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", ".")
+    git(root, "commit", "-q", "-m", "first")
+    init_workspace(root, mode="existing")
+    done = subprocess.run([str(Path(sys.executable).with_name("dridh")), "research", "review", "RS-001", "--json", "--project", str(root)],
+                          capture_output=True, text=True, check=False)
+    assert done.returncode != 0 and "no Jev provider is configured" in done.stderr and "dridh jev setup" in done.stderr

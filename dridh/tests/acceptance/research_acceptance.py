@@ -28,7 +28,7 @@ F = {  # short names for test files
     "CO": "tests/integration/test_research_codebase.py", "HO": "tests/integration/test_research_handoff.py",
     "WE": "tests/integration/test_research_web.py", "SEC": "tests/security/test_research_web_capture.py",
     "BE": "tests/integration/test_research_benchmark.py", "RO": "tests/integration/test_research_routing.py",
-    "CR": "tests/integration/test_research_code_relationships.py",
+    "CR": "tests/integration/test_research_code_relationships.py", "RV": "tests/unit/test_research_review.py",
 }
 PLUGIN = "opencode/plugins/dridh-bridge/tests/research-events.test.mjs"
 
@@ -55,7 +55,7 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
     ("DESIGN", t("DO", "approval_is_bound_to_the_revision_and_its_hash"), [], [], "state/decisions.py RESEARCH_DECISION"),
     ("DESIGN", [], [], [], "One commit per increment on the branch (M, R1 … R11); R1 captures code only, R7 adds call paths and history"),
     ("DESIGN", t("SE", "an_unavailable_mode_is_refused"), [], [], "sessions.capabilities: web modes need a provider"),
-    ("DESIGN", t("BE", "the_cli_scores_a_dossier") + t("SE", "the_disclosure_lists_jev_only_when_its_advisory_review_applies"), [], [], "dossier VALIDATION_NOTE says no model reviews it; revision 31: Jev does not review research in this release"),
+    ("DESIGN", t("BE", "the_cli_scores_a_dossier") + t("SE", "the_disclosure_lists_jev_only_when_its_advisory_review_applies"), [], [], "dossier VALIDATION_NOTE keeps mechanical validation apart from Jev's advice (R12)"),
     ("DESIGN", t("BR", "the_researcher_profile_is_deny_by_default_with_exactly_its_tools"), [], [], "agents/dridh/researcher.md + bridge_ops"),
     ("DESIGN", t("DO", "request_changes_reopens_and_the_next_dossier_is_a_new_revision_needing_its_own_decision", "a_new_session_reusing_evidence_keeps_its_original_provenance_and_rechecks_freshness"), [], [], ""),
     (None, t("SE", "start_lists_open_sessions_and_creates_another_only_when_told", "an_unavailable_mode_is_refused") + t("RO", "yes_to_research_starts_a_research_session_only", "a_research_problem_described_is_asked_about_and_nothing_is_created", "the_scenarios_cover_the_design_table", "an_explicit_comparison_from_the_codebase_starts_a_comparison_session", "a_comparison_needing_the_web_without_a_provider_opens_nothing_and_says_how_to_add_one") + t("SE", "the_cli_needs_the_kind_of_research_and_lists_what_is_available", "a_comparison_needing_the_web_without_a_search_provider_is_refused_with_how_to_set_one_up", "a_comparison_from_the_codebase_or_what_the_person_provides_works_without_a_search_provider"), [], [], "agents/dridh/coordinator.md; every routing row runs against the real OpenCode with a scripted model"),
@@ -207,6 +207,17 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
     (None, t("RB", "the_lock_stays_held_while_a_project_is_restored"), [], [], ""),
     (None, t("M", "backups_never_contain_the_lock_the_marker_or_an_intent"), [], [], ""),
     (None, t("M", "continue_refuses_on_each_failed_check_and_changes_nothing"), [], [], ""),
+    # --- R12: Jev's advisory review (revision 32)
+    (None, t("RV", "each_typed_answer_becomes_a_concern_in_dridhs_words_with_a_suggestion", "a_malformed_answer_is_rejected_recorded_and_never_used"), [], [], "research/review.py: typed `choice` questions only; Dridh's fixed wording"),
+    (None, t("RV", "jev_receives_the_claims_their_excerpts_and_the_conclusions_and_nothing_else", "a_claim_that_tries_to_instruct_jev_is_only_more_text_to_judge", "findings_are_batched_within_jevs_limits"), [], [], ""),
+    (None, t("RV", "a_new_dossier_revision_needs_a_new_review_and_the_old_one_is_not_carried_forward", "a_review_of_a_revision_is_not_repeated_automatically", "reviews_and_responses_are_immutable_records"), [], [], ""),
+    (None, t("RV", "the_review_is_advice_it_cannot_approve_reject_or_change_anything", "jev_cannot_be_reached_through_a_bridge_operation_that_decides_and_only_the_researcher_responds", "the_researcher_answers_a_concern_and_both_positions_are_kept_for_the_person"), [], [], ""),
+    (None, t("RV", "when_jev_is_unavailable_research_continues_and_the_review_says_so", "a_malformed_answer_is_rejected_recorded_and_never_used", "a_second_provider_answers_when_the_first_does_not_and_it_is_disclosed", "without_a_jev_provider_there_is_no_review_and_nothing_goes_to_jev"), [], [], ""),
+    (None, t("RV", "automatic_reviews_are_bounded_per_session_and_a_person_can_ask_for_one_more", "a_paused_or_over_budget_session_is_not_reviewed", "only_the_most_consequential_findings_up_to_the_cap_are_sent_and_the_rest_are_listed"), [], [], ""),
+    (None, t("RV", "jev_is_disclosed_as_a_recipient_with_its_purpose_and_scope_before_it_receives_anything", "jev_enabled_after_the_session_started_is_not_sent_anything_until_it_has_been_shown", "a_model_change_for_jev_is_a_new_disclosure") + t("SE", "the_disclosure_lists_jev_only_when_its_advisory_review_applies"), [], [], "the dossier's Appendix D names the reviewer"),
+    (None, t("RV", "generating_a_dossier_through_the_bridge_returns_the_review_for_the_researcher", "a_new_dossier_revision_needs_a_new_review_and_the_old_one_is_not_carried_forward"), [], [], "agents/dridh/researcher.md: what to do with a concern"),
+    (None, t("RV", "research_status_without_a_session_lists_the_projects_research_for_the_coordinator"), [], ["tui:23-research-status", "tui:25b-research-evidence-in-reader", "desktop:26b-research-in-review-card", "desktop:27-research-dossier-reader"], "One stored review, read by both panels: the card's headline and the reader's separate section (research_fixture.py seed_review)"),
+    (None, t("RV", "the_review_corpus_can_be_answered_correctly_and_is_not_passed_by_calling_everything_fine"), [], [], "The live run on a real provider is recorded apart (tests/e2e/results/jev-review-eval); a scripted oracle shows the corpus can be answered, not that a model does"),
 ]
 
 
@@ -225,7 +236,10 @@ AS_BUILT = [
     "only Code Reacher's call graph makes a test a second source for behaviour (§5.4).",
     "- Revision 31: every research start names its kind (no silent codebase default); comparison, technology and "
     "feasibility name their evidence sources, and research needing the web is refused before a session opens when no "
-    "search provider is configured. Jev does not review research in this release and is never disclosed as a recipient.",
+    "search provider is configured.",
+    "- Revision 32 builds Jev's advisory review of each dossier (R12): typed questions only, bound to the revision and hash, bounded, "
+    "optional and never a decision, with the Researcher's feedback loop and a known-answer review corpus. It reverses revision 31, "
+    "which had left Jev out; Jev is disclosed as a recipient only when its review applies.",
     "- Evidence views (R10): in the panels the evidence is shown inside the dossier (Appendix A, the evidence register; "
     "Appendix B, the evidence map), which the terminal smoke reaches in the reader; `dridh research evidence-view` gives "
     "the same as data with relationships and the graph. There is no separate evidence screen in the panels.",

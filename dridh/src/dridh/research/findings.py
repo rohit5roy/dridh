@@ -289,7 +289,7 @@ def citing_findings(connection: sqlite3.Connection, evidence_id: str, revision: 
 
 def validate(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> dict[str, Any]:
     """Mechanical validation of a session (§3 step 7, §5.6). Problems block the dossier; nothing here judges whether
-    an excerpt supports its claim (that is the person's review; Jev does not review research in this release)."""
+    an excerpt supports its claim (that is the person's review, which Jev's advisory review may inform but never replaces)."""
     problems: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
 

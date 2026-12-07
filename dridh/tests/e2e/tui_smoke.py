@@ -679,7 +679,8 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
     keys("Enter")
     smoke.wait("23-research-status", "Research RS-002", forbid=raw_json)
     shown = screen()
-    for needle in ("Research RS-001  Dossier in review", "/dridh-research-stop", "2 findings · 2 verified", "Validation passing"):
+    for needle in ("Research RS-001  Dossier in review", "/dridh-research-stop", "2 findings · 2 verified", "Validation passing",
+                   "Jev review (advice only): 2 concerns"):
         if needle not in shown:
             raise StepFailed(f"23-research-status: {needle!r} is not shown")
     keys("Escape")
@@ -705,15 +706,17 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
     seen = ""
     for _ in range(30):
         seen += screen()
-        if "Appendix A: Evidence register" in seen and "Appendix B: Evidence map" in seen:
+        if all(part in seen for part in ("Appendix A: Evidence register", "Appendix B: Evidence map", "Jev advisory review")):
             break
         keys("NPage")  # Page Down in the reader
-    if "Appendix A: Evidence register" not in seen or "Appendix B: Evidence map" not in seen:
+    if not all(part in seen for part in ("Appendix A: Evidence register", "Appendix B: Evidence map", "Jev advisory review")):
         smoke.save_failure("25b-research-evidence-in-reader-FAILED", seen)
-        raise StepFailed("25b-research-evidence-in-reader: the evidence register and map are not reachable in the reader; "
+        raise StepFailed("25b-research-evidence-in-reader: the evidence register, map and Jev's review are not all reachable in the reader; "
                          f"last screen ends {screen()[-600:]!r}")
+    if "not part of the dossier" not in seen or "Needs attention" not in seen:
+        raise StepFailed("25b-research-evidence-in-reader: Jev's review is not shown as a separate section with its concerns")
     smoke.save("25b-research-evidence-in-reader")
-    smoke.steps.append({"step": "25b-research-evidence-in-reader", "saw": "Appendix B: Evidence map"})
+    smoke.steps.append({"step": "25b-research-evidence-in-reader", "saw": "Jev advisory review (not part of the dossier)"})
     keys("Escape")
     keys("/dridh-research-stop RS-002")
     time.sleep(1)

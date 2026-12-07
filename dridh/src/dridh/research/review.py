@@ -332,34 +332,12 @@ def skip_reason(connection: sqlite3.Connection, workspace: WorkspaceInfo, sessio
 # ---------------------------------------------------------------------------------------------------- the review
 
 
-def run(workspace: WorkspaceInfo, session_id: str, *, revision: int | None = None, trigger: str = "automatic", actor: str,
-        chain: Any = None) -> dict[str, Any]:
-    """Review one dossier revision (the latest by default) with Jev, outside any write transaction: the reads, then the
-    Jev calls, then one transaction that records the result. Never raises for a Jev failure."""
-    from dridh.jev import providers
+def ask(dossier: dict[str, Any], chain: Any, limit: int) -> dict[str, Any]:
+    """Put the dossier to Jev in bounded calls and read the typed answers: the findings in batches, then the dossier as a
+    whole. No database: this is what the live evaluation runs too. Returns the items (one per answered question), what was
+    not reviewed, each call's status, who answered and whether an earlier provider failed first."""
     from dridh.jev.client import JevStatus
-    from dridh.research import sessions
 
-    with StateStore(workspace.state_db, workspace.workspace_id) as store:
-        connection = store.read()
-        row = connection.execute("SELECT revision, markdown_sha256, dossier_json FROM research_dossier WHERE session_id=? "
-                                 + ("AND revision=? " if revision else "") + "ORDER BY revision DESC LIMIT 1",
-                                 (session_id, revision) if revision else (session_id,)).fetchone()
-        if row is None:
-            raise _error("There is no dossier to review.", session_id, code=ErrorCode.INVALID_TRANSITION,
-                         recovery="The Researcher generates a dossier first.")
-        reason = skip_reason(connection, workspace, session_id, automatic=trigger == "automatic")
-        already = connection.execute("SELECT * FROM research_review WHERE session_id=? AND dossier_revision=? AND "
-                                     "dossier_sha256=? AND status IN ('COMPLETED','PARTIAL') ORDER BY id DESC LIMIT 1",
-                                     (session_id, row["revision"], row["markdown_sha256"])).fetchone()
-        limit = sessions.research_config(workspace).review.max_findings
-    number, digest, dossier = row["revision"], row["markdown_sha256"], json.loads(row["dossier_json"])
-    if already is not None and trigger == "automatic":
-        return {**_read(already), "recorded": False}
-    if reason:
-        return _record(workspace, session_id, number, digest, "SKIPPED", reason, [], [], trigger, actor, None, 0, "")
-
-    chain = chain or providers.build_chain(workspace)
     items: list[dict[str, Any]] = []
     not_reviewed: list[str] = []
     answered_by: tuple[str, str, bool] | None = None
@@ -397,8 +375,41 @@ def run(workspace: WorkspaceInfo, session_id: str, *, revision: int | None = Non
         answered_by = answered_by or (outcome.provider, outcome.model, outcome.self_reported)
         for key, (target, spec) in keys.items():
             items.append(_item(key, target, spec, outcome.answers[key], outcome.provider, outcome.model))
+    return {"items": items, "not_reviewed": sorted(set(not_reviewed)), "statuses": statuses, "answered_by": answered_by,
+            "fallback_used": fallback_used, "questions_asked": [k for _, qs, _ in calls for k in (q.key for q in qs)]}
 
-    not_reviewed = sorted(set(not_reviewed))
+
+def run(workspace: WorkspaceInfo, session_id: str, *, revision: int | None = None, trigger: str = "automatic", actor: str,
+        chain: Any = None) -> dict[str, Any]:
+    """Review one dossier revision (the latest by default) with Jev, outside any write transaction: the reads, then the
+    Jev calls, then one transaction that records the result. Never raises for a Jev failure."""
+    from dridh.jev import providers
+    from dridh.jev.client import JevStatus
+    from dridh.research import sessions
+
+    with StateStore(workspace.state_db, workspace.workspace_id) as store:
+        connection = store.read()
+        row = connection.execute("SELECT revision, markdown_sha256, dossier_json FROM research_dossier WHERE session_id=? "
+                                 + ("AND revision=? " if revision else "") + "ORDER BY revision DESC LIMIT 1",
+                                 (session_id, revision) if revision else (session_id,)).fetchone()
+        if row is None:
+            raise _error("There is no dossier to review.", session_id, code=ErrorCode.INVALID_TRANSITION,
+                         recovery="The Researcher generates a dossier first.")
+        reason = skip_reason(connection, workspace, session_id, automatic=trigger == "automatic")
+        already = connection.execute("SELECT * FROM research_review WHERE session_id=? AND dossier_revision=? AND "
+                                     "dossier_sha256=? AND status IN ('COMPLETED','PARTIAL') ORDER BY id DESC LIMIT 1",
+                                     (session_id, row["revision"], row["markdown_sha256"])).fetchone()
+        limit = sessions.research_config(workspace).review.max_findings
+    number, digest, dossier = row["revision"], row["markdown_sha256"], json.loads(row["dossier_json"])
+    if already is not None and trigger == "automatic":
+        return {**_read(already), "recorded": False}
+    if reason:
+        return _record(workspace, session_id, number, digest, "SKIPPED", reason, [], [], trigger, actor, None, 0, "")
+
+    chain = chain or providers.build_chain(workspace)
+    asked = ask(dossier, chain, limit)
+    items, not_reviewed, statuses = asked["items"], asked["not_reviewed"], asked["statuses"]
+    answered_by, fallback_used = asked["answered_by"], asked["fallback_used"]
     answered = [s for s in statuses if s == JevStatus.ANSWERED.value]
     if not answered:
         status = "FAILED" if JevStatus.MALFORMED.value in statuses else "UNAVAILABLE"

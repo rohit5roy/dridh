@@ -30,9 +30,10 @@ codebase, or of information you provide, works without one.
 
 ## What leaves your machine
 
-Before the Researcher receives anything, Dridh shows the model that will (the Researcher's): model, provider,
-endpoint, whether the endpoint is on this machine, and what you **declared** about where the model really runs. Jev
-does not review research in this release, so it receives nothing and is not listed, even when it is configured. A local endpoint can forward to a remote model, so "fully local" is shown only as "Declared fully
+Before the Researcher receives anything, Dridh shows each model that will: the Researcher's and, when Jev's advisory
+review applies (see below), Jev's. For each: model, provider, endpoint, whether the endpoint is on this machine, what it
+is for and what it receives, and what you **declared** about where the model really runs. With no Jev provider
+configured, Jev receives nothing and is not listed. A local endpoint can forward to a remote model, so "fully local" is shown only as "Declared fully
 local — not independently verified", and only when you declared it in `dridh.yaml`:
 
 ```yaml
@@ -154,6 +155,43 @@ from a page's text, branding or WHOIS data. When ownership is not recorded it st
 an unknown owner are never counted as independent, so they cannot make a finding CORROBORATED. Record an owner when you
 know it and it matters; the dossier lists the independence analysis that was used for every corroborated finding.
 
+## Jev's advisory review
+
+When a Jev provider is configured (`dridh jev setup`), Jev reviews each dossier revision after Dridh's own checks have
+passed and before you decide. The Researcher produces findings, Dridh validates them mechanically, **Jev reviews them
+analytically**, and **you decide**. Jev's review is advice: it never approves, rejects or blocks anything, and the
+Researcher cannot treat it as evidence.
+
+- **What it checks:** whether each cited excerpt supports its claim; whether each classification fits its evidence;
+  whether the conclusions follow; whether the research questions are answered; whether sources counted as independent
+  are related; whether a disagreement was missed; whether assumptions are kept apart from observations; whether a
+  recommendation is proportionate. It cannot tell whether a source is true or a product works as its page says.
+- **What it receives:** the claims, classifications, cited excerpts and conclusions of that revision, in bounded
+  requests; never your database, workspace or evidence store. Jev answers typed questions, not free text: what you read is
+  Dridh's wording of Jev's choice, with a suggested next step. The provider's own confidence is shown (and whether it is
+  the provider's probability or the model's own say-so); it is not proof of accuracy.
+- **Where you see it:** the research card has one line ("Jev review (advice only): 2 concerns · 6 checks"), and the
+  reader ends with a separate section, **not part of the dossier**, naming the provider and model, when it ran, each
+  concern, and what the Researcher answered. A new revision needs a new review: the card says "Revision 2 has not been
+  reviewed (revision 1 was)" until it has one.
+- **The Researcher's part:** the concerns come back to it when it generates the dossier. It can collect more evidence,
+  correct a classification or clarify the reasoning and generate a new revision (reviewed again), or answer a concern as
+  addressed or disagreed, with a note. You see both positions, and you may decide on any revision without it.
+- **If Jev is down:** research carries on; the review says it was unavailable or failed. A later provider in Jev's list
+  answers if the first does not, and the review says so.
+- **Limits and cost:** at most `research.review.max_rounds` automatic reviews per session (default 2) and
+  `research.review.max_findings` findings per review (default 16, the most consequential first). Set
+  `research.review.enabled: false` to switch it off. A paused or over-budget session is not reviewed.
+  `dridh research review RS-001` asks for one more yourself; asking is your consent to what receives the dossier.
+
+```yaml
+research:
+  review:
+    enabled: true
+    max_rounds: 2
+    max_findings: 16
+```
+
 ## Evidence views
 
 In the terminal panel's reader and the desktop app's reading view, the evidence is part of the dossier: **Appendix A**
@@ -166,7 +204,7 @@ is no separate evidence screen in the panels in this release.
 
 `dridh research accept RS-001 F-001 F-003 --reviewer "Your Name"` makes findings of the approved dossier available to
 the Ideator and Technical Designer as proposed context; you still confirm each answer. Other commands: `status`
-(`--check` re-checks freshness), `evidence`, `evidence-view`, `findings`, `validate`, `dossier`, `prune` (removes never-cited
+(`--check` re-checks freshness), `evidence`, `evidence-view`, `findings`, `validate`, `dossier`, `review` (Jev's advisory review, above), `prune` (removes never-cited
 captures of sessions closed over 30 days, after listing them), and `benchmark` (the known-answer corpus).
 
 ## Upgrading

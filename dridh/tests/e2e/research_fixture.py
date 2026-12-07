@@ -32,6 +32,25 @@ def git(root: Path, *args: str) -> None:
                    check=True, capture_output=True)
 
 
+def seed_review(info, session_id: str) -> None:
+    """A stored Jev review of the session's latest dossier, as a real one would be recorded (two concerns among six
+    checks), so the panels have one to show. Jev itself is not needed: what is shown is read from the stored record."""
+    from dridh.research import dossier, review
+    from dridh.state.store import StateStore
+
+    with StateStore(info.state_db, info.workspace_id) as store:
+        latest = dossier.latest_dossier(store.read(), session_id)
+    answers = {"F-001.support": "partly", "F-001.strength": "appropriate", "F-002.support": "supports", "F-002.strength": "appropriate",
+               "reasoning": "follows", "conclusion": "overstated"}
+    items = []
+    for key, choice in answers.items():
+        spec = review.FINDING_QUESTIONS[key.split(".")[1]] if "." in key else review.DOSSIER_QUESTIONS[key]
+        items.append(review._item(key, key.split(".")[0] if "." in key else "dossier", spec, {"choice": choice, "confidence": 0.8},
+                                  "judge", "judge-1"))
+    review._record(info, session_id, latest["revision"], latest["markdown_sha256"], "COMPLETED", "Jev reviewed the dossier.", items, [],
+                   "automatic", "dridh:review", ("judge", "judge-1", False), 0, "model_probabilities")
+
+
 def prepare(project: Path) -> dict[str, str]:
     from dridh.research import dossier, evidence, findings, sessions
     from dridh.state.store import StateStore
@@ -64,6 +83,7 @@ def prepare(project: Path) -> dict[str, str]:
             "analysis": "Nothing de-duplicates a repeated event.", "conclusions": ["Add an idempotency key to refund()."],
             "code_locations": ["orders/payments.py", "orders/webhooks.py"]})
         sessions.start(c, info, question="Which channels support scheduling?", mode="codebase", actor=ACTOR, new=True)
+    seed_review(info, "RS-001")
     return {"project": str(project), "in_review": "RS-001", "open": "RS-002"}
 
 
@@ -193,6 +213,7 @@ def seed(project: Path) -> dict[str, str]:
         opened = sessions.start(c, info, question="Which channels support scheduling?", mode="codebase", actor=ACTOR, new=True)
         stopped = sessions.start(c, info, question="Should orders retry payments?", mode="codebase", actor=ACTOR, new=True)
         sessions.stop(c, stopped["session_id"], "cli:person")
+    seed_review(info, reviewed)  # Jev's advice on the revision the person is about to find stale
     target = repository.root / path  # the cited line changes after the dossier: the dossier becomes stale
     target.write_text("# changed after the research\n" + target.read_text())
     git(repository.root, "commit", "-q", "-am", "Change after the research")

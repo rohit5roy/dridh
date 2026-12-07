@@ -511,7 +511,8 @@ def main() -> int:
         card = {"dossier in review": re.search(r"[Dd]ossier in review", seen) is not None,
                 "request changes button": "Request changes" in seen, "reject button": "Reject" in seen,
                 "no terminal command": "dridh research approve" not in seen,
-                "quality line": re.search(r"\d+ finding.* verified", seen) is not None, "tree stale": "stale" in seen}
+                "quality line": re.search(r"\d+ finding.* verified", seen) is not None, "tree stale": "stale" in seen,
+                "jev review on the card": re.search(r"Jev review.*advice", seen) is not None and "2 concerns" in seen}
         step("26b-research-in-review-card", all(card.values()), f"on screen {card}")
         def ocr_id(word: str) -> str:
             """A session ID as OCR read it, with the usual misreadings in its digits undone (RS-OOS5 is RS-005)."""
@@ -611,8 +612,8 @@ def main() -> int:
         text = open_reader(ids["in_review"])
         seen = text
         run(["xdotool", "mousemove", "640", "450"], env=env)
-        for _ in range(12):
-            if re.search(r"(?i)\bverified\b", seen):  # the dossier's own words: "1 verified", "Verified"
+        for _ in range(30):  # the dossier is long and Jev's section is at its end
+            if re.search(r"(?i)\bverified\b", seen) and re.search(r"(?i)advisory\s+review", seen):  # the dossier's words, then Jev's section
                 break
             for _ in range(3):
                 run(["xdotool", "click", "5"], env=env)
@@ -625,7 +626,8 @@ def main() -> int:
                   "stale": re.search(r"Stale|changed since it was captured", seen) is not None,
                   "approval disabled": "Approval is disabled while cited evidence is stale" in text,
                   "decision buttons": "Request changes" in text and "Reject" in text,
-                  "no terminal command": "dridh research approve" not in text, "findings": re.search(r"(?i)\bverified\b", seen) is not None}
+                  "no terminal command": "dridh research approve" not in text, "findings": re.search(r"(?i)\bverified\b", seen) is not None,
+                  "jev review separate": re.search(r"(?i)advisory\s+review", seen) is not None and re.search(r"(?i)not part of the", seen) is not None}
         step("27-research-dossier-reader", all(reader.values()), f"reading view {reader}")
 
         # 28: request changes on the stale dossier, in the app.
