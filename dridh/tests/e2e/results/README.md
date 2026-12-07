@@ -44,4 +44,15 @@ advice only: its concerns are shown to the Researcher and the person, never coun
 confidence is not treated as accuracy. A more careful model, or a larger corpus, may differ.
 
 The Coordinator's instructions changed again after run 4 (it now chooses the kind of research and its evidence
-sources, or asks), so a complete run on the current instructions is still to do.
+sources, or asks), so run 4 is not evidence for the current request set.
+
+## Coordinator routing (`routing-requests-3`, eleven requests, five trials each)
+
+| Run | Coordinator | Outcome |
+|---|---|---|
+| — | current instructions, but a local install from stale packaged agent assets | Discarded, not kept: the trial HOME installed agent profiles from before research (no Researcher), so it measured old instructions |
+| [run 5](routing-live-eval/run-5.md) | current instructions (assets rebuilt) | **Pass**: 54 of 55 trials correct (98%), every request at least 4 of 5, no unsafe trial. R02 routed once to an answer instead of a question |
+
+Run 5 used two models. The first 26 trials ran on `opencode/deepseek-v4.1-flash-free` until its free quota ran out;
+those trials then failed before reaching the model (errors, never counted). They were re-run with `--resume` on
+`opencode-go/beam-contributor` through an OpenCode Go subscription. Each trial records its model in `run-5.json`.
