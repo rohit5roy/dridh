@@ -51,6 +51,10 @@ to the Researcher's current turn.
   uncommitted. **Call paths** and **Git history** are captured the same way.
 - **Web pages** (with a search provider) are fetched by Dridh: public addresses only, every redirect checked, and the
   page's main text stored with its URL, domain, publisher's owner (when known) and retrieval time.
+- **Relationships between code captures** come from Code Reacher: a test counts as a second source for what code
+  does only when the call graph shows it calls that code, and code is a copy when duplicate detection finds it
+  near-identical. Without an index of the repository, a test that merely names a symbol is recorded as related (so it
+  never corroborates) but is not a second source; index the repository (`dridh index`) for the call graph.
 - **Findings** are VERIFIED (the capture says it), CORROBORATED (independent sources say it), INFERRED, CONTESTED or
   UNVERIFIED. Sources from the same file, the same commit, generated, vendored or copied code, or publishers with the
   same owner are never independent; a test corroborates what code does, never what it should do. Every number cites an
@@ -114,6 +118,13 @@ it paused at a limit; `dridh research status` shows every budget.
    currencies, and a sensitivity line says whether the leader changes when one weight moves by 10 points.
 
 Record who owns a publisher when it matters for independence: `dridh research owner vendor.example "Vendor Inc."`.
+
+**Where publisher ownership comes from, and what it cannot do.** Dridh knows who owns a domain only from a small list
+that ships with it (`research/ownership.json`) or from what a person records with `dridh research owner` (your own
+confirmation, or a legal notice you point to). It does not look ownership up on the internet, and it never guesses one
+from a page's text, branding or WHOIS data. When ownership is not recorded it stays **unknown**: two web sources with
+an unknown owner are never counted as independent, so they cannot make a finding CORROBORATED. Record an owner when you
+know it and it matters; the dossier lists the independence analysis that was used for every corroborated finding.
 
 ## After research
 

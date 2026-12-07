@@ -210,6 +210,22 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
 ]
 
 
+AS_BUILT = [
+    "## As built", "",
+    "Where the implementation's order or method differs from the design's plan, and why:", "",
+    "- `dridh research prune` arrived with R2, not R1: it removes captures that were never cited, and citations exist "
+    "only once findings do (R2). Its behaviour is as §6 and §15 decision 1 say.",
+    "- Stopping follows revision 30: the Researcher is an OpenCode agent with no process of its own, so a stop is "
+    "stored first and the running turn is interrupted natively; the turn is then recorded as interrupted.",
+    "- The 24 routing scenarios (item 29) script the model's choices. They prove that every route ends in the right "
+    "persisted state, that Dridh enforces it (refusals, consent, no duplicate sessions or features) and that the agents "
+    "can reach the tools they need. Whether the Coordinator's own instructions choose the right route is proved by the "
+    "routing live evaluation on real models (item 30), with its versioned request set, trials and threshold.",
+    "- A test that names code without an index of the repository is recorded as related but is never a second source; "
+    "only Code Reacher's call graph makes a test a second source for behaviour (§5.4).",
+]
+
+
 def items_from_design(design: Path) -> list[str]:
     text = design.read_text()
     section = text[text.index("## 14."):text.index("## 15.")]
@@ -300,7 +316,7 @@ def main() -> int:
         "Every item of the research design's §14 (revision 30), the proof for it, and the result of running that proof.",
         "PASS means every referenced test passed in this run; DESIGN items are agreements, shown with the code that "
         "follows them and tests that hold it; PARTIAL and NOT BUILT say what is missing.", "",
-        f"**{summary}**", "",
+        f"**{summary}**", "", *AS_BUILT, "",
         "| # | Acceptance item | Status | Proof | Note |", "|---|---|---|---|---|", *rows, ""]))
     print(summary)
     return 0 if not any(k.startswith("FAIL") for k in counts) else 1
