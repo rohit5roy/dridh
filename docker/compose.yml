@@ -42,6 +42,8 @@ services:
       - "127.0.0.1:8888:8080"
     environment:
       BASE_URL: http://127.0.0.1:8888/
+      # Generated per start by scripts/test-local.sh searxng-up; never committed.
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
 
 volumes:
   uv-cache:

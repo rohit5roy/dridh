@@ -111,7 +111,9 @@ cmd_e2e() {
 }
 
 cmd_searxng_up() {
-  compose up -d searxng
+  # A fresh random key for every start: SearXNG refuses its default one, and no
+  # key is ever kept in the repository.
+  SEARXNG_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')" compose up -d searxng
   for _ in $(seq 1 30); do
     if curl -fsS --max-time 5 "$SEARXNG_URL/search?q=test&format=json" | grep -q '"results"'; then
       echo "SearXNG is answering JSON at $SEARXNG_URL"
