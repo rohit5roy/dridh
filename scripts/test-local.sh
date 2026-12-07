@@ -77,6 +77,9 @@ cmd_plugin() {
     npx tsc -p tsconfig.json
     npm run build
     node --test --test-reporter=spec tests/*.test.mjs
+    # The desktop panel: typecheck and unit tests (no display needed).
+    npm --prefix gui run typecheck
+    npm --prefix gui test
   '
 }
 
