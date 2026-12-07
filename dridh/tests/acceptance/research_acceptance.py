@@ -73,7 +73,7 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
     (None, t("RO", "a_simple_question_starts_nothing", "a_potential_feature_described_is_asked_about_and_nothing_is_created", "yes_to_a_feature_creates_it_and_starts_the_ideator", "a_research_problem_described_is_asked_about_and_nothing_is_created", "yes_to_research_starts_a_research_session_only", "research_is_handed_to_the_researcher_which_records_its_plan", "research_then_implementation_starts_research_first_and_no_feature", "an_approved_dossier_creates_no_feature", "a_declined_suggestion_starts_nothing", "the_research_command_starts_a_session_without_a_routing_question", "the_feature_command_creates_a_feature_without_a_routing_question", "the_ideators_own_research_start_is_refused", "mid_feature_research_declined_records_the_topic_as_unresolved", "a_matching_open_session_is_resumed_not_duplicated", "an_ambiguous_request_creates_nothing", "web_research_without_a_provider_is_refused_and_codebase_research_offered", "an_interest_starts_nothing", "an_unambiguous_research_request_starts_and_is_announced", "a_matching_active_feature_is_continued_not_duplicated", "a_question_about_an_active_features_subject_is_answered_without_resuming", "a_matching_paused_session_is_offered_back_not_duplicated", "a_matching_dossier_in_review_continues_its_review", "a_matching_approved_dossier_creates_nothing_until_the_person_answers", "no_research_capability_offers_nothing_and_start_refuses", "the_scenarios_cover_the_design_table"), [], [], "test_research_routing.py: the real OpenCode, a scripted model, outcomes read from persisted state"),
     ("ROUTING", [], [], [], "tests/e2e/routing_live_eval.py with the versioned request set tests/e2e/routing_requests.json"),
     (None, t("SE", "after_stop_every_operation_is_refused_earlier_work_stays_and_resume_continues", "stop_resume_and_close_are_refused_to_agents", "a_turn_that_starts_before_its_first_research_call_is_paired_when_it_ends") + t("EV", "an_interrupted_capture_leaves_no_record_and_no_temporary_file"), [], ["tui:31-research-live-stopped"], "Revision 30: a live Researcher turn is interrupted from the panel; the stored state is stopped and the turn is recorded as interrupted"),
-    (None, t("BR", "a_changed_model_is_disclosed_again_before_it_receives_anything", "the_model_opencode_actually_calls_is_disclosed_before_it_receives_anything") + t("SE", "the_disclosure_names_only_what_receives_research_never_jev", "locality_is_never_overstated"), [], [], ""),
+    (None, t("BR", "a_changed_model_is_disclosed_again_before_it_receives_anything", "the_model_opencode_actually_calls_is_disclosed_before_it_receives_anything", "locality_is_never_overstated") + t("SE", "the_disclosure_names_only_what_receives_research_never_jev"), [], [], ""),
     (None, t("BR", "a_tool_abort_pauses_the_session_as_interrupted"), [], [], ""),
     (None, t("SE", "events_pause_only_the_bound_session_with_the_right_reason"), [], [], ""),
     (None, t("SE", "a_failed_turn_pauses_with_the_redacted_error"), [], [], ""),
@@ -266,6 +266,11 @@ def routing_status(results: Path) -> str:
 
 def run_python(nodes: list[str]) -> dict[str, bool]:
     report = ROOT / ".acceptance-junit.xml"
+    collected = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *sorted(set(nodes))],
+                               cwd=ROOT, capture_output=True, text=True, check=False)
+    missing = re.findall(r"ERROR: not found: (\S+)", collected.stdout + collected.stderr)
+    if missing:  # one unknown test makes pytest run none: say which, rather than report everything as not found
+        raise SystemExit("the acceptance map names tests that do not exist:\n" + "\n".join(missing))
     subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report}", *sorted(set(nodes))],
                    cwd=ROOT, capture_output=True, text=True, check=False)
     passed: dict[str, bool] = {}

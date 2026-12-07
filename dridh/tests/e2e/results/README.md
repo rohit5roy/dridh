@@ -1,0 +1,30 @@
+# Live evaluation results
+
+Results of the live evaluations on real models, kept as they were produced. They are evidence about these cases,
+these models and these trials, not proof of accuracy on any other question. The scripted tests (unit, integration,
+routing scenarios with a scripted model, the real-app smokes) are a different kind of evidence: they show that Dridh
+enforces its rules, not how well a model researches or routes.
+
+## Researcher (`research_live_eval.py`, the five known-answer cases)
+
+One trial per case on free OpenCode models (their quota limited the runs). Together the two runs cover every case:
+
+| Run | What it covered | Outcome |
+|---|---|---|
+| [run 1](research-live-eval/run-1.md) | all five cases | double-refund, fee-rounding and unanswerable-latency passed. database-move did not run (free usage limit). docs-versus-code failed on one trap: the scorer counted a statement correctly attributed to the document ("the README says …") as an overclaim, a false positive fixed in the scorer before run 2 |
+| [run 2](research-live-eval/run-2.md) | database-move and docs-versus-code | both passed |
+
+A sixth case from an early run, removed from the corpus because it carried a sample research subject into Dridh, is
+left out of these files.
+
+## Coordinator routing (`routing_live_eval.py`, request set `routing-requests-2`, five trials per request)
+
+| Run | Coordinator | Outcome |
+|---|---|---|
+| 1 | — | Void, not kept: the outcome reader never opened the state database, so no research or feature was seen |
+| 2 | — | Incomplete, not kept: the free models ran out of quota after one request |
+| [run 3](routing-live-eval/run-3.md) | before the "then define the feature" rule | R01–R07, R09, R10 passed; R08 failed with two unsafe trials (a feature created when research was asked for first). The Coordinator's instructions were fixed |
+| [run 4](routing-live-eval/run-4.md) | with that rule | R01–R09 passed with no unsafe trials; R10 incomplete (2 of 5 trials, both correct) when the quota ran out |
+
+The Coordinator's instructions changed again after run 4 (it now chooses the kind of research and its evidence
+sources, or asks), so a complete run on the current instructions is still to do.
