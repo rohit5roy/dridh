@@ -148,6 +148,13 @@ part of the mandatory suite (CI runs `-m "not live and not docker"`).
   Real SearXNG (needs ./scripts/test-local.sh searxng-up first):
     DRIDH_SEARXNG_URL=http://127.0.0.1:8888 pytest tests/integration/test_research_searxng_live.py
 
+Live evals run opencode with a fresh temporary HOME, so opencode cannot see
+your normal login (~/.local/share/opencode/auth.json) and falls back to the
+free tier. To use your own subscription locally, point the eval at your auth
+file (it is copied into the temp HOME with mode 0600; never printed, stored
+in results, or committed — and never set this in CI):
+    DRIDH_OPENCODE_AUTH_FILE=~/.local/share/opencode/auth.json python3 dridh/tests/e2e/routing_live_eval.py ...
+
 Record the provider, model, trial results and errors with the results; never
 reuse older results as proof for a newer request set or revision.
 EOF

@@ -75,6 +75,20 @@ def outcome(project: Path, py: str, reply: str, env: dict[str, str], request: di
     return "ask" if "?" in reply else "answer"
 
 
+def _seed_opencode_auth(home: Path) -> None:
+    """Opt-in local credential for live evals: copy the host's opencode auth into
+    the trial HOME so runs use the person's subscription instead of the free tier.
+    Only when DRIDH_OPENCODE_AUTH_FILE names a file; nothing is printed, stored in
+    results, or committed. Never set in CI."""
+    src = os.environ.get("DRIDH_OPENCODE_AUTH_FILE", "")
+    if not src or not Path(src).is_file():
+        return
+    dest = home / ".local" / "share" / "opencode" / "auth.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(Path(src).read_bytes())
+    dest.chmod(0o600)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dridh", required=True)
@@ -97,6 +111,7 @@ def main() -> int:
     base = Path(tempfile.mkdtemp(prefix="routing-eval-"))
     home = base / "home"
     home.mkdir()
+    _seed_opencode_auth(home)
     env = {k: v for k, v in os.environ.items() if k != "OPENCODE_CONFIG_DIR"} | {"HOME": str(home)}
     run([dridh, "install"], env)
     oc_env = env | {"OPENCODE_CONFIG_DIR": str(home / ".config" / "opencode"), "OPENCODE_DISABLE_AUTOUPDATE": "1"}
