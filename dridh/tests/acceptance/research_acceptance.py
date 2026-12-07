@@ -226,6 +226,9 @@ AS_BUILT = [
     "- Revision 31: every research start names its kind (no silent codebase default); comparison, technology and "
     "feasibility name their evidence sources, and research needing the web is refused before a session opens when no "
     "search provider is configured. Jev does not review research in this release and is never disclosed as a recipient.",
+    "- Evidence views (R10): in the panels the evidence is shown inside the dossier (Appendix A, the evidence register; "
+    "Appendix B, the evidence map), which the terminal smoke reaches in the reader; `dridh research evidence-view` gives "
+    "the same as data with relationships and the graph. There is no separate evidence screen in the panels.",
     "", "## What this report does and does not show", "",
     "- **Scripted tests** (unit, integration, the routing scenarios with a scripted model, the real-app smokes) prove that "
     "Dridh enforces its rules and that each journey ends in the right stored state. They say nothing about how well a "

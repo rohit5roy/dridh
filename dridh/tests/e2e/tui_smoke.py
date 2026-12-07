@@ -701,6 +701,17 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
     if not offered:
         raise StepFailed(f"25-research-dossier: the decision keys do not match the stored dossier (stale {stored.get('stale')}, "
                          f"reasons {stored.get('stale_reasons')}); screen: {' / '.join(line.strip() for line in shown.splitlines() if 'scroll' in line)}")
+    # The evidence view in the panel (R10): the dossier's evidence register and evidence map, read by scrolling down.
+    seen = ""
+    for _ in range(30):
+        seen += screen()
+        if "Appendix A: Evidence register" in seen and "Appendix B: Evidence map" in seen:
+            break
+        keys("space")
+    if "Appendix A: Evidence register" not in seen or "Appendix B: Evidence map" not in seen:
+        raise StepFailed("25b-research-evidence-in-reader: the evidence register and map are not reachable in the reader")
+    smoke.save("25b-research-evidence-in-reader")
+    smoke.steps.append({"step": "25b-research-evidence-in-reader", "saw": "Appendix B: Evidence map"})
     keys("Escape")
     keys("/dridh-research-stop RS-002")
     time.sleep(1)
@@ -773,21 +784,26 @@ def capture_research_start(smoke: Smoke, database: Path) -> None:
     tmux("send-keys", "-t", SESSION, "-l", "/dridh-research Which cache should the API use?")
     time.sleep(1)
     keys("Enter")
-    smoke.wait("28c-research-kind-asked", "What kind of research?", forbid=raw_json)
+    # A dialog over the conversation, with the Dridh panel closed: captured as a plain screen, like the other dialogs.
+    smoke.wait("28c-research-kind-asked", "What kind of research?", forbid=raw_json, capture=False)
     if "Comparison" not in screen() or "Codebase investigation" not in screen():
         raise StepFailed("28c-research-kind-asked: the kinds of research are not offered")
+    smoke.save_plain("28c-research-kind-asked")
+    smoke.steps.append({"step": "28c-research-kind-asked", "saw": "What kind of research?"})
     keys("Escape")
     # A comparison of outside products needs the web; with no search provider nothing opens, and the panel says how
     # to add one.
     tmux("send-keys", "-t", SESSION, "-l", "/dridh-research --mode comparison --source web Which browser is best for agentic development?")
     time.sleep(1)
     keys("Enter")
-    smoke.wait("28d-research-needs-a-search-provider", "Research was not started", forbid=raw_json)
+    smoke.wait("28d-research-needs-a-search-provider", "Research was not started", forbid=raw_json, capture=False)
     shown = screen()  # the dialog wraps its text: check words that stay on one line
     if not all(word in shown for word in ("public web sources", "is configured", "research.search", "SearXNG")):
         raise StepFailed("28d-research-needs-a-search-provider: the refusal does not say how to add a provider")
     if query(database, "SELECT count(*) FROM research_session") != sessions_before:
         raise StepFailed("28d-research-needs-a-search-provider: a session was opened")
+    smoke.save_plain("28d-research-needs-a-search-provider")
+    smoke.steps.append({"step": "28d-research-needs-a-search-provider", "saw": "Research was not started"})
     keys("Enter")
     # An explicit kind of research starts it.
     tmux("send-keys", "-t", SESSION, "-l", "/dridh-research --mode codebase Which payment events can repeat?")

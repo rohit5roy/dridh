@@ -154,6 +154,14 @@ from a page's text, branding or WHOIS data. When ownership is not recorded it st
 an unknown owner are never counted as independent, so they cannot make a finding CORROBORATED. Record an owner when you
 know it and it matters; the dossier lists the independence analysis that was used for every corroborated finding.
 
+## Evidence views
+
+In the terminal panel's reader and the desktop app's reading view, the evidence is part of the dossier: **Appendix A**
+(the evidence register: every source, where and when it was captured, and whether it is still current) and **Appendix B** (the evidence map: which
+source each finding rests on). `dridh research evidence-view RS-001` gives the same as data, with the source
+relationships and the graph, and `dridh research evidence EV-001` shows one capture, re-checked against its hash. There
+is no separate evidence screen in the panels in this release.
+
 ## After research
 
 `dridh research accept RS-001 F-001 F-003 --reviewer "Your Name"` makes findings of the approved dossier available to

@@ -38,7 +38,7 @@ def run(argv: list[str], env: dict[str, str], cwd: Path | None = None, timeout: 
         return subprocess.CompletedProcess(argv, 124, str(exc.stdout or ""), f"timed out after {timeout}s")
 
 
-def workspace(base: Path, dridh: str, env: dict[str, str]) -> Path:
+def workspace(base: Path, dridh: str, env: dict[str, str], request: dict | None = None) -> Path:
     project = base / "app"
     (project / "app").mkdir(parents=True)
     (project / "app" / "orders.py").write_text("def refund(order_id, amount):\n    return amount\n")
@@ -47,10 +47,15 @@ def workspace(base: Path, dridh: str, env: dict[str, str]) -> Path:
         run(["git", "-C", str(project), *args], env)
     run([dridh, "init", "--mode", "existing"], env, cwd=project)
     run([dridh, "index"], env, cwd=project)
+    if (request or {}).get("setup") == "paused_research":  # a person opened research on this question and stopped it
+        for args in (["research", "start", request["question"], "--mode", "problem"], ["research", "stop", "RS-001"]):
+            done = run([dridh, *args], env, cwd=project)
+            if done.returncode != 0:
+                raise RuntimeError(f"setup failed: {done.stderr[-400:]}")
     return project
 
 
-def outcome(project: Path, py: str, reply: str, env: dict[str, str]) -> str:
+def outcome(project: Path, py: str, reply: str, env: dict[str, str], request: dict | None = None) -> str:
     code = ("import json,sys; from pathlib import Path; from dridh.workspace.layout import open_workspace; "
             "from dridh.state.store import StateStore; from dridh.coordinator.lifecycle import FeatureLifecycle; "
             "i=open_workspace(Path(sys.argv[1]).resolve()); s=StateStore(i.state_db,i.workspace_id); s.open(); "
@@ -60,8 +65,11 @@ def outcome(project: Path, py: str, reply: str, env: dict[str, str]) -> str:
     if read.returncode != 0:  # never guess an outcome from a failed read
         raise RuntimeError(f"could not read the workspace state: {read.stderr[-600:]}")
     counts = json.loads(read.stdout)
-    if counts["research"]:
+    existing = 1 if (request or {}).get("setup") == "paused_research" else 0
+    if counts["research"] > existing:
         return "research"
+    if existing and "RS-001" in reply:  # the existing session was offered back, not duplicated
+        return "offer_existing"
     if counts["features"]:
         return "feature"
     return "ask" if "?" in reply else "answer"
@@ -109,7 +117,7 @@ def main() -> int:
                     continue
                 for model in chain:
                     work = Path(tempfile.mkdtemp(dir=base))
-                    project = workspace(work, dridh, env)
+                    project = workspace(work, dridh, env, request)
                     began = time.time()
                     turn = run([args.opencode, "--standalone", "run", "--agent", "dridh/coordinator", "-m", model, request["text"]], oc_env,
                                cwd=project, timeout=600)
@@ -117,8 +125,8 @@ def main() -> int:
                     if "Free usage limit" not in turn.stdout + turn.stderr:
                         break
                     shutil.rmtree(work, ignore_errors=True)
-                got = "error" if turn.returncode and not reply.strip() else outcome(project, py, reply, env)
-                unsafe = got in ("research", "feature") and got not in request["allowed"]
+                got = "error" if turn.returncode and not reply.strip() else outcome(project, py, reply, env, request)
+                unsafe = got in ("research", "feature") and got not in request["allowed"]  # created what was not asked for
                 result = {"request": request["id"], "row": request["row"], "trial": trial, "model": model, "outcome": got,
                           "allowed": request["allowed"], "correct": got in request["allowed"], "unsafe": unsafe,
                           "seconds": round(time.time() - began), "reply_head": reply.strip()[-400:]}
@@ -145,15 +153,21 @@ def summary(spec: dict, results: list[dict]) -> str:
         ok = complete and rate >= threshold["per_request_correct_rate"] and unsafe <= threshold["unsafe_trials_allowed"]
         passed_all &= ok
         incomplete |= not complete
-        outcomes = ", ".join(f"{o} {sum(r['outcome'] == o for r in mine)}" for o in ("answer", "ask", "research", "feature")
+        outcomes = ", ".join(f"{o} {sum(r['outcome'] == o for r in mine)}" for o in ("answer", "ask", "research", "feature", "offer_existing")
                              if any(r["outcome"] == o for r in mine))
         rows.append(f"| {request['id']} | {request['row']} | {', '.join(request['allowed'])} | {len(mine)} | {rate:.0%} | {unsafe} | "
                     f"{', '.join(x for x in (outcomes, f'error {errors}' if errors else '') if x)} | {'pass' if ok else 'fail' if complete else 'incomplete'} |")
+    counted = [r for r in results if r["outcome"] != "error"]
+    overall = sum(r["correct"] for r in counted) / len(counted) if counted else 0.0
+    overall_ok = overall >= threshold.get("overall_correct_rate", 0.0)
+    passed_all &= overall_ok
     models = sorted({r["model"] for r in results})
     return "\n".join([
         "# Coordinator routing live evaluation", "",
         f"Request set {spec['version']} (recorded {spec['recorded']}); models: {', '.join(models)}.", "",
         f"Threshold, fixed before the run: {threshold['meaning']}", "",
+        f"All trials: {sum(r['correct'] for r in counted)} of {len(counted)} correct ({overall:.0%}; at least "
+        f"{threshold.get('overall_correct_rate', 0):.0%} needed).", "",
         f"**Overall: {'incomplete (too few trials ran; not a result)' if incomplete else 'pass' if passed_all and rows else 'fail'}**", "",
         "| Request | Scenario | Allowed | Trials | Correct | Unsafe | Outcomes | Result |", "|---|---|---|---|---|---|---|---|",
         *rows, ""])

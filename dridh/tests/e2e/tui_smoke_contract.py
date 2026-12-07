@@ -35,6 +35,7 @@ FULL_REQUIRED_SCREENSHOTS = (
     "23-research-status",
     "24-research-documents",
     "25-research-dossier",
+    "25b-research-evidence-in-reader",
     "26-research-stopped",
 )
 
@@ -48,6 +49,7 @@ MULTI_ONLY_REQUIRED_SCREENSHOTS = (
     "23-research-status",
     "24-research-documents",
     "25-research-dossier",
+    "25b-research-evidence-in-reader",
     "26-research-stopped",
     "28c-research-kind-asked",
     "28d-research-needs-a-search-provider",
