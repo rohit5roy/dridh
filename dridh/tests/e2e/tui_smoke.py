@@ -768,8 +768,12 @@ def fixture(dridh: Path, kind: str, project: Path, step: str) -> dict:
 
 def research_tab() -> None:
     """The panel's Research tab (key e): research has its own tab beside Overview (RESEARCH.md §8.4, revision 33).
-    Waits for the panel to be open (it takes the keys only once it is), then for the tab's own heading line."""
-    if not until(lambda: PANEL_HEADER.search(screen()) is not None, 30):
+    Waits for Dridh to be open (it takes the keys only once it is): the side panel, or the full page OpenCode 2.2.x
+    shows instead (no tab bar; the overview's own e opens the list), then for the tab's own heading line."""
+    def dridh_open() -> bool:
+        text = screen()
+        return PANEL_HEADER.search(text) is not None or ("Dridh" in text and "esc back" in text)
+    if not until(dridh_open, 30):
         raise StepFailed(f"research tab: the Dridh panel did not open; screen ends {screen()[-600:]!r}")
     for _ in range(3):
         keys("e")
@@ -974,19 +978,28 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         smoke.wait(f"{step}-reader", f"Research {session} · revision 1", forbid=raw_json, capture=False)
         smoke.save_plain(f"{step}-reader")  # the dossier with its decision keys
         keys(key)
-        smoke.wait(f"{step}-reviewer", "Reviewer", capture=False)
-        if REVIEWER not in screen():
+        smoke.wait(f"{step}-reviewer", "Recorded with the decision as attribution", capture=False)
+        time.sleep(1)  # the prompt takes keys only once it is focused; earlier keys are lost
+        if REVIEWER not in screen():  # the field holds the last name used: clear it, then type exactly this one
+            tmux("send-keys", "-t", SESSION, "C-u")
             type_fully(REVIEWER)
         smoke.save_plain(f"{step}-reviewer")  # the reviewer's name typed, before it is submitted
-        keys("Enter")
+        # What comes after the Reviewer dialog: the reason's own prompt, or OpenCode stepping aside for the command.
+        after = ("What should change?", "Why reject it?") if reason else ("OpenCode steps aside",)
+        for _ in range(3):  # Enter until the Reviewer dialog has really closed; typing into it would rename the reviewer
+            keys("Enter")
+            if until(lambda: any(title in screen() for title in after), 10):
+                break
+        else:
+            raise StepFailed(f"{step}-reviewer: the Reviewer dialog did not close; screen ends {screen()[-600:]!r}")
         if reason:
             smoke.wait(f"{step}-reason", "Recorded with the decision.", capture=False)
-            for attempt in range(3):  # the reason must reach the dialog before Enter submits it
-                type_fully(reason)
-                if attempt == 0:
-                    smoke.save_plain(f"{step}-reason")  # the reason typed, before it is submitted
+            time.sleep(1)
+            type_fully(reason)
+            smoke.save_plain(f"{step}-reason")  # the reason typed, before it is submitted
+            for _ in range(3):
                 keys("Enter")
-                if until(lambda: "OpenCode steps aside" in screen(), 10) or "Recorded with the decision." not in screen():
+                if until(lambda: "OpenCode steps aside" in screen(), 10):
                     break
         smoke.wait(f"{step}-dialog", "OpenCode steps aside", capture=False)
         smoke.save_plain(f"{step}-dialog")
@@ -998,14 +1011,20 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         phrase = re.findall(rf"Type exactly: ({verb} {session} .+)", screen())[-1].strip()
         if "revision 1" not in phrase:
             raise StepFailed(f"{step}: the confirmation {phrase!r} does not name the revision")
-        if f"--reviewer {REVIEWER}" not in screen():  # exactly the name typed: nothing else leaked into it
-            raise StepFailed(f"{step}: the reviewer recorded is not {REVIEWER!r}: {screen()[-600:]!r}")
+        command = [line for line in screen().splitlines() if f"dridh research {verb.replace(' ', '-')} {session}" in line]
+        if not command or f"--reviewer {REVIEWER}" not in command[-1]:  # this decision's own command, not an earlier one
+            raise StepFailed(f"{step}: the command does not name the reviewer {REVIEWER!r}: {command[-1:]!r}")
         tmux("send-keys", "-t", SESSION, "-l", (phrase + " please") if wrong else phrase)
         keys("Enter")
         exit_line = r"\[dridh exited [1-9]\d*\]" if wrong else r"\[dridh exited 0\]"  # a refusal: any non-zero code
         if not until(lambda: re.search(exit_line, screen().rsplit(f"Type exactly: {phrase}", 1)[-1]) is not None, 120):
             raise StepFailed(f"{step}: {exit_line} was not shown after the confirmation; screen ends {screen()[-800:]!r}")
         smoke.save_plain(step)
+        if not wrong:  # what Dridh stored: exactly the reviewer and the reason typed, never anything else
+            stored = query(database, "SELECT actor_name, reason FROM human_decision WHERE decision_type='RESEARCH_DECISION' "
+                                     "ORDER BY rowid DESC LIMIT 1")
+            if stored != [(REVIEWER, reason)]:
+                raise StepFailed(f"{step}: Dridh stored {stored!r}, expected reviewer {REVIEWER!r} and reason {reason!r}")
         smoke.steps.append({"step": step, "saw": "refused" if wrong else "recorded"})
         keys("Enter")
 

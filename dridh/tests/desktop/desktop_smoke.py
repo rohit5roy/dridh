@@ -715,9 +715,15 @@ def main() -> int:
         ledger = json.loads(run([str(dridh), "ui", "state", "--json", "--project", str(home)], env=env).stdout)
         shown = {r["session_id"]: r["shown_as"] for r in (ledger.get("research") or {}).get("sessions") or []}
         listed = bring_into_view(rf"{ids['to_approve']}\W+revision \d+\W+approved", rf"{ids['to_reject']}\W+revision \d+\W+rejected")
+        import sqlite3  # what Dridh stored for each decision made in the app: the reviewer and reason typed, exactly
+        with sqlite3.connect(f"file:{home / '.opencode' / 'dridh' / 'state' / 'dridh.sqlite'}?mode=ro", uri=True) as db:
+            stored = db.execute("SELECT decision, actor_name, reason FROM human_decision WHERE decision_type='RESEARCH_DECISION' ORDER BY rowid").fetchall()
+        expected = [("CHANGES_REQUESTED", REVIEWER, "Re-capture the changed refund code"), ("APPROVED", REVIEWER, ""),
+                    ("REJECTED", REVIEWER, "The evidence does not cover refunds")]
         step("31-research-decisions-shown", shown.get(ids["to_approve"]) == "Dossier approved"
-             and shown.get(ids["to_reject"]) == "Dossier rejected" and shown.get(ids["in_review"]) in ("Open", "Running") and bool(listed),
-             f"both panels' payload: {shown}; both on the Dossiers list {bool(listed)}")
+             and shown.get(ids["to_reject"]) == "Dossier rejected" and shown.get(ids["in_review"]) in ("Open", "Running") and bool(listed)
+             and stored == expected,
+             f"both panels' payload: {shown}; both on the Dossiers list {bool(listed)}; stored {stored}")
 
         # 32–33: the Coordinator suggests research in the app's own conversation and the person answers (RESEARCH.md
         # §3.1). The messages go to the app's server as its message box sends them; the model is the scripted one.

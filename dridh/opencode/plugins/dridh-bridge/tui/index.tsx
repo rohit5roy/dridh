@@ -15,7 +15,7 @@
  *   that reaches any of this.
  */
 import { Plugin } from "@opencode/plugin/tui"
-import { useKeyboard } from "@opentui/solid"
+import { useKeyboard as useKeyboardAlways } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import { execFile, spawn } from "node:child_process"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
@@ -229,9 +229,27 @@ export default Plugin.define({
      *  finish; otherwise the same key lands in the new dialog too (a letter typed into it, or an Enter that submits it). */
     const keySettled = () => new Promise((resolve) => setTimeout(resolve, 50))
 
+    /** OpenCode keeps the panel focused while a dialog is open, so the panel's shortcuts (its tabs; a, c, x in the
+     *  reader) would also receive what is typed into the dialog: a reason such as "Cite the webhook caller" pressed c
+     *  (request changes) again and o (Overview). Dridh's dialogs are counted while open, and no key reaches a panel
+     *  shortcut meanwhile. */
+    let openDialogs = 0
+    const track = async <T,>(shown: Promise<T>): Promise<T> => {
+      openDialogs++
+      try { return await shown } finally { openDialogs-- }
+    }
+    const dialogs = {
+      alert: ((options: Json) => track(ctx.ui.dialog.alert(options))) as typeof ctx.ui.dialog.alert,
+      confirm: ((options: Json) => track(ctx.ui.dialog.confirm(options))) as typeof ctx.ui.dialog.confirm,
+      prompt: ((options: Json) => track(ctx.ui.dialog.prompt(options))) as typeof ctx.ui.dialog.prompt,
+      select: ((options: Json) => track(ctx.ui.dialog.select(options))) as typeof ctx.ui.dialog.select,
+    }
+    const useKeyboard: typeof useKeyboardAlways = ((handler: (key: Json) => void) =>
+      useKeyboardAlways((key: Json) => { if (openDialogs === 0) handler(key) })) as typeof useKeyboardAlways
+
     async function reviewer(): Promise<string | undefined> {
       await keySettled()
-      const name = await ctx.ui.dialog.prompt({ title: "Reviewer", description: "Recorded with the decision as attribution. Use your own name.", placeholder: "Your name", value: settings.reviewer })
+      const name = await dialogs.prompt({ title: "Reviewer", description: "Recorded with the decision as attribution. Use your own name.", placeholder: "Your name", value: settings.reviewer })
       if (!name?.trim()) return undefined
       await setSettings((draft) => { draft.reviewer = name.trim() })
       return name.trim()
@@ -239,7 +257,7 @@ export default Plugin.define({
 
     /** First run in a project: ask whether it is a new or an existing codebase (never guessed), then create the workspace. */
     async function setUp(): Promise<void> {
-      const mode = await ctx.ui.dialog.select<"new" | "existing">({
+      const mode = await dialogs.select<"new" | "existing">({
         title: "Set up Dridh",
         options: [
           { title: "New codebase", value: "new", description: "Start from an idea" },
@@ -394,7 +412,7 @@ export default Plugin.define({
     /** Suspend OpenCode's screen and let the human run a Dridh confirmation command on the real terminal. */
     async function onTerminal(title: string, lines: string[], args: string[]): Promise<void> {
       await keySettled()
-      const go = await ctx.ui.dialog.confirm({
+      const go = await dialogs.confirm({
         title,
         message: [...lines, "", "OpenCode steps aside and Dridh asks for the typed confirmation in this terminal. You type it; nothing is typed for you."].join("\n"),
         label: { confirm: "Continue in terminal", cancel: "Cancel" },
@@ -440,9 +458,9 @@ export default Plugin.define({
       const listed = await dridhJson(["ui", "repositories"], root()).catch((e) => { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }); return undefined })
       const missing = (listed?.repositories ?? []).filter((r: Json) => r.state === "missing" && r.can_clone && (!name || r.name === name))
       if (!missing.length) return ctx.ui.toast.show({ message: "Every listed repository is on this computer.", variant: "info" })
-      const repo = missing.length === 1 ? missing[0] : await ctx.ui.dialog.select({ title: "Clone which repository?", options: missing.map((r: Json) => ({ title: r.name, value: r, description: r.url })) })
+      const repo = missing.length === 1 ? missing[0] : await dialogs.select({ title: "Clone which repository?", options: missing.map((r: Json) => ({ title: r.name, value: r, description: r.url })) })
       if (!repo) return
-      const folder = (await ctx.ui.dialog.prompt({ title: `Clone ${repo.name}`, description: `From ${repo.url}. Confirm the folder, or type another one.`, value: repo.proposed_location }))?.trim()
+      const folder = (await dialogs.prompt({ title: `Clone ${repo.name}`, description: `From ${repo.url}. Confirm the folder, or type another one.`, value: repo.proposed_location }))?.trim()
       if (!folder) return
       try {
         await busyWith(`cloning ${repo.name}`, () => dridhJson(["repo", "clone", repo.name, "--into", folder], root(), 30 * 60_000))
@@ -458,7 +476,7 @@ export default Plugin.define({
         const report = await busyWith("checking health", () => dridhJson(["ui", "health", "--live"], root(), 60_000))
         const mark: Record<string, string> = { ok: "✓", warn: "⚠", fail: "✗", info: "·" }
         const lines = (report.checks ?? []).map((x: Json) => `${mark[x.state] ?? "?"} ${x.label}: ${x.detail}${(x.state === "warn" || x.state === "fail") && x.fix ? `\n    → ${x.fix}` : ""}`)
-        await ctx.ui.dialog.confirm({ title: `Dridh health: ${report.summary}`, message: lines.join("\n"), label: { confirm: "OK", cancel: "Close" } })
+        await dialogs.confirm({ title: `Dridh health: ${report.summary}`, message: lines.join("\n"), label: { confirm: "OK", cancel: "Close" } })
       } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
     }
 
@@ -469,12 +487,12 @@ export default Plugin.define({
       if (!start?.available) return void ctx.ui.toast.show({ message: start?.blocked ?? "Dridh has nothing to start right now.", variant: "warning" })
       let slug: string | undefined = start.feature ?? undefined
       if (start.kind === "feature") {
-        const name = (await ctx.ui.dialog.prompt({ title: "Start a feature", description: "Its name, a few words.", placeholder: "Order cancellation" }))?.trim()
+        const name = (await dialogs.prompt({ title: "Start a feature", description: "Its name, a few words.", placeholder: "Order cancellation" }))?.trim()
         if (!name) return
         slug = await busyWith("creating the feature", () => dridhJson(["feature", "create", name], root())).then((r) => r.feature?.slug as string).catch((e) => { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }); return undefined })
         if (!slug) return
       }
-      const objective = (await ctx.ui.dialog.prompt({ title: "What do you want to build?", description: "A sentence or two. The Coordinator then asks about the rest, one question at a time.", placeholder: "Let customers cancel an order before it ships" }))?.trim()
+      const objective = (await dialogs.prompt({ title: "What do you want to build?", description: "A sentence or two. The Coordinator then asks about the rest, one question at a time.", placeholder: "Let customers cancel an order before it ships" }))?.trim()
       if (!objective) return
       try {
         await busyWith("starting discovery", () => dridhJson(["ideator", "start", objective, "--feature", slug!], root()))
@@ -489,7 +507,7 @@ export default Plugin.define({
       quiet()
       const parsed = parseResearchArgs(String(raw ?? "").replace(/^\/?dridh-research\s*/, ""))
       let question = parsed.question
-      if (!question) question = (await ctx.ui.dialog.prompt({ title: "Research", description: "The question to investigate, in a sentence.", placeholder: "Why do refunds sometimes post twice?" }))?.trim() ?? ""
+      if (!question) question = (await dialogs.prompt({ title: "Research", description: "The question to investigate, in a sentence.", placeholder: "Why do refunds sometimes post twice?" }))?.trim() ?? ""
       if (!question) return
       try {
         const caps = (await dridhJson(["research", "status"], root())).capabilities ?? {}
@@ -497,7 +515,7 @@ export default Plugin.define({
         let mode = parsed.mode
         if (!mode) {  // never a silent default: the person says what kind of research it is
           await keySettled()
-          mode = await ctx.ui.dialog.select<string>({
+          mode = await dialogs.select<string>({
             title: "What kind of research?",
             options: modes.map((m: Json) => ({ title: `${RESEARCH_MODES[m.mode] ?? m.mode}${m.available ? "" : " (not available)"}`, value: m.mode, description: m.available ? RESEARCH_MODE_HELP[m.mode] ?? "" : m.reason })),
           }) ?? ""
@@ -509,7 +527,7 @@ export default Plugin.define({
         let sources = parsed.sources
         if (!sources.length && ["comparison", "technology", "feasibility"].includes(mode)) {
           await keySettled()
-          const picked = await ctx.ui.dialog.select<string>({
+          const picked = await dialogs.select<string>({
             title: "Where will the evidence come from?",
             options: [
               { title: "Public web pages", value: "web", description: caps.web?.available ? "found with your web search provider" : "needs a web search provider in dridh.yaml" },
@@ -525,18 +543,18 @@ export default Plugin.define({
         const started = await busyWith("opening a research session", () => dridhJson(args, root()))
         if (!started.created) {
           const open = (started.open_sessions ?? []).map((s: Json) => `${s.session_id} (${String(s.state).toLowerCase()}): ${s.question}`).join("\n")
-          const fresh = await ctx.ui.dialog.confirm({ title: "Research is already open", message: `${open}\n\nOpen another session for this question anyway?`, label: { confirm: "Open another", cancel: "Keep the open one" } })
+          const fresh = await dialogs.confirm({ title: "Research is already open", message: `${open}\n\nOpen another session for this question anyway?`, label: { confirm: "Open another", cancel: "Keep the open one" } })
           if (!fresh) return
           Object.assign(started, await busyWith("opening a research session", () => dridhJson([...args, "--new"], root())))
         }
         const lines = (started.disclosure?.recipients ?? []).map((r: Json) => `Researcher: ${r.model} via ${r.provider} · ${r.label}\n  receives ${r.evidence_scope}`)
-        await ctx.ui.dialog.confirm({ title: `Research ${started.session_id} is open`, message: [...lines, "", started.disclosure?.leaves_the_machine ?? "", "",
+        await dialogs.confirm({ title: `Research ${started.session_id} is open`, message: [...lines, "", started.disclosure?.leaves_the_machine ?? "", "",
           "Say anything to the Dridh Coordinator (Shift+Tab selects it) and the Researcher starts."].join("\n"), label: { confirm: "OK", cancel: "Close" } })
         await refresh()
       } catch (e) {
         const recovery = (e as { recovery?: string }).recovery
         if (!recovery) return ctx.ui.toast.show({ message: (e as Error).message, variant: "error" })
-        await ctx.ui.dialog.confirm({ title: "Research was not started", message: `${(e as Error).message}\n\n${recovery}`, label: { confirm: "OK", cancel: "Close" } })
+        await dialogs.confirm({ title: "Research was not started", message: `${(e as Error).message}\n\n${recovery}`, label: { confirm: "OK", cancel: "Close" } })
       }
     }
 
@@ -565,7 +583,7 @@ export default Plugin.define({
       const configured = (view.providers ?? []).filter((p: Json) => p.base_url)  // the built-in default has no address until it has a key
       const others = configured.slice(1)
       const first = configured[0]
-      const choice = await ctx.ui.dialog.select<string>({
+      const choice = await dialogs.select<string>({
         title: "Jev evaluator",
         options: [
           ...(view.needs_choice ? [{ title: `${first.name} did not answer: choose another`, value: "add", description: view.reason ?? "" }] : []),
@@ -590,19 +608,19 @@ export default Plugin.define({
         } catch (e) { fail(e) }
         return
       }
-      const preset = await ctx.ui.dialog.select<Json>({
+      const preset = await dialogs.select<Json>({
         title: "Where should Jev's advice come from?",
         options: (view.presets ?? []).map((p: Json) => ({ title: p.label, value: p, description: `${p.about} ${keyNote(p.key, p.key_env)}.` })),
       })
       if (!preset) return
       let address: string = preset.base_url
       if (!address || preset.id === "litellm" || preset.id === "ollama" || preset.id === "custom") {
-        address = (await ctx.ui.dialog.prompt({ title: `${preset.label}: address`, description: "The server's base address, ending where /models and /chat/completions begin.", value: preset.base_url || "", placeholder: "https://gateway.example.com/v1" }))?.trim() ?? ""
+        address = (await dialogs.prompt({ title: `${preset.label}: address`, description: "The server's base address, ending where /models and /chat/completions begin.", value: preset.base_url || "", placeholder: "https://gateway.example.com/v1" }))?.trim() ?? ""
         if (!address) return
       }
       let keyEnv: string | undefined = preset.key_env ?? undefined
       if (preset.id === "custom" || preset.id === "litellm") {
-        const named = await ctx.ui.dialog.prompt({ title: "Key variable", description: "The NAME of the environment variable that holds the key, never the key. Leave empty if none is needed.", value: keyEnv ?? "", placeholder: "MY_GATEWAY_KEY" })
+        const named = await dialogs.prompt({ title: "Key variable", description: "The NAME of the environment variable that holds the key, never the key. Leave empty if none is needed.", value: keyEnv ?? "", placeholder: "MY_GATEWAY_KEY" })
         if (named === undefined) return
         keyEnv = named.trim() || undefined
       }
@@ -612,12 +630,12 @@ export default Plugin.define({
       let listed: Json | undefined
       try { listed = await busyWith("loading models", () => dridhJson(["jev", "models", ...base], root())) } catch (e) { fail(e) }
       if (listed?.listed && (listed.models ?? []).length) {
-        model = await ctx.ui.dialog.select<string>({
+        model = await dialogs.select<string>({
           title: `Pick a model (${listed.models.length})`,
           options: listed.models.slice(0, 400).map((m: Json) => ({ title: m.id, value: m.id, description: [m.context ? `${Math.round(m.context / 1000)}k context` : "", m.prompt_price ? `$${(Number(m.prompt_price) * 1e6).toFixed(2)} / 1M in` : ""].filter(Boolean).join(" · ") })),
         })
       } else {
-        model = (await ctx.ui.dialog.prompt({ title: `${preset.label}: model`, description: listed?.note ?? "The model name to ask.", value: model ?? "", placeholder: "model-name" }))?.trim()
+        model = (await dialogs.prompt({ title: `${preset.label}: model`, description: listed?.note ?? "The model name to ask.", value: model ?? "", placeholder: "model-name" }))?.trim()
       }
       if (!model) return
       const args = ["jev", "add", ...base, "--model", model]
@@ -628,10 +646,10 @@ export default Plugin.define({
         ctx.ui.toast.show({ title: `${preset.label} · ${model}`, message: tested ? `Answered in ${(result.test.latency_ms / 1000).toFixed(1)} s.${result.test.self_reported ? " Scores are the model's own confidence, not probabilities." : ""}` : String(result.test?.detail ?? "No answer."), variant: tested ? "success" : "warning" })
       } catch (e) { fail(e) }
       if (!tested) {
-        const keep = await ctx.ui.dialog.confirm({ title: "The test did not pass", message: "Save it anyway? Jev will keep using the next provider until this one answers.", label: { confirm: "Save anyway", cancel: "Don't save" } })
+        const keep = await dialogs.confirm({ title: "The test did not pass", message: "Save it anyway? Jev will keep using the next provider until this one answers.", label: { confirm: "Save anyway", cancel: "Don't save" } })
         if (!keep) return
       }
-      const position = await ctx.ui.dialog.select<string>({
+      const position = await dialogs.select<string>({
         title: "How should it be used?",
         options: [
           { title: "Make it the first choice", value: "first", description: first ? `${first.name} becomes the fallback` : "" },
@@ -649,15 +667,15 @@ export default Plugin.define({
     /** Add a repository by its folder, or by its URL and a folder to clone it into. */
     async function addRepository() {
       quiet()
-      const name = (await ctx.ui.dialog.prompt({ title: "Add a repository", description: "Its short name, used in the design (lowercase letters, digits, hyphens).", placeholder: "payments" }))?.trim()
+      const name = (await dialogs.prompt({ title: "Add a repository", description: "Its short name, used in the design (lowercase letters, digits, hyphens).", placeholder: "payments" }))?.trim()
       if (!name) return
-      const source = (await ctx.ui.dialog.prompt({ title: `Add ${name}`, description: "Its folder on this computer, or its URL to clone it.", placeholder: "/work/payments or git@github.com:acme/payments.git" }))?.trim()
+      const source = (await dialogs.prompt({ title: `Add ${name}`, description: "Its folder on this computer, or its URL to clone it.", placeholder: "/work/payments or git@github.com:acme/payments.git" }))?.trim()
       if (!source) return
       const url = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(source) || /^[\w.-]+@[\w.-]+:\S+$/.test(source)
       let into = ""
       if (url) {
         const proposed = `${root().replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, "")}/${name}`
-        into = (await ctx.ui.dialog.prompt({ title: `Clone ${name}`, description: "Confirm the folder to clone into, or type another one.", value: proposed }))?.trim() ?? ""
+        into = (await dialogs.prompt({ title: `Clone ${name}`, description: "Confirm the folder to clone into, or type another one.", value: proposed }))?.trim() ?? ""
         if (!into) return
       }
       try {
@@ -699,7 +717,7 @@ export default Plugin.define({
     async function lotVerdict(runId: string, lot: number, verdict: "approved" | "rework") {
       let notes = ""
       if (verdict === "rework") {
-        notes = (await ctx.ui.dialog.prompt({ title: `Rework lot ${lot}`, description: "What must change. Every story in the lot goes back with these notes.", placeholder: "Notes for the Executor" }))?.trim() ?? ""
+        notes = (await dialogs.prompt({ title: `Rework lot ${lot}`, description: "What must change. Every story in the lot goes back with these notes.", placeholder: "Notes for the Executor" }))?.trim() ?? ""
         if (!notes) return
       }
       const name = await reviewer()
@@ -918,7 +936,7 @@ export default Plugin.define({
         return
       }
       if (action === "close") {
-        const ok = await ctx.ui.dialog.confirm({ title: `Close ${target.session_id}?`, message: "It becomes read-only and cannot be resumed. Its evidence, findings and any dossier are kept.", label: { confirm: "Close it", cancel: "Keep it" } })
+        const ok = await dialogs.confirm({ title: `Close ${target.session_id}?`, message: "It becomes read-only and cannot be resumed. Its evidence, findings and any dossier are kept.", label: { confirm: "Close it", cancel: "Keep it" } })
         if (!ok) return
       }
       try {
@@ -974,6 +992,7 @@ export default Plugin.define({
         if (key.name === "a") return void approveDocument()
         if (key.name === "m") return show({ name: "metrics" })
         if (key.name === "v") return show({ name: "coverage" })
+        if (key.name === "e") return show({ name: "research" })  // the summary line's key, also where no tab bar is shown (a full page)
         const doc = { "1": "use_cases", "2": "design", "3": "plan" }[key.name as "1"]
         if (doc && state()?.documents?.[doc]) return show({ name: "document", data: { stage: doc } })
         if (key.name === "l") {
@@ -1672,7 +1691,15 @@ export default Plugin.define({
         runGlow(v.text, Math.max(40, props.width() - 6), ctx.themeMode).then((out) => setRendered(parseAnsi(out))).catch(() => setRendered(undefined))
       })
       const inReview = () => view()?.dossier?.status === "IN_REVIEW"
+      // While a decision's dialogs are open, the keys typed into them (a reviewer's name, a reason) must not reach this
+      // reader: "Cite the webhook…" would press c (request changes) again and open a second Reviewer dialog.
+      let deciding = false
       const decide = async (verb: "approve" | "reject" | "request-changes") => {
+        if (deciding) return
+        deciding = true
+        try { await decideNow(verb) } finally { deciding = false }
+      }
+      const decideNow = async (verb: "approve" | "reject" | "request-changes") => {
         if (!inReview()) return ctx.ui.toast.show({ message: "This dossier revision is not waiting for a decision.", variant: "info" })
         if (verb === "approve" && view().dossier.stale) {
           return ctx.ui.toast.show({ message: "Approval is blocked while cited evidence is stale. Request changes (c) or reject (x).", variant: "warning" })
@@ -1682,7 +1709,7 @@ export default Plugin.define({
         let reason: string | undefined
         if (verb !== "approve") {
           await keySettled()
-          reason = await ctx.ui.dialog.prompt({ title: verb === "reject" ? "Why reject it?" : "What should change?", description: "Recorded with the decision.", placeholder: "Reason" })
+          reason = await dialogs.prompt({ title: verb === "reject" ? "Why reject it?" : "What should change?", description: "Recorded with the decision.", placeholder: "Reason" })
           if (!reason?.trim()) return
         }
         const d = view().dossier
@@ -1694,7 +1721,7 @@ export default Plugin.define({
         await load()
       }
       useKeyboard((key) => {
-        if (!props.active()) return
+        if (!props.active() || deciding) return
         if (scroll && (key.name === "down" || key.name === "j")) return scroll.scrollBy(1)
         if (scroll && (key.name === "up" || key.name === "k")) return scroll.scrollBy(-1)
         if (scroll && (key.name === "pagedown" || key.name === "space")) return scroll.scrollBy(20)
