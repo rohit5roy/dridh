@@ -1,7 +1,7 @@
 # Research (design, R0)
 
 > **Status: built. Revision 32.** This is the R0 deliverable: the decisions, contracts and boundaries agreed before any
-> code was written. It is implemented in the same change (M and R1–R11); how to use it is in
+> code was written. It is implemented in the same change (M and R1–R12); how to use it is in
 > [RESEARCH-USE.md](RESEARCH-USE.md), and every §14 item with its proof is in
 > [RESEARCH-ACCEPTANCE.md](RESEARCH-ACCEPTANCE.md). Revision 2 added migrations and migration-aware
 > updates as a prerequisite, a dedicated research tool, research-specific approvals, document-tree integration, the

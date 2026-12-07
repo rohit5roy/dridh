@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The research acceptance report: every §14 item of the research design (docs/architecture/RESEARCH.md, revision 31)
+"""The research acceptance report: every §14 item of the research design (docs/architecture/RESEARCH.md, revision 32)
 mapped to the code and the tests that prove it, with the result of actually running those tests.
 
     python3 tests/acceptance/research_acceptance.py --out RESEARCH-ACCEPTANCE.md [--desktop steps.json] [--tui dir]
@@ -347,7 +347,7 @@ def main() -> int:
     summary = " · ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
     Path(args.out).write_text("\n".join([
         "# Research acceptance report", "",
-        "Every item of the research design's §14 (revision 31), the proof for it, and the result of running that proof.",
+        "Every item of the research design's §14 (revision 32), the proof for it, and the result of running that proof.",
         "PASS means every referenced test passed in this run; DESIGN items are agreements, shown with the code that "
         "follows them and tests that hold it; PARTIAL and NOT BUILT say what is missing.", "",
         f"**{summary}**", "", *AS_BUILT, "",

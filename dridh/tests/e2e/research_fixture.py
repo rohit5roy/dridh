@@ -34,7 +34,8 @@ def git(root: Path, *args: str) -> None:
 
 def seed_review(info, session_id: str) -> None:
     """A stored Jev review of the session's latest dossier, as a real one would be recorded (two concerns among six
-    checks), so the panels have one to show. Jev itself is not needed: what is shown is read from the stored record."""
+    checks), plus the Researcher's persisted answer to one concern, so the panels show the full feedback loop.
+    Jev itself is not needed: what is shown is read from the stored record."""
     from dridh.research import dossier, review
     from dridh.state.store import StateStore
 
@@ -49,6 +50,10 @@ def seed_review(info, session_id: str) -> None:
                                   "judge", "judge-1"))
     review._record(info, session_id, latest["revision"], latest["markdown_sha256"], "COMPLETED", "Jev reviewed the dossier.", items, [],
                    "automatic", "dridh:review", ("judge", "judge-1", False), 0, "model_probabilities")
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        review.respond(connection, session_id, [{"key": "F-001.support", "response": "ADDRESSED",
+                                                 "note": "Narrowed the claim to what the excerpt states."}],
+                       actor=ACTOR)
 
 
 def prepare(project: Path) -> dict[str, str]:

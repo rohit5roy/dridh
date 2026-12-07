@@ -707,7 +707,7 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
     for _ in range(30):
         seen += screen()
         if all(part in seen for part in ("Appendix A: Evidence register", "Appendix B: Evidence map", "Jev advisory review",
-                                         "not part of the dossier", "Needs attention")):
+                                         "not part of the dossier", "Needs attention", "Addressed:")):
             break
         keys("NPage")  # Page Down in the reader
     if not all(part in seen for part in ("Appendix A: Evidence register", "Appendix B: Evidence map", "Jev advisory review")):
@@ -716,8 +716,11 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
                          f"last screen ends {screen()[-600:]!r}")
     if "not part of the dossier" not in seen or "Needs attention" not in seen:
         raise StepFailed("25b-research-evidence-in-reader: Jev's review is not shown as a separate section with its concerns")
+    if "Addressed:" not in seen:
+        smoke.save_failure("25b-research-evidence-in-reader-FAILED", seen)
+        raise StepFailed("25b-research-evidence-in-reader: the Researcher's response to Jev's concern is not shown in the reader")
     smoke.save("25b-research-evidence-in-reader")
-    smoke.steps.append({"step": "25b-research-evidence-in-reader", "saw": "Jev advisory review (not part of the dossier)"})
+    smoke.steps.append({"step": "25b-research-evidence-in-reader", "saw": "Jev advisory review (not part of the dossier) with the Researcher's response"})
     keys("Escape")
     keys("/dridh-research-stop RS-002")
     time.sleep(1)

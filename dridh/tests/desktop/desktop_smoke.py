@@ -613,7 +613,7 @@ def main() -> int:
         seen = text
         run(["xdotool", "mousemove", "640", "450"], env=env)
         for _ in range(30):  # the dossier is long and Jev's section is at its end
-            if re.search(r"(?i)\bverified\b", seen) and re.search(r"(?i)advisory\s+review", seen) and re.search(r"(?i)not\s+part\s+of", seen):  # the dossier's words, then Jev's section
+            if re.search(r"(?i)\bverified\b", seen) and re.search(r"(?i)advisory\s+review", seen) and re.search(r"(?i)not\s+part\s+of", seen) and re.search(r"(?i)addressed", seen):  # the dossier's words, then Jev's section with the Researcher's response
                 break
             for _ in range(3):
                 run(["xdotool", "click", "5"], env=env)
@@ -627,7 +627,8 @@ def main() -> int:
                   "approval disabled": "Approval is disabled while cited evidence is stale" in text,
                   "decision buttons": "Request changes" in text and "Reject" in text,
                   "no terminal command": "dridh research approve" not in text, "findings": re.search(r"(?i)\bverified\b", seen) is not None,
-                  "jev review separate": re.search(r"(?i)advisory\s+review", seen) is not None and re.search(r"(?i)not part of the", seen) is not None}
+                  "jev review separate": re.search(r"(?i)advisory\s+review", seen) is not None and re.search(r"(?i)not part of the", seen) is not None,
+                  "researcher response": re.search(r"(?i)addressed", seen) is not None}
         step("27-research-dossier-reader", all(reader.values()), f"reading view {reader}")
 
         # 28: request changes on the stale dossier, in the app.

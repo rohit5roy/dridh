@@ -108,7 +108,9 @@ def test_a_closed_port_is_reported_as_unreachable(project) -> None:
         ask(project, base)
 
 
-@pytest.mark.skipif(not os.environ.get("DRIDH_SEARXNG_URL"), reason="set DRIDH_SEARXNG_URL to a real SearXNG with JSON enabled")
+@pytest.mark.live
+@pytest.mark.skipif(not os.environ.get("DRIDH_SEARXNG_URL"),
+                    reason="Category B (live SearXNG, not enabled): set DRIDH_SEARXNG_URL to a real SearXNG with JSON enabled")
 def test_a_real_searxng_returns_results_that_become_a_discovery_record(project) -> None:
     record = ask(project, os.environ["DRIDH_SEARXNG_URL"])
     assert record["results"], f"SearXNG answered but returned no results: {record['diagnostics']}"
