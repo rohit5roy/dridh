@@ -19,16 +19,20 @@ import os
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
+from urllib.parse import urlparse
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.common.redaction import redact
 
 ENDPOINT_PATH = "/inference/systemone/v1/systemone"
 CHAT_PATH = "/chat/completions"
+# OpenCode's own gateways (Zen, OpenCode Go) refuse a chat request without a session header (HTTP 400 MissingSessionID).
+OPENCODE_GATEWAY_HOSTS = ("opencode.ai",)
 DEFAULT_PROVIDER_NAME = "opencode"
 MAX_OPENAI_ANSWER_CHARS = 20_000
 DEFAULT_BASE_URL = "https://opencode.ai"
@@ -193,6 +197,7 @@ class JevClient:
         self.timeout_seconds = raw_timeout
         self._opener = opener or urllib.request.urlopen
         self._sleep = sleep
+        self._session = f"dridh-jev-{uuid.uuid4().hex[:12]}"  # one per client: the gateway routes a client's calls together
 
     @property
     def enabled(self) -> bool:
@@ -245,6 +250,8 @@ class JevClient:
         headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "dridh-jev-client/1.0"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        if self.kind == "openai_compatible" and _is_opencode_gateway(url):
+            headers["x-opencode-session"] = self._session
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
             with self._opener(request, timeout=self.timeout_seconds) as response:
@@ -306,6 +313,11 @@ class JevClient:
                 return None
             parsed[question.key] = answer
         return parsed
+
+
+def _is_opencode_gateway(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == known or host.endswith(f".{known}") for known in OPENCODE_GATEWAY_HOSTS)
 
 
 def _retry_after(headers: Mapping[str, str] | None) -> float | None:
