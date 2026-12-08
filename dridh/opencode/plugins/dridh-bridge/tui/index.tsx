@@ -1067,138 +1067,142 @@ export default Plugin.define({
               <Timeline />
             </box>
             <box flexDirection="column" flexGrow={1} gap={1}>
-              <StatusBlock />
-              <box flexDirection="column">
-                <text fg={c.muted}>DOCUMENTS</text>
-                <For each={DOCS}>
-                  {([n, key]) => {
-                    const doc = () => state()?.documents?.[key]
-                    return (
-                      <Show when={doc()}>
-                        <text><span style={{ fg: c.accent }}>{n}</span>{" " + doc().label.padEnd(18)}
-                          <Show when={!props.narrow}><span style={{ fg: c.muted }}>{String(doc().document ?? "").split("/").at(-1).padEnd(24)}</span></Show>
-                          <span style={{ fg: reviewColour(doc()) }}>{reviewText(doc())}</span>
-                          <Show when={doc().jev?.decision && !props.narrow}><span style={{ fg: c.muted }}>{` · Jev ${doc().jev.decision.toLowerCase()} (advisory)`}</span></Show>
-                        </text>
-                      </Show>
-                    )
-                  }}
-                </For>
-              </box>
-              {/* keyed on the runs and their states: the section is built afresh when they change. OpenCode 2.2.6 kept
-                  the section's earlier height when a run joined the list, cutting off its last line (the commands) */}
-              <Show when={(state()?.runs ?? []).map((r: Json) => `${r.id}:${r.status}`).join(" ")} keyed>
-                <box flexDirection="column">
-                  <text fg={c.muted}>EXECUTION RUNS</text>
-                  <For each={state().runs}>
-                    {(run: Json, i) => {
-                      const latest = () => i() === state().runs.length - 1
-                      const tone = () => (run.status === "COMPLETED" ? c.ok : run.status === "PAUSED" ? c.warn : run.status === "RUNNING" ? c.accent : c.muted)
-                      return (
-                        <box flexDirection="column">
-                          <text>{`run ${run.id.slice(0, 8)}  `}<span style={{ fg: tone() }}>{String(run.badge ?? run.status).padEnd(16)}</span>
-                            <span style={{ fg: c.muted }}>{run.lots.map((l: Json) => `lot ${l.ordinal} ${l.status.toLowerCase().replace("_", " ")}`).join(" · ")}</span>
-                          </text>
-                          {/* the latest run says what happened, what to do, and which commands apply (as research does) */}
-                          <For each={latest() ? [
-                            run.explanation ? { text: String(run.explanation).slice(0, 160), fg: tone() } : undefined,
-                            run.next ? { text: String(run.next), fg: c.accent } : undefined,
-                            (run.controls ?? []).length ? { text: run.controls.map((x: string) => `/dridh-run-${x}`).join(" · "), fg: c.muted } : undefined,
-                          ].filter(Boolean) : []}>
-                            {(line: Json) => <text fg={line.fg}>{`  ${line.text}`}</text>}
-                          </For>
-                        </box>
-                      )
-                    }}
-                  </For>
-                </box>
-              </Show>
-              <Show when={state()?.automation_control}>
-                <box flexDirection="column">
-                  <text fg={c.muted}>AUTOMATION</text>
-                  <text fg={state().automation_control.state === "ACTIVE" ? c.ok : c.warn}>{state().automation_control.badge}<span style={{ fg: c.muted }}>{`  ${state().automation_control.explanation}`}</span></text>
-                  <Show when={(state().automation_control.controls ?? []).length}><text fg={c.muted}>{`  ${state().automation_control.controls.map((x: string) => `/dridh-automation-${x}`).join(" · ")}`}</text></Show>
-                </box>
-              </Show>
-              <Show when={state()?.delivery}>
-                <box flexDirection="column">
-                  <text fg={c.muted}>PULL REQUESTS</text>
-                  <text>{`${state().delivery.merged} of ${state().delivery.pull_requests} merged`}
-                    <span style={{ fg: c.muted }}>{state().delivery.merge_enabled ? (state().delivery.to_merge ? "   /dridh-merge merges them in order" : "") : "   merging is yours (delivery.merge: false)"}</span></text>
-                </box>
-              </Show>
-              <Show when={state()?.automation && (state().automation.mode !== "manual" || state().automation.open > 0)}>
-                <box flexDirection="column">
-                  <text fg={c.muted}>AUTOMATION</text>
-                  <text fg={state().automation.qualified ? c.ok : c.warn}>{state().automation.summary}</text>
-                  <For each={state().automation.notifications ?? []}>
-                    {(n: Json) => <text>{`• ${n.title}`}<span style={{ fg: c.muted }}>{`  ${n.message}`.slice(0, 160)}</span></text>}
-                  </For>
-                  <Show when={(state().automation.decisions ?? []).length}>
-                    <text fg={c.muted}>recent decisions</text>
-                    <For each={state().automation.decisions}>
-                      {(d: Json) => {
-                        const who = d.actor === "HUMAN" ? `● ${String(d.by)}` : "🤖 Dridh"  // a person by name, or Dridh's own checks (the robot is two cells wide)
-                        return <text><span style={{ fg: d.actor === "HUMAN" ? c.ok : c.accent }}>{(who.length > 22 ? who.slice(0, 21) + "…" : who).padEnd(23)}</span>{d.label}<span style={{ fg: c.muted }}>{`  ${d.subject}`.slice(0, 100)}</span></text>
+              {/* the sections scroll when they are taller than the screen; without it the layout squeezed each section and
+                  dropped its last line unseen (OpenCode 2.2.6 cut the latest run's commands). The next step stays below. */}
+              <scrollbox flexGrow={1} flexShrink={1} minHeight={0}>
+                <box flexDirection="column" gap={1}>
+                  <StatusBlock />
+                  <box flexDirection="column">
+                    <text fg={c.muted}>DOCUMENTS</text>
+                    <For each={DOCS}>
+                      {([n, key]) => {
+                        const doc = () => state()?.documents?.[key]
+                        return (
+                          <Show when={doc()}>
+                            <text><span style={{ fg: c.accent }}>{n}</span>{" " + doc().label.padEnd(18)}
+                              <Show when={!props.narrow}><span style={{ fg: c.muted }}>{String(doc().document ?? "").split("/").at(-1).padEnd(24)}</span></Show>
+                              <span style={{ fg: reviewColour(doc()) }}>{reviewText(doc())}</span>
+                              <Show when={doc().jev?.decision && !props.narrow}><span style={{ fg: c.muted }}>{` · Jev ${doc().jev.decision.toLowerCase()} (advisory)`}</span></Show>
+                            </text>
+                          </Show>
+                        )
                       }}
                     </For>
+                  </box>
+                  <Show when={(state()?.runs ?? []).length}>
+                    <box flexDirection="column">
+                      <text fg={c.muted}>EXECUTION RUNS</text>
+                      <For each={state().runs}>
+                        {(run: Json, i) => {
+                          const latest = () => i() === state().runs.length - 1
+                          const tone = () => (run.status === "COMPLETED" ? c.ok : run.status === "PAUSED" ? c.warn : run.status === "RUNNING" ? c.accent : c.muted)
+                          return (
+                            <box flexDirection="column">
+                              <text>{`run ${run.id.slice(0, 8)}  `}<span style={{ fg: tone() }}>{String(run.badge ?? run.status).padEnd(16)}</span>
+                                <span style={{ fg: c.muted }}>{run.lots.map((l: Json) => `lot ${l.ordinal} ${l.status.toLowerCase().replace("_", " ")}`).join(" · ")}</span>
+                              </text>
+                              {/* the latest run says what happened, what to do, and which commands apply (as research does) */}
+                              <For each={latest() ? [
+                                run.explanation ? { text: String(run.explanation).slice(0, 160), fg: tone() } : undefined,
+                                run.next ? { text: String(run.next), fg: c.accent } : undefined,
+                                (run.controls ?? []).length ? { text: run.controls.map((x: string) => `/dridh-run-${x}`).join(" · "), fg: c.muted } : undefined,
+                              ].filter(Boolean) : []}>
+                                {(line: Json) => <text fg={line.fg}>{`  ${line.text}`}</text>}
+                              </For>
+                            </box>
+                          )
+                        }}
+                      </For>
+                    </box>
+                  </Show>
+                  <Show when={state()?.automation_control}>
+                    <box flexDirection="column">
+                      <text fg={c.muted}>AUTOMATION</text>
+                      <text fg={state().automation_control.state === "ACTIVE" ? c.ok : c.warn}>{state().automation_control.badge}<span style={{ fg: c.muted }}>{`  ${state().automation_control.explanation}`}</span></text>
+                      <Show when={(state().automation_control.controls ?? []).length}><text fg={c.muted}>{`  ${state().automation_control.controls.map((x: string) => `/dridh-automation-${x}`).join(" · ")}`}</text></Show>
+                    </box>
+                  </Show>
+                  <Show when={state()?.delivery}>
+                    <box flexDirection="column">
+                      <text fg={c.muted}>PULL REQUESTS</text>
+                      <text>{`${state().delivery.merged} of ${state().delivery.pull_requests} merged`}
+                        <span style={{ fg: c.muted }}>{state().delivery.merge_enabled ? (state().delivery.to_merge ? "   /dridh-merge merges them in order" : "") : "   merging is yours (delivery.merge: false)"}</span></text>
+                    </box>
+                  </Show>
+                  <Show when={state()?.automation && (state().automation.mode !== "manual" || state().automation.open > 0)}>
+                    <box flexDirection="column">
+                      <text fg={c.muted}>AUTOMATION</text>
+                      <text fg={state().automation.qualified ? c.ok : c.warn}>{state().automation.summary}</text>
+                      <For each={state().automation.notifications ?? []}>
+                        {(n: Json) => <text>{`• ${n.title}`}<span style={{ fg: c.muted }}>{`  ${n.message}`.slice(0, 160)}</span></text>}
+                      </For>
+                      <Show when={(state().automation.decisions ?? []).length}>
+                        <text fg={c.muted}>recent decisions</text>
+                        <For each={state().automation.decisions}>
+                          {(d: Json) => {
+                            const who = d.actor === "HUMAN" ? `● ${String(d.by)}` : "🤖 Dridh"  // a person by name, or Dridh's own checks (the robot is two cells wide)
+                            return <text><span style={{ fg: d.actor === "HUMAN" ? c.ok : c.accent }}>{(who.length > 22 ? who.slice(0, 21) + "…" : who).padEnd(23)}</span>{d.label}<span style={{ fg: c.muted }}>{`  ${d.subject}`.slice(0, 100)}</span></text>
+                          }}
+                        </For>
+                      </Show>
+                    </box>
+                  </Show>
+                  <Show when={(state()?.repositories ?? []).length}>
+                    <box flexDirection="column">
+                      <text fg={c.muted}>REPOSITORIES</text>
+                      <For each={state().repositories}>
+                        {(r: Json) => (
+                          <text>{r.name.padEnd(18)}<span style={{ fg: r.state === "ready" ? c.ok : r.state === "missing" ? c.warn : c.bad }}>{(REPO_STATE[r.state] ?? r.state).padEnd(22)}</span>
+                            <span style={{ fg: c.muted }}>{r.anchor ? "anchor, keeps the documents" : r.state === "missing" ? "/dridh-repo-clone" : `pull requests to ${r.base_branch}`}</span></text>
+                        )}
+                      </For>
+                    </box>
+                  </Show>
+                  <Show when={state()?.jev && (state().jev.needs_choice || state().jev.configured || state().jev.providers.length > 1)}>
+                    <box flexDirection="column">
+                      <text fg={c.muted}>EVALUATOR (JEV)</text>
+                      <For each={state().jev.providers}>
+                        {(p: Json) => (
+                          <text>{`${p.priority}  `}{String(p.name).padEnd(14)}{String(p.model).slice(0, 26).padEnd(28)}
+                            <span style={{ fg: p.unreachable ? c.bad : p.last === "HEALTHY" ? c.ok : p.key === "missing" ? c.warn : c.muted }}>{p.unreachable ? "not reachable" : p.last === "HEALTHY" ? "reachable" : p.key === "missing" ? "key missing" : "not used yet"}</span></text>
+                        )}
+                      </For>
+                      <Show when={state().jev.needs_choice}><text fg={c.warn}>{`⚠ ${state().jev.reason} Choose another: /dridh-evaluator`}</text></Show>
+                    </box>
+                  </Show>
+                  <Show when={state()?.coverage}>
+                    <box flexDirection="column">
+                      <text fg={c.muted}>COVERAGE</text>
+                      <text>{state().coverage}<span style={{ fg: c.muted }}>{"   v every flow"}</span></text>
+                    </box>
+                  </Show>
+                  <Show when={state()?.metrics}>
+                    <box flexDirection="column">
+                      <text fg={c.muted}>SO FAR</text>
+                      <text>{state().metrics}<span style={{ fg: c.muted }}>{"   m all metrics"}</span></text>
+                    </box>
+                  </Show>
+                  <Show when={state()?.code_index?.search_degraded}>
+                    <box flexDirection="column">
+                      <text fg={c.muted}>CODE SEARCH</text>
+                      <text fg={c.warn}>degraded: words only, no search model<span style={{ fg: c.muted }}>{"   dridh doctor says how to install it"}</span></text>
+                    </box>
+                  </Show>
+                  <Show when={state()?.models}>
+                    <box flexDirection="column">
+                      <text fg={c.muted}>MODELS</text>
+                      <text>{String(state().models).replace(/^Models: /, "")}<span style={{ fg: c.muted }}>{"   m per agent"}</span></text>
+                    </box>
+                  </Show>
+                  <Show when={feature().blockers?.length && feature().stage !== "COMPLETED"}>
+                    <box flexDirection="column">
+                      <text fg={c.muted}>BLOCKERS</text>
+                      <For each={feature().blockers}>{(b: string) => <text fg={c.bad}>• {b}</text>}</For>
+                    </box>
                   </Show>
                 </box>
-              </Show>
-              <Show when={(state()?.repositories ?? []).length}>
-                <box flexDirection="column">
-                  <text fg={c.muted}>REPOSITORIES</text>
-                  <For each={state().repositories}>
-                    {(r: Json) => (
-                      <text>{r.name.padEnd(18)}<span style={{ fg: r.state === "ready" ? c.ok : r.state === "missing" ? c.warn : c.bad }}>{(REPO_STATE[r.state] ?? r.state).padEnd(22)}</span>
-                        <span style={{ fg: c.muted }}>{r.anchor ? "anchor, keeps the documents" : r.state === "missing" ? "/dridh-repo-clone" : `pull requests to ${r.base_branch}`}</span></text>
-                    )}
-                  </For>
-                </box>
-              </Show>
-              <Show when={state()?.jev && (state().jev.needs_choice || state().jev.configured || state().jev.providers.length > 1)}>
-                <box flexDirection="column">
-                  <text fg={c.muted}>EVALUATOR (JEV)</text>
-                  <For each={state().jev.providers}>
-                    {(p: Json) => (
-                      <text>{`${p.priority}  `}{String(p.name).padEnd(14)}{String(p.model).slice(0, 26).padEnd(28)}
-                        <span style={{ fg: p.unreachable ? c.bad : p.last === "HEALTHY" ? c.ok : p.key === "missing" ? c.warn : c.muted }}>{p.unreachable ? "not reachable" : p.last === "HEALTHY" ? "reachable" : p.key === "missing" ? "key missing" : "not used yet"}</span></text>
-                    )}
-                  </For>
-                  <Show when={state().jev.needs_choice}><text fg={c.warn}>{`⚠ ${state().jev.reason} Choose another: /dridh-evaluator`}</text></Show>
-                </box>
-              </Show>
-              <Show when={state()?.coverage}>
-                <box flexDirection="column">
-                  <text fg={c.muted}>COVERAGE</text>
-                  <text>{state().coverage}<span style={{ fg: c.muted }}>{"   v every flow"}</span></text>
-                </box>
-              </Show>
-              <Show when={state()?.metrics}>
-                <box flexDirection="column">
-                  <text fg={c.muted}>SO FAR</text>
-                  <text>{state().metrics}<span style={{ fg: c.muted }}>{"   m all metrics"}</span></text>
-                </box>
-              </Show>
-              <Show when={state()?.code_index?.search_degraded}>
-                <box flexDirection="column">
-                  <text fg={c.muted}>CODE SEARCH</text>
-                  <text fg={c.warn}>degraded: words only, no search model<span style={{ fg: c.muted }}>{"   dridh doctor says how to install it"}</span></text>
-                </box>
-              </Show>
-              <Show when={state()?.models}>
-                <box flexDirection="column">
-                  <text fg={c.muted}>MODELS</text>
-                  <text>{String(state().models).replace(/^Models: /, "")}<span style={{ fg: c.muted }}>{"   m per agent"}</span></text>
-                </box>
-              </Show>
-              <Show when={feature().blockers?.length && feature().stage !== "COMPLETED"}>
-                <box flexDirection="column">
-                  <text fg={c.muted}>BLOCKERS</text>
-                  <For each={feature().blockers}>{(b: string) => <text fg={c.bad}>• {b}</text>}</For>
-                </box>
-              </Show>
-              <box flexDirection="column" border borderColor={action() ? c.warn : c.border} paddingLeft={1} paddingRight={1}>
+              </scrollbox>
+              <box flexDirection="column" flexShrink={0} border borderColor={action() ? c.warn : c.border} paddingLeft={1} paddingRight={1}>
                 <Show when={action()} fallback={<text fg={c.ok}>Nothing needs you right now{feature().stage === "COMPLETED" ? ": the feature is complete." : "."}</text>}>
                   <text fg={c.warn}><b>Next:</b><span style={{ fg: c.text }}>{" " + action().text}</span></text>
                   <text fg={c.muted}>n do it now · c checklist · a approve · l latest lot</text>
