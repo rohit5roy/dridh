@@ -423,7 +423,10 @@ def main() -> int:
             path = fixture_env["PATH"].split(os.pathsep)[0] + os.pathsep + path
             github = " ".join(f"{key}={value}" for key, value in fixture_env.items() if key != "PATH") + " "
         env = (f"env -i HOME={home} OPENCODE_CONFIG_DIR={config_dir} PATH={path} {github}TERM=xterm-256color "
-               "COLORTERM=truecolor LANG=C.UTF-8 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1")
+               "COLORTERM=truecolor LANG=C.UTF-8 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 "
+               # never Dridh's own SearXNG here: where Docker runs (CI) it would pull its image and search the web; the
+               # journeys test web research being unavailable, and test_searxng_container.py the real thing
+               "DRIDH_SEARXNG=off")
         subprocess.run(["tmux", "kill-session", "-t", SESSION], capture_output=True, check=False)  # noqa: S603, S607
         light = args.first_run_only or args.multi_only  # no model, no session: OpenCode's home screen
         if args.multi_only:

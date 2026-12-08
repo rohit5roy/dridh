@@ -299,6 +299,14 @@ export default Plugin.define({
     /** Jev at the first health check (`dridh jev first-run`): what already works here is saved and announced; when none
      *  does, a notice says what was found and how to choose. Asked once per project; no dialog over the conversation. */
     async function firstRunJev(folder: string) {
+      // OpenCode shows one notice at a time: a project being indexed says when it is done first, and these follow it
+      let waited = false
+      for (let i = 0; i < 600 && indexing(); i++) {
+        waited = true
+        await new Promise((done) => setTimeout(done, 1000))
+      }
+      if (waited) await new Promise((done) => setTimeout(done, 10_000))
+      if (folder !== root()) return
       const result = await dridhJson(["jev", "first-run"], folder).catch(() => undefined)
       if (!result || folder !== root()) return
       if (result.status === "set_up") {

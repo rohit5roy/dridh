@@ -83,6 +83,7 @@ def base_env(**extra: str) -> dict[str, str]:
         # The model is a local stub, so OpenCode must not depend on reaching models.dev (a refused connection can stall its first call).
         "OPENCODE_DISABLE_MODELS_FETCH": "1",
         "OPENCODE_DISABLE_AUTOUPDATE": "1",
+        "DRIDH_SEARXNG": "off",  # no web search from this sealed container; Dridh's SearXNG has its own container test
         "DRIDH_BIN": DRIDH,
         "DRIDH_OPENCODE_BIN": OPENCODE,
         "PYTHONDONTWRITEBYTECODE": "1",

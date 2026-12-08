@@ -58,7 +58,8 @@ def main() -> int:
     local = Path("/tmp/desktop-capture")
     env = {**{k: v for k, v in os.environ.items() if k not in ("OPENCODE_CONFIG_DIR", "NODE_OPTIONS")},
            "HOME": str(home), "XDG_CONFIG_HOME": str(local / "config"), "XDG_DATA_HOME": str(local / "share"),
-           "XDG_STATE_HOME": str(local / "state"), "XDG_CACHE_HOME": str(local / "cache"), "DISPLAY": DISPLAY}
+           "XDG_STATE_HOME": str(local / "state"), "XDG_CACHE_HOME": str(local / "cache"), "DISPLAY": DISPLAY,
+           "DRIDH_SEARXNG": "off"}  # screenshots of what is already there: no web search started, no notice about it
     shots: list[dict] = []
     recording: list[float] = []  # when --record started
 
