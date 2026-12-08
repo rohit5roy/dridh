@@ -1097,10 +1097,16 @@ export default Plugin.define({
                           <text>{`run ${run.id.slice(0, 8)}  `}<span style={{ fg: tone() }}>{String(run.badge ?? run.status).padEnd(16)}</span>
                             <span style={{ fg: c.muted }}>{run.lots.map((l: Json) => `lot ${l.ordinal} ${l.status.toLowerCase().replace("_", " ")}`).join(" · ")}</span>
                           </text>
-                          {/* the latest run says what happened, what to do, and which commands apply (as research does) */}
-                          <Show when={latest() && run.explanation}><text fg={tone()}>{`  ${String(run.explanation).slice(0, 160)}`}</text></Show>
-                          <Show when={latest() && run.next}><text fg={c.accent}>{`  ${run.next}`}</text></Show>
-                          <Show when={latest() && (run.controls ?? []).length}><text fg={c.muted}>{`  ${run.controls.map((x: string) => `/dridh-run-${x}`).join(" · ")}`}</text></Show>
+                          {/* the latest run says what happened, what to do, and which commands apply (as research does): one
+                              list of lines, so they appear together (OpenCode 2.2.6 could leave out one of three separate
+                              conditional lines when a new run joined the list) */}
+                          <For each={latest() ? [
+                            run.explanation ? { text: String(run.explanation).slice(0, 160), fg: tone() } : undefined,
+                            run.next ? { text: String(run.next), fg: c.accent } : undefined,
+                            (run.controls ?? []).length ? { text: run.controls.map((x: string) => `/dridh-run-${x}`).join(" · "), fg: c.muted } : undefined,
+                          ].filter(Boolean) : []}>
+                            {(line: Json) => <text fg={line.fg}>{`  ${line.text}`}</text>}
+                          </For>
                         </box>
                       )
                     }}

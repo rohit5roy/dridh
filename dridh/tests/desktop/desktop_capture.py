@@ -98,6 +98,21 @@ def main() -> int:
         hits = sorted((y, x) for w, x, y in screen_words() if w.strip(".,:…") == word and below < y < above)
         return (hits[0][1], hits[0][0]) if hits else None
 
+    def colour(point: tuple[int, int]) -> tuple[int, int, int]:
+        pixel = run(["import", "-window", "root", "-crop", f"1x1+{point[0]}+{point[1]}", "-depth", "8", "txt:-"], env=env).stdout
+        found = re.search(r"\((\d+),(\d+),(\d+)", pixel.splitlines()[-1] if pixel.strip() else "")
+        return (int(found[1]), int(found[2]), int(found[3])) if found else (255, 255, 255)
+
+    def dark_between(top: tuple[int, int] | None, bottom: tuple[int, int] | None) -> tuple[int, int] | None:
+        """A dark (contrast) button between two words, at the first one's left edge: its centre row and a point in it."""
+        if top is None or bottom is None:
+            return None
+        x = bottom[0]
+        for y in range(top[1] + 12, bottom[1] - 8, 3):
+            if max(colour((x, y))) < 90:
+                return (x + 20, y + 10)
+        return None
+
     def pages(name: str, at: tuple[int, int], limit: int = 30) -> None:
         """Every screen of a scrolling view, top to bottom, until the screen stops changing."""
         wheel(4, 60, at)
@@ -155,16 +170,33 @@ def main() -> int:
         click(tab, 10)
         pages("research-tab", PANEL_BODY)
         wheel(4, 60)
-        start = find("Start")
+        start = dark_between(find("Evidence"), find("Sessions"))  # white on dark: OCR cannot read "Start research"
+        if start is None:
+            raise SystemExit("no Start research button between the Research tab's subtitle and its Sessions")
         if start:
             click(start, 5)
             shot("start-research-dialog")
-            run(["xdotool", "key", "Escape"], env=env)
-            time.sleep(3)
-        for _ in range(30):  # the dossier's row on the Research tab's Dossiers list
-            hit = next(((x, y) for w, x, y in screen_words() if re.fullmatch(r"\d{3}-[A-Z0-9-]+/?", w)), None)
+            cancel = find("Cancel")
+            if cancel is None:
+                raise SystemExit("no Cancel button in the Start research dialog")
+            click(cancel, 3)
+        for _ in range(30):  # the dossier's row on the Research tab's Dossiers list: its "RS-NNN · revision N" label
+            words = screen_words()
+            heading = min((y for w, _, y in words if w == "Dossiers"), default=None)
+            hit = None if heading is None else next(((x, y) for w, x, y in sorted(words, key=lambda v: v[2])
+                                                     if y > heading and re.fullmatch(r"RS-[0-9OSD]{3}", w)), None)
             if hit:
-                click(hit, 15)
+                for _ in range(2):  # the reader of a long dossier can take a while; a first click may only take focus
+                    click(hit, 5)
+                    began = time.time()
+                    while time.time() < began + 300 and "Contents" not in screen_text():
+                        time.sleep(3)
+                    if "Contents" in screen_text():
+                        print(f"the reader opened {time.time() - began + 5:.0f} s after the click", flush=True)
+                        break
+                else:
+                    shot("dossier-reader-not-open")
+                    raise SystemExit("the dossier's reader did not open (no Contents list)")
                 break
             wheel(5, 2)
         else:

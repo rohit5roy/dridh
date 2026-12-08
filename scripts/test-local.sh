@@ -259,6 +259,15 @@ cmd_compat() {
 
 # The newest OpenCode desktop app (AppImage, digest-verified like CI, cached per release tag) and the wheel in a
 # clean venv, then $1 run inside the desktop container (the host's architecture) with $app and /tmp/venv/bin/dridh set.
+# GitHub's API allows 60 anonymous requests an hour, which a day of local runs uses up (curl: 403). Signed in with the
+# GitHub CLI, or with GH_TOKEN set, lookups use that instead; the token is passed by environment only, never written.
+github_token() { printf '%s' "${GH_TOKEN:-$(gh auth token 2>/dev/null || true)}"; }
+
+github_api() {
+  local token; token=$(github_token)
+  if [ -n "$token" ]; then curl -fsSL -H "Authorization: Bearer $token" "$1"; else curl -fsSL "$1"; fi
+}
+
 desktop_run() {
   local inner="$1"
   mkdir -p "$ROOT/.local-evidence"
@@ -277,7 +286,7 @@ desktop_run() {
   local release tag url arch asset cache
   if [ "$TEST_ARCH" = arm64 ]; then arch=arm64; else arch=x86_64; fi
   asset="opencode-desktop-linux-$arch.AppImage"
-  release=$(curl -fsSL "https://api.github.com/repos/anomalyco/opencode/releases/latest")
+  release=$(github_api "https://api.github.com/repos/anomalyco/opencode/releases/latest")
   tag=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])' <<<"$release")
   url=$(ASSET="$asset" python3 -c 'import json,os,sys; print(next(a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if a["name"] == os.environ["ASSET"]))' <<<"$release")
   cache="$ROOT/.local-evidence/appimage/$tag/$arch"
@@ -287,10 +296,12 @@ desktop_run() {
     mv "$cache/opencode.AppImage.part" "$cache/opencode.AppImage"
   fi
   compose build desktop
-  compose run --rm --no-deps -e DESKTOP_ASSET="$asset" -e DESKTOP_ARCH="$arch" desktop bash -lc '
+  GH_TOKEN="$(github_token)" compose run --rm --no-deps -e GH_TOKEN -e DESKTOP_ASSET="$asset" -e DESKTOP_ARCH="$arch" desktop bash -lc '
     set -euo pipefail
     repo=anomalyco/opencode; asset="$DESKTOP_ASSET"
-    release=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest")
+    auth=(); [ -n "${GH_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $GH_TOKEN")
+    release=$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/$repo/releases/latest")
+    unset GH_TOKEN; auth=()  # only for the lookup: the app and the tests never see it
     tag=$(jq -r .tag_name <<<"$release")
     url=$(jq -r --arg n "$asset" ".assets[] | select(.name == \$n) | .browser_download_url" <<<"$release")
     digest=$(jq -r --arg n "$asset" ".assets[] | select(.name == \$n) | .digest // \"\"" <<<"$release")
