@@ -3,15 +3,15 @@
 # Local desktop E2E image: the same OS and packages as CI's desktop-e2e job
 # (ubuntu-24.04 runner, `apt-get install xvfb xdotool imagemagick tesseract-ocr
 # ffmpeg libnss3 libgbm1 libasound2t64 libgtk-3-0t64 libxss1`), so OCR and
-# rendering match. The OpenCode desktop app is a linux-x86_64 AppImage, so this
-# image is always amd64; on an arm64 host Docker runs it under emulation, which
-# is much slower than CI (see docs/LOCAL-DOCKER-TESTING.md).
+# rendering match. The OpenCode desktop app ships a Linux AppImage for both
+# x86_64 and arm64, so this image is built for the host's own architecture: native
+# on Apple silicon (no emulation, no Rosetta), amd64 like CI elsewhere.
 #
 # Python 3.13 for the Dridh venv comes from uv (CI uses actions/setup-python 3.13).
 # The app itself is downloaded at run time by scripts/test-local.sh desktop,
 # digest-verified like CI, and cached in a volume.
 
-FROM --platform=linux/amd64 ubuntu:24.04
+FROM ubuntu:24.04
 
 ARG UV_VERSION=0.13.7
 ENV DEBIAN_FRONTEND=noninteractive \

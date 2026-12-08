@@ -15,7 +15,7 @@ services:
     build:
       context: ..
       dockerfile: docker/dridh-test/Dockerfile
-    image: dridh-local-test:latest
+    image: dridh-local-test:${DRIDH_TEST_ARCH:-native}
     working_dir: /repo/dridh
     volumes:
       - type: bind
@@ -30,13 +30,13 @@ services:
     command: ["bash"]
 
   desktop:
-    # The real OpenCode desktop app (linux-x86_64 AppImage) on a virtual screen,
-    # like CI's desktop-e2e job. Always amd64; emulated on arm64 hosts.
+    # The real OpenCode desktop app (its Linux AppImage) on a virtual screen, like
+    # CI's desktop-e2e job. Built for the host's own architecture: arm64 on Apple
+    # silicon (the arm64 AppImage, no emulation), amd64 elsewhere, as in CI.
     build:
       context: ..
       dockerfile: docker/dridh-desktop/Dockerfile
-    image: dridh-local-desktop:latest
-    platform: linux/amd64
+    image: dridh-local-desktop:${DRIDH_TEST_ARCH:-native}
     working_dir: /repo
     volumes:
       - type: bind
@@ -44,6 +44,30 @@ services:
         target: /repo
       - appimage-cache:/opt/appimage
     shm_size: "1gb"
+    command: ["bash"]
+
+  runner:
+    # The test image for tests that start containers themselves (the story-container tests, the full-system E2E):
+    # they run in here, never on the host, and reach the host's Docker through its socket. The repository is also
+    # mounted at its own absolute host path, and their temporary folders live there, so a path a test gives
+    # `docker run -v` means the same folder to Docker as to the test.
+    image: dridh-local-test:${DRIDH_TEST_ARCH:-native}
+    working_dir: /repo/dridh
+    volumes:
+      - type: bind
+        source: ..
+        target: /repo
+      - type: bind
+        source: ..
+        target: ${DRIDH_ROOT:-/repo}
+      - /var/run/docker.sock:/var/run/docker.sock
+      - uv-cache:/opt/uv-cache
+      - npm-cache:/opt/npm-cache
+      - venv:/opt/venv
+    environment:
+      DRIDH_OPENCODE_BIN: /opt/opencode-cli/node_modules/.bin/opencode
+      # the images these tests build and run follow the architecture under test, as everything else here does
+      DOCKER_DEFAULT_PLATFORM: ${DOCKER_DEFAULT_PLATFORM:-}
     command: ["bash"]
 
   searxng:
@@ -66,4 +90,6 @@ volumes:
   uv-cache:
   npm-cache:
   venv:
+    # compiled packages differ per architecture: one venv for each (scripts/test-local.sh sets DRIDH_TEST_ARCH)
+    name: dridh-local_venv-${DRIDH_TEST_ARCH:-native}
   appimage-cache:

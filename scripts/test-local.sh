@@ -14,7 +14,9 @@
 #   ./scripts/test-local.sh wheel           # clean-room wheel install + bridge smoke, like CI
 #   ./scripts/test-local.sh e2e             # full-system Docker E2E from the host
 #   ./scripts/test-local.sh compat 2.2.5    # CI's opencode-compat job for one exact older OpenCode
-#   ./scripts/test-local.sh desktop         # CI's desktop-e2e job (amd64; emulated and slow on arm64 hosts)
+#   ./scripts/test-local.sh desktop         # CI's desktop-e2e job, natively (the arm64 app on Apple silicon)
+#
+# Everything runs in containers for this machine's architecture (arm64 or amd64); DRIDH_TEST_ARCH=amd64|arm64 overrides.
 #   ./scripts/test-local.sh desktop-capture [PROJECT]  # every research screen of a real project in the desktop app
 #   ./scripts/test-local.sh searxng-up      # start a real SearXNG (JSON enabled) on 127.0.0.1:8888
 #   ./scripts/test-local.sh searxng-test    # run the live SearXNG test against it
@@ -26,6 +28,22 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export DRIDH_ROOT="$ROOT"  # the runner service mounts the repository at this same path too (docker/compose.yml)
+
+# Every image and container is built for, and runs on, this machine's own architecture: arm64 on Apple silicon,
+# amd64 on Intel and AMD; no emulation. DRIDH_TEST_ARCH=amd64 (or arm64) chooses the other one, under emulation, for
+# example to reproduce CI's amd64 on a Mac. Images and the venv volume are kept apart per architecture.
+machine_arch() {
+  # The hardware, not this process: a shell running under Rosetta on Apple silicon reports x86_64 from uname -m.
+  if [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then echo arm64; else uname -m; fi
+}
+case "${DRIDH_TEST_ARCH:-$(machine_arch)}" in
+  arm64|aarch64) TEST_ARCH=arm64 ;;
+  amd64|x86_64) TEST_ARCH=amd64 ;;
+  *) echo "unsupported architecture ${DRIDH_TEST_ARCH:-$(machine_arch)}: set DRIDH_TEST_ARCH to amd64 or arm64" >&2; exit 2 ;;
+esac
+export DRIDH_TEST_ARCH="$TEST_ARCH"
+export DOCKER_DEFAULT_PLATFORM="linux/$TEST_ARCH"
 COMPOSE=("$ROOT/docker/compose.yml")
 SEARXNG_URL="http://127.0.0.1:8888"
 
@@ -59,17 +77,20 @@ cmd_py() {
   fi
   # The whole mandatory suite, judged exactly as CI judges it: JUnit, then
   # summarize_results.py, which fails on any failure, error or mandatory skip.
-  # The story-container tests need a Docker daemon (CI's runner has one; the
-  # test container does not), so they run on the host, where they start and
-  # remove their own labelled containers. Needs uv on the host.
+  # Nothing runs on the host. The story-container tests start containers, so
+  # they run in the runner service (the same image, with the host's Docker
+  # socket), their temporary folders under the repository's own host path.
   local ev="$ROOT/.local-evidence"
   mkdir -p "$ev"
+  rm -f "$ev/pytest-category-a.xml" "$ev/pytest-containers.xml"  # never judge a previous run's results
   compose run --rm --no-deps test uv run --no-sync pytest -m "not live and not docker" -q -rs -p no:cacheprovider \
     --ignore=tests/integration/test_story_containers.py --junitxml /repo/.local-evidence/pytest-category-a.xml || true
-  (cd "$ROOT/dridh" && OPENCODE_CONFIG_DIR="$(mktemp -d)" uv run --frozen pytest -m "not live and not docker" -q -rs \
-    -p no:cacheprovider tests/integration/test_story_containers.py --junitxml "$ev/pytest-containers.xml") || true
-  python3 "$ROOT/.github/scripts/summarize_results.py" junit "$ev/pytest-category-a.xml" "$ev/pytest-containers.xml" \
-    --json "$ev/summary-python.json"
+  rm -rf "$ev/pytest-containers-tmp"
+  compose run --rm --no-deps runner uv run --no-sync pytest -m "not live and not docker" -q -rs -p no:cacheprovider \
+    --basetemp "$ev/pytest-containers-tmp" tests/integration/test_story_containers.py \
+    --junitxml /repo/.local-evidence/pytest-containers.xml || true
+  compose run --rm --no-deps -w /repo test python3 .github/scripts/summarize_results.py junit \
+    .local-evidence/pytest-category-a.xml .local-evidence/pytest-containers.xml --json .local-evidence/summary-python.json
 }
 
 cmd_ci_checks() {
@@ -138,10 +159,13 @@ cmd_wheel() {
 }
 
 cmd_e2e() {
-  # The deterministic full-system E2E builds and drives its own image; it only
-  # needs Docker on the host, so it runs from the host like CI does.
-  python3 dridh/tests/e2e/run_docker_e2e.py --evidence-dir "${E2E_EVIDENCE_DIR:-/tmp/dridh-e2e}" \
-    --run-id "${E2E_RUN_ID:-local-$(date +%H%M%S)}"
+  # The deterministic full-system E2E builds and drives its own image (no mounts, no network). Its orchestrator runs
+  # in the runner service, which reaches the host's Docker through the socket; the evidence is copied out under the
+  # repository's .local-evidence (or E2E_EVIDENCE_DIR, which must be inside the repository).
+  local evidence="${E2E_EVIDENCE_DIR:-$ROOT/.local-evidence/e2e}"
+  case "$evidence" in "$ROOT"/*) ;; *) echo "E2E_EVIDENCE_DIR must be inside $ROOT" >&2; return 2 ;; esac
+  compose run --rm --no-deps -w /repo runner python3 dridh/tests/e2e/run_docker_e2e.py \
+    --evidence-dir "/repo/${evidence#"$ROOT"/}" --run-id "${E2E_RUN_ID:-local-$(date +%H%M%S)}"
 }
 
 cmd_searxng_up() {
@@ -234,7 +258,7 @@ cmd_compat() {
 }
 
 # The newest OpenCode desktop app (AppImage, digest-verified like CI, cached per release tag) and the wheel in a
-# clean venv, then $1 run inside the amd64 desktop container with $app and /tmp/venv/bin/dridh set.
+# clean venv, then $1 run inside the desktop container (the host's architecture) with $app and /tmp/venv/bin/dridh set.
 desktop_run() {
   local inner="$1"
   mkdir -p "$ROOT/.local-evidence"
@@ -249,33 +273,40 @@ desktop_run() {
   '
   # The AppImage is downloaded here, on the host: from inside Docker the release-asset host can be unreachable when
   # Docker's resolver keeps returning one dead address first. The container checks the digest again.
-  local release tag url
+  # The app for the architecture under test (this machine's, unless DRIDH_TEST_ARCH says otherwise).
+  local release tag url arch asset cache
+  if [ "$TEST_ARCH" = arm64 ]; then arch=arm64; else arch=x86_64; fi
+  asset="opencode-desktop-linux-$arch.AppImage"
   release=$(curl -fsSL "https://api.github.com/repos/anomalyco/opencode/releases/latest")
   tag=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])' <<<"$release")
-  url=$(python3 -c 'import json,sys; print(next(a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if a["name"] == "opencode-desktop-linux-x86_64.AppImage"))' <<<"$release")
-  if [ ! -s "$ROOT/.local-evidence/appimage/$tag/opencode.AppImage" ]; then
-    mkdir -p "$ROOT/.local-evidence/appimage/$tag"
-    curl -fsSL --retry 5 --retry-all-errors -o "$ROOT/.local-evidence/appimage/$tag/opencode.AppImage.part" "$url"
-    mv "$ROOT/.local-evidence/appimage/$tag/opencode.AppImage.part" "$ROOT/.local-evidence/appimage/$tag/opencode.AppImage"
+  url=$(ASSET="$asset" python3 -c 'import json,os,sys; print(next(a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if a["name"] == os.environ["ASSET"]))' <<<"$release")
+  cache="$ROOT/.local-evidence/appimage/$tag/$arch"
+  if [ ! -s "$cache/opencode.AppImage" ]; then
+    mkdir -p "$cache"
+    curl -fsSL --retry 5 --retry-all-errors -o "$cache/opencode.AppImage.part" "$url"
+    mv "$cache/opencode.AppImage.part" "$cache/opencode.AppImage"
   fi
   compose build desktop
-  compose run --rm --no-deps desktop bash -lc '
+  compose run --rm --no-deps -e DESKTOP_ASSET="$asset" -e DESKTOP_ARCH="$arch" desktop bash -lc '
     set -euo pipefail
-    repo=anomalyco/opencode; asset=opencode-desktop-linux-x86_64.AppImage
+    repo=anomalyco/opencode; asset="$DESKTOP_ASSET"
     release=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest")
     tag=$(jq -r .tag_name <<<"$release")
     url=$(jq -r --arg n "$asset" ".assets[] | select(.name == \$n) | .browser_download_url" <<<"$release")
     digest=$(jq -r --arg n "$asset" ".assets[] | select(.name == \$n) | .digest // \"\"" <<<"$release")
     test -n "$url" || { echo "$asset is missing from $repo $tag" >&2; exit 1; }
-    app=/opt/appimage/$tag
+    app=/opt/appimage/$tag/$DESKTOP_ARCH
     if [ ! -d "$app/squashfs-root" ]; then
-      rm -rf "$app"; mkdir -p "$app"; cp "/repo/.local-evidence/appimage/$tag/opencode.AppImage" "$app/opencode.AppImage"
+      rm -rf "$app"; mkdir -p "$app"; cp "/repo/.local-evidence/appimage/$tag/$DESKTOP_ARCH/opencode.AppImage" "$app/opencode.AppImage"
       if [[ "$digest" == sha256:* ]]; then echo "${digest#sha256:}  $app/opencode.AppImage" | sha256sum --check
       else echo "warning: no published digest for $asset in $tag" >&2; fi
       chmod +x "$app/opencode.AppImage"
-      (cd "$app" && unsquashfs -q -d squashfs-root -o "$(./opencode.AppImage --appimage-offset)" opencode.AppImage >/dev/null)
+      # Where the app image starts: the end of the AppImage launcher, read from its ELF header (section headers come
+      # last), so the launcher itself never runs (the arm64 one needs a libz.so this image does not have).
+      offset=$(python3 -c "import struct,sys; h=open(sys.argv[1],\"rb\").read(64); shoff,=struct.unpack_from(\"<Q\",h,0x28); size,count=struct.unpack_from(\"<HH\",h,0x3A); print(shoff+size*count)" "$app/opencode.AppImage")
+      (cd "$app" && unsquashfs -q -d squashfs-root -o "$offset" opencode.AppImage >/dev/null)
     fi
-    echo "OpenCode desktop app under test: $tag"
+    echo "OpenCode desktop app under test: $tag ($asset)"
     python3.13 -m venv /tmp/venv && /tmp/venv/bin/python -m pip install --quiet /repo/.local-evidence/dist/dridh-*.whl
     app="$app/squashfs-root"
     '"$inner"'
@@ -312,7 +343,7 @@ cmd_live_research() {
     uv run --no-project --with pillow==13.0.0 --with pyyaml==6.0.2 python tests/e2e/live_research.py \
       --question "$question" --model "${LIVE_MODEL:-opencode-go/beam-contributor}" \
       --jev-model "${LIVE_JEV_MODEL:-subq-savant-1.4-free}" --out /repo/.local-evidence/live --decide
-  python3 "$ROOT/.github/scripts/scan_secrets.py" --paths "$ROOT/.local-evidence/live"
+  compose run --rm --no-deps -w /repo test python3 .github/scripts/scan_secrets.py --paths .local-evidence/live
 }
 
 cmd_full() {

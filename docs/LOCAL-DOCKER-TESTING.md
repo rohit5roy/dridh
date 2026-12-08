@@ -10,6 +10,22 @@ local test → fix → push → let GitHub Actions verify.
 - A checkout of the repository. Nothing else: Python, Node and OpenCode all
   live inside the test image (CI pins: Python 3.13, uv 0.13.7, Node 24.22.2).
 
+**Everything runs in containers, never on your machine.** Tests that start
+containers themselves (the story-container tests, the full-system E2E) run in
+the `runner` service: the same test image with the Docker client, reaching your
+Docker through its socket. The repository is mounted there at its own absolute
+path too, and their temporary folders live in it, so a folder a test hands to
+`docker run -v` is the same folder for Docker. Only downloads (the desktop app)
+and SearXNG's per-start key happen on the host; no test does.
+
+**Your machine's architecture.** Images and containers are built for and run on
+the architecture of the machine you develop on: arm64 on Apple silicon, amd64 on
+Intel and AMD, with no emulation. `DRIDH_TEST_ARCH=amd64` (or `arm64`) chooses
+the other one under emulation, for example to reproduce CI's amd64 on a Mac.
+Images are tagged per architecture (`dridh-local-test:arm64`) and the Python
+venv volume is kept per architecture, so switching never mixes compiled
+packages. CI runs amd64.
+
 ## First build
 
 ```bash
@@ -43,11 +59,11 @@ before pushing a milestone that touches several subsystems.
 
 ## Full-system E2E and TUI
 
-The deterministic E2E builds and drives its own disposable image; it only
-needs Docker on the host, so it runs from the host exactly like CI does:
+The deterministic E2E builds and drives its own disposable image (no mounts,
+no network); its orchestrator runs in the `runner` service:
 
 ```bash
-./scripts/test-local.sh e2e   # E2E_EVIDENCE_DIR and E2E_RUN_ID override the defaults
+./scripts/test-local.sh e2e   # E2E_EVIDENCE_DIR (inside the repository) and E2E_RUN_ID override the defaults
 ```
 
 This covers the product journey, persisted-state assertions, the real OpenCode
@@ -65,17 +81,17 @@ tesseract OCR. Locally:
 ```
 
 This builds the wheel in the test container, then runs the same smoke in an
-Ubuntu 24.04 **amd64** container with the same packages as the CI runner. The
-app is downloaded on first use, checked against the digest GitHub publishes
-for it, and cached per release tag in the `appimage-cache` volume. Evidence
-(screenshots, `steps.json`) goes to `.local-evidence/desktop/`.
+Ubuntu 24.04 container with the same packages as the CI runner, built for the
+host's own architecture. OpenCode publishes the desktop app for both x86_64 and
+arm64, so on Apple silicon the arm64 AppImage runs natively: no emulation and no
+Rosetta. The app is downloaded on the host (from inside Docker, GitHub's
+download host can be unreachable), checked against the digest GitHub publishes
+for it, and cached per release tag and architecture. Evidence (screenshots,
+`steps.json`) goes to `.local-evidence/desktop/`.
 
-On an arm64 host (Apple silicon), Docker runs this amd64 image under
-emulation, which is far slower than CI. The smoke reads the screen at fixed
-positions with OCR, so slowness can fail steps that pass on a native runner.
-Treat an emulated local run as a strong signal, and the CI job as the
-verification. Never report desktop steps as passed without one of the two
-actually having run.
+CI runs the x86_64 build; a local arm64 run tests the same app and the same
+smoke on the other architecture. Never report desktop steps as passed without
+one of the two actually having run.
 
 ## Real SearXNG
 
@@ -130,8 +146,8 @@ and the discovery record — never specific result contents.
 | python-tests | `py` (default args = CI's `-m "not live and not docker"`) | Writes JUnit to `.local-evidence/` and applies CI's own pass rule (`summarize_results.py`): a mandatory skip fails |
 | plugin-tests | `plugin` | Full `node --test` + gui typecheck/test, as CI |
 | packaging | `wheel` | Clean venv outside the checkout, bridge ping, init smoke |
-| docker-e2e (+ TUI) | `e2e` | Same `run_docker_e2e.py`, from the host |
-| desktop-e2e | `desktop` | Same smoke, same OS packages; emulated (slow) on arm64 hosts |
+| docker-e2e (+ TUI) | `e2e` | Same `run_docker_e2e.py`, in the `runner` service |
+| desktop-e2e | `desktop` | Same smoke, same OS packages; the desktop app for your machine's architecture (native) |
 | opencode-compat | `compat 2.2.5`, `compat 2.2.6` | Exact CLI version, the OpenCode tests and both terminal journeys |
 | live-models / live evals | `live` + `searxng-*` | Explicit, credentialed, never automatic |
 

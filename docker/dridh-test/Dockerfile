@@ -58,6 +58,23 @@ RUN mkdir -p /opt/opencode-cli && cd /opt/opencode-cli \
  && npm install --no-audit --no-fund "@opencode/cli@latest" \
  && ./node_modules/.bin/opencode --version
 
+# The Docker client and compose plugin, from Docker's own Debian repository (its signing key checked by fingerprint),
+# pinned. Used only by the `runner` service (docker/compose.yml): tests that start containers run inside this image
+# and reach the host's Docker through its socket, so no test runs on the host itself.
+ARG DOCKER_CLI_VERSION=5:29.10.1-1~debian.12~bookworm
+ARG DOCKER_COMPOSE_VERSION=5.8.1-1~debian.12~bookworm
+RUN set -eux; \
+    apt-get update; apt-get install -y --no-install-recommends gnupg; \
+    install -m 0755 -d /etc/apt/keyrings; \
+    curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc; \
+    gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc | grep -q '^fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:'; \
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable" \
+      > /etc/apt/sources.list.d/docker.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends "docker-ce-cli=${DOCKER_CLI_VERSION}" "docker-compose-plugin=${DOCKER_COMPOSE_VERSION}"; \
+    rm -rf /var/lib/apt/lists/*; \
+    docker --version; docker compose version
+
 # glow renders Dridh's documents in the terminal panel (dridh install also installs it when missing); pinned and
 # checksum-verified by the same code as dridh install. Python tests use a stand-in (tests/conftest.py).
 COPY dridh/src/dridh/install/glow.py /tmp/glow.py
