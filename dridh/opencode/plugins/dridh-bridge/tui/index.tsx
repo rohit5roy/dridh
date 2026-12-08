@@ -1085,7 +1085,9 @@ export default Plugin.define({
                   }}
                 </For>
               </box>
-              <Show when={(state()?.runs ?? []).length}>
+              {/* keyed on the runs and their states: the section is built afresh when they change. OpenCode 2.2.6 kept
+                  the section's earlier height when a run joined the list, cutting off its last line (the commands) */}
+              <Show when={(state()?.runs ?? []).map((r: Json) => `${r.id}:${r.status}`).join(" ")} keyed>
                 <box flexDirection="column">
                   <text fg={c.muted}>EXECUTION RUNS</text>
                   <For each={state().runs}>
@@ -1097,9 +1099,7 @@ export default Plugin.define({
                           <text>{`run ${run.id.slice(0, 8)}  `}<span style={{ fg: tone() }}>{String(run.badge ?? run.status).padEnd(16)}</span>
                             <span style={{ fg: c.muted }}>{run.lots.map((l: Json) => `lot ${l.ordinal} ${l.status.toLowerCase().replace("_", " ")}`).join(" · ")}</span>
                           </text>
-                          {/* the latest run says what happened, what to do, and which commands apply (as research does): one
-                              list of lines, so they appear together (OpenCode 2.2.6 could leave out one of three separate
-                              conditional lines when a new run joined the list) */}
+                          {/* the latest run says what happened, what to do, and which commands apply (as research does) */}
                           <For each={latest() ? [
                             run.explanation ? { text: String(run.explanation).slice(0, 160), fg: tone() } : undefined,
                             run.next ? { text: String(run.next), fg: c.accent } : undefined,

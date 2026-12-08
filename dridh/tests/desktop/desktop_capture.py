@@ -180,23 +180,29 @@ def main() -> int:
             if cancel is None:
                 raise SystemExit("no Cancel button in the Start research dialog")
             click(cancel, 3)
-        for _ in range(30):  # the dossier's row on the Research tab's Dossiers list: its "RS-NNN · revision N" label
+        def dossier_row() -> tuple[tuple[int, int] | None, int | None]:
             words = screen_words()
             heading = min((y for w, _, y in words if w == "Dossiers"), default=None)
-            hit = None if heading is None else next(((x, y) for w, x, y in sorted(words, key=lambda v: v[2])
-                                                     if y > heading and re.fullmatch(r"RS-[0-9OSD]{3}", w)), None)
+            return (None if heading is None else next(((x, y) for w, x, y in sorted(words, key=lambda v: v[2])
+                                                       if y > heading and re.fullmatch(r"RS-[0-9OSD]{3}", w)), None), heading)
+
+        for _ in range(30):  # the dossier's row on the Research tab's Dossiers list: its "RS-NNN · revision N" label
+            hit, heading = dossier_row()
+            # read twice: while a closing dialog still animates, OCR can place the row where it is not
+            if hit and dossier_row()[0] != hit:
+                time.sleep(2)
+                continue
             if hit:
-                for _ in range(2):  # the reader of a long dossier can take a while; a first click may only take focus
-                    click(hit, 5)
-                    began = time.time()
-                    while time.time() < began + 300 and "Contents" not in screen_text():
-                        time.sleep(3)
-                    if "Contents" in screen_text():
-                        print(f"the reader opened {time.time() - began + 5:.0f} s after the click", flush=True)
-                        break
-                else:
+                # one click (a second would land on the reader's backdrop and close it), then what the screen shows
+                print(f"the dossier row: {hit}, below the Dossiers heading at y={heading}", flush=True)
+                click(hit, 1)
+                began = time.time()
+                while time.time() < began + 120 and "Contents" not in screen_text():
+                    time.sleep(3)
+                if "Contents" not in screen_text():
                     shot("dossier-reader-not-open")
                     raise SystemExit("the dossier's reader did not open (no Contents list)")
+                print(f"the reader shows its contents {time.time() - began + 1:.0f} s after the click", flush=True)
                 break
             wheel(5, 2)
         else:
