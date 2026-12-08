@@ -248,7 +248,22 @@ def _update_status(doc: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _research_decision(doc: dict[str, Any]) -> list[str]:
+    """A research decision in one sentence (from the UX review: the full record, IDs and hashes, read as a wall of
+    text). `--json` and `dridh research status` keep every field."""
+    decision = doc["decision"]
+    verb = {"APPROVED": "Approved", "CHANGES_REQUESTED": "Requested changes to", "REJECTED": "Rejected"}[decision["decision"]]
+    reason = f": {str(decision['reason']).rstrip('.')}" if decision.get("reason") else ""  # one full stop, not two
+    lines = [f"{verb} research {doc['session_id']}, dossier revision {doc['revision']}, as {decision['by']}{reason}."]
+    if decision["decision"] == "APPROVED":
+        lines.append("Approving research never approves a requirement or a design; a feature is started separately.")
+    elif decision["decision"] == "CHANGES_REQUESTED":
+        lines.append(f"{doc['session_id']} is open again: the Researcher revises it and generates a new revision for you.")
+    return lines
+
+
 VIEWS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
+    "research-decision": _research_decision,
     "update": _update,
     "update-status": _update_status,
     "health": _health,

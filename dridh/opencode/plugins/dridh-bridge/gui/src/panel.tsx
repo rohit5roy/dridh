@@ -92,10 +92,13 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
   createEffect(() => {
     const health = live.state()?.health
     if (!health) return
+    // The first look at a project raises only failures: its warnings are on the Dridh - Feature tab already ("need
+    // attention"). A problem that appears later is announced once.
+    const first = !ANNOUNCED.has(project())
     const announced = ANNOUNCED.get(project()) ?? new Set<string>()
     // A problem is known by the check that raised it, not its wording (details such as file counts change as work goes on).
     const problems: Json[] = (health.checks ?? []).filter((c: Json) => c.state === "warn" || c.state === "fail")
-    const fresh = problems.filter((c) => !announced.has(`${c.id}:${c.state}`))
+    const fresh = problems.filter((c) => !announced.has(`${c.id}:${c.state}`) && (!first || c.state === "fail"))
     ANNOUNCED.set(project(), new Set(problems.map((c) => `${c.id}:${c.state}`)))
     if (fresh.length) {
       props.env.ctx.toast.show({ title: `Dridh: ${health.summary}`, description: `${`${fresh[0].label}: ${fresh[0].detail}`.slice(0, 140)}${fresh.length > 1 ? ` (and ${fresh.length - 1} more)` : ""}`, variant: "default" })
@@ -176,6 +179,7 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
         <StatusCard env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
       </Show>
 
+
       <section class="dridh-stack dridh-stack--tight">
         <h2 class="dridh-h2">Documents</h2>
         <Show when={docs().length} fallback={<p class="dridh-muted">No documents yet. They appear here as the agents write them.</p>}>
@@ -213,6 +217,11 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
           </Show>
         </Show>
       </section>
+
+      {/* below the documents, so what they lead to follows them (and the cards above keep their places) */}
+      <Show when={(props.state.runs ?? []).length || props.state.automation_control}>
+        <ExecutionCard env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
+      </Show>
 
       <ResearchSummary env={props.env} state={props.state} onResearch={props.onResearch} />
 
@@ -451,6 +460,76 @@ function ResearchTab(props: { env: Env; project: string; state: Json; refresh: (
   )
 }
 
+/** The feature's execution run and its automation, paused and resumed as research is (from the review of the panels:
+ *  a run could not be paused and continued, and no panel offered it): a short badge, one plain sentence, what to do
+ *  next, and only the controls the state allows. Resume drives the run in a background process; stop is final, so it
+ *  asks first. */
+function ExecutionCard(props: { env: Env; project: string; state: Json; refresh: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [busy, setBusy] = createSignal<string>()
+  const run = (): Json | undefined => (props.state.runs ?? []).at(-1)
+  const auto = (): Json | undefined => props.state.automation_control
+  const tone = (r: Json) => (r.status === "RUNNING" ? "success" : r.status === "PAUSED" ? "attention" : r.status === "FAILED" ? "danger" : "neutral")
+  const act = async (what: string, args: string[], done: string) => {
+    setBusy(what)
+    const reply = readReply<Json>(await desk.record({ project: props.project, args }).catch((e: unknown) => failure(e)))
+    setBusy(undefined)
+    if (!reply.ok) return ctx.toast.show({ title: "Nothing was changed", description: reply.error.message, variant: "error" })
+    ctx.toast.show({ title: done, variant: "success" })
+    await props.refresh()
+  }
+  const confirmThen = (title: string, description: string, label: string, go: () => void) => ctx.dialogs.open((dialog) => (
+    <ui.Dialog title={title} description={description} size="fit"
+      footer={<><ui.Button variant="ghost" onClick={() => dialog.close()}>Keep it</ui.Button>
+        <ui.Button variant="contrast" onClick={() => { dialog.close(); go() }}>{label}</ui.Button></>} />
+  ))
+  const has = (thing: Json | undefined, control: string) => (thing?.controls ?? []).includes(control)
+  return (
+    <section class="dridh-stack dridh-stack--tight" aria-labelledby="dridh-execution">
+      <h2 class="dridh-h2" id="dridh-execution">Execution</h2>
+      <Show when={run()}>{(r) => (
+        <div class="dridh-research" role="group" aria-label={`Run ${r().id.slice(0, 8)}`}>
+          <div class="dridh-status__line">
+            <strong class="dridh-small">Run {r().id.slice(0, 8)}</strong>
+            <span class={`dridh-pill dridh-pill--${tone(r())}`}>{r().badge ?? r().status}</span>
+            <Show when={(r().lots ?? []).length}><span class="dridh-muted dridh-small">{r().lots.length} lot{r().lots.length === 1 ? "" : "s"}</span></Show>
+          </div>
+          <Show when={r().explanation}><p class="dridh-small"><strong>{r().explanation}</strong></p></Show>
+          <Show when={r().next}><p class="dridh-small">{r().next}</p></Show>
+          <div class="dridh-actions">
+            <Show when={has(r(), "pause")}><ui.Button variant="ghost" size="small" busy={busy() === "pause"}
+              onClick={() => void act("pause", ["execute", "pause", r().id], `Run ${r().id.slice(0, 8)} paused: its agents stop within seconds`)}>Pause</ui.Button></Show>
+            <Show when={has(r(), "resume")}><ui.Button variant="contrast" size="small" busy={busy() === "resume"}
+              onClick={() => void act("resume", ["execute", "resume", r().id, "--background"], `Run ${r().id.slice(0, 8)} resumed`)}>Resume</ui.Button></Show>
+            <Show when={has(r(), "stop")}><ui.Button variant="ghost" size="small" busy={busy() === "stop"}
+              onClick={() => confirmThen(`Stop run ${r().id.slice(0, 8)} for good?`, "It cannot be resumed. Its story branches, worktrees and history are kept. To continue later instead, pause it.",
+                "Stop it", () => void act("stop", ["execute", "stop", r().id], `Run ${r().id.slice(0, 8)} stopped`))}>Stop…</ui.Button></Show>
+          </div>
+        </div>
+      )}</Show>
+      <Show when={auto()}>{(a) => (
+        <div class="dridh-research" role="group" aria-label="Automation">
+          <div class="dridh-status__line">
+            <strong class="dridh-small">Automation</strong>
+            <span class={`dridh-pill dridh-pill--${a().state === "ACTIVE" ? "success" : "attention"}`}>{a().badge}</span>
+          </div>
+          <p class="dridh-small">{a().explanation}</p>
+          <div class="dridh-actions">
+            <Show when={has(a(), "pause")}><ui.Button variant="ghost" size="small" busy={busy() === "auto-pause"}
+              onClick={() => void act("auto-pause", ["automation", "pause", props.state.feature.slug], "Automation paused")}>Pause</ui.Button></Show>
+            <Show when={has(a(), "resume")}><ui.Button variant="contrast" size="small" busy={busy() === "auto-resume"}
+              onClick={() => void act("auto-resume", ["automation", "resume", props.state.feature.slug], "Automation resumed")}>Resume</ui.Button></Show>
+            <Show when={has(a(), "stop")}><ui.Button variant="ghost" size="small" busy={busy() === "auto-stop"}
+              onClick={() => confirmThen("Stop automation for this feature for good?", "Its active run stops too. History and approvals are kept; you continue the feature by hand. To hold it for now, pause it.",
+                "Stop it", () => void act("auto-stop", ["automation", "stop", props.state.feature.slug], "Automation stopped"))}>Stop…</ui.Button></Show>
+          </div>
+        </div>
+      )}</Show>
+    </section>
+  )
+}
+
 function ResearchCard(props: { env: Env; project: string; session: Json; refresh: () => Promise<void> }) {
   const { ctx, desk } = props.env
   const ui = ctx.ui
@@ -485,19 +564,22 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
   ))
   return (
     <div class="dridh-research" role="group" aria-label={`Research ${r().session_id}`} data-research={r().session_id}>
+      {/* What needs the person first (from the UX review: every line had the same weight): the state, what happened and
+          what to do; then one line of what is established; the technical detail stays behind Details. */}
       <div class="dridh-status__line">
         <strong class="dridh-small">Research {r().session_id}</strong>
-        <span class={`dridh-pill dridh-pill--${tone()}`}>{r().running ? "Running" : r().shown_as}</span>
+        <span class={`dridh-pill dridh-pill--${tone()}`}>{r().badge ?? (r().running ? "Running" : r().shown_as)}</span>
         <Show when={r().step_shown}><span class="dridh-muted dridh-small">{r().step_shown}</span></Show>
       </div>
       <p class="dridh-small">{r().question}</p>
-      <Show when={r().disclosure && ["OPEN", "PAUSED"].includes(r().state)}><p class="dridh-muted dridh-small">{r().disclosure}</p></Show>
-      <For each={r().summary ?? []}>{(line: string) => <p class="dridh-muted dridh-small">{line}</p>}</For>
-      <Show when={r().review?.headline}><p class={r().review.reviewed && r().review.counts?.concerns ? "dridh-small" : "dridh-muted dridh-small"}>Jev review (advice only): {r().review.headline}</p></Show>
-      <For each={r().warnings ?? []}>{(w: string) => <div class="dridh-callout dridh-callout--attention dridh-small" role="alert">{w}</div>}</For>
-      <Show when={r().budget_shown}>{(b) => <Meter done={Math.min(Number(b().used), Number(b().limit))} total={Number(b().limit)} unit={b().label} />}</Show>
-      <Show when={r().pause_detail}><p class="dridh-muted dridh-small">{r().pause_detail}</p></Show>
+      <Show when={r().explanation}><p class="dridh-small"><strong>{r().explanation}</strong></p></Show>
       <Show when={r().next}><p class="dridh-small">{r().next}</p></Show>
+      <For each={r().warnings ?? []}>{(w: string) => <div class="dridh-callout dridh-callout--attention dridh-small" role="alert">{w}</div>}</For>
+      <Show when={r().budget_shown}>{(b) => <Meter done={Math.min(Number(b().used), Number(b().limit))} total={Number(b().limit)} unit={b().label} text={b().text} />}</Show>
+      <Show when={r().overview}><p class="dridh-muted dridh-small">{r().overview}</p></Show>
+      <Show when={r().review?.headline}><p class={r().review.reviewed && r().review.counts?.concerns ? "dridh-small" : "dridh-muted dridh-small"}>Jev review (advice only): {r().review.headline}</p></Show>
+      <Show when={r().disclosure && ["OPEN", "PAUSED"].includes(r().state)}><p class="dridh-muted dridh-small">{r().disclosure}</p></Show>
+      <Show when={r().detail}><details class="dridh-details dridh-small"><summary>Details</summary><p class="dridh-muted">{r().detail}</p></details></Show>
       <div class="dridh-actions">
         <Show when={r().dossier?.status === "IN_REVIEW"}>
           <ui.Button variant="contrast" size="small" icon="check" disabled={Boolean(r().dossier?.stale)} onClick={() => decide("approve")}>Approve…</ui.Button>
@@ -1267,12 +1349,31 @@ function ResearchReader(props: { env: Env; project: string; session: string; clo
   const ui = ctx.ui
   const [view, setView] = createSignal<Json>()
   const [error, setError] = createSignal<Failure>()
+  const [tocOpen, setTocOpen] = createSignal(false)
+  let body: HTMLElement | undefined
+  // A dossier runs to dozens of screens: its sections, as the feature documents list theirs, jump to each part.
+  const sections = createMemo((): Json[] => (view()?.sections ?? []).filter((s: Json) => s.level >= 2 && s.level <= 3))
+  const jump = (title: string) => {
+    const headings = body?.querySelectorAll("h1, h2, h3, h4") ?? []
+    const target = [...headings].find((h) => h.textContent?.trim() === title) ?? [...headings].find((h) => h.textContent?.includes(title))
+    target?.scrollIntoView({ behavior: "smooth", block: "start" })
+    setTocOpen(false)
+  }
+  // One layer at a time (from the UX review: the decision opened over the reader, two dimmed layers): the reader
+  // closes and the decision dialog, which names the dossier and its revision, takes its place.
+  const decide = (verb: "approve" | "request-changes" | "reject") => {
+    const session = { session_id: props.session, dossier: view().dossier }
+    props.close()
+    ctx.dialogs.open((dialog) => (
+      <ResearchDecisionDialog env={props.env} project={props.project} session={session} verb={verb} close={() => dialog.close()} done={async () => {}} />
+    ))
+  }
   void (async () => {
     const reply = readReply<Json>(await desk.read({ project: props.project, args: ["ui", "research-dossier", props.session] }).catch((e: unknown) => failure(e)))
     if (reply.ok) setView(reply.data); else setError(reply.error)
   })()
   return (
-    <ui.Dialog title={`Research ${props.session}`} description={view()?.session?.question ?? ""} size="large"
+    <ui.Dialog title={`Research ${props.session}`} description={view()?.session?.question ?? ""} size="x-large"
       footer={<ui.Button variant="ghost" onClick={props.close}>Close</ui.Button>}>
       <div class="dridh-dialog dridh-stack">
         <Show when={error()}><Problem error={error()!} /></Show>
@@ -1294,14 +1395,25 @@ function ResearchReader(props: { env: Env; project: string; session: string; clo
                 <For each={[["approve", "Approve…"], ["request-changes", "Request changes…"], ["reject", "Reject…"]] as const}>
                   {([verb, label]) => <ui.Button variant={verb === "approve" ? "contrast" : "ghost"} size="small"
                     disabled={verb === "approve" && Boolean(view().dossier.stale)}
-                    onClick={() => ctx.dialogs.open((dialog) => (
-                      <ResearchDecisionDialog env={props.env} project={props.project} session={{ session_id: props.session, dossier: view().dossier }}
-                        verb={verb} close={() => dialog.close()} done={async () => { props.close() }} />
-                    ))}>{label}</ui.Button>}
+                    onClick={() => decide(verb)}>{label}</ui.Button>}
                 </For>
               </div>
             </Show>
-            <ui.Markdown text={view().text} />
+            <div class="dridh-doc__grid">
+              <Show when={sections().length}>
+                <nav class={`dridh-toc ${tocOpen() ? "dridh-toc--open" : ""}`} aria-label="Contents">
+                  <button type="button" class="dridh-toc__toggle" aria-expanded={tocOpen()} onClick={() => setTocOpen((v) => !v)}>
+                    <ui.Icon name="bullet-list" size="small" /> Contents <span class="dridh-muted">({sections().length})</span>
+                  </button>
+                  <ul class="dridh-toc__list">
+                    <For each={sections()}>
+                      {(s: Json) => <li class={`dridh-toc__item dridh-toc__item--l${s.level}`}><button type="button" onClick={() => jump(s.title)}>{s.title}</button></li>}
+                    </For>
+                  </ul>
+                </nav>
+              </Show>
+              <article class="dridh-prose" ref={body}><ui.Markdown text={view().text} /></article>
+            </div>
           </Show>
         </Show>
       </div>
@@ -1309,11 +1421,11 @@ function ResearchReader(props: { env: Env; project: string; session: string; clo
   )
 }
 
-function Meter(props: { done: number; total: number; unit?: string }) {
+function Meter(props: { done: number; total: number; unit?: string; text?: string }) {
   return (
     <span class="dridh-meter" role="progressbar" aria-valuemin={0} aria-valuemax={props.total} aria-valuenow={props.done}>
       <span class="dridh-meter__bar"><span style={{ width: `${props.total ? (100 * props.done) / props.total : 0}%` }} /></span>
-      <span class="dridh-meter__text">{props.done} of {props.total} {props.unit ?? "checked"}</span>
+      <span class="dridh-meter__text">{props.text ?? `${props.done} of ${props.total} ${props.unit ?? "checked"}`}</span>
     </span>
   )
 }
@@ -1582,7 +1694,7 @@ function ResearchDecisionDialog(props: { env: Env; project: string; session: Jso
           </Show>
         </Show>
         <Show when={challenge()}>
-          <Show when={challenge()!.summary}><pre class="dridh-summary">{challenge()!.summary}</pre></Show>
+          <Show when={challenge()!.summary}><details class="dridh-details dridh-small"><summary>Technical details: the full path and SHA-256</summary><pre class="dridh-summary">{challenge()!.summary}</pre></details></Show>
           <div class="dridh-field" ref={(el) => setTimeout(() => el.querySelector("input")?.focus(), 50)}>
             <span class="dridh-field__label">To confirm, type exactly</span>
             <code class="dridh-phrase">{challenge()!.expected}</code>
@@ -1667,7 +1779,7 @@ function ApproveDialog(props: { env: Env; project: string; noun: string; doc: Js
           </label>
         </Show>
         <Show when={challenge()}>
-          <Show when={challenge()!.summary}><pre class="dridh-summary">{challenge()!.summary}</pre></Show>
+          <Show when={challenge()!.summary}><details class="dridh-details dridh-small"><summary>Technical details: the full path and SHA-256</summary><pre class="dridh-summary">{challenge()!.summary}</pre></details></Show>
           <div class="dridh-field" ref={(el) => setTimeout(() => el.querySelector("input")?.focus(), 50)}>
             <span class="dridh-field__label">To approve, type exactly</span>
             <code class="dridh-phrase">{challenge()!.expected}</code>

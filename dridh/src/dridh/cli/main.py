@@ -2483,12 +2483,41 @@ def execute_start(
 def execute_resume(
     run_id: str,
     model: str = typer.Option("", "--model"),
+    background: bool = typer.Option(False, "--background", help="Drive the run in a background process (its output goes to "
+                                    "a log file) and return at once, as the desktop app does."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Resume a paused run (for example after a review), or recover a run whose process died, and drive it again."""
+    """Resume a paused run (paused by you, or for a review), or recover a run whose process died, and drive it again."""
     controller = _controller(project, model or None)
     controller.resume(run_id, actor=_operator())
+    if background:
+        _emit(_drive_in_background(controller, run_id, model, project))
+        return
     _emit(asyncio.run(controller.drive(run_id)))
+
+
+def _drive_in_background(controller: Any, run_id: str, model: str, project: str | None) -> dict[str, Any]:
+    """A detached `dridh execute resume` drives the now running run; it recovers it as a run whose driver is gone. Its
+    driver lock keeps a second driver out; its output goes to the workspace's logs."""
+    import os
+    import subprocess
+
+    info = _workspace(project)
+    log = Path(info.root) / "logs" / f"run-{run_id}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    argv = [sys.executable, "-m", "dridh", "execute", "resume", run_id, "--project", str(info.project_root),
+            *(["--model", model] if model else [])]
+    with log.open("a", encoding="utf-8") as out:
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,  # noqa: S603
+                         cwd=info.project_root, start_new_session=True, env={**os.environ, "DRIDH_OUTPUT": "json"})
+    return {**controller.status(run_id), "driving": "background", "log": str(log)}
+
+
+@execute_app.command("pause")
+def execute_pause(run_id: str, project: str = PROJECT_OPTION) -> None:
+    """Pause a running run: no story starts, the agents at work are interrupted within seconds (their worktrees and
+    commits are kept), and `dridh execute resume` continues where it stopped. Unlike stop, nothing ends."""
+    _emit(_controller(project).pause(run_id, actor=_operator()))
 
 
 @execute_app.command("status")

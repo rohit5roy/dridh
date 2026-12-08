@@ -235,7 +235,7 @@ def _decide(decision: str, session: str, reviewer: str, reason: str, project: st
         result = dossiers.decide(connection, info, session_id=session, decision=decision, reviewer=reviewer,
                                  reason=reason, expected_revision=current["revision"],
                                  expected_sha256=current["markdown_sha256"])
-    _cli()._emit(result)
+    _cli()._emit({"session_id": session, **result}, "research-decision")
 
 
 REVIEWER = typer.Option(..., "--reviewer", help="Your name, recorded as attribution (not an authenticated identity).")

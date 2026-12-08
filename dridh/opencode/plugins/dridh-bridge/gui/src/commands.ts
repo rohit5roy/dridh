@@ -37,7 +37,21 @@ export const RECORD: readonly (readonly string[])[] = [
   ["research", "stop"],
   ["research", "resume"],
   ["research", "close"],
+  // A feature's execution run and its automation, paused and resumed as research is (the run's resume drives it in a
+  // background process: permittedRecord insists on --background, so the panel never waits on a run).
+  ["execute", "pause"],
+  ["execute", "stop"],
+  ["execute", "resume"],
+  ["automation", "pause"],
+  ["automation", "resume"],
+  ["automation", "stop"],
 ]
+
+/** A record the panel may make: listed above, and a run is resumed only in the background. */
+export function permittedRecord(args: readonly string[]): boolean {
+  if (!permitted(RECORD, args)) return false
+  return !(args[0] === "execute" && args[1] === "resume") || args.includes("--background")
+}
 
 /** Records that may take long (a clone); every other command must answer within a minute. */
 export const SLOW: readonly (readonly string[])[] = [

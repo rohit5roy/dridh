@@ -6,7 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
 
-const { resolveDridhExecutable, resolveGlow, recordedExecutable, recordFiles, missingExecutableMessage, opencodeConfigDir } = await import(
+const { resolveDridhExecutable, resolveGlow, recordedExecutable, recordFiles, missingExecutableMessage, opencodeConfigDir, panelOpencode } = await import(
   new URL("../dist/executable.js", import.meta.url)
 )
 const { BridgeClient } = await import(new URL("../dist/bridge-client.js", import.meta.url))
@@ -136,4 +136,13 @@ test("the OpenCode configuration directory follows OpenCode's own rule, XDG_CONF
   assert.equal(opencodeConfigDir({ XDG_CONFIG_HOME: "/x", HOME: "/h" }), join("/x", "opencode"))
   assert.equal(opencodeConfigDir({ XDG_CONFIG_HOME: "relative", HOME: "/h" }), join("/h", ".config", "opencode"))
   assert.ok(recordFiles({ XDG_CONFIG_HOME: "/x", HOME: "/h" }, "/p").includes(join("/x", "opencode", "dridh", "plugin", "dridh-bridge", "dridh-bin")))
+})
+
+test("a panel hands the OpenCode it runs in to commands that run agents, unless DRIDH_OPENCODE_BIN is set", (t) => {
+  const { root } = sandbox(t)
+  const bundled = program(join(root, "app", "resources", "opencode-cli"))
+  assert.equal(panelOpencode({}, [undefined, bundled]), bundled)
+  assert.equal(panelOpencode({ DRIDH_OPENCODE_BIN: "/opt/opencode" }, [bundled]), undefined, "an explicit choice is left alone")
+  assert.equal(panelOpencode({}, [join(root, "missing")]), undefined, "a candidate that is not there is not used")
+  assert.equal(panelOpencode({}, ["relative/opencode"]), undefined)
 })

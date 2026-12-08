@@ -631,6 +631,10 @@ def test_the_panels_show_what_the_research_established_by_classification() -> No
     stale = {"status": "IN_REVIEW", "stale": True, "revision": 1}
     assert _summary(counts, stale)[-1] == "Dossier in review · revision 1"
     assert _warnings(counts, stale)[0].startswith("Evidence changed since capture. Approval is blocked")  # never silent
+    # From the UX review: after the person requested changes, the card still told them to request changes.
+    for decided in ("CHANGES_REQUESTED", "REJECTED"):
+        assert not any("Evidence changed" in w for w in _warnings(counts, {**stale, "status": decided}))
+    assert "approved dossier cites has changed" in _warnings(counts, {**stale, "status": "APPROVED"})[0]
 
 
 @pytest.mark.parametrize(("used", "running", "state", "reason", "shown"), [

@@ -636,6 +636,8 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
         if needle not in shown:
             raise StepFailed(f"21-automation-waiting: {needle!r} is not shown")
 
+    capture_run_controls(smoke, project, dridh)
+
     # Dridh's supervisor releases a lot on its own (tests/e2e/automation_fixture.py: model, container and Jev doubles;
     # a test-only qualification). The overview lists who decided what: the person's approvals and DRIDH-AUTO's.
     auto = project.parent / f"{project.name}-auto-release"
@@ -656,6 +658,96 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
         if needle not in shown:
             raise StepFailed(f"22-automation-auto-release: {needle!r} is not shown")
     capture_research(smoke, project.parent / f"{project.name}-research", dridh)
+
+
+SEED_RUN = """
+import sys
+from pathlib import Path
+from dridh.state.runs import RunRepository
+from dridh.state.store import StateStore
+from dridh.workspace.layout import open_workspace
+info = open_workspace(Path(sys.argv[1]))
+with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+    feature, session, digest = connection.execute(
+        "SELECT feature_id, planner_session_id, plan_digest FROM execution_run ORDER BY created_at DESC LIMIT 1").fetchone()
+    run = RunRepository(connection, info.workspace_id).create_run(feature_id=feature, planner_session_id=session,
+        plan_digest=digest, max_parallel=1, max_repairs=0, confirmed_by="Dridh E2E Reviewer", actor="human:Dridh E2E Reviewer")
+print(run["id"])
+"""
+
+
+def run_status(database: Path, run_id: str) -> tuple[str, str | None]:
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as connection:
+        row = connection.execute("SELECT status, pause_reason FROM execution_run WHERE id=?", (run_id,)).fetchone()
+    return (row[0], row[1]) if row else ("missing", None)
+
+
+def capture_run_controls(smoke: Smoke, project: Path, dridh: Path) -> None:
+    """A feature's execution run paused, resumed and stopped from the panel, as research is: a running run (another
+    process drives it) offers /dridh-run-pause; paused, it says "Paused by you" and offers resume, which drives it here
+    on the terminal (the delivered plan has nothing left, so it completes); a second run is stopped for good after the
+    panel asks. Automation is paused and resumed for the feature too."""
+    raw_json = ('"ok"', '"error":')
+    database = project / ".opencode" / "dridh" / "state" / "dridh.sqlite"
+
+    def seed() -> str:
+        made = subprocess.run([str(dridh.with_name("python")), "-c", SEED_RUN, str(project)],  # noqa: S603
+                              capture_output=True, text=True, timeout=60, check=False)
+        if made.returncode != 0:
+            raise StepFailed(f"21a-run-running: seeding a running run failed: {made.stderr[-800:]}")
+        return made.stdout.strip().splitlines()[-1]
+
+    def overview() -> None:
+        keys("Escape")
+        keys("/dridh")
+        time.sleep(1)
+        keys("Enter")
+
+    def command(name: str) -> None:
+        keys("Escape")  # the first can dismiss the previous step's notice (OpenCode 2.2.x) instead of closing Dridh
+        time.sleep(0.5)
+        keys("Escape")
+        keys(name)
+        time.sleep(1)
+        keys("Enter")
+
+    run_id = seed()
+    overview()
+    smoke.wait("21a-run-running", "/dridh-run-pause", forbid=raw_json)
+    command("/dridh-run-pause")
+    if not until(lambda: run_status(database, run_id)[0] == "PAUSED", 30):
+        raise StepFailed(f"21b-run-paused: the run is {run_status(database, run_id)}, not paused")
+    if not str(run_status(database, run_id)[1]).startswith("Paused by you"):
+        raise StepFailed(f"21b-run-paused: the stored reason is {run_status(database, run_id)[1]!r}")
+    overview()
+    smoke.wait("21b-run-paused", "Paused by you", forbid=raw_json)
+    if "/dridh-run-resume" not in screen():
+        raise StepFailed("21b-run-paused: the paused run does not offer /dridh-run-resume")
+    command("/dridh-run-resume")
+    smoke.wait("21c-run-resume-dialog", "OpenCode steps aside", capture=False)
+    keys("Enter")
+    smoke.wait("21c-run-resumed", "[dridh exited 0]", timeout=180, capture=False)
+    smoke.save_plain("21c-run-resumed")
+    keys("Enter")
+    if run_status(database, run_id)[0] != "COMPLETED":
+        raise StepFailed(f"21c-run-resumed: after resume the run is {run_status(database, run_id)}, not completed")
+
+    second = seed()
+    overview()
+    smoke.wait("21d-run-stop-offered", "/dridh-run-stop", forbid=raw_json, capture=False)
+    command("/dridh-run-stop")
+    smoke.wait("21d-run-stop-asks", "for good?", capture=False)
+    smoke.save_plain("21d-run-stop-asks")
+    keys("Enter")
+    if not until(lambda: run_status(database, second)[0] == "STOPPED", 30):
+        raise StepFailed(f"21d-run-stopped: the run is {run_status(database, second)}, not stopped")
+
+    command("/dridh-automation-pause")
+    overview()
+    smoke.wait("21e-automation-paused", "Automation paused", forbid=raw_json)
+    command("/dridh-automation-resume")
+    overview()
+    smoke.wait("21f-automation-resumed", "Automation on", forbid=raw_json)
 
 
 def research_state(database: Path, session: str) -> tuple[str, str | None]:
@@ -688,7 +780,7 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
     research_tab()
     smoke.wait("23-research-status", "Research RS-002", forbid=raw_json)
     shown = screen()
-    for needle in ("Research RS-001  Dossier in review", "/dridh-research-stop", "2 findings · 2 verified", "Validation passing",
+    for needle in ("Research RS-001  Dossier in review", "/dridh-research-stop", "2 findings · 2 verified", "validation passing",
                    "Jev review (advice only): 2 concerns"):
         if needle not in shown:
             raise StepFailed(f"23-research-status: {needle!r} is not shown")
@@ -870,10 +962,10 @@ def capture_research_start(smoke: Smoke, database: Path) -> None:
     smoke.wait("28b-research-disclosed-in-status", "Research goes to:", forbid=raw_json)
 
 
-PAUSE_TEXT = {  # sessions.REASON_TEXT: what the panel says for each pause reason
-    "budget": "Paused: a budget limit was reached", "interrupted": "Interrupted", "failed": "The Researcher's turn failed",
-    "outcome_unknown": "Turn outcome unknown", "awaiting_resume": "Recovered successful turn; waiting for you to resume",
-    "researcher_paused": "Paused by the Researcher: a budget limit is near",
+PAUSE_TEXT = {  # sessions.EXPLANATION: the plain sentence the panel shows under each paused session's badge
+    "budget": "A budget limit was reached.", "interrupted": "The Researcher's turn was interrupted",
+    "failed": "The Researcher's turn failed.", "outcome_unknown": "Dridh could not confirm how the Researcher's last turn",
+    "awaiting_resume": "The Researcher's last turn finished.", "researcher_paused": "The Researcher paused near a budget limit",
 }
 
 

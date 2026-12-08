@@ -459,10 +459,148 @@ def main() -> int:
                 time.sleep(1)
             return ""
 
+        # 18b-18f: the feature's execution run paused, resumed and stopped from the Execution card, as research is, and
+        # automation paused and resumed. A run is seeded as running (another process drives it); the delivered plan has
+        # nothing left to do, so a resumed run completes without a model.
+        seed_run = ("import sys\nfrom pathlib import Path\nfrom dridh.state.runs import RunRepository\nfrom dridh.state.store import StateStore\n"
+                    "from dridh.workspace.layout import open_workspace\ninfo = open_workspace(Path(sys.argv[1]))\n"
+                    "with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:\n"
+                    "    feature, session, digest = connection.execute('SELECT feature_id, planner_session_id, plan_digest FROM execution_run ORDER BY created_at DESC LIMIT 1').fetchone()\n"
+                    "    run = RunRepository(connection, info.workspace_id).create_run(feature_id=feature, planner_session_id=session, plan_digest=digest, "
+                    "max_parallel=1, max_repairs=0, confirmed_by=sys.argv[2], actor='human:' + sys.argv[2])\nprint(run['id'])\n")
+
+        def seeded_run() -> str:
+            made = run([python, "-c", seed_run, str(home), REVIEWER], env=env, timeout=60)
+            if made.returncode != 0:
+                raise Failed(f"seeding a running run failed: {made.stderr[-800:]}")
+            time.sleep(7)  # the panel refreshes every 5 seconds
+            return made.stdout.strip().splitlines()[-1]
+
+        def latest_run() -> dict:
+            return (state().get("runs") or [{}])[-1]
+
+        def until_state(check, seconds: float = 60) -> bool:  # type: ignore[no-untyped-def]
+            deadline = time.time() + seconds
+            while time.time() < deadline:
+                if check():
+                    return True
+                time.sleep(2)
+            return bool(check())
+
+        def dark_left_of(anchor: tuple[int, int]) -> tuple[int, int] | None:
+            """A contrast button (white text OCR cannot read) just left of a readable one on the same row."""
+            for x in range(anchor[0] - 40, anchor[0] - 240, -4):
+                if max(colour((x, anchor[1]))) < 90:
+                    return (x - 20, anchor[1])
+            return None
+
+        def dark_right_of(anchor: tuple[int, int]) -> tuple[int, int] | None:
+            for x in range(anchor[0] + 30, anchor[0] + 260, 4):
+                if max(colour((x, anchor[1]))) < 90:
+                    return (x + 20, anchor[1])
+            return None
+
+        RUN_HEADING = r"Run\s+[0-9a-zA-Z]{8}\b"  # noqa: N806 - the card shows only the latest run, and OCR can misread a digit of its ID
+        first = seeded_run()
+        shown = bring_into_view(RUN_HEADING, r"Pause")
+        def on_button_row(label: str, below: int, words: list[tuple[str, int, int]]) -> tuple[int, int] | None:
+            """A card's button: `label` on the row of its "Stop…" button below `below` (the same word in the card's own
+            sentence, "Pause stops them…", is not on that row)."""
+            stop_at = word_at("Stop", below=below, words=words)
+            if stop_at is None:
+                return None
+            row = sorted((x, y) for w, x, y in words if w.strip(".,:…") == label and abs(y - stop_at[1]) <= 6)
+            return row[0] if row else None
+
+        words = screen_words()
+        heading = word_at(first[:8], words=words) or word_at("Run", words=words)
+        pause = on_button_row("Pause", heading[1] if heading else 0, words)
+        step("18b-run-running", bool(shown) and pause is not None and latest_run().get("controls") == ["pause", "stop"],
+             f"run {first[:8]}: {latest_run().get('badge')!r}, controls {latest_run().get('controls')}")
+        if pause is None:
+            raise Failed("no Pause button on the running run's card")
+        click(pause, 4)
+        paused = until_state(lambda: latest_run().get("status") == "PAUSED", 30)
+        time.sleep(6)
+        shown = bring_into_view(r"Paused by you")
+        step("18c-run-paused", paused and bool(shown) and str(latest_run().get("explanation", "")).startswith("Paused by you"),
+             f"stored {latest_run().get('status')}: {latest_run().get('explanation')!r}; on screen {bool(shown)}")
+        words = screen_words()
+        stop_word = word_at("Stop", below=(word_at("Paused", words=words) or (0, 0))[1], words=words)
+        resume = dark_left_of(stop_word) if stop_word else None
+        if resume is None:
+            raise Failed("no Resume button on the paused run's card")
+        click(resume, 4)
+        completed = until_state(lambda: latest_run().get("status") == "COMPLETED", 120)  # driven in the background
+        time.sleep(6)
+        bring_into_view(RUN_HEADING)
+        step("18d-run-resumed", completed, f"after Resume (driven in the background): {latest_run().get('status')}")
+
+        second = seeded_run()
+        bring_into_view(RUN_HEADING, r"Stop")
+        words = screen_words()
+        heading = word_at(second[:8], words=words) or word_at("Run", words=words)
+        stop_word = on_button_row("Stop", heading[1] if heading else 0, words)
+        if stop_word is None:
+            raise Failed("no Stop… button on the running run's card")
+        click(stop_word, 2)
+        asked = dialog_open() and "for good" in screen_text()
+        step("18e-run-stop-asks", asked, f"Stop asks first: {asked}")
+        keep = word_at("Keep")
+        confirm_button = dark_right_of(keep) if keep else None
+        if confirm_button is None:
+            raise Failed("no Stop it button in the dialog")
+        click(confirm_button, 4)
+        stopped = until_state(lambda: latest_run().get("status") == "STOPPED", 30)
+        step("18f-run-stopped", stopped and latest_run().get("controls") == [], f"stored {latest_run().get('status')}")
+
+        control = lambda: (state().get("automation_control") or {}).get("state")  # noqa: E731
+
+        def automation_button(label: str, scrolls: int = 12) -> tuple[int, int] | None:
+            """The Execution card's automation `label` button, scrolling one notch at a time while its heading shows
+            but its button row is still below the panel's edge. The heading is the topmost "Automation" on screen (the
+            notices further down use the word too). Each attempt is kept as .automation-N.png for a failure's report."""
+            for attempt in range(scrolls):
+                words = screen_words()
+                # its heading, or a word of its sentence ("…by itself…", "…no new automatic work…"): OCR can miss the
+                # bold heading beside the yellow badge
+                heading = sorted((y, x) for w, x, y in words if w.strip(".,;:") in {"Automation", "itself", "automatic"} and y > 120)
+                if heading:
+                    found = on_button_row(label, heading[0][0], words)
+                    if found is not None:
+                        return found
+                run(["import", "-window", "root", str(out / f".automation-{label}-{attempt}.png")], env=env)
+                run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+                run(["xdotool", "click", "5"], env=env)
+                time.sleep(1)
+            return None
+
+        bring_into_view(r"Automation on")
+        auto_pause = automation_button("Pause")
+        if auto_pause is None:
+            raise Failed("no Pause button for automation")
+        click(auto_pause, 4)
+        paused_auto = until_state(lambda: control() == "PAUSED", 30)
+        time.sleep(6)
+        bring_into_view(r"Stopped\s+by\s+you")  # the stopped run's sentence; the automation part follows it
+        stop_word = automation_button("Stop")
+        seen = ocr_ids(screen_text())
+        near = seen[max(0, seen.find("Automation") - 40):][:240].replace("\n", " ")
+        step("18g-automation-paused", paused_auto and stop_word is not None and bool(re.search(r"Paused\s+by\s+you", seen)),
+             f"automation {control()}; on screen: {near!r}")
+        auto_resume = dark_left_of(stop_word) if stop_word else None
+        if auto_resume is None:
+            raise Failed("no Resume button for automation")
+        click(auto_resume, 4)
+        resumed_auto = until_state(lambda: control() == "ACTIVE", 30)
+        time.sleep(6)
+        bring_into_view(r"Automation on")
+        step("18h-automation-resumed", resumed_auto, f"automation {control()}")
+
         # 23a: the Dridh tab keeps one line about research and a button to the Research tab; no research cards here.
         overview = bring_into_view(r"Open Dridh - Research")
         summary = {"summary line": re.search(r"Research\W+\d+ sessions?", overview) is not None,
-                   "button": "Open Dridh - Research" in overview, "no cards on the overview": "Stopped by you" not in overview}
+                   "button": "Open Dridh - Research" in overview, "no cards on the overview": re.search(r"RS-\d{3}", overview) is None}  # every research card names its session; the line does not
         step("23a-research-summary-on-overview", all(summary.values()), f"on screen {summary}")
         # 23b: All documents on the Dridh tab still has the Research group, with the stale dossier marked (§8.3).
         tree = bring_into_view(r"in review\W+stale", r"stale: its evidence changed")
@@ -657,8 +795,10 @@ def main() -> int:
             return decision_flow(session, verb, reason, phrase(session, verb), label), refused
 
         def row_shows(session: str, status: str) -> bool:
-            """After a decision: the dossier's row on the Research tab, brought into view, shows its new status."""
-            return bool(bring_into_view(rf"{session}\W+revision \d+\W+{status}"))
+            """After a decision: the dossier's row on the Research tab, brought into view, shows its new status. The ID and
+            the status are matched apart: OCR can read a wide row's right-hand side after the rows below it, and each
+            decision here leaves a status no other dossier has."""
+            return bool(bring_into_view(session, rf"revision \d+\W+{status}"))
 
         # 27: the stale dossier in the reading view: status, the stale warning, findings, and Approve disabled.
         text = open_reader(ids["in_review"])
@@ -792,12 +932,13 @@ def main() -> int:
         reasons = {k: v for k, v in json.loads(seeded.stdout).items() if k != "project"}
         payload = {r["session_id"]: r for r in (state().get("research") or {}).get("sessions") or []}
         time.sleep(6)
+        def sentence(sid: str) -> str:  # the card's plain sentence (sessions.EXPLANATION), its first words for OCR
+            return " ".join(str(payload[sid]["explanation"]).split()[:5])
+
         for letter, (reason, sid) in zip("abcdef", reasons.items(), strict=False):  # each paused card, on its own screen
-            words = " ".join(payload[sid]["shown_as"].split(":")[0].split()[:4])
-            detail = str(payload[sid].get("pause_detail") or "")[:30]
-            either = re.escape(words) + (f"|{re.escape(detail)}" if detail else "")  # OCR can miss a one-word badge
-            shown_card = bring_into_view(rf"Research {sid}", f"(?:{either})")
-            step(f"34{letter}-research-paused-{reason.replace('_', '-')}", bool(shown_card), f"{sid}: {payload[sid]['shown_as']!r} on screen {bool(shown_card)}")
+            shown_card = bring_into_view(rf"Research {sid}", re.escape(sentence(sid)))
+            step(f"34{letter}-research-paused-{reason.replace('_', '-')}", bool(shown_card),
+                 f"{sid}: badge {payload[sid]['badge']!r}, {payload[sid]['explanation']!r} on screen {bool(shown_card)}")
         to_top()
         seen = ""
         for _ in range(20):
@@ -807,15 +948,13 @@ def main() -> int:
             for _ in range(2):
                 run(["xdotool", "click", "5"], env=env)
             time.sleep(1)
-        # The state is a small bordered badge, which OCR can miss for a single word ("Interrupted"); the card's own
-        # detail line (pause_detail, shown only on that card) is then the proof the card is there.
-        compared = {reason: {"payload": payload[sid]["shown_as"], "detail": payload[sid].get("pause_detail"),
-                             "on screen": " ".join(payload[sid]["shown_as"].split(":")[0].split()[:4]) in seen
-                             or bool(payload[sid].get("pause_detail") and payload[sid]["pause_detail"][:30] in seen)}
+        # Each paused card says what happened in its own plain sentence; the technical detail stays behind Details.
+        compared = {reason: {"badge": payload[sid]["badge"], "explanation": payload[sid]["explanation"],
+                             "detail": payload[sid].get("detail"), "on screen": sentence(sid) in " ".join(seen.split())}
                     for reason, sid in reasons.items()}
         (out / "research-paused-cards.json").write_text(json.dumps(compared, indent=2))
         step("34-research-paused-cards", all(c["on screen"] for c in compared.values())
-             and {r: c["payload"].split(":")[0] for r, c in compared.items()}["failed"] == "The Researcher's turn failed",
+             and compared["failed"]["badge"] == "Needs attention",
              json.dumps(compared))
 
         code = 0

@@ -124,9 +124,47 @@ def _runs(info: WorkspaceInfo, feature_id: str) -> list[dict[str, Any]]:
         out = []
         for run in runs[-3:]:
             lots = repo.lots(run["id"])
-            out.append({"id": run["id"], "status": run["status"], "pause_reason": run.get("pause_reason"),
-                        "lots": [{"ordinal": lot["ordinal"], "kind": lot["kind"], "status": lot["status"], "story_ids": lot["story_ids"]} for lot in lots]})
+            lots_shown = [{"ordinal": lot["ordinal"], "kind": lot["kind"], "status": lot["status"], "story_ids": lot["story_ids"]} for lot in lots]
+            out.append({"id": run["id"], "status": run["status"], "pause_reason": run.get("pause_reason"), "lots": lots_shown,
+                        **run_view(run["status"], run.get("pause_reason"), lots_shown)})
     return out
+
+
+def run_view(status: str, reason: str | None, lots: list[dict[str, Any]]) -> dict[str, Any]:
+    """An execution run as both panels show it, as research sessions are: a short badge, one plain sentence, what to do
+    next, and only the controls its state allows (Pause while it runs; Resume and Stop while paused; none once ended)."""
+    from dridh.executor.controller import PAUSED_BY_YOU
+
+    waiting = next((lot for lot in lots if lot["status"] == "AWAITING_REVIEW"), None)
+    if status == "RUNNING":
+        return {"badge": "Running", "explanation": "Executor agents are working in their story worktrees.",
+                "next": "Pause stops them within seconds and keeps their work; Resume continues.", "controls": ["pause", "stop"]}
+    if status == "PAUSED" and str(reason or "").startswith(PAUSED_BY_YOU.split(".")[0]):
+        return {"badge": "Paused", "explanation": "Paused by you. The agents at work were stopped; their worktrees are kept.",
+                "next": "Resume continues where it stopped, or stop the run for good.", "controls": ["resume", "stop"]}
+    if status == "PAUSED" and waiting:
+        return {"badge": "Waiting for you", "explanation": reason,
+                "next": f"Review lot {waiting['ordinal']}, then resume the run.", "controls": ["resume", "stop"]}
+    if status == "PAUSED":
+        return {"badge": "Paused", "explanation": reason, "next": "Do what it asks, then resume the run.", "controls": ["resume", "stop"]}
+    return {"badge": {"COMPLETED": "Completed", "STOPPED": "Stopped", "FAILED": "Failed"}.get(status, status.title()),
+            "explanation": "Stopped by you; its story branches and history are kept." if status == "STOPPED" else None,
+            "next": None, "controls": []}
+
+
+def automation_control(info: WorkspaceInfo, feature_id: str, mode: str) -> dict[str, Any] | None:
+    """Whether post-approval automation may act for this feature, with its controls (Pause, Resume, Stop for good)."""
+    if mode != "post_approval":
+        return None
+    from dridh.automation.supervisor import AutomationSupervisor
+
+    state = AutomationSupervisor(info).feature_control(feature_id)
+    return {"ACTIVE": {"state": state, "badge": "Automation on", "explanation": "Dridh carries on by itself after each approval.",
+                       "controls": ["pause", "stop"]},
+            "PAUSED": {"state": state, "badge": "Automation paused", "explanation": "Paused by you: no new automatic work starts; "
+                       "running work finishes its current step.", "controls": ["resume", "stop"]},
+            "STOPPED": {"state": state, "badge": "Automation stopped", "explanation": "Stopped for good for this feature; "
+                        "continue it by hand.", "controls": []}}[state]
 
 
 def _human_action(feature: dict[str, Any], stages: dict[str, Any], runs: list[dict[str, Any]],
@@ -304,6 +342,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
         "repositories": _repositories_summary(info),
         "delivery": _delivery_summary(info, runs),
         "automation": automation,
+        "automation_control": _guarded(lambda: automation_control(info, feature["id"], automation.get("mode", "manual"))),
         "jev": _jev_summary(info),
         "health": health,
         "activity": activity(info),
@@ -311,6 +350,14 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
         "trigger": trigger(info, feature, found, ready, why_not),
         "research": research_summary(info),
     }
+
+
+def _guarded(work: Any) -> Any:
+    """A part of the panel state that cannot be read is left out, never the whole state."""
+    try:
+        return work()
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def research_summary(info: WorkspaceInfo) -> dict[str, Any]:

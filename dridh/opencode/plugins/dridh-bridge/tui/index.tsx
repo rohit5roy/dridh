@@ -19,10 +19,16 @@ import { useKeyboard as useKeyboardAlways } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import { execFile, spawn } from "node:child_process"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
-import { missingExecutableMessage, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
+import { missingExecutableMessage, panelOpencode, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
 import { readCliResult, WORKSPACE_NOT_FOUND } from "../dist/cli-result.js"
 
 type Json = any
+
+/** The OpenCode this panel runs in, for commands that run agents (starting or resuming a run): it need not be on PATH. */
+const opencodeEnv = (): Record<string, string> => {
+  const here = panelOpencode(process.env, [/^opencode(\.exe)?$/i.test(String(process.execPath).split(/[\\/]/).pop() ?? "") ? process.execPath : undefined])
+  return here ? { DRIDH_OPENCODE_BIN: here } : {}
+}
 
 /** The dridh command, found the same way as the server bridge finds it: DRIDH_BIN, the installer record, PATH. */
 const bin = () => resolveDridhExecutable()
@@ -132,10 +138,11 @@ const RESEARCH_MODES: Record<string, string> = {
   codebase: "Codebase investigation", problem: "Problem investigation", comparison: "Comparison", technology: "Technology assessment",
   feasibility: "Feasibility study", build_vs_buy: "Build versus buy", market: "Market research", competitive: "Competitive analysis",
 }
+// Short enough to fit beside the name in the picker (from the UX review: "what a technology can and cann…").
 const RESEARCH_MODE_HELP: Record<string, string> = {
-  codebase: "how this code behaves", problem: "why something goes wrong here", comparison: "options against criteria you confirm",
-  technology: "what a technology can and cannot do", feasibility: "whether something can be done here, and what blocks it",
-  build_vs_buy: "build it or use a product (web)", market: "a market, from public sources (web)", competitive: "competitors, from public sources (web)",
+  codebase: "how this code behaves", problem: "why something goes wrong here", comparison: "options against your criteria",
+  technology: "what a technology can do", feasibility: "can it be done here?",
+  build_vs_buy: "build it or buy it", market: "a market, from the web", competitive: "competitors, from the web",
 }
 
 export default Plugin.define({
@@ -182,8 +189,11 @@ export default Plugin.define({
         if (next?.health) {  // announce a problem only when it is new: one that goes away brings no notification
           // known by the check that raised it, not its wording (details such as file counts change as work goes on)
           const problems: Json[] = (next.health.checks ?? []).filter((c: Json) => c.state === "warn" || c.state === "fail")
+          // The first look at a folder raises only failures: its warnings are listed in the overview already, and a toast
+          // for each would cover the panel (from the UX review). A problem that appears later is announced once.
+          const first = !healthSeen.has(folder)
           const seen = healthSeen.get(folder) ?? new Set<string>()
-          const fresh = problems.filter((c) => !seen.has(`${c.id}:${c.state}`))
+          const fresh = problems.filter((c) => !seen.has(`${c.id}:${c.state}`) && (!first || c.state === "fail"))
           healthSeen.set(folder, new Set(problems.map((c) => `${c.id}:${c.state}`)))
           if (fresh.length) {
             ctx.ui.toast.show({ title: `Dridh: ${next.health.summary}`, message: `${`${fresh[0].label}: ${fresh[0].detail}`.slice(0, 140)}${fresh.length > 1 ? ` (and ${fresh.length - 1} more)` : ""}  /dridh-health shows all.`, variant: "warning", duration: 9000 })
@@ -424,11 +434,13 @@ export default Plugin.define({
       await ctx.renderer.suspend()
       let code: number | null = null
       try {
-        process.stdout.write(`\n\x1b[1mDridh · ${title}\x1b[0m\n$ dridh ${args.join(" ")}\n\n`)
+        // A clean screen for each decision: what an earlier command printed (a merge, another decision) is not this one's
+        // (clear the screen and its scrollback, cursor home).
+        process.stdout.write(`\x1b[2J\x1b[3J\x1b[H\x1b[1mDridh · ${title}\x1b[0m\n$ dridh ${args.join(" ")}\n\n`)
         code = await new Promise<number | null>((resolve) => {
           // Dridh asks on stderr; OpenCode's own stderr may go to a log file, so it is sent to the terminal the person sees.
           const script = '"$0" "$@" 2>&1; code=$?; printf "\\n[dridh exited %s] Press Enter to return to OpenCode " "$code"; read -r _; exit "$code"'
-          const child = spawn("sh", ["-c", script, bin(), ...argv], { cwd: root(), stdio: "inherit", env: { ...process.env, DRIDH_OUTPUT: "", DRIDH_DECISION_SOURCE: "TUI" } })
+          const child = spawn("sh", ["-c", script, bin(), ...argv], { cwd: root(), stdio: "inherit", env: { ...process.env, ...opencodeEnv(), DRIDH_OUTPUT: "", DRIDH_DECISION_SOURCE: "TUI" } })
           child.on("error", () => resolve(null))
           child.on("exit", (exit) => resolve(exit))
         })
@@ -518,7 +530,10 @@ export default Plugin.define({
           await keySettled()
           mode = await dialogs.select<string>({
             title: "What kind of research?",
-            options: modes.map((m: Json) => ({ title: `${RESEARCH_MODES[m.mode] ?? m.mode}${m.available ? "" : " (not available)"}`, value: m.mode, description: m.available ? RESEARCH_MODE_HELP[m.mode] ?? "" : m.reason })),
+            // what can run here first; the rest last, with a short reason (choosing one shows the full reason)
+            options: [...modes].sort((a: Json, b: Json) => Number(!a.available) - Number(!b.available)).map((m: Json) => ({
+              title: `${RESEARCH_MODES[m.mode] ?? m.mode}${m.available ? "" : " (not available)"}`, value: m.mode,
+              description: m.available ? RESEARCH_MODE_HELP[m.mode] ?? "" : /search provider/.test(String(m.reason)) ? "needs web search" : "not set up here" })),
           }) ?? ""
           if (!mode) return
         }
@@ -874,12 +889,7 @@ export default Plugin.define({
           <text><b>Research</b><span style={{ fg: c.muted }}>{"  evidence first, decisions second · its own lifecycle, not a stage of a feature"}</span></text>
           <Show when={sessions().length} fallback={<text fg={c.muted}>No research yet. /dridh-research with a question starts a session; the Coordinator can also suggest one.</text>}>
             <For each={sessions()}>
-              {(r: Json, i) => (
-                <box flexDirection="column">
-                  <text fg={c.accent}>{`${i() + 1}.`}<span style={{ fg: c.muted }}>{r.dossier ? `  dossier revision ${r.dossier.revision}: ${String(r.dossier.status ?? "").replace("_", " ").toLowerCase()}${r.dossier.stale ? " · stale" : ""}` : "  no dossier yet"}</span></text>
-                  <ResearchLines session={r} />
-                </box>
-              )}
+              {(r: Json, i) => <ResearchLines session={r} number={i() + 1} />}
             </For>
           </Show>
           <text fg={c.muted}>{`${sessions().length ? `1-${Math.min(9, sessions().length)} read a dossier · ` : ""}/dridh-research starts research · /dridh-files lists every document`}</text>
@@ -889,25 +899,25 @@ export default Plugin.define({
 
     /** One research session in the Research tab (RESEARCH.md §8.4): state with its reason in plain words, step, budget,
      *  what to do next, and only the controls the state allows. */
-    function ResearchLines(props: { session: Json }) {
+    function ResearchLines(props: { session: Json; number?: number }) {
       const r = () => props.session
       const colour = () => (r().state === "PAUSED" ? (["failed", "outcome_unknown"].includes(r().pause_reason) ? c.bad : c.warn) : r().running ? c.ok : c.muted)
-      const budget = () => {
-        const b = r().budget_shown
-        return b ? ` · ${Math.round(Number(b.used) * 100) / 100} of ${b.limit} ${b.label} (${b.percent}%)` : ""
-      }
       const hint = () => (r().controls ?? []).map((x: string) => `/dridh-research-${x}`).join(" · ")
+      // One header line (from the UX review: the state was said three times): number, session, badge, then the revision
+      // or the step. Below it only what applies: the plain explanation, one line of what is established, then detail.
       return (
         <box flexDirection="column">
-          <text><span style={{ fg: colour() }}>{`${r().running ? "●" : r().state === "PAUSED" ? "⏸" : "○"} Research ${r().session_id}`}</span>
-            <span style={{ fg: c.muted }}>{`  ${r().shown_as}${r().step_shown ? ` · ${r().step_shown}` : ""}`}</span></text>
+          <text><span style={{ fg: c.accent }}>{props.number ? `${props.number}. ` : ""}</span><span style={{ fg: colour() }}>{`${r().running ? "●" : r().state === "PAUSED" ? "⏸" : "○"} Research ${r().session_id}`}</span>
+            <span style={{ fg: colour() === c.muted ? c.text : colour() }}>{`  ${r().badge ?? r().shown_as}`}</span>
+            <span style={{ fg: c.muted }}>{`${r().step_shown ? ` · ${r().step_shown}` : ""}${r().dossier?.stale ? " · stale" : ""}`}</span></text>
           <text fg={c.muted}>{`  ${String(r().question).slice(0, 80)}`}</text>
+          <Show when={r().explanation}><text fg={colour()}>{`  ${r().explanation}`}</text></Show>
           <Show when={r().disclosure && ["OPEN", "PAUSED"].includes(r().state)}><text fg={c.muted}>{`  ${String(r().disclosure).slice(0, 160)}`}</text></Show>
-          <For each={r().summary ?? []}>{(line: string) => <text fg={c.muted}>{`  ${line}`}</text>}</For>
+          <Show when={r().overview}><text fg={c.muted}>{`  ${r().overview}`}</text></Show>
           <Show when={r().review?.headline}><text fg={r().review.reviewed && r().review.counts?.concerns ? c.warn : c.muted}>{`  Jev review (advice only): ${r().review.headline}`}</text></Show>
-          <Show when={budget()}><text fg={c.muted}>{`  ${budget().slice(3)}`}</text></Show>
+          <Show when={r().budget_shown?.text}><text fg={c.muted}>{`  ${r().budget_shown.text}`}</text></Show>
           <For each={r().warnings ?? []}>{(w: string) => <text fg={c.warn}>{`  ⚠ ${w}`}</text>}</For>
-          <Show when={r().pause_detail}><text fg={c.muted}>{`  ${String(r().pause_detail).slice(0, 120)}`}</text></Show>
+          <Show when={r().detail}><text fg={c.dim}>{`  details: ${String(r().detail).slice(0, 120)}`}</text></Show>
           <Show when={r().next}><text fg={c.accent}>{`  ${r().next}`}</text></Show>
           <Show when={hint()}><text fg={c.muted}>{`  ${hint()}`}</text></Show>
         </box>
@@ -924,6 +934,54 @@ export default Plugin.define({
     }
 
     /** Stop, resume or close a research session. Stop is stored first, then OpenCode is asked to interrupt the turn. */
+    /** Pause, resume or stop the feature's latest execution run, as research is paused and resumed. Pause and stop are
+     *  records (the process driving the run interrupts its agents within seconds); resume drives the run again, here,
+     *  as starting one does. Stop is final, so it asks first. */
+    async function runControl(action: "pause" | "resume" | "stop") {
+      const run: Json | undefined = (state()?.runs ?? []).at(-1)
+      if (!run || !(run.controls ?? []).includes(action)) {
+        return ctx.ui.toast.show({ message: run ? `The latest run is ${String(run.badge ?? run.status).toLowerCase()}: it cannot be ${action === "pause" ? "paused" : action === "resume" ? "resumed" : "stopped"} now.` : "This feature has no execution run.", variant: "warning" })
+      }
+      if (action === "resume") {
+        return onTerminal(`Resume run ${run.id.slice(0, 8)} · ${feature()?.slug}`, [run.explanation ?? "", "The run continues where it stopped; agents edit only story worktrees."].filter(Boolean),
+          ["execute", "resume", run.id])
+      }
+      if (action === "stop") {
+        await keySettled()
+        const ok = await dialogs.confirm({ title: `Stop run ${run.id.slice(0, 8)} for good?`, message: "It cannot be resumed. Its story branches, worktrees and history are kept. To continue later instead, pause it." })
+        if (!ok) return
+      }
+      try {
+        quiet()
+        await busyWith(`${action === "pause" ? "pausing" : "stopping"} run ${run.id.slice(0, 8)}`, () => dridhJson(["execute", action, run.id], root()))
+        await refresh()
+        ctx.ui.toast.show({ message: action === "pause" ? `Run ${run.id.slice(0, 8)} paused. Its agents stop within seconds; /dridh-run-resume continues it.` : `Run ${run.id.slice(0, 8)} stopped.`, variant: "success" })
+      } catch (e) {
+        ctx.ui.toast.show({ message: (e as Error).message, variant: "error" })
+      }
+    }
+
+    /** Pause, resume or stop post-approval automation for this feature. */
+    async function automationControl(action: "pause" | "resume" | "stop") {
+      const control: Json | undefined = state()?.automation_control
+      if (!control || !(control.controls ?? []).includes(action)) {
+        return ctx.ui.toast.show({ message: control ? `${control.badge}: it cannot be ${action === "pause" ? "paused" : action === "resume" ? "resumed" : "stopped"} now.` : "Automation is not on (manual mode).", variant: "warning" })
+      }
+      if (action === "stop") {
+        await keySettled()
+        const ok = await dialogs.confirm({ title: "Stop automation for this feature for good?", message: "Its active run stops too. History and approvals are kept; you continue the feature by hand. To hold it for now, pause it." })
+        if (!ok) return
+      }
+      try {
+        quiet()
+        await busyWith(`${action === "pause" ? "pausing" : action === "resume" ? "resuming" : "stopping"} automation`, () => dridhJson(["automation", action, feature().slug], root()))
+        await refresh()
+        ctx.ui.toast.show({ message: `Automation ${action === "pause" ? "paused" : action === "resume" ? "resumed" : "stopped"} for ${feature().slug}.`, variant: "success" })
+      } catch (e) {
+        ctx.ui.toast.show({ message: (e as Error).message, variant: "error" })
+      }
+    }
+
     async function researchControl(action: "stop" | "resume" | "close", raw?: string) {
       const wanted = String(raw ?? "").replace(/^\/?dridh-research-\w+\s*/, "").trim().toUpperCase()
       const sessions: Json[] = state()?.research?.sessions ?? []
@@ -1031,12 +1089,29 @@ export default Plugin.define({
                 <box flexDirection="column">
                   <text fg={c.muted}>EXECUTION RUNS</text>
                   <For each={state().runs}>
-                    {(run: Json) => (
-                      <text>{`run ${run.id.slice(0, 8)}  `}<span style={{ fg: run.status === "COMPLETED" ? c.ok : run.status === "PAUSED" ? c.warn : c.muted }}>{run.status.toLowerCase().padEnd(10)}</span>
-                        <span style={{ fg: c.muted }}>{run.lots.map((l: Json) => `lot ${l.ordinal} ${l.status.toLowerCase().replace("_", " ")}`).join(" · ")}</span>
-                      </text>
-                    )}
+                    {(run: Json, i) => {
+                      const latest = () => i() === state().runs.length - 1
+                      const tone = () => (run.status === "COMPLETED" ? c.ok : run.status === "PAUSED" ? c.warn : run.status === "RUNNING" ? c.accent : c.muted)
+                      return (
+                        <box flexDirection="column">
+                          <text>{`run ${run.id.slice(0, 8)}  `}<span style={{ fg: tone() }}>{String(run.badge ?? run.status).padEnd(16)}</span>
+                            <span style={{ fg: c.muted }}>{run.lots.map((l: Json) => `lot ${l.ordinal} ${l.status.toLowerCase().replace("_", " ")}`).join(" · ")}</span>
+                          </text>
+                          {/* the latest run says what happened, what to do, and which commands apply (as research does) */}
+                          <Show when={latest() && run.explanation}><text fg={tone()}>{`  ${String(run.explanation).slice(0, 160)}`}</text></Show>
+                          <Show when={latest() && run.next}><text fg={c.accent}>{`  ${run.next}`}</text></Show>
+                          <Show when={latest() && (run.controls ?? []).length}><text fg={c.muted}>{`  ${run.controls.map((x: string) => `/dridh-run-${x}`).join(" · ")}`}</text></Show>
+                        </box>
+                      )
+                    }}
                   </For>
+                </box>
+              </Show>
+              <Show when={state()?.automation_control}>
+                <box flexDirection="column">
+                  <text fg={c.muted}>AUTOMATION</text>
+                  <text fg={state().automation_control.state === "ACTIVE" ? c.ok : c.warn}>{state().automation_control.badge}<span style={{ fg: c.muted }}>{`  ${state().automation_control.explanation}`}</span></text>
+                  <Show when={(state().automation_control.controls ?? []).length}><text fg={c.muted}>{`  ${state().automation_control.controls.map((x: string) => `/dridh-automation-${x}`).join(" · ")}`}</text></Show>
                 </box>
               </Show>
               <Show when={state()?.delivery}>
@@ -1920,6 +1995,18 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-research-resume", arguments: true }, run: (raw?: string) => void researchControl("resume", raw) },
         { id: "dridh.research.close", title: "Dridh: close research", description: "End a research session for good (asks first)",
           group: "Dridh", palette: true, slash: { name: "dridh-research-close", arguments: true }, run: (raw?: string) => void researchControl("close", raw) },
+        { id: "dridh.run.pause", title: "Dridh: pause the execution run", description: "Stop starting stories and interrupt the agents at work; their worktrees are kept and resume continues",
+          group: "Dridh", palette: true, slash: { name: "dridh-run-pause" }, run: () => void runControl("pause") },
+        { id: "dridh.run.resume", title: "Dridh: resume the execution run", description: "Continue a paused run where it stopped, here in the terminal",
+          group: "Dridh", palette: true, slash: { name: "dridh-run-resume" }, run: () => void runControl("resume") },
+        { id: "dridh.run.stop", title: "Dridh: stop the execution run", description: "End the run for good (asks first); branches and history are kept",
+          group: "Dridh", palette: true, slash: { name: "dridh-run-stop" }, run: () => void runControl("stop") },
+        { id: "dridh.automation.pause", title: "Dridh: pause automation", description: "No new automatic work starts for this feature; resume continues",
+          group: "Dridh", palette: true, slash: { name: "dridh-automation-pause" }, run: () => void automationControl("pause") },
+        { id: "dridh.automation.resume", title: "Dridh: resume automation", description: "Let Dridh carry on by itself after each approval again",
+          group: "Dridh", palette: true, slash: { name: "dridh-automation-resume" }, run: () => void automationControl("resume") },
+        { id: "dridh.automation.stop", title: "Dridh: stop automation", description: "Stop automation for this feature for good (asks first)",
+          group: "Dridh", palette: true, slash: { name: "dridh-automation-stop" }, run: () => void automationControl("stop") },
         { id: "dridh.metrics", title: "Dridh: metrics", description: "Stories, repairs, model usage and cost, reviews, deviations and the code index, as tables",
           group: "Dridh", palette: true, slash: { name: "dridh-metrics" }, run: () => show({ name: "metrics" }) },
       ],

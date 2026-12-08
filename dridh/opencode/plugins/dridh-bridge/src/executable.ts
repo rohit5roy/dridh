@@ -99,6 +99,14 @@ export function resolveGlow(options: ResolveOptions = {}): string {
   return recordedExecutable(env, options.pluginDirectory ?? defaultPluginDirectory(), GLOW_FILE) ?? executableOnPath(env, "glow") ?? "glow"
 }
 
+/** The OpenCode executable a command started from a panel should use to run agents (`dridh execute start`/`resume`
+ *  drive the Executor through it): DRIDH_OPENCODE_BIN when set; else the OpenCode the panel itself runs in, which need
+ *  not be on PATH (the desktop app bundles its own as resources/opencode-cli). `undefined` leaves Dridh's own lookup. */
+export function panelOpencode(env: NodeJS.ProcessEnv = process.env, candidates: (string | undefined)[] = []): string | undefined {
+  if (env.DRIDH_OPENCODE_BIN?.trim()) return undefined
+  return candidates.find((path): path is string => Boolean(path && isAbsolute(path) && isExecutableFile(path)))
+}
+
 /** A message for a dridh command that could not be started, with the way to fix it. */
 export function missingExecutableMessage(executable: string): string {
   return executable === COMMAND

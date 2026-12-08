@@ -233,6 +233,7 @@ follows the app's light and dark themes. OpenCode's browser version does not loa
 | | |
 |---|---|
 | Where am I? | `dridh feature status`, `dridh execute status`, `dridh feature check-delivery` |
+| Pause and resume a run | `dridh execute pause <run>` (no story starts; the agents at work stop within seconds, their worktrees kept), `dridh execute resume <run>` (continues where it stopped), `dridh execute stop <run>` (for good). In the panels: `/dridh-run-pause`, `/dridh-run-resume`, `/dridh-run-stop`, and the Execution card's buttons in the desktop app; automation likewise (`/dridh-automation-pause`, …) |
 | Is every flow done? | `/dridh-coverage` in OpenCode (or `v` in the Dridh panel), `dridh coverage` in a terminal: each approved flow, its story, whether a passing test proves it or an approved deviation explains it, and its code |
 | How is it going? | `/dridh-metrics` in OpenCode (or `m` in the Dridh panel), `dridh observe` in a terminal: stories, repairs, which model each agent uses and why, model tokens and cost by stage, model and story, reviews, deviations, code index |
 | Search your code | `dridh index`, `dridh code search "<query>"`, `dridh code for <story>` (in OpenCode the index is updated on its own when files change); `dridh code summarize` adds one-sentence summaries for code with few doc comments, so search finds it by what it does |

@@ -15,6 +15,7 @@
   --dridh-success: var(--v2-state-fg-success);
   --dridh-danger: var(--v2-state-fg-danger);
   --dridh-focus: var(--v2-border-border-focus);
+  --dridh-info: var(--v2-state-fg-info);
 }
 .dridh {
   container-type: inline-size;
@@ -296,13 +297,17 @@ button.dridh-jlink:hover, button.dridh-jlink:focus-visible { color: var(--dridh-
 
 /* Recent decisions: who decided, a person (by name) or Dridh's own checks. */
 .dridh-decisions { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.dridh-decision { display: grid; grid-template-columns: 150px 1fr; gap: 10px; align-items: baseline; }
-.dridh-actor { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 12px; font-weight: 600; padding: 1px 7px;
-  border-radius: 999px; border: 1px solid; }
+/* every badge the same width, narrow enough that a short name leaves little space; a longer name is cut with "…" (the
+   badge's tooltip names who decided in full) */
+.dridh-decision { display: grid; grid-template-columns: 112px 1fr; gap: 10px; align-items: baseline; }
+.dridh-actor { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; overflow: hidden; font-size: 12px;
+  font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid; }
 .dridh-actor__icon { width: 13px; height: 13px; flex: none; }
 .dridh-actor__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dridh-actor--person { color: var(--dridh-success); border-color: var(--dridh-success); }
-.dridh-actor--auto { color: var(--dridh-focus); border-color: var(--dridh-focus); }
+/* Dridh's own (automated) approvals: the info colour, tinted and dashed, so they never read as a person's */
+.dridh-actor--auto { color: var(--dridh-info); border-color: var(--dridh-info); border-style: dashed;
+  background: color-mix(in srgb, var(--dridh-info) 10%, transparent); }
 
 /* Jev evaluator: the list in the overview and the choose-a-provider dialog */
 .dridh-choices { display: flex; flex-direction: column; gap: 8px; }
@@ -334,3 +339,7 @@ button.dridh-jlink:hover, button.dridh-jlink:focus-visible { color: var(--dridh-
 /* Research card: one research session in the status card */
 .dridh-research { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--dridh-border, rgba(127,127,127,.25)); }
 .dridh-research .dridh-actions { display: flex; gap: 6px; flex-wrap: wrap; padding: 0; border: 0; background: none; }
+
+/* A card's technical detail, collapsed (the plain explanation is shown above it). */
+.dridh-details summary { cursor: pointer; color: var(--dridh-muted); }
+.dridh-details[open] summary { margin-bottom: 4px; }

@@ -64,6 +64,27 @@ def paused_by_researcher(reason: str | None, detail: str | None) -> bool:
     return reason == "budget" and str(detail or "").startswith(UNANSWERED)
 
 
+# What the panels show for a paused session (from the UX review: a whole sentence inside a small badge, and internal
+# terms such as "terminal event not paired"): a short badge, one plain sentence, and the technical detail behind Details.
+BADGE = {"budget": "Paused", "stopped": "Stopped", "interrupted": "Interrupted", "failed": "Needs attention",
+         "outcome_unknown": "Needs attention", "awaiting_resume": "Paused"}
+EXPLANATION = {
+    "budget": "A budget limit was reached.",
+    "stopped": "Stopped by you.",
+    "interrupted": "The Researcher's turn was interrupted before it finished.",
+    "failed": "The Researcher's turn failed. Everything it recorded before is kept.",
+    "outcome_unknown": "Dridh could not confirm how the Researcher's last turn ended, so it paused rather than guess.",
+    "awaiting_resume": "The Researcher's last turn finished. It waits for you to resume.",
+}
+RESEARCHER_PAUSED_EXPLANATION = "The Researcher paused near a budget limit and listed what is still unanswered."
+
+
+def number(value: Any) -> str:
+    """A budget figure as a person reads it: 400,000 (never 400000.0), 1.25, 0."""
+    figure = float(value or 0)
+    return f"{figure:,.0f}" if figure == int(figure) else f"{figure:,.2f}"
+
+
 NEXT_STEP = {
     "budget": "Raise the limit in dridh.yaml (research.budget) or narrow the question, then resume.",
     "stopped": "Resume when you want it to continue, or close it.",
@@ -365,7 +386,7 @@ _LIMITS = (("total_tokens", "max_total_tokens"), ("model_cost_usd", "max_model_c
 def exceeded(connection: sqlite3.Connection, session_id: str, *, now: datetime | None = None) -> list[str]:
     budget = json.loads(get(connection, session_id)["budget_json"])
     used = usage(connection, session_id, now=now)
-    return [f"{name.replace('_', ' ')} {used[name]} of {budget[limit]}" for name, limit in _LIMITS
+    return [f"{BUDGET_LABELS.get(name, name)} {number(used[name])} of {number(budget[limit])}" for name, limit in _LIMITS
             if limit in budget and used[name] >= budget[limit]]
 
 
@@ -465,6 +486,10 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
              else {"IN_REVIEW": "Dossier in review", "APPROVED": "Dossier approved", "REJECTED": "Dossier rejected"}.get(
                  row["state"], "Running" if running else "Open"))
     step = _step(connection, row, counts, dossier)
+    paused = row["state"] == "PAUSED"
+    shown_budget = _budget_shown({name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
+                                 running, row["state"], None if by_researcher else reason)
+    measured_limit = paused and reason == "budget" and not by_researcher
     controls = {"OPEN": ["stop", "close"], "PAUSED": ["resume", "close"], "CLOSED": [],
                 "IN_REVIEW": ["close"], "APPROVED": ["close"], "REJECTED": ["close"]}[row["state"]]
     return {
@@ -477,11 +502,17 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "step": step, "plan_revision": plan["revision"] if plan else None,
         # what the panels show beside the state: the step only while research runs or waits, where it adds something
         # ("Dossier in review · in review" said one thing twice)
-        "step_shown": step if row["state"] in ("OPEN", "PAUSED") else None,
+        # while it runs or waits, the step; for a dossier, its revision ("Dossier in review · revision 1", said once)
+        "step_shown": step if row["state"] in ("OPEN", "PAUSED") else (f"revision {dossier['revision']}" if dossier else None),
         "summary": _summary(counts, dossier), "warnings": _warnings(counts, dossier),
+        # the panels' card: a short badge, one plain sentence, the technical detail behind Details (none when the
+        # budget meter already says it), and one line of what the research has established
+        "badge": ("Paused" if by_researcher else BADGE.get(reason, "Paused")) if paused else ("Running" if running else shown),
+        "explanation": (RESEARCHER_PAUSED_EXPLANATION if by_researcher else EXPLANATION.get(reason)) if paused else None,
+        "detail": None if measured_limit else row["pause_detail"],
+        "overview": _overview(counts),
         "disclosure": _disclosure_line(json.loads(row["model_json"] or "{}")),
-        "budget_shown": _budget_shown({name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
-                                      running, row["state"], None if by_researcher else reason),
+        "budget_shown": shown_budget,
         "dossier": dossier, "review": _review(connection, session_id, workspace), "controls": controls,
         "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
     }
@@ -517,6 +548,18 @@ def _summary(counts: dict[str, Any], dossier: dict[str, Any] | None) -> list[str
     return lines
 
 
+def _overview(counts: dict[str, Any]) -> str:
+    """What the research has established, in one line for the panels' card (the reader has every detail)."""
+    found = counts.get("findings", 0)
+    parts = [f"{found} finding{'' if found == 1 else 's'}", f"{counts.get('verified', 0)} verified"]
+    parts += [f"{counts[k]} {k}" for k in ("corroborated", "inferred") if counts.get(k)]
+    if counts.get("validation"):
+        parts.append("validation passing" if counts["validation"] == "passing" else f"validation: {counts['validation']}")
+    if counts.get("questions"):
+        parts.append(f"{counts['questions'] - counts.get('open_questions', 0)} of {counts['questions']} questions answered")
+    return " · ".join(parts)
+
+
 def _disclosure_line(model: dict[str, Any]) -> str:
     """Who receives the research, in one line, shown before the Researcher runs (§3.1)."""
     recipients = model.get("recipients") or []
@@ -530,9 +573,13 @@ def _disclosure_line(model: dict[str, Any]) -> str:
 def _warnings(counts: dict[str, Any], dossier: dict[str, Any] | None) -> list[str]:
     """What needs the person's attention: stale evidence first, then contested and unverified findings."""
     out = []
-    if dossier and dossier.get("stale"):
+    status = (dossier or {}).get("status")
+    if dossier and dossier.get("stale") and status == "IN_REVIEW":  # only while a decision can still be blocked by it
         out.append("Evidence changed since capture. Approval is blocked: request changes so the Researcher re-captures it "
                    "and regenerates the dossier, or reject it.")
+    elif dossier and dossier.get("stale") and status == "APPROVED":
+        out.append("Evidence this approved dossier cites has changed since it was captured: what it concluded may no "
+                   "longer hold. Start new research to check it again.")
     for kind in ("contested", "unverified"):
         if counts.get(kind):
             out.append(f"{counts[kind]} {kind} finding{'' if counts[kind] == 1 else 's'}")
@@ -554,6 +601,8 @@ def _budget_shown(budget: dict[str, dict[str, Any]], running: bool, state: str, 
     if not (running or share >= 0.8 or budget_pause):
         return None
     return {"name": name, "label": BUDGET_LABELS.get(name, name), "used": b["used"], "limit": b["limit"],
+            "text": f"{number(b['used'])} of {number(b['limit'])} {BUDGET_LABELS.get(name, name)}"
+                    + (" · limit reached" if budget_pause else ""),
             "percent": round(100 * share), "reason": "limit reached" if budget_pause else "near limit" if share >= 0.8 else "running"}
 
 

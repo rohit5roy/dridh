@@ -298,3 +298,17 @@ def test_the_terminal_reader_gets_the_dossier_with_its_diagrams_drawn_as_text(pr
     view = view.get("data", view)
     assert "```mermaid\nflowchart" in view["text"]  # the record is unchanged (the desktop app draws it itself)
     assert view["diagrams"]["drawn"] >= 1 and "flowchart LR" not in view["display"]
+
+
+def test_a_decision_in_a_terminal_reads_as_one_sentence_and_json_keeps_the_record() -> None:
+    """From the UX review: after a typed decision, the terminal showed the whole record (IDs, two SHA-256 hashes)."""
+    from dridh.cli.render import render
+
+    record = {"session_id": "RS-003", "revision": 1, "decision": {"decision": "CHANGES_REQUESTED", "by": "Ada",
+                                                                   "reason": "Cite the webhook caller too."},
+              "json_sha256": "b" * 64, "markdown_sha256": "a" * 64, "decision_id": "387cf966"}
+    text = render(record, "research-decision")
+    assert text.splitlines()[0] == "Requested changes to research RS-003, dossier revision 1, as Ada: Cite the webhook caller too."
+    assert "a" * 64 not in text and "387cf966" not in text and "RS-003 is open again" in text
+    approved = render({**record, "decision": {"decision": "APPROVED", "by": "Ada", "reason": ""}}, "research-decision")
+    assert approved.startswith("Approved research RS-003, dossier revision 1, as Ada.") and "never approves a requirement" in approved
