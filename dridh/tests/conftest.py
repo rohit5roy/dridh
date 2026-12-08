@@ -17,6 +17,18 @@ def workspace(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(scope="session", autouse=True)
+def no_ambient_xdg_config():  # type: ignore[no-untyped-def]
+    """Tests point HOME at a temporary folder; an XDG_CONFIG_HOME from the machine (GitHub's runners set one) would send
+    OpenCode's configuration elsewhere (install/installer.py follows OpenCode's rule). Tests of that rule set it."""
+    import os
+
+    saved = os.environ.pop("XDG_CONFIG_HOME", None)
+    yield
+    if saved is not None:
+        os.environ["XDG_CONFIG_HOME"] = saved
+
+
+@pytest.fixture(scope="session", autouse=True)
 def stand_in_glow(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
     """`dridh install` installs glow when it is missing (install/glow.py); tests never download it. A stand-in named by
     DRIDH_GLOW is what every install in a test finds, unless the test sets its own."""
