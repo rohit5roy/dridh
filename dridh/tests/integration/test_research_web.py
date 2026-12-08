@@ -390,6 +390,67 @@ def test_the_build_versus_buy_dossier_shows_the_scorecard_and_how_sources_were_f
     assert "D-001" in text and "owner unknown" in text
 
 
+COMPARISON_SECTIONS = {"brief": "b", "method": "m", "analysis": "a", "conclusions": ["c"],
+                       "scorecard": "Comet leads with 87 of 100.",  # the model's own numbers: never a result
+                       "sensitivity": "If privacy weight rises above 40%, Brave becomes the top option."}
+ALL_SUPPORTED = [{"option": o, "criterion": c, "state": "SUPPORTED",
+                  **({"value": "100000", "unit": "INR/month"} if c == "price" else {"value": "all"} if c == "channels"
+                     else {"value": "5", "unit": "s"})}
+                 for o in ("vendor-a", "vendor-b", "build") for c in ("price", "channels", "latency")]
+
+
+def _comparison_mode(project) -> None:
+    import sqlite3
+
+    with sqlite3.connect(project.state_db) as connection:
+        connection.execute("UPDATE research_session SET mode='comparison' WHERE id='RS-001'")
+
+
+def test_a_comparison_dossier_is_refused_until_the_person_confirmed_it_and_dridh_scored_it(project) -> None:
+    """Found by the live research run: before the person confirmed the comparison, the Researcher's own scorecard and
+    sensitivity text went into the dossier as if they were results."""
+    _comparison_mode(project)
+    finding(project)
+    proposed = define(project)
+    with pytest.raises(DridhError) as refused:
+        run(project, dossier.generate, project, session_id="RS-001", actor=ACTOR, sections=COMPARISON_SECTIONS)
+    assert any("dridh research confirm RS-001" in d for d in refused.value.details), refused.value.details
+    confirm(project, proposed["comparison_sha256"], proposed["revision"])  # confirmed but not scored: still refused
+    with pytest.raises(DridhError, match="mechanical validation"):
+        run(project, dossier.generate, project, session_id="RS-001", actor=ACTOR, sections=COMPARISON_SECTIONS)
+
+
+def test_the_scorecard_and_sensitivity_are_dridhs_even_when_the_model_writes_its_own(project) -> None:
+    _comparison_mode(project)
+    f = finding(project)
+    card = scored(project, [{**cell, "findings": [f]} for cell in ALL_SUPPORTED])
+    result = run(project, dossier.generate, project, session_id="RS-001", actor=ACTOR, sections=COMPARISON_SECTIONS)
+    text = (project.project_root / result["path"]).read_text()
+    assert "87 of 100" not in text and "Brave" not in text  # the model's text is dropped, not shown beside Dridh's
+    assert "| vendor-a |" in text and "never by the model" in text
+    data = json.loads((project.project_root / result["path"]).with_suffix(".json").read_text())
+    assert data["sections"]["scorecard"]["comparison_sha256"] == card["comparison_sha256"]
+    assert data["sections"]["sensitivity"] == [
+        f"{s['criterion']} {s['weight_change']} points: leader {s['leader']}{' (changes)' if s['leader_changes'] else ''}"
+        for s in card["sensitivity"]]
+
+
+def test_a_scorecard_from_an_older_evidence_map_or_comparison_does_not_count(project) -> None:
+    _comparison_mode(project)
+    f = finding(project)
+    scored(project, [{**cell, "findings": [f]} for cell in ALL_SUPPORTED])
+    assert run(project, comparison.current_scorecard, "RS-001") is not None
+    run(project, comparison.record_map, "RS-001", [{**cell, "findings": [f]} for cell in ALL_SUPPORTED], ACTOR)
+    assert run(project, comparison.current_scorecard, "RS-001") is None  # the map changed after scoring
+    run(project, comparison.score, "RS-001", ACTOR)
+    assert run(project, comparison.current_scorecard, "RS-001") is not None
+    run(project, comparison.define, "RS-001", {**json.loads(json.dumps(DEFINITION)),
+                                               "weights": {"price": "40", "channels": "40", "latency": "20"}}, ACTOR)
+    assert run(project, comparison.current_scorecard, "RS-001") is None  # a new, unconfirmed comparison
+    with pytest.raises(DridhError, match="mechanical validation"):
+        run(project, dossier.generate, project, session_id="RS-001", actor=ACTOR, sections=COMPARISON_SECTIONS)
+
+
 # ------------------------------------------------------------------------------------------- R9 general modes
 
 
@@ -423,7 +484,7 @@ def test_a_general_comparison_uses_templates_needs_no_build_option_and_reports_s
 
 @pytest.mark.parametrize(("mode", "needs"), [("technology", "the compatibility section is missing"),
                                              ("feasibility", "the effort section is missing"),
-                                             ("comparison", "the scorecard section is missing")])
+                                             ("comparison", "the comparison is not scored: ask the person to confirm it")])
 def test_each_general_mode_requires_its_sections(project, mode: str, needs: str) -> None:
     import sqlite3
 
@@ -433,7 +494,7 @@ def test_each_general_mode_requires_its_sections(project, mode: str, needs: str)
     with pytest.raises(DridhError) as missing:
         run(project, dossier.generate, project, session_id="RS-001", actor=ACTOR,
             sections={"brief": "b", "method": "m", "analysis": "a", "conclusions": ["c"]})
-    assert needs in missing.value.details
+    assert any(detail.startswith(needs) for detail in missing.value.details), missing.value.details
 
 
 def test_market_and_competitive_modes_need_web_research(project) -> None:

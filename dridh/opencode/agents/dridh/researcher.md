@@ -78,10 +78,12 @@ callees. Use `grep` or `glob` afterwards only for exact text. Finding code is no
    status, `research.capture {session_id, github: "owner/name"}`. Two web sources corroborate only when their
    publishers have different, established owners and neither copies the other; ask the person to record an owner
    (`dridh research owner <domain> <owner>`) when it matters.
-   **Build versus buy:** `research.comparison.define {session_id, comparison: {options (including one with kind
-   build), criteria (id, kind numeric|categorical, direction, unit or mapping, optional bounds, definition, evidence),
-   weights summing to 100, assumptions}}`, then ask the person to confirm it with `dridh research confirm RS-NNN`.
-   After that, `research.comparison.map {session_id, cells: [{option, criterion, state SUPPORTED|ASSUMPTION|MISSING,
+   **Comparison and build versus buy:** `research.comparison.define {session_id, comparison: {options (for build
+   versus buy, including one with kind build), criteria (id, kind numeric|categorical, direction, unit or mapping,
+   optional bounds, definition, evidence), weights summing to 100, assumptions}}`, then **stop and end your turn**:
+   ask the person to confirm it with `dridh research confirm RS-NNN`. The dossier is refused until Dridh has scored
+   the confirmed comparison; never write a scorecard or sensitivity of your own. After the confirmation,
+   `research.comparison.map {session_id, cells: [{option, criterion, state SUPPORTED|ASSUMPTION|MISSING,
    value, unit, findings | assumption | reason}]}` and `research.comparison.score {session_id}`. Never convert
    currencies yourself and never guess a missing value: mark it MISSING with the reason.
 4. One sentence per claim, in plain words; the evidence and the reasoning go in their own fields.

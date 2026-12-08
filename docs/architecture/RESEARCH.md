@@ -1,6 +1,6 @@
 # Research (design, R0)
 
-> **Status: built. Revision 33.** This is the R0 deliverable: the decisions, contracts and boundaries agreed before any
+> **Status: built. Revision 34.** This is the R0 deliverable: the decisions, contracts and boundaries agreed before any
 > code was written. It is implemented in the same change (M and R1–R12); how to use it is in
 > [RESEARCH-USE.md](RESEARCH-USE.md), and every §14 item with its proof is in
 > [RESEARCH-ACCEPTANCE.md](RESEARCH-ACCEPTANCE.md). Revision 2 added migrations and migration-aware
@@ -78,6 +78,9 @@
 > Revision 33 gives research its own **Research tab** in both panels (§8.3, §8.4): research is a lifecycle of its own (§1),
 > not a stage of a feature, so its sessions, dossiers and decisions no longer sit inside a feature's overview; the
 > overview keeps a one-line summary that opens the tab, and the document tree keeps its Research group.
+> Revision 34 makes a comparison's scorecard and sensitivity Dridh's alone and refuses a comparison dossier until Dridh
+> has scored the comparison the person confirmed (§5.7): a live run had shown the Researcher's own guesses standing in
+> for both before anything was confirmed.
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -953,6 +956,11 @@ interactive terminal, and never available as a bridge operation.
 - **Any change invalidates it.** Changing an option, criterion, rule, weight or assumption is a new plan revision with
   a new hash, and the old confirmation does not carry over. Scoring refuses unless a confirmation exists whose hash
   equals the current one.
+- **No dossier without the score** (revision 34). A comparison or build-versus-buy dossier is refused until Dridh has
+  scored the current plan revision's confirmed comparison over the latest evidence map; a scorecard from an older plan,
+  comparison or map does not count. The dossier's scorecard and sensitivity sections are always Dridh's: whatever the
+  Researcher writes under those names is dropped, so its own numbers can never stand as the result. The Researcher
+  defines the comparison, then stops and asks the person to confirm it.
 
 **Cell states.**
 
@@ -1629,6 +1637,9 @@ it:
 - [ ] (R12) A known-answer review corpus: dossiers with one planted defect each and a sound one, run through the
       production review code and scored for recall, false positives and unusable answers, with a live run on a real
       provider recorded separately; Jev's own confidence is shown, never counted as accuracy
+- [ ] (R8, revision 34) A comparison or build-versus-buy dossier is refused until Dridh has scored the confirmed
+      comparison over the latest evidence map; a scorecard from an older plan, comparison or map does not count; the
+      scorecard and sensitivity are always Dridh's, and the Researcher's own text under those names never appears
 
 ## 15. Decisions recorded
 

@@ -37,16 +37,18 @@ DOCUMENT_TYPE = "research_dossier"
 DOSSIER_NAME = "001-RESEARCH-DOSSIER"
 SCHEMA = "dridh.research.dossier/1"
 COMMON_SECTIONS = ("brief", "method", "analysis", "conclusions")
-MODE_SECTIONS = {
+MODE_SECTIONS = {  # what the Researcher writes; a comparison's scorecard and sensitivity are Dridh's (SCORED_SECTIONS)
     "codebase": ("code_locations",),
     "problem": ("symptoms", "hypotheses", "observations", "verified_cause"),
-    "build_vs_buy": ("scorecard",),
-    "comparison": ("scorecard", "sensitivity"),
+    "build_vs_buy": (),
+    "comparison": (),
     "technology": ("compatibility", "limitations", "maintenance"),
     "feasibility": ("effort", "dependencies", "cost_assumptions", "risks"),
     "market": ("segments", "demand_indicators", "growth_assumptions"),
     "competitive": ("segments", "competitors"),
 }
+SCORED_SECTIONS = ("scorecard", "sensitivity")  # computed by Dridh from the confirmed comparison, never written by the model
+SCORED_MODES = ("build_vs_buy", "comparison")
 VALIDATION_NOTE = ("Mechanical validation proves what Dridh can check: every cited evidence ID exists at its revision, "
                    "each capture still matches its hash, every quoted excerpt is in its capture, calculations reproduce, "
                    "and required parts are present. It does not prove a source is true or that an excerpt fully "
@@ -119,13 +121,13 @@ def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
     validation = findings.validate(connection, workspace, session_id)
     from dridh.research import comparison, search
 
-    sections = dict(sections)
-    card = comparison.latest_scorecard(connection, session_id)
+    sections = {key: value for key, value in sections.items() if key not in SCORED_SECTIONS}  # the model's text never stands as a result
+    card = comparison.current_scorecard(connection, session_id)
     if card is not None:
         sections["scorecard"] = card
-        sections.setdefault("sensitivity", [
+        sections["sensitivity"] = [
             f"{s['criterion']} {s['weight_change']} points: leader {s['leader']}{' (changes)' if s['leader_changes'] else ''}"
-            for s in card.get("sensitivity", [])])
+            for s in card.get("sensitivity", [])]
     found_by = search.discoveries(connection, session_id)
     if found_by:
         sections["discovery"] = [f"{d['discovery_id']}: \"{d['query']}\" via {d['provider']} on {d['searched_at'][:19]}"
@@ -545,6 +547,9 @@ def generate(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, sessio
     _recheck_cited(connection, workspace, session_id)  # freshness is re-checked now, also for evidence reused from earlier sessions
     dossier = build(connection, workspace, session_id, sections, model=model or json.loads(row["model_json"] or "{}"))
     problems = [p["message"] for p in dossier["validation"]["mechanical"]["problems"]] + _check_sections(row["mode"], sections)
+    if (row["mode"] in SCORED_MODES or "comparison" in (dossier["plan"] or {})) and not dossier["sections"].get("scorecard"):
+        problems.append(f"the comparison is not scored: ask the person to confirm it (`dridh research confirm {session_id}`), "
+                        "then record the evidence map and score it (research.comparison.map, research.comparison.score)")
     if problems:
         raise _error("The dossier cannot be generated until mechanical validation passes.", *problems)
     body = canonical_json(dossier)

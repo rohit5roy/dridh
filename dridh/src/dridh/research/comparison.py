@@ -344,6 +344,20 @@ def latest_scorecard(connection: sqlite3.Connection, session_id: str) -> dict[st
     return None if row is None else {**json.loads(row[0]), "revision": row[1]}
 
 
+def current_scorecard(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    """The latest scorecard, only while it still describes the comparison: computed from the current plan revision's
+    comparison, which the person confirmed, over the latest evidence map. Anything changed since needs scoring again."""
+    plan = sessions.current_plan(connection, session_id)
+    card = latest_scorecard(connection, session_id)
+    if card is None or not plan or "comparison" not in plan or confirmation(connection, session_id) is None:
+        return None
+    latest_map = connection.execute("SELECT MAX(revision) FROM research_comparison_map WHERE session_id=? AND plan_revision=?",
+                                    (session_id, plan["revision"])).fetchone()[0]
+    fresh = (card["plan_revision"] == plan["revision"] and card["comparison_sha256"] == comparison_hash(plan["comparison"])
+             and card["map_revision"] == latest_map)
+    return card if fresh else None
+
+
 def scorecard_markdown(card: dict[str, Any]) -> list[str]:
     """The scorecard as a Markdown table, with what the reader must know about its ranges."""
     lines = ["| Option | Score (of " + card["scored_weight"] + ") | Missing | Assumptions | |", "|---|---|---|---|---|"]

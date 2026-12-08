@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The research acceptance report: every §14 item of the research design (docs/architecture/RESEARCH.md, revision 33)
+"""The research acceptance report: every §14 item of the research design (docs/architecture/RESEARCH.md, revision 34)
 mapped to the code and the tests that prove it, with the result of actually running those tests.
 
     python3 tests/acceptance/research_acceptance.py --out RESEARCH-ACCEPTANCE.md [--desktop steps.json] [--tui dir]
@@ -218,6 +218,10 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
     (None, t("RV", "generating_a_dossier_through_the_bridge_returns_the_review_for_the_researcher", "a_new_dossier_revision_needs_a_new_review_and_the_old_one_is_not_carried_forward"), [], [], "agents/dridh/researcher.md: what to do with a concern"),
     (None, t("RV", "research_status_without_a_session_lists_the_projects_research_for_the_coordinator"), [], ["tui:23-research-status", "tui:25b-research-evidence-in-reader", "desktop:26b-research-in-review-card", "desktop:27a-research-jev-review-in-reader", "desktop:27-research-dossier-reader"], "One stored review, read by both panels: the card's headline and the reader's separate section (research_fixture.py seed_review)"),
     (None, t("RV", "the_review_corpus_can_be_answered_correctly_and_is_not_passed_by_calling_everything_fine"), [], [], "The live run on a real provider is recorded apart (tests/e2e/results/jev-review-eval); a scripted oracle shows the corpus can be answered, not that a model does"),
+    # --- added by revision 34 (R8)
+    (None, t("WE", "a_comparison_dossier_is_refused_until_the_person_confirmed_it_and_dridh_scored_it",
+             "a_scorecard_from_an_older_evidence_map_or_comparison_does_not_count",
+             "the_scorecard_and_sensitivity_are_dridhs_even_when_the_model_writes_its_own"), [], [], "research/dossier.py, research/comparison.py: current_scorecard"),
 ]
 
 
@@ -244,6 +248,9 @@ AS_BUILT = [
     "desktop app), with or without a feature; the Dridh overview keeps one summary line that opens it, and All documents "
     "keeps the Research group. The real-app smokes save a screenshot of every research step, including each decision's "
     "dialog and Dridh's typed confirmation.",
+    "- Revision 34 makes a comparison's scorecard and sensitivity Dridh's alone and refuses a comparison dossier until "
+    "Dridh has scored the comparison the person confirmed. The live research run found the Researcher's own guesses "
+    "standing in for both before the comparison was confirmed.",
     "- Evidence views (R10): in the panels the evidence is shown inside the dossier (Appendix A, the evidence register; "
     "Appendix B, the evidence map), which the terminal smoke reaches in the reader; `dridh research evidence-view` gives "
     "the same as data with relationships and the graph. There is no separate evidence screen in the panels.",
@@ -351,7 +358,7 @@ def main() -> int:
     summary = " · ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
     Path(args.out).write_text("\n".join([
         "# Research acceptance report", "",
-        "Every item of the research design's §14 (revision 33), the proof for it, and the result of running that proof.",
+        "Every item of the research design's §14 (revision 34), the proof for it, and the result of running that proof.",
         "PASS means every referenced test passed in this run; DESIGN items are agreements, shown with the code that "
         "follows them and tests that hold it; PARTIAL and NOT BUILT say what is missing.", "",
         f"**{summary}**", "", *AS_BUILT, "",
