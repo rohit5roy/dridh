@@ -323,7 +323,9 @@ def install_release(version: str, base: Path, runtime: Runtime) -> dict[str, Any
     with tempfile.TemporaryDirectory(prefix="dridh-update-") as work:
         path = Path(work) / "install.sh"
         path.write_bytes(script)
-        args = ["bash", str(path), "--release", tag, "--no-glow", "--config-dir", str(base)]
+        # No --no-glow: install.sh installs its prerequisites, glow among them (a no-op once present), before it replaces
+        # Dridh, so a glow that cannot be installed stops the update before anything changes. dridh install needs it.
+        args = ["bash", str(path), "--release", tag, "--config-dir", str(base)]
         if not _has_embeddings(runtime):
             args.append("--no-embeddings")
         try:
@@ -337,7 +339,20 @@ def install_release(version: str, base: Path, runtime: Runtime) -> dict[str, Any
     check = runtime.run([str(command), "--version"], capture_output=True, text=True, timeout=60, check=False)
     first = (check.stdout or "").splitlines()[:1]
     if check.returncode == 0 and first and first[0].strip() == f"dridh {version}":
-        return {"ok": True, "log": str(log)}
+        # The command alone is half an update: the plugin and agents in OpenCode's configuration must be that version too
+        # (install.sh can stop after replacing the command, before `dridh install` has run).
+        from dridh.common.errors import DridhError
+        from dridh.install.installer import _load_manifest, resolve_layout
+
+        try:
+            configured = (_load_manifest(resolve_layout(base)) or {}).get("dridh_version")
+        except DridhError:  # an unreadable manifest is not a finished update
+            configured = None
+        if configured == version:
+            return {"ok": True, "log": str(log)}
+        return {"ok": False, "log": str(log),
+                "error": f"dridh {version} is installed but OpenCode's configuration is still at {configured or 'no version'} "
+                         f"(install.sh exited {result.returncode}; see {log}). Run `dridh upgrade` to finish."}
     return {"ok": False, "error": f"install.sh exited {result.returncode}; dridh does not report {version} (see {log})", "log": str(log)}
 
 

@@ -2851,7 +2851,7 @@ def recovery_restore(
 
 @app.command("health")
 def health_command(
-    live: bool = typer.Option(False, "--live", help="Also send Jev's first provider one tiny sample question (no project data)."),
+    live: bool = typer.Option(False, "--live", help="Also send Jev's first provider and the web search provider one tiny sample question each (no project data)."),
     quick: bool = typer.Option(False, "--quick", help="Local checks only: skip git, Docker and OpenCode."),
     project: str = PROJECT_OPTION,
 ) -> None:

@@ -495,15 +495,20 @@ def main() -> int:
                 time.sleep(1)
             raise Failed(f"'{word}' near '{near}' never came on screen")
 
-        for _ in range(30):  # down until the stopped session's card and its button row are both on screen
-            words = screen_words()
-            heading = word_at(ids["stopped"], words=words)
-            if heading and word_at("Close", below=heading[1], words=words) and heading[1] < HEIGHT - 120:
-                break
-            run(["xdotool", "click", "5"], env=env)
-            time.sleep(1)
-        else:
-            raise Failed(f"the card of {ids['stopped']} never came on screen with its buttons")
+        def card_in_view(session: str) -> list[tuple[str, int, int]]:
+            """The session's card with its button row on screen, wherever the list put it (what needs the person comes
+            first, so a resumed or stopped session moves): from the top, down until both are shown."""
+            to_top()
+            for _ in range(30):
+                words = screen_words()
+                heading = word_at(session, words=words)
+                if heading and word_at("Close", below=heading[1], words=words) and heading[1] < HEIGHT - 120:
+                    return words
+                run(["xdotool", "click", "5"], env=env)
+                time.sleep(1)
+            raise Failed(f"the card of {session} never came on screen with its buttons")
+
+        words = card_in_view(ids["stopped"])
         text = screen_text()
         shown = {s: research_state(s) for s in (ids["in_review"], ids["open"], ids["stopped"])}
         expected = {ids["in_review"]: ("Dossier in review", ["close"]), ids["open"]: ("Open", ["stop", "close"]),
@@ -520,7 +525,7 @@ def main() -> int:
         resumed = research_state(ids["stopped"])
         step("24-research-resumed", resumed == ("Open", ["stop", "close"]), f"{ids['stopped']} after Resume: {resumed}")
 
-        words = screen_words()
+        words = card_in_view(ids["stopped"])  # resumed, it moved from the paused sessions to the open ones
         heading = word_at(ids["stopped"], words=words)
         stop = button("Stop", heading[1] if heading else 0, words)
         if stop is None:
@@ -529,7 +534,7 @@ def main() -> int:
         stopped_again = research_state(ids["stopped"])
         step("25-research-stopped", stopped_again == ("Stopped by you", ["resume", "close"]), f"after Stop: {stopped_again}")
 
-        words = screen_words()
+        words = card_in_view(ids["stopped"])  # stopped again, it moved back
         heading = word_at(ids["stopped"], words=words)
         close = button("Close", heading[1] if heading else 0, words)
         if close is None:

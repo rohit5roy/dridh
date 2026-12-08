@@ -268,3 +268,36 @@ def test_the_instructions_agree_with_what_the_bridge_says() -> None:
 def test_jev_status_in_an_unset_folder_is_a_plain_answer_not_an_error(tmp_path: Path) -> None:
     reply = _bridge(tmp_path, "jev.status", {}, {"source": "plugin", "agent": "dridh/coordinator", "session_id": "ses_setup"})
     assert reply["ok"] is True and reply["data"]["workspace"] is False and reply["data"]["needs_choice"] is False
+
+
+def test_health_says_which_research_this_project_can_do_and_a_live_check_asks_the_search_provider(
+        tmp_path: Path, clean_env) -> None:
+    import yaml
+
+    from dridh.research import search
+
+    info, _ = init_workspace(tmp_path, mode="new")
+    checks = by_id(health(info))
+    assert checks["research"]["state"] == "info" and "research.search" in checks["research"]["fix"]
+    config_path = info.root / "dridh.yaml"
+    config = yaml.safe_load(config_path.read_text())
+    config.setdefault("research", {})["search"] = {"providers": [{"name": "local", "kind": "searxng", "base_url": "http://127.0.0.1:9"}]}
+    config_path.write_text(yaml.safe_dump(config))
+    assert by_id(health(info))["research"]["state"] == "ok"  # quick: configuration only, nothing is asked
+    answers = {"ok": b'{"results": [{"url": "https://a.example", "title": "A", "content": "x"}]}', "html": b"<html>"}
+    clean_env.setattr(search, "_transport", lambda request, timeout: answers["ok"])
+    live = by_id(health(info, live=True))["research"]
+    assert live["state"] == "ok" and "local answered" in live["detail"]
+    clean_env.setattr(search, "_transport", lambda request, timeout: answers["html"])
+    live = by_id(health(info, live=True))["research"]
+    assert live["state"] == "warn" and "not with JSON" in live["detail"] and "search.formats" in live["fix"]
+
+
+def test_health_warns_when_documents_would_show_as_raw_markdown(tmp_path: Path, clean_env) -> None:
+    from dridh.install import glow
+
+    info, _ = init_workspace(tmp_path, mode="new")
+    assert by_id(health(info))["rendering"]["state"] == "ok"  # the stand-in glow (tests/conftest.py)
+    clean_env.setattr(glow, "find", lambda env=None: None)
+    rendering = by_id(health(info))["rendering"]
+    assert rendering["state"] == "warn" and "raw Markdown" in rendering["detail"] and "dridh install" in rendering["fix"]

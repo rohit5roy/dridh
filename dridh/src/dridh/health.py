@@ -83,6 +83,35 @@ def _jev(info: WorkspaceInfo, live: bool) -> dict[str, str]:
     return _check("jev", "Jev evaluator", OK, f"{name}" + (" · answered last time." if last == "HEALTHY" else " · not used yet."))
 
 
+def _research(info: WorkspaceInfo, live: bool) -> dict[str, str]:
+    """Which research this project can do: codebase research always; web research needs a search provider, which a live
+    check asks one tiny question (no project data)."""
+    from dridh.research import search, sessions
+
+    caps = sessions.capabilities(info)
+    if not caps["web"]["available"]:
+        return _check("research", "Research", INFO, "Codebase research only: no web search provider is configured.",
+                      "Optional: add one under research.search in dridh.yaml (SearXNG, Brave, Tavily or Exa).")
+    names = ", ".join(f"{p['name']} ({p['kind']})" for p in caps["web"]["providers"])
+    if live:
+        provider = sessions.research_config(info).search.providers[0]
+        result = search.probe(provider, timeout=LIVE_PROBE_SECONDS)
+        return _check("research", "Research", OK if result["ok"] else WARN,
+                      f"Web research via {names}: {result['detail']}", result["fix"])
+    return _check("research", "Research", OK, f"Codebase and web research via {names}.")
+
+
+def _rendering() -> dict[str, str]:
+    """glow renders documents and dossiers in the terminal panel; without it they show as raw Markdown."""
+    from dridh.install import glow
+
+    found = glow.find()
+    if found:
+        return _check("rendering", "Document rendering", OK, f"glow: {found}")
+    return _check("rendering", "Document rendering", WARN, "glow was not found: the terminal panel shows documents as raw Markdown.",
+                  "Run dridh install again: it installs glow when it is missing.")
+
+
 def _code(info: WorkspaceInfo) -> dict[str, str]:
     if info.mode != "existing":
         return _check("code", "Code index", INFO, "New codebase: there is nothing to index yet.")
@@ -171,6 +200,8 @@ def health(info: WorkspaceInfo, *, full: bool = False, live: bool = False) -> di
         _guard("code", "Code index", lambda: _code(info)),
         _guard("models", "Agent models", lambda: _models(info)),
         _guard("jev", "Jev evaluator", lambda: _jev(info, live)),
+        _guard("research", "Research", lambda: _research(info, live)),
+        _guard("rendering", "Document rendering", _rendering),
         _guard("repositories", "Repositories", lambda: _repositories(info)),
         _guard("automation", "Automation", lambda: _automation(info)),
         _guard("updates", "Updates", _updates),

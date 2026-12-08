@@ -22,12 +22,13 @@ class Fake:
     """GitHub, the shell and the process list, recorded."""
 
     def __init__(self, files: dict[str, bytes | None] | None = None, *, installs: str | None = None, embeddings: bool = True,
-                 running: list[list[str]] | None = None, install_exit: int = 0) -> None:
+                 running: list[list[str]] | None = None, install_exit: int = 0, configures: bool = True) -> None:
         self.files = files or {}
         self.installs = installs  # the version `dridh --version` reports after install.sh ran
         self.embeddings = embeddings
         self.running = running or []
         self.install_exit = install_exit
+        self.configures = configures  # whether install.sh got as far as `dridh install` (OpenCode's configuration)
         self.calls: list[list[str]] = []
         self.fetched: list[str] = []
         self.slept = 0
@@ -41,8 +42,16 @@ class Fake:
     def run(self, args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(args))
         if args[0] == "bash":
-            if self.install_exit == 0:
+            if self.install_exit == 0 or not self.configures:
                 self.installed_version = self.installs
+            if self.install_exit == 0 and self.configures and self.installs:
+                from dridh.install.installer import MANIFEST_SCHEMA, MANIFEST_VERSION, resolve_layout
+
+                manifest = resolve_layout(Path(args[args.index("--config-dir") + 1])).manifest
+                kept = json.loads(manifest.read_text()) if manifest.is_file() else {}
+                manifest.parent.mkdir(parents=True, exist_ok=True)
+                manifest.write_text(json.dumps({"files": {}, **kept, "schema": MANIFEST_SCHEMA, "schema_version": MANIFEST_VERSION,
+                                                "dridh_version": self.installs}))
             return subprocess.CompletedProcess(args, self.install_exit, "installed\n", "")
         if args[-1] == "--version":
             reported = self.installed_version or dridh.__version__
@@ -168,10 +177,19 @@ def test_a_safe_newer_release_installs_itself_with_its_own_install_script(base: 
     result = updates.auto(base, fake.runtime(), environ=NO_ENV)
     assert result == {"action": "updated", "from": "0.13.0", "version": "0.13.1"}
     (args,) = fake.install_runs
-    assert args[2:] == ["--release", "v0.13.1", "--no-glow", "--config-dir", str(base)]
+    assert args[2:] == ["--release", "v0.13.1", "--config-dir", str(base)]  # glow too, before Dridh is replaced
     state = updates.load_state(base)
     assert state["previous"] == "0.13.0" and state["updated_at"] and state["pending"] is None
     assert (base / "dridh" / "update.log").read_text().startswith("$ bash ")
+
+
+def test_an_update_that_replaced_the_command_but_not_opencodes_configuration_is_not_a_success(base: Path) -> None:
+    """install.sh can stop after replacing the dridh command and before `dridh install` updates the plugin and agents
+    (for example when glow cannot be installed). The command alone reporting the new version is half an update."""
+    fake = Fake(release_files("0.13.1"), installs="0.13.1", install_exit=3, configures=False)
+    result = updates.auto(base, fake.runtime(), environ=NO_ENV)
+    assert result["action"] != "updated"
+    assert "dridh upgrade" in json.dumps(result) and "configuration is still at" in json.dumps(result)
 
 
 def test_without_fastembed_the_update_keeps_it_that_way(base: Path) -> None:

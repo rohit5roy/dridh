@@ -470,7 +470,11 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
     setBusy(undefined)
     if (!reply.ok) return ctx.toast.show({ title: `Could not ${action} ${r().session_id}`, description: reply.error.message, variant: "error" })
     ctx.toast.show({ title: `${r().session_id} ${action === "stop" ? "stopped" : action === "resume" ? "resumed" : "closed"}`, variant: "success" })
+    const id = r().session_id
     await props.refresh()
+    // The list puts what needs the person first, so a resumed or stopped session moves to another group: keep its card
+    // in view, under the person's eyes, instead of leaving them where it was.
+    setTimeout(() => document.querySelector(`[data-research="${id}"]`)?.scrollIntoView({ block: "nearest" }), 50)
   }
   const close = () => ctx.dialogs.open((dialog) => (
     <ui.Dialog title={`Close ${r().session_id}?`} description="It becomes read-only and cannot be resumed. Its evidence, findings and any dossier are kept." size="fit"
@@ -480,7 +484,7 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
     </ui.Dialog>
   ))
   return (
-    <div class="dridh-research" role="group" aria-label={`Research ${r().session_id}`}>
+    <div class="dridh-research" role="group" aria-label={`Research ${r().session_id}`} data-research={r().session_id}>
       <div class="dridh-status__line">
         <strong class="dridh-small">Research {r().session_id}</strong>
         <span class={`dridh-pill dridh-pill--${tone()}`}>{r().running ? "Running" : r().shown_as}</span>

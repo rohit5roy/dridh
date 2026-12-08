@@ -43,6 +43,9 @@ OPTIONAL_PACKAGES = (
     ("sqlite_vec", "sqlite-vec vector search (Code Reacher)", "an exact search over stored vectors is used instead", "Reinstall Dridh; sqlite-vec is a runtime dependency."),
     ("fastembed", "FastEmbed local embeddings (Code Reacher)", "a deterministic hashing embedder is used and semantic results report degraded",
      "Install the optional extra: uv tool install --with fastembed==0.9.1 dridh  (or pip install 'dridh[embeddings]'); the release installer unpacks the model into ~/.cache/dridh/fastembed; otherwise it downloads once (about 130 MB) from huggingface.co."),
+    ("trafilatura", "Trafilatura page extraction (web research)",
+     "web pages are captured with a plain-text fallback that keeps menus and footers and finds no publication date",
+     "Install the optional extra: pip install 'dridh[research-web]' (or uv tool install --with trafilatura==2.4.0 dridh)."),
 )
 
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
