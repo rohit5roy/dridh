@@ -181,17 +181,19 @@ def main() -> int:
                 raise SystemExit("no Cancel button in the Start research dialog")
             click(cancel, 3)
         def dossier_row() -> tuple[tuple[int, int] | None, int | None]:
+            """The first row under the Dossiers heading: its folder name ("001-WHICH-…/") when OCR reads it, else the
+            row's middle, 39 px under the heading (OCR placed the row's "RS-001" label 30 px below where it is drawn)."""
             words = screen_words()
-            heading = min((y for w, _, y in words if w == "Dossiers"), default=None)
-            return (None if heading is None else next(((x, y) for w, x, y in sorted(words, key=lambda v: v[2])
-                                                       if y > heading and re.fullmatch(r"RS-[0-9OSD]{3}", w)), None), heading)
+            heading = min(((x, y) for w, x, y in words if w == "Dossiers"), default=None, key=lambda v: v[1])
+            if heading is None:
+                return None, None
+            folder = next(((x, y) for w, x, y in sorted(words, key=lambda v: v[2])
+                           if heading[1] < y < heading[1] + 70 and w.endswith("/") and re.match(r"[0-9OoIl]{2,3}-", w)), None)
+            return folder or (heading[0] + 120, heading[1] + 39), heading[1]
 
-        for _ in range(30):  # the dossier's row on the Research tab's Dossiers list: its "RS-NNN · revision N" label
+        time.sleep(3)  # the Start research dialog has closed
+        for _ in range(30):  # the dossier's row on the Research tab's Dossiers list
             hit, heading = dossier_row()
-            # read twice: while a closing dialog still animates, OCR can place the row where it is not
-            if hit and dossier_row()[0] != hit:
-                time.sleep(2)
-                continue
             if hit:
                 # one click (a second would land on the reader's backdrop and close it), then what the screen shows
                 print(f"the dossier row: {hit}, below the Dossiers heading at y={heading}", flush=True)
