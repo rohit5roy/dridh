@@ -52,6 +52,18 @@ REASON_TEXT = {
     "outcome_unknown": "Turn outcome unknown: an event was missed and could not be recovered",
     "awaiting_resume": "Recovered successful turn; waiting for you to resume",
 }
+# The Researcher's own research.pause is stored with reason "budget" too; only Dridh writes its detail, always starting
+# "Unanswered: ". A limit Dridh measured has the exceeded limits as its detail instead.
+RESEARCHER_PAUSED = "Paused by the Researcher: a budget limit is near"
+RESEARCHER_PAUSED_NEXT = ("Read what is still unanswered, then raise the limit in dridh.yaml (research.budget) or narrow "
+                          "the question, and resume.")
+UNANSWERED = "Unanswered: "
+
+
+def paused_by_researcher(reason: str | None, detail: str | None) -> bool:
+    return reason == "budget" and str(detail or "").startswith(UNANSWERED)
+
+
 NEXT_STEP = {
     "budget": "Raise the limit in dridh.yaml (research.budget) or narrow the question, then resume.",
     "stopped": "Resume when you want it to continue, or close it.",
@@ -254,8 +266,8 @@ def refine(connection: sqlite3.Connection, session_id: str, execution_id: int, r
 
 
 def agent_pause(connection: sqlite3.Connection, session_id: str, actor: str, unanswered: list[str]) -> dict[str, Any]:
-    """`research.pause`: the Researcher pauses itself at a budget limit, saying what remains unanswered."""
-    paused = pause(connection, session_id, "budget", actor, detail="Unanswered: " + "; ".join(unanswered)[:1800])
+    """`research.pause`: the Researcher pauses itself when a budget limit is near, saying what remains unanswered."""
+    paused = pause(connection, session_id, "budget", actor, detail=UNANSWERED + "; ".join(unanswered)[:1800])
     return status(connection, session_id) | {"paused": paused}
 
 
@@ -367,7 +379,9 @@ def require_open(connection: sqlite3.Connection, session_id: str, actor: str, *,
     the operation is refused; it never continues silently. Every refusal changes nothing else."""
     row = get(connection, session_id)
     if row["state"] != "OPEN":
-        reason = f" ({REASON_TEXT.get(row['pause_reason'], row['pause_reason'])})" if row["pause_reason"] else ""
+        text = (RESEARCHER_PAUSED if paused_by_researcher(row["pause_reason"], row["pause_detail"])
+                else REASON_TEXT.get(row["pause_reason"], row["pause_reason"]))
+        reason = f" ({text})" if row["pause_reason"] else ""
         raise _error("This research session is not open, so research operations are refused.",
                      f"{session_id} is {row['state']}{reason}", code=ErrorCode.INVALID_TRANSITION)
     over = exceeded(connection, session_id)
@@ -445,22 +459,29 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
     bound = connection.execute("SELECT opencode_session_id FROM research_binding WHERE session_id=? ORDER BY id DESC LIMIT 1",
                                (session_id,)).fetchone()
     reason = row["pause_reason"]
-    shown = ("Closed" if row["state"] == "CLOSED" else REASON_TEXT.get(reason, reason) if row["state"] == "PAUSED"
+    by_researcher = row["state"] == "PAUSED" and paused_by_researcher(reason, row["pause_detail"])
+    shown = ("Closed" if row["state"] == "CLOSED" else RESEARCHER_PAUSED if by_researcher
+             else REASON_TEXT.get(reason, reason) if row["state"] == "PAUSED"
              else {"IN_REVIEW": "Dossier in review", "APPROVED": "Dossier approved", "REJECTED": "Dossier rejected"}.get(
                  row["state"], "Running" if running else "Open"))
+    step = _step(connection, row, counts, dossier)
     controls = {"OPEN": ["stop", "close"], "PAUSED": ["resume", "close"], "CLOSED": [],
                 "IN_REVIEW": ["close"], "APPROVED": ["close"], "REJECTED": ["close"]}[row["state"]]
     return {
         "session_id": session_id, "question": row["question"], "mode": row["mode"], "folder": row["folder"],
         "state": row["state"], "pause_reason": reason, "pause_detail": row["pause_detail"], "shown_as": shown,
-        "next": NEXT_STEP.get(reason) if row["state"] == "PAUSED" else None, "running": running,
+        "next": (RESEARCHER_PAUSED_NEXT if by_researcher else NEXT_STEP.get(reason)) if row["state"] == "PAUSED" else None,
+        "running": running,
         "budget": {name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
         "model": json.loads(row["model_json"]), "counts": counts, "open_questions": open_questions,
-        "step": _step(connection, row, counts, dossier), "plan_revision": plan["revision"] if plan else None,
+        "step": step, "plan_revision": plan["revision"] if plan else None,
+        # what the panels show beside the state: the step only while research runs or waits, where it adds something
+        # ("Dossier in review · in review" said one thing twice)
+        "step_shown": step if row["state"] in ("OPEN", "PAUSED") else None,
         "summary": _summary(counts, dossier), "warnings": _warnings(counts, dossier),
         "disclosure": _disclosure_line(json.loads(row["model_json"] or "{}")),
         "budget_shown": _budget_shown({name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
-                                      running, row["state"], reason),
+                                      running, row["state"], None if by_researcher else reason),
         "dossier": dossier, "review": _review(connection, session_id, workspace), "controls": controls,
         "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
     }

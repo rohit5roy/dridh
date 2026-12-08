@@ -58,6 +58,11 @@ RUN mkdir -p /opt/opencode-cli && cd /opt/opencode-cli \
  && npm install --no-audit --no-fund "@opencode/cli@latest" \
  && ./node_modules/.bin/opencode --version
 
+# glow renders Dridh's documents in the terminal panel (dridh install also installs it when missing); pinned and
+# checksum-verified by the same code as dridh install. Python tests use a stand-in (tests/conftest.py).
+COPY dridh/src/dridh/install/glow.py /tmp/glow.py
+RUN python3 /tmp/glow.py --into /usr/local/bin && glow --version && rm /tmp/glow.py
+
 ENV DRIDH_OPENCODE_BIN=/opt/opencode-cli/node_modules/.bin/opencode \
     PATH=/opt/venv/bin:/usr/local/bin:/usr/bin:/bin
 

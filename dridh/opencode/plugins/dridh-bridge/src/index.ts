@@ -221,8 +221,12 @@ export default Plugin.define({
           const { operation, payload = {} } = input as { operation: string; payload?: Record<string, unknown> }
           if (!(RESEARCH_OPERATIONS as readonly string[]).includes(operation)) throw new Error(`Not a research operation: ${operation}`)
           const sessionID = context.sessionID
-          // The time.idle observation comes from OpenCode, never from the model: anything the model put there is dropped.
-          const { observation: _ignored, ...fields } = payload as Record<string, unknown>
+          // The time.idle observation and the caller's model come from OpenCode, never from the model: anything the model
+          // put there is dropped.
+          const { observation: _ignored, caller_model: _model, ...fields } = payload as Record<string, unknown>
+          // A Researcher started here runs on this session's model when its profile names none (OpenCode: a subagent
+          // inherits the parent session's model), so research.start discloses that model from the start.
+          if (operation === "research.start" && sessionID && callerModels.has(sessionID)) fields.caller_model = callerModels.get(sessionID)
           let observation: unknown = { state: "unavailable" }
           if (sessionID && context.agent === "dridh/researcher") {
             markDridh(sessionID, context.agent)
@@ -417,6 +421,7 @@ export default Plugin.define({
         busy: typeof busy === "number" ? busy : null,
       }, { caller: hookCaller("dridh/researcher", sessionID), timeoutMs: 10_000 })
     })())
+    const callerModels = new Map<string, string>() // OpenCode session -> the model its Dridh agent last called
     const markDridh = (sessionID: string, agent: string) => {
       if (agent === "dridh/researcher" && !research.bound.has(sessionID)) {
         research.bind(sessionID)
@@ -436,8 +441,9 @@ export default Plugin.define({
       // research it can reach (RESEARCH.md §3.1). A different one is disclosed again and this call is stopped; when
       // Dridh cannot be asked, the call is stopped too (fail closed), since research data would otherwise leave unseen.
       await ctx.session.hook("model.request", async (input) => {
-        if (input.agent !== RESEARCHER) return
         const model = `${String(input.model.providerID)}/${String(input.model.id)}`
+        if (isDridh(input.agent)) callerModels.set(input.sessionID, model)
+        if (input.agent !== RESEARCHER) return
         let reply: { allowed?: boolean; message?: string } | undefined
         try {
           reply = await client.call("hook.research_model", { agent: input.agent, session_id: input.sessionID, model },

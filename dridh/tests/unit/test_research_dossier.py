@@ -283,3 +283,18 @@ def test_an_unverified_finding_does_not_resolve_its_question(project) -> None:
     assert status["counts"]["open_questions"] == 0 and status["summary"][:3] == [
         "2 findings · 1 verified", "Validation passing", "1 question resolved · 0 outstanding"]
     assert status["warnings"] == ["1 unverified finding"]
+
+
+def test_the_terminal_reader_gets_the_dossier_with_its_diagrams_drawn_as_text(project) -> None:
+    """From the UX review: the terminal reader showed Mermaid source (```mermaid, flowchart LR, P --> Q1) for the
+    dossier's diagrams. Like a feature document, the reader's text now has each drawable diagram drawn."""
+    researched(project)
+    generate(project)
+    dridh = Path(sys.executable).with_name("dridh")
+    out = subprocess.run([str(dridh), "ui", "research-dossier", "RS-001", "--project", str(project.project_root), "--json"],
+                         capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert out.returncode == 0, out.stderr
+    view = json.loads(out.stdout)
+    view = view.get("data", view)
+    assert "```mermaid\nflowchart" in view["text"]  # the record is unchanged (the desktop app draws it itself)
+    assert view["diagrams"]["drawn"] >= 1 and "flowchart LR" not in view["display"]

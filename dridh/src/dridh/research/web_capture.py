@@ -294,7 +294,7 @@ def extract(fetched: Fetched) -> tuple[str, dict[str, Any]]:
             main = trafilatura.extract(text, include_comments=False, include_tables=True, favor_recall=True)
             found = trafilatura.extract_metadata(text)
             if main:
-                meta = {"extractor": "trafilatura", "title": getattr(found, "title", None), "published": getattr(found, "date", None),
+                meta = {"extractor": "trafilatura", "title": page_title(getattr(found, "title", None)), "published": getattr(found, "date", None),
                         "site": getattr(found, "sitename", None)}
                 return normalise(main), meta
         except ImportError:
@@ -302,9 +302,25 @@ def extract(fetched: Fetched) -> tuple[str, dict[str, Any]]:
         parser = _Text()
         parser.feed(text)
         title = re.search(r"<title[^>]*>(.*?)</title>", text, re.IGNORECASE | re.DOTALL)
-        meta = {"extractor": "plain", "title": normalise(title.group(1)).strip() if title else None}
+        meta = {"extractor": "plain", "title": page_title(title.group(1)) if title else None}
         return normalise("".join(parser.parts)), meta
     return normalise(text), meta
+
+
+def page_title(raw: str | None) -> str | None:
+    """A page's title as a reader sees it: HTML entities decoded (a raw <title> carries "&amp;" for "&"), whitespace
+    collapsed. Decoded until stable, for pages that encode twice."""
+    if not raw:
+        return None
+    import html
+
+    text = str(raw)
+    for _ in range(3):
+        decoded = html.unescape(text)
+        if decoded == text:
+            break
+        text = decoded
+    return " ".join(normalise(text).split()) or None
 
 
 def registered_domain(host: str) -> str:

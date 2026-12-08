@@ -124,6 +124,17 @@ def disclosure(workspace: WorkspaceInfo, researcher_model: str | None = None) ->
             "fingerprint": json.dumps([(r["role"], r["model"], r["provider"], r["endpoint"]) for r in recipients])}
 
 
+def started_model(agent: str, caller_model: Any) -> str | None:
+    """The model the Researcher will run on when ``agent`` starts research from a conversation on ``caller_model``:
+    OpenCode gives a subagent the parent session's model unless its profile names one. Disclosing it at the start means
+    the Researcher's first call is not stopped as undisclosed; a model chosen later is still disclosed and stopped."""
+    from dridh.observability.models import _profile_model
+
+    if agent != "dridh/coordinator" or not isinstance(caller_model, str) or "/" not in caller_model:
+        return None
+    return None if _profile_model(RESEARCHER) else caller_model
+
+
 def observe_model(connection: Any, workspace: WorkspaceInfo, opencode_session_id: str, model: str) -> dict[str, Any]:
     """OpenCode is about to call ``model`` for the Researcher in ``opencode_session_id`` (its `model.request` hook).
     The research sessions that conversation can reach are the one bound to it, or, before any binding, every open

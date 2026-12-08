@@ -99,7 +99,9 @@ stage of a feature. It works with or without a feature:
 
 - **Terminal panel:** press `e` (or pick **Research** in the tab row). Every session is listed with its state, step and
   next action; press `1`–`9` to open that session's dossier, and `b` in the reader to come back to the list.
-- **Desktop app:** the **Research** tab beside the **Dridh** tab in the side panel (or the palette command
+- In both panels what needs you comes first: dossiers waiting for your decision, then paused sessions, then open ones,
+  then decided ones (newest first within each).
+- **Desktop app:** the **Dridh - Research** tab beside the **Dridh - Feature** tab in the side panel (or the palette command
   *Dridh: Open research*): **Start research**, a card per session, and the **Dossiers** list.
 
 The Dridh overview keeps one line about research (how many sessions, how many dossiers wait for you) that names, or

@@ -356,7 +356,7 @@ function StatusCard(props: { env: Env; project: string; state: Json; refresh: ()
   )
 }
 
-/** The side-panel tab for research (revision 33), beside the Dridh tab. */
+/** The side-panel tab for research (revision 33), "Dridh - Research", beside "Dridh - Feature". */
 export const RESEARCH_TAB = "research"
 
 /** The Dridh tab's one line about research: how many sessions and what waits for the person, and a button to the tab. */
@@ -372,7 +372,7 @@ function ResearchSummary(props: { env: Env; state: Json; onResearch: () => void 
     <section class="dridh-status__line" aria-label="Research">
       <strong class="dridh-small">Research</strong>
       <span class="dridh-muted dridh-small">{line()}</span>
-      <ui.Button variant="ghost" size="small" icon="file-document" onClick={props.onResearch}>Open the Research tab</ui.Button>
+      <ui.Button variant="ghost" size="small" icon="file-document" onClick={props.onResearch}>Open Dridh - Research</ui.Button>
     </section>
   )
 }
@@ -390,7 +390,7 @@ export function ResearchPanel(props: { env: Env; session: MountedSession; screen
           <div class="dridh-center"><ui.Loader size="large" /><span>Reading Dridh…</span></div>
         </Match>
         <Match when={live.error()?.code === "WORKSPACE_NOT_FOUND"}>
-          <div class="dridh-pad"><p class="dridh-muted">Set up Dridh for this project in the Dridh tab first.</p></div>
+          <div class="dridh-pad"><p class="dridh-muted">Set up Dridh for this project in the Dridh - Feature tab first.</p></div>
         </Match>
         <Match when={!live.state() && live.error()}>
           <div class="dridh-pad"><Problem error={live.error()!} /></div>
@@ -484,7 +484,7 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
       <div class="dridh-status__line">
         <strong class="dridh-small">Research {r().session_id}</strong>
         <span class={`dridh-pill dridh-pill--${tone()}`}>{r().running ? "Running" : r().shown_as}</span>
-        <span class="dridh-muted dridh-small">{r().step}</span>
+        <Show when={r().step_shown}><span class="dridh-muted dridh-small">{r().step_shown}</span></Show>
       </div>
       <p class="dridh-small">{r().question}</p>
       <Show when={r().disclosure && ["OPEN", "PAUSED"].includes(r().state)}><p class="dridh-muted dridh-small">{r().disclosure}</p></Show>
@@ -1092,7 +1092,7 @@ function TypedDecisionDialog(props: { env: Env; project: string; args: string[];
   })()
   const confirm = async () => {
     const c = challenge()
-    if (!c || !typed().trim()) return
+    if (!c || typed() !== c.expected) return  // only the exact text is sent; Dridh checks it again
     setBusy(true)
     finished = true
     const reply = readReply<Json>(await desk.finish({ id: c.id, typed: typed() }).catch((e: unknown) => failure(e)))
@@ -1105,7 +1105,7 @@ function TypedDecisionDialog(props: { env: Env; project: string; args: string[];
   return (
     <ui.Dialog title={props.title} description={props.description} size="fit"
       footer={<><ui.Button variant="ghost" onClick={props.close}>{outcome() ? "Close" : "Cancel"}</ui.Button>
-        <Show when={challenge()}><ui.Button variant="contrast" busy={busy()} disabled={!typed().trim()} onClick={() => void confirm()}>{props.action}</ui.Button></Show></>}>
+        <Show when={challenge()}><ui.Button variant="contrast" busy={busy()} disabled={typed() !== challenge()?.expected} onClick={() => void confirm()}>{props.action}</ui.Button></Show></>}>
       <div class="dridh-dialog">
         <Show when={error()}><Problem error={error()!} /></Show>
         <Show when={busy() && !challenge()}><div class="dridh-center"><ui.Loader size="large" /></div></Show>
@@ -1115,6 +1115,7 @@ function TypedDecisionDialog(props: { env: Env; project: string; args: string[];
             <span class="dridh-field__label">To continue, type exactly</span>
             <code class="dridh-phrase">{challenge()!.expected}</code>
             <ui.TextInput value={typed()} onInput={setTyped} onSubmit={() => void confirm()} label="Confirmation" placeholder="Type the text above" size="large" class="dridh-wide" autofocus invalid={Boolean(typed()) && !challenge()!.expected.startsWith(typed())} />
+            <span class={`dridh-field__hint ${typed() === challenge()!.expected ? "dridh-field__hint--ok" : ""}`}>{confirmHint(typed(), challenge()!.expected, "Matches.")}</span>
           </div>
         </Show>
         <Show when={outcome()}>
@@ -1128,6 +1129,13 @@ function TypedDecisionDialog(props: { env: Env; project: string; args: string[];
       </div>
     </ui.Dialog>
   )
+}
+
+/** Under a typed confirmation: whether it matches yet. The action stays disabled until it does; Dridh checks it again. */
+function confirmHint(typed: string, expected: string, ok: string): string {
+  if (typed === expected) return ok
+  if (typed && !expected.startsWith(typed)) return "Does not match the text above. Nothing is recorded until it does."
+  return "Dridh checks the text exactly; it is not filled in for you."
 }
 
 const TREE_TONE: Record<string, Tone> = {
@@ -1527,7 +1535,7 @@ function ResearchDecisionDialog(props: { env: Env; project: string; session: Jso
   }
   const confirm = async () => {
     const c = challenge()
-    if (!c || !typed().trim()) return
+    if (!c || typed() !== c.expected) return  // only the exact text is sent; Dridh checks it again
     setStep("saving")
     finished = true
     const reply = readReply(await desk.finish({ id: c.id, typed: typed() }).catch((e: unknown) => failure(e)))
@@ -1547,7 +1555,7 @@ function ResearchDecisionDialog(props: { env: Env; project: string; session: Jso
       description="Recorded under your name. Agents cannot decide on research; only you can, by typing the confirmation." size="fit"
       footer={<><ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
         <Show when={step() === "who" || step() === "starting"} fallback={
-          <ui.Button variant="contrast" busy={step() === "saving"} disabled={!typed().trim()} onClick={() => void confirm()}>{WORDS[props.verb][0].split(" ")[0]}</ui.Button>}>
+          <ui.Button variant="contrast" busy={step() === "saving"} disabled={typed() !== challenge()?.expected} onClick={() => void confirm()}>{WORDS[props.verb][0].split(" ")[0]}</ui.Button>}>
           <ui.Button variant="contrast" busy={step() === "starting"} disabled={!name().trim() || (needsReason && !reason().trim())} onClick={() => void start()}>Continue</ui.Button>
         </Show></>}>
       <div class="dridh-dialog">
@@ -1575,7 +1583,7 @@ function ResearchDecisionDialog(props: { env: Env; project: string; session: Jso
             <span class="dridh-field__label">To confirm, type exactly</span>
             <code class="dridh-phrase">{challenge()!.expected}</code>
             <ui.TextInput value={typed()} onInput={setTyped} onSubmit={() => void confirm()} label="Confirmation" placeholder="Type the text above" size="large" class="dridh-wide" autofocus invalid={Boolean(typed()) && !challenge()!.expected.startsWith(typed())} />
-            <span class={`dridh-field__hint ${matches() ? "dridh-field__hint--ok" : ""}`}>{matches() ? "Matches." : "Dridh checks the text exactly; it is not filled in for you."}</span>
+            <span class={`dridh-field__hint ${matches() ? "dridh-field__hint--ok" : ""}`}>{confirmHint(typed(), challenge()!.expected, "Matches.")}</span>
           </div>
         </Show>
         <p class="dridh-muted dridh-small">Approval never makes research an approved requirement or design; a feature is started separately.</p>
@@ -1611,7 +1619,7 @@ function ApproveDialog(props: { env: Env; project: string; noun: string; doc: Js
 
   const confirm = async () => {
     const c = challenge()
-    if (!c || !typed().trim()) return
+    if (!c || typed() !== c.expected) return  // only the exact text is sent; Dridh checks it again
     setStep("saving")
     finished = true
     const reply = readReply(await desk.finish({ id: c.id, typed: typed() }).catch((e: unknown) => failure(e)))
@@ -1632,7 +1640,7 @@ function ApproveDialog(props: { env: Env; project: string; noun: string; doc: Js
     <>
       <ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
       <Show when={step() === "who" || step() === "starting"} fallback={
-        <ui.Button variant="contrast" icon="check" busy={step() === "saving"} disabled={!typed().trim()} onClick={() => void confirm()}>Approve</ui.Button>
+        <ui.Button variant="contrast" icon="check" busy={step() === "saving"} disabled={typed() !== challenge()?.expected} onClick={() => void confirm()}>Approve</ui.Button>
       }>
         <ui.Button variant="contrast" busy={step() === "starting"} disabled={!name().trim()} onClick={() => void start()}>Continue</ui.Button>
       </Show>
@@ -1660,7 +1668,7 @@ function ApproveDialog(props: { env: Env; project: string; noun: string; doc: Js
             <span class="dridh-field__label">To approve, type exactly</span>
             <code class="dridh-phrase">{challenge()!.expected}</code>
             <ui.TextInput value={typed()} onInput={setTyped} onSubmit={() => void confirm()} label="Confirmation" placeholder="Type the text above" size="large" class="dridh-wide" autofocus invalid={Boolean(typed()) && !challenge()!.expected.startsWith(typed())} />
-            <span class={`dridh-field__hint ${matches() ? "dridh-field__hint--ok" : ""}`}>{matches() ? "Matches. Press Approve." : "Dridh checks the text exactly; it is not filled in for you."}</span>
+            <span class={`dridh-field__hint ${matches() ? "dridh-field__hint--ok" : ""}`}>{confirmHint(typed(), challenge()!.expected, "Matches. Press Approve.")}</span>
           </div>
         </Show>
         <p class="dridh-muted dridh-small">If the document changes after approval, the approval goes stale and the document is reviewed again.</p>

@@ -235,11 +235,14 @@ def check_git(run: Runner) -> Check:
 
 
 def check_glow(env: Mapping[str, str], run: Runner) -> Check:
-    """glow renders documents in the OpenCode TUI reviewer; without it the reviewer shows the raw Markdown."""
-    binary = env.get("DRIDH_GLOW") or shutil.which("glow")
+    """glow renders documents in the OpenCode TUI reviewer; without it the reviewer shows the raw Markdown. Found as
+    `dridh install` finds it: DRIDH_GLOW, PATH, the usual install places and Dridh's own directory."""
+    from dridh.install import glow
+
+    binary = env.get("DRIDH_GLOW") or glow.find(env)
     if not binary:
         return Check("glow", "glow (document rendering)", WARN, "glow was not found; the TUI reviewer shows raw Markdown.",
-                     "Re-run install.sh, or install glow (https://github.com/charmbracelet/glow) and put it on PATH.")
+                     "Run `dridh install` again: it installs glow when it is missing.")
     try:
         version = _first_line(run([binary, "--version"]).stdout)
     except (OSError, subprocess.SubprocessError) as exc:

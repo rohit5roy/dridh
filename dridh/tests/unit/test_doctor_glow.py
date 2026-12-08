@@ -1,4 +1,4 @@
-"""`dridh doctor` reports glow (TUI document rendering) as optional: WARN when absent, PASS with its version."""
+"""`dridh doctor` reports glow (TUI document rendering): WARN with `dridh install` as the fix when absent, PASS with its version."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ def _runner(stdout: str):  # type: ignore[no-untyped-def]
 
 
 def test_missing_glow_is_a_warning_with_a_remedy(monkeypatch) -> None:
-    monkeypatch.setattr("dridh.diagnostics.shutil.which", lambda name: None)
+    monkeypatch.setattr("dridh.install.glow.find", lambda env: None)
     check = check_glow({}, _runner(""))
-    assert check.status == WARN and "raw Markdown" in check.detail and "install.sh" in check.remedy
+    assert check.status == WARN and "raw Markdown" in check.detail and "dridh install" in check.remedy
 
 
 def test_glow_on_path_or_named_by_dridh_glow_passes() -> None:

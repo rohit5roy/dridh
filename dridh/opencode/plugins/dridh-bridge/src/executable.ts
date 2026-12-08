@@ -19,6 +19,8 @@ import { fileURLToPath } from "node:url"
 
 export const EXECUTABLE_FILE = "dridh-bin"
 export const COMMAND = "dridh"
+/** glow's absolute path, recorded by `dridh install` (which installs glow when it is missing) for the TUI reader. */
+export const GLOW_FILE = "glow-bin"
 
 export interface ResolveOptions {
   env?: NodeJS.ProcessEnv
@@ -38,21 +40,21 @@ export function isExecutableFile(path: string): boolean {
   }
 }
 
-/** The dridh-bin files to consult, nearest first. */
-export function recordFiles(env: NodeJS.ProcessEnv = process.env, pluginDirectory = defaultPluginDirectory()): string[] {
-  const files = [join(pluginDirectory, EXECUTABLE_FILE)]
+/** The dridh-bin (or another record) files to consult, nearest first. */
+export function recordFiles(env: NodeJS.ProcessEnv = process.env, pluginDirectory = defaultPluginDirectory(), name = EXECUTABLE_FILE): string[] {
+  const files = [join(pluginDirectory, name)]
   const configured = env.OPENCODE_CONFIG_DIR?.trim()
   const base = configured ? configured : env.HOME ? join(env.HOME, ".config", "opencode") : undefined
   if (base && isAbsolute(base)) {
-    const installed = join(base, "dridh", "plugin", "dridh-bridge", EXECUTABLE_FILE)
+    const installed = join(base, "dridh", "plugin", "dridh-bridge", name)
     if (!files.includes(installed)) files.push(installed)
   }
   return files
 }
 
 /** The absolute executable path recorded by the installer, if one is recorded and still usable. */
-export function recordedExecutable(env: NodeJS.ProcessEnv = process.env, pluginDirectory = defaultPluginDirectory()): string | undefined {
-  for (const file of recordFiles(env, pluginDirectory)) {
+export function recordedExecutable(env: NodeJS.ProcessEnv = process.env, pluginDirectory = defaultPluginDirectory(), name = EXECUTABLE_FILE): string | undefined {
+  for (const file of recordFiles(env, pluginDirectory, name)) {
     let recorded: string
     try {
       recorded = readFileSync(file, "utf8").trim()
@@ -64,10 +66,10 @@ export function recordedExecutable(env: NodeJS.ProcessEnv = process.env, pluginD
   return undefined
 }
 
-export function executableOnPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export function executableOnPath(env: NodeJS.ProcessEnv = process.env, command = COMMAND): string | undefined {
   for (const directory of (env.PATH ?? "").split(delimiter)) {
     if (!directory || !isAbsolute(directory)) continue
-    const candidate = join(directory, COMMAND)
+    const candidate = join(directory, command)
     if (isExecutableFile(candidate)) return candidate
   }
   return undefined
@@ -78,6 +80,14 @@ export function resolveDridhExecutable(options: ResolveOptions = {}): string {
   const configured = env.DRIDH_BIN?.trim()
   if (configured) return configured
   return recordedExecutable(env, options.pluginDirectory ?? defaultPluginDirectory()) ?? executableOnPath(env) ?? COMMAND
+}
+
+/** glow for the TUI reader: DRIDH_GLOW, the path `dridh install` recorded, PATH, then a bare `glow`. */
+export function resolveGlow(options: ResolveOptions = {}): string {
+  const env = options.env ?? process.env
+  const configured = env.DRIDH_GLOW?.trim()
+  if (configured) return configured
+  return recordedExecutable(env, options.pluginDirectory ?? defaultPluginDirectory(), GLOW_FILE) ?? executableOnPath(env, "glow") ?? "glow"
 }
 
 /** A message for a dridh command that could not be started, with the way to fix it. */

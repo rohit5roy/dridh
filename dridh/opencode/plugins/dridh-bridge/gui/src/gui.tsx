@@ -2,7 +2,7 @@
  * Dridh in the OpenCode desktop app. The app loads this bundle as the plugin's `./gui-experimental` export (built by
  * `npm run build`, see vite.config.ts); OpenCode itself is not modified.
  *
- * - Windows (`setup`) show a "Dridh" tab and a "Research" tab in each session's side panel for projects with a Dridh
+ * - Windows (`setup`) show a "Dridh - Feature" tab and a "Dridh - Research" tab in each session's side panel for projects with a Dridh
  *   workspace, and add palette commands. They read Dridh's state with `dridh ui ...`, the same JSON the terminal panel shows.
  * - The main process (`main`, main.ts) runs the dridh command for the windows, limited to the commands in commands.ts.
  *
@@ -42,14 +42,14 @@ export default Plugin.define({
     ctx.add(Panel, {
       id: TAB,
       region: "side",
-      list: (input) => (known()[input.session.directory] || input.open.includes(TAB) ? [{ id: TAB, title: "Dridh", pinned: true, fallback: true }] : []),
+      list: (input) => (known()[input.session.directory] || input.open.includes(TAB) ? [{ id: TAB, title: "Dridh - Feature", pinned: true, fallback: true }] : []),
       render: (props) => <DridhPanel env={env} session={props.session} screen={props.screen} />,
     })
     // Research has its own tab beside Dridh (RESEARCH.md §8.4, revision 33): its own lifecycle, not a stage of a feature.
     ctx.add(Panel, {
       id: RESEARCH_TAB,
       region: "side",
-      list: (input) => (known()[input.session.directory] || input.open.includes(RESEARCH_TAB) ? [{ id: RESEARCH_TAB, title: "Research", pinned: true }] : []),
+      list: (input) => (known()[input.session.directory] || input.open.includes(RESEARCH_TAB) ? [{ id: RESEARCH_TAB, title: "Dridh - Research", pinned: true }] : []),
       render: (props) => <ResearchPanel env={env} session={props.session} screen={props.screen} />,
     })
 

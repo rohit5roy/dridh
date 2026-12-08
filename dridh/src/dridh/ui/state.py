@@ -315,7 +315,9 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
 
 def research_summary(info: WorkspaceInfo) -> dict[str, Any]:
     """Research sessions for the panels (RESEARCH.md §8.4): the same status payload `dridh research status` gives, for
-    every session that is not closed, newest first, plus the most recently closed one. Never fails the whole state."""
+    every session that is not closed, plus the most recently closed one. What needs the person comes first: dossiers
+    waiting for a decision, then paused sessions, then open ones, then decided ones; newest first within each. Never
+    fails the whole state."""
     from dridh.research import sessions
     from dridh.state.store import StateStore
 
@@ -326,7 +328,9 @@ def research_summary(info: WorkspaceInfo) -> dict[str, Any]:
         return {"sessions": [], "closed": None, "error": "research status unavailable"}
     live = [s for s in every if s["state"] != "CLOSED"]
     closed = [s for s in every if s["state"] == "CLOSED"]
-    return {"sessions": list(reversed(live)), "closed": closed[-1] if closed else None}
+    order = {"IN_REVIEW": 0, "PAUSED": 1, "OPEN": 2}
+    live = sorted(reversed(live), key=lambda s: order.get(s["state"], 3))  # stable: newest first within a group
+    return {"sessions": live, "closed": closed[-1] if closed else None}
 
 
 def _automation_action(automation: dict[str, Any]) -> dict[str, Any] | None:

@@ -17,6 +17,7 @@ async function started() {
   process.env.FAKE_BRIDGE_MODE = "echo"
   const tools = new Map()
   const toolHooks = new Map()
+  const sessionHooks = new Map()
   const ctx = {
     location: { directory: mkdtempSync(join(tmpdir(), "dridh-code-search-")) },
     tool: {
@@ -26,11 +27,11 @@ async function started() {
       },
       hook: async (name, fn) => { toolHooks.set(name, fn); return { dispose: async () => {} } },
     },
-    session: { hook: async () => ({ dispose: async () => {} }) },
+    session: { hook: async (name, fn) => { sessionHooks.set(name, fn); return { dispose: async () => {} } } },
     event: { subscribe: () => ({ async *[Symbol.asyncIterator]() {} }) },
   }
   const stop = await plugin.default.setup(ctx)
-  return { tools, before: toolHooks.get("execute.before"), stop }
+  return { tools, before: toolHooks.get("execute.before"), sessionHooks, stop }
 }
 
 const call = (tool, agent = "dridh/executor", sessionID = "ses_a", input = {}) => ({ tool, agent, sessionID, id: `c_${Math.random()}`, messageID: "m", input })
@@ -160,4 +161,20 @@ test("the background update check starts detached once, and never when it is swi
   assert.equal(calls.length, 2)
   const broken = () => { throw new Error("spawn failed") }
   assert.equal(plugin.startUpdateCheck("/missing/dridh", {}, broken), false)
+})
+
+test("research.start carries the Coordinator's model from OpenCode, never one the model wrote", async () => {
+  const { tools, sessionHooks, stop } = await started()
+  try {
+    const start = (sessionID) => tools.get("research").execute(
+      { operation: "research.start", payload: { question: "q", mode: "comparison", caller_model: "forged/model" } },
+      { agent: "dridh/coordinator", sessionID, signal: new AbortController().signal })
+    let data = JSON.parse((await start("ses_c")).content[0].text)
+    assert.equal(data.payload.caller_model, undefined, "nothing observed yet: the forged value is dropped, not passed on")
+    await sessionHooks.get("model.request")({ agent: "dridh/coordinator", sessionID: "ses_c", model: { providerID: "opencode-go", id: "beam-contributor" } })
+    data = JSON.parse((await start("ses_c")).content[0].text)
+    assert.equal(data.payload.caller_model, "opencode-go/beam-contributor")
+    data = JSON.parse((await start("ses_other")).content[0].text)
+    assert.equal(data.payload.caller_model, undefined, "only the calling session's own model")
+  } finally { await stop() }
 })

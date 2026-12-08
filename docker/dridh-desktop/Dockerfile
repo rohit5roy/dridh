@@ -24,16 +24,20 @@ RUN apt-get update \
       squashfs-tools fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/*
 
+# uv from PyPI, pinned, as in docker/dridh-test (GitHub's release-asset host is not reachable from every network).
 RUN set -eux; \
-    file="uv-x86_64-unknown-linux-gnu.tar.gz"; \
-    base="https://github.com/astral-sh/uv/releases/download/${UV_VERSION}"; \
-    cd /tmp; curl -fsSLO "${base}/${file}"; curl -fsSLO "${base}/${file}.sha256"; \
-    sha256sum -c "${file}.sha256"; \
-    tar -xzf "${file}" -C /usr/local/bin --strip-components=1; rm -f "${file}" "${file}.sha256"; \
+    python3 -m venv /opt/uv-tool; \
+    /opt/uv-tool/bin/pip install --no-cache-dir --disable-pip-version-check "uv==${UV_VERSION}"; \
+    ln -s /opt/uv-tool/bin/uv /usr/local/bin/uv; \
     test "$(uv --version | cut -d' ' -f2)" = "${UV_VERSION}"; \
     uv python install 3.13; \
     ln -s "$(uv python find 3.13)" /usr/local/bin/python3.13; \
     python3.13 --version
+
+# glow renders Dridh's documents in the terminal panel (dridh install also installs it when missing); pinned and
+# checksum-verified by the same code as dridh install.
+COPY dridh/src/dridh/install/glow.py /tmp/glow.py
+RUN python3 /tmp/glow.py --into /usr/local/bin && glow --version && rm /tmp/glow.py
 
 WORKDIR /repo
 CMD ["bash"]

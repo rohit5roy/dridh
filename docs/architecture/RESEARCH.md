@@ -80,7 +80,8 @@
 > overview keeps a one-line summary that opens the tab, and the document tree keeps its Research group.
 > Revision 34 makes a comparison's scorecard and sensitivity Dridh's alone and refuses a comparison dossier until Dridh
 > has scored the comparison the person confirmed (§5.7): a live run had shown the Researcher's own guesses standing in
-> for both before anything was confirmed.
+> for both before anything was confirmed. It also discloses, from the start, the model the Researcher inherits from the
+> Coordinator's conversation (§3.1), so its first call is no longer stopped as undisclosed.
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -442,6 +443,11 @@ research data**, and nothing is sent to a model until it has been shown:
   that.
 - **Changes are disclosed again:** a change of model or provider during a session is a new disclosure before that
   model receives anything.
+- **The model it will really be (revision 34):** a Researcher whose profile names no model runs on the model of the
+  conversation that started it (OpenCode gives a subagent its parent's model). When the Coordinator starts research,
+  the plugin passes that conversation's model, observed from OpenCode and never written by a model, and the start
+  disclosure names it; otherwise the Researcher's first call would be stopped as undisclosed. A later change is still
+  disclosed again and stopped.
 - The dossier's reproducibility block records every disclosure in force, with times.
 
 **Capability first.** The Coordinator suggests only what the installed Dridh can do, never what a release number
@@ -1180,7 +1186,7 @@ needs the person:
 |---|---|---|
 | Start | The Coordinator suggests research and the person answers (§3.1); or `/dridh-research` with the question, which asks the kind of research (and, for comparison, technology and feasibility, where the evidence comes from) unless `--mode`/`--source` give them (revision 31) | The Coordinator suggests research and the person answers (§3.1). A **Start research** button comes with R6, beside Start a feature; its dialog asks the same (revision 31) |
 | Disclosure before the first invocation | Shown in the panel and in the Coordinator's start line (§3.1) | Shown in the panel's research card before the Researcher runs (§3.1) |
-| Where research lives (revision 33) | A **Research** tab in the panel (key `e`), beside Overview, with or without a feature: every session, the dossiers, start and decisions. The overview keeps one summary line that names the tab | A **Research** tab in the side panel, beside the Dridh tab, with or without a feature. The overview keeps one summary line with a button that opens the tab |
+| Where research lives (revision 33) | A **Research** tab in the panel (key `e`), beside Overview, with or without a feature: every session, the dossiers, start and decisions. The overview keeps one summary line that names the tab | A **Dridh - Research** tab in the side panel, beside the **Dridh - Feature** tab, with or without a feature. The feature tab keeps one summary line with a button that opens it |
 | Live status | The Research tab shows each session: step, the card's lines above, running or paused with its reason | The Research tab shows one card per session with the same lines |
 | Stop, resume, close | Panel actions and `/dridh-research-stop`, `-resume`, `-close`, each naming the session | **Stop**, **Resume** and **Close** buttons on the research card (close asks for confirmation) |
 | Documents | The Research tab lists every dossier with its document status; `/dridh-files` still shows the **Research** group (§8.3) | The Research tab lists every dossier with its document status; **All documents** still shows the **Research** group (§8.3) |

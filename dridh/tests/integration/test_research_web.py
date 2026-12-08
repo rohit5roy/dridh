@@ -190,6 +190,23 @@ def test_a_discovery_record_can_never_be_cited(project) -> None:
 # ----------------------------------------------------------------------------------------- web evidence
 
 
+def test_a_page_title_is_stored_and_shown_as_the_reader_sees_it(project) -> None:
+    """Seen in the live research: "Key Differences &amp; Comparison", a raw <title> with its entity not decoded."""
+    from dridh.research.web_capture import page_title
+
+    def titled(url, proxy=None, **_limits):  # noqa: ANN001
+        body = (b"<html><head><title>Comet vs. Chrome: Key Differences &amp; Comparison</title></head>"
+                b"<body><p>Comet runs an agent in the browser.</p></body></html>")
+        return Fetched(url=url, final_url=url, status=200, content_type="text/html", body=body, via_proxy=False)
+
+    record = run(project, web_evidence.capture_page, project, session_id="RS-001", url="https://comet.example/vs",
+                 quotes=["Comet runs an agent in the browser."], actor=ACTOR, fetcher=titled)
+    source = run(project, web_evidence.evidence.get, project, record["evidence_id"])["source"]
+    assert source["title"] == "Comet vs. Chrome: Key Differences & Comparison"
+    assert page_title("A &amp;amp; B") == "A & B" and page_title("") is None  # encoded twice; nothing
+    assert page_title("Key Differences &amp; Comparison") == "Key Differences & Comparison"  # older captures, when shown
+
+
 def test_a_web_capture_records_its_provenance_and_needs_verbatim_quotes(project) -> None:
     ref = capture(project, "https://vendor-a.example/pricing", ["Vendor A sells a hosted search service for web and mobile."])
     record = run(project, web_evidence.evidence.get, project, ref.split(".")[0], with_text=True)

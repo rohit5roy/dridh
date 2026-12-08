@@ -26,7 +26,7 @@
 # checksum-verified, and is unpacked into ~/.cache/dridh/fastembed (FASTEMBED_CACHE_PATH or XDG_CACHE_HOME change
 # that), so Code Reacher needs no Hugging Face access. A release without it, or an install from a checkout or a wheel,
 # leaves Dridh to download it on first use.
-#   --no-glow           do not install glow (the TUI reviewer then shows raw Markdown)
+#   --no-glow           do not install glow here; `dridh install` still installs it if it is missing
 #   --config-dir DIR    OpenCode configuration directory (default: OPENCODE_CONFIG_DIR or ~/.config/opencode)
 #   --no-configure      install the dridh command only; do not run `dridh install`
 #   --dry-run           show what `dridh install` would change, write nothing to the OpenCode configuration
@@ -159,7 +159,7 @@ elif [ -n "$model_archive" ]; then
 elif [ "$source_kind" = release ]; then row model install "from the release ($MODEL_ARCHIVE, checksum-verified) into $(model_cache_dir)"
 else row model later "Dridh downloads it on first use (only releases ship it; or use --model)"; fi
 
-if [ "$want_glow" -eq 0 ]; then row glow skip "--no-glow: the TUI reviewer shows raw Markdown"
+if [ "$want_glow" -eq 0 ]; then row glow skip "--no-glow: dridh install installs it if it is missing"
 elif have glow; then row glow ok "$(glow --version 2>/dev/null | head -1)"
 else row glow missing "will install glow $GLOW_VERSION"; plan+=(glow); fi
 

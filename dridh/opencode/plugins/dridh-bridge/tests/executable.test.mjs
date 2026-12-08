@@ -6,7 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
 
-const { resolveDridhExecutable, recordedExecutable, recordFiles, missingExecutableMessage } = await import(
+const { resolveDridhExecutable, resolveGlow, recordedExecutable, recordFiles, missingExecutableMessage } = await import(
   new URL("../dist/executable.js", import.meta.url)
 )
 const { BridgeClient } = await import(new URL("../dist/bridge-client.js", import.meta.url))
@@ -116,4 +116,17 @@ test("the bridge client resolves its executable the same way", (t) => {
   process.env.OPENCODE_CONFIG_DIR = join(root, "config", "opencode")
   assert.equal(new BridgeClient({ workspaceRoot: root }).executable, installed)
   assert.equal(new BridgeClient({ workspaceRoot: root, executable: "/explicit/dridh" }).executable, "/explicit/dridh")
+})
+
+test("glow is found as dridh is: DRIDH_GLOW, then the glow-bin that dridh install recorded, then PATH", (t) => {
+  const { root, plugin, home } = sandbox(t)
+  const installed = program(join(root, "share", "dridh", "bin", "glow"))
+  writeFileSync(join(plugin, "glow-bin"), installed + "\n")
+  const onPath = program(join(root, "path", "glow"))
+  const env = { HOME: home, PATH: join(root, "path") }
+  assert.equal(resolveGlow({ env, pluginDirectory: plugin }), installed, "the record, even with glow on OpenCode's PATH")
+  assert.equal(resolveGlow({ env: { ...env, DRIDH_GLOW: "/opt/glow" }, pluginDirectory: plugin }), "/opt/glow")
+  writeFileSync(join(plugin, "glow-bin"), "/no/longer/there/glow\n")
+  assert.equal(resolveGlow({ env, pluginDirectory: plugin }), onPath, "an unusable record falls back to PATH")
+  assert.equal(resolveGlow({ env: { HOME: home, PATH: "/nowhere" }, pluginDirectory: plugin }), "glow")
 })

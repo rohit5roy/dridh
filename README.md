@@ -34,7 +34,8 @@ curl -fsSL https://github.com/rohit5roy/dridh/releases/latest/download/install.s
 The installer checks everything first and shows its plan, then installs what is missing: the `dridh` command (through
 [uv](https://docs.astral.sh/uv/), with Python 3.13), local embeddings for code search (the model comes with the
 release, checksum-verified, into `~/.cache/dridh/fastembed`, so it needs no Hugging Face access), and
-[glow](https://github.com/charmbracelet/glow) for rendered documents. It adds the Dridh plugin and agents to your
+[glow](https://github.com/charmbracelet/glow) for rendered documents (`dridh install` also installs glow, pinned and
+checksum-verified, whenever it is missing, however Dridh was installed). It adds the Dridh plugin and agents to your
 OpenCode configuration, backing up every file it changes, and never changes your default agent. It finishes with
 `dridh doctor`. Add `--check` (after `bash -s --`) to see the plan without changing anything.
 
@@ -253,7 +254,7 @@ Commands print readable text in a terminal and JSON when piped; add `--json` to 
 - **An automatic update failed or waits**: `dridh update status` says why; the install output is in `dridh/update.log` in the OpenCode configuration. Run `dridh update` to try again.
 - **"modified" managed files**: you or another tool edited a Dridh file in the OpenCode configuration; run `dridh upgrade --force` (originals are backed up first).
 - **The model stops with a free-tier limit**: start a new session (`dridh start`); Dridh continues from its own saved state.
-- **The reviewer shows raw Markdown**: glow is not installed; run the installer again or install glow yourself.
+- **The reviewer shows raw Markdown**: glow could not be found; run `dridh install` again (it installs glow when missing), or set `DRIDH_GLOW` to its path.
 
 ## Licence
 

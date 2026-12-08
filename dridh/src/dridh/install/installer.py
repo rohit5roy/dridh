@@ -45,6 +45,7 @@ MANIFEST_VERSION = 1
 CONFIG_NAMES = ("opencode.json", "opencode.jsonc")
 PLUGIN_NAME = "dridh-bridge"
 EXECUTABLE_FILE = "dridh-bin"
+GLOW_FILE = "glow-bin"  # glow's absolute path, for the terminal panel's reader (install/glow.py)
 
 
 @dataclass(frozen=True)
@@ -219,13 +220,15 @@ def _dridh_executable() -> str:
     return str(Path(found).resolve()) if found else "dridh"
 
 
-def desired_files(layout: Layout, plugin_source: Path, agent_source: Path) -> dict[str, bytes]:
+def desired_files(layout: Layout, plugin_source: Path, agent_source: Path, glow: str | None = None) -> dict[str, bytes]:
     """Map every managed path, relative to the configuration directory, to its content."""
 
     desired: dict[str, bytes] = {}
     for relative, content in _plugin_files(plugin_source).items():
         desired[f"dridh/plugin/{PLUGIN_NAME}/{relative}"] = content
     desired[f"dridh/plugin/{PLUGIN_NAME}/{EXECUTABLE_FILE}"] = (_dridh_executable() + "\n").encode("utf-8")
+    if glow:
+        desired[f"dridh/plugin/{PLUGIN_NAME}/{GLOW_FILE}"] = (glow + "\n").encode("utf-8")
     for name, content in _agent_files(agent_source).items():
         desired[f"agents/dridh/{name}"] = content
     return desired
@@ -266,10 +269,11 @@ def plan_install(
     plugin_source: Path,
     agent_source: Path,
     strip_comments: bool = False,
+    glow: str | None = None,
 ) -> InstallPlan:
-    """Compute every change without writing anything."""
+    """Compute every change without writing anything. ``glow`` is glow's absolute path, recorded for the panel."""
 
-    desired = desired_files(layout, plugin_source, agent_source)
+    desired = desired_files(layout, plugin_source, agent_source, glow)
     manifest = _load_manifest(layout)
     managed: dict[str, str] = dict(manifest.get("files", {})) if manifest else {}
 

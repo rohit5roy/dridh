@@ -52,6 +52,7 @@ FEATURE = "order-intake"
 SESSIONS = (67, 21)            # the sessions list button
 FIRST_SESSION = (518, 215)     # the first session in the list
 SIDE_PANEL = (1245, 67)        # toggles the side panel; the Dridh tab opens by itself
+MESSAGE_BOX = (230, 650)       # the session's message box, under the conversation
 REVIEW_BUTTON = (618, 303)     # "Review the technical design" on the overview
 OUTLINE_ARCHITECTURE = (568, 450)  # "System Context and Architecture" in the outline
 DIAGRAM = (975, 265)           # the flowchart under that heading; a click opens it large
@@ -417,6 +418,11 @@ def main() -> int:
         step("21-journey-full-screen", sum(before) < 600 and sum(after) > 720,  # the send button, then the full-screen page over it
              f"the journey covers the whole window: send button rgb {before} before, {after} while full screen")
         keys("Escape", wait=2)
+        # The step-4 note was the person's to send (its text also kept the send button dark for step 21); cleared now
+        # so the research screens do not carry it.
+        click(MESSAGE_BOX, 1)
+        keys("ctrl+a")
+        keys("BackSpace", wait=1)
         click(JOURNEY_IN_DOCUMENT, 5)
         step("22-journey-to-document")
 
@@ -454,9 +460,9 @@ def main() -> int:
             return ""
 
         # 23a: the Dridh tab keeps one line about research and a button to the Research tab; no research cards here.
-        overview = bring_into_view(r"Open the Research tab")
+        overview = bring_into_view(r"Open Dridh - Research")
         summary = {"summary line": re.search(r"Research\W+\d+ sessions?", overview) is not None,
-                   "button": "Open the Research tab" in overview, "no cards on the overview": "Stopped by you" not in overview}
+                   "button": "Open Dridh - Research" in overview, "no cards on the overview": "Stopped by you" not in overview}
         step("23a-research-summary-on-overview", all(summary.values()), f"on screen {summary}")
         # 23b: All documents on the Dridh tab still has the Research group, with the stale dossier marked (§8.3).
         tree = bring_into_view(r"in review\W+stale", r"stale: its evidence changed")
@@ -634,11 +640,11 @@ def main() -> int:
 
         def decide_in_app(session: str, verb: str, label: str, reason: str = "", wrong_first: bool = False) -> tuple[bool, bool]:
             refused = True
-            if wrong_first:  # a wrong confirmation: refused, nothing recorded; then the person starts again
+            if wrong_first:  # a wrong confirmation: the dialog keeps it from Dridh and says so; nothing is recorded
                 wrong = f"{label.split('-')[0]}a-research-wrong-confirmation"
                 asked_wrong = decision_flow(session, verb, reason, f"{verb} something else", wrong)
                 refused = asked_wrong and state_of(session)["state"] == "IN_REVIEW" and re.search(
-                    r"did not match|Nothing was changed|type the confirmation exactly as shown", screen_text()) is not None
+                    r"Does not match|did not match|Nothing (?:was changed|is recorded)", screen_text()) is not None
                 step(wrong, refused, f"challenge shown {asked_wrong}; refused and nothing recorded {refused}")
                 keys("Escape", wait=2)
                 if "Request changes" not in screen_text():
@@ -781,7 +787,7 @@ def main() -> int:
         reasons = {k: v for k, v in json.loads(seeded.stdout).items() if k != "project"}
         payload = {r["session_id"]: r for r in (state().get("research") or {}).get("sessions") or []}
         time.sleep(6)
-        for letter, (reason, sid) in zip("abcde", reasons.items(), strict=False):  # each paused card, on its own screen
+        for letter, (reason, sid) in zip("abcdef", reasons.items(), strict=False):  # each paused card, on its own screen
             words = " ".join(payload[sid]["shown_as"].split(":")[0].split()[:4])
             detail = str(payload[sid].get("pause_detail") or "")[:30]
             either = re.escape(words) + (f"|{re.escape(detail)}" if detail else "")  # OCR can miss a one-word badge

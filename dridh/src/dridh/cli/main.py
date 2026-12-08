@@ -363,6 +363,25 @@ def _workspace_models(info: Any) -> dict[str, Any]:
         return {}
 
 
+def _glow(dry_run: bool) -> tuple[str | None, dict[str, Any]]:
+    """glow for the terminal panel's reader: found, or installed now (never on a dry run). Without it the reader shows
+    raw Markdown, so an install that cannot provide it stops here and says how to fix it."""
+    from dridh.install import glow
+
+    found = glow.find()
+    if found or dry_run:
+        return found, {"path": found, "installed": False} if found else {"path": None, "will_install": glow.GLOW_VERSION}
+    try:
+        path, installed = glow.ensure()
+    except glow.GlowUnavailable as exc:
+        typer.echo(json.dumps({"ok": False, "error": {
+            "code": "GLOW_UNAVAILABLE", "message": f"glow (document rendering in the terminal panel) is missing: {exc}",
+            "recovery": "Install glow (https://github.com/charmbracelet/glow), or set DRIDH_GLOW to its path, then run this again."}}),
+            err=True)
+        raise typer.Exit(EXIT_PREREQUISITE_MISSING) from exc
+    return path, {"path": path, "installed": installed}
+
+
 @app.command("install")
 def install_command(
     config_dir: str | None = CONFIG_DIR_OPTION,
@@ -374,17 +393,19 @@ def install_command(
     """Install the Dridh plugin, agent profiles and plugins entry into the OpenCode configuration."""
 
     layout = resolve_layout(config_dir, config_file)
+    glow_path, glow_info = _glow(dry_run)
     plan = plan_install(
         layout,
         plugin_source=default_plugin_source(),
         agent_source=default_agent_source(),
         strip_comments=strip_comments,
+        glow=glow_path,
     )
     if dry_run:
-        _emit({"mode": "dry-run", "changed": bool(plan.changes), "plan": plan.to_dict()})
+        _emit({"mode": "dry-run", "changed": bool(plan.changes), "plan": plan.to_dict(), "glow": glow_info})
         return
     result = apply_install(plan, force=force)
-    _emit({"mode": "apply", **result, "plan": plan.to_dict()})
+    _emit({"mode": "apply", **result, "plan": plan.to_dict(), "glow": glow_info})
 
 
 @app.command("upgrade")
@@ -412,18 +433,20 @@ def upgrade_command(
             err=True,
         )
         raise typer.Exit(EXIT_PREREQUISITE_MISSING)
+    glow_path, glow_info = _glow(dry_run)
     plan = plan_install(
         layout,
         plugin_source=default_plugin_source(),
         agent_source=default_agent_source(),
         strip_comments=strip_comments,
+        glow=glow_path,
     )
     versions = {"from_version": previous.get("dridh_version"), "to_version": dridh.__version__}
     if dry_run:
-        _emit({"mode": "dry-run", **versions, "changed": bool(plan.changes), "plan": plan.to_dict()})
+        _emit({"mode": "dry-run", **versions, "changed": bool(plan.changes), "plan": plan.to_dict(), "glow": glow_info})
         return
     result = apply_install(plan, force=force)
-    _emit({"mode": "apply", **versions, **result, "plan": plan.to_dict()})
+    _emit({"mode": "apply", **versions, **result, "plan": plan.to_dict(), "glow": glow_info})
 
 
 update_app = typer.Typer(
@@ -3179,4 +3202,8 @@ def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJE
                  f"dridh research request-changes {session} --reviewer <your name> --reason \"...\"",
                  f"dridh research reject {session} --reviewer <your name> --reason \"...\""]
                 if latest and latest["status"] == "IN_REVIEW" else [])
-    typer.echo(dump({"session": status, "dossier": latest, "text": text, "sections": sections, "commands": commands}))
+    from dridh.ui.mermaid import render_markdown
+
+    display, drawn, kept = render_markdown(text)  # the terminal reader: Mermaid drawn as text, as for feature documents
+    typer.echo(dump({"session": status, "dossier": latest, "text": text, "display": display,
+                     "diagrams": {"drawn": drawn, "source_only": kept}, "sections": sections, "commands": commands}))

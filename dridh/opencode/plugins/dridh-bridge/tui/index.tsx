@@ -19,7 +19,7 @@ import { useKeyboard as useKeyboardAlways } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import { execFile, spawn } from "node:child_process"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
-import { missingExecutableMessage, resolveDridhExecutable } from "../dist/executable.js"
+import { missingExecutableMessage, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
 import { readCliResult, WORKSPACE_NOT_FOUND } from "../dist/cli-result.js"
 
 type Json = any
@@ -43,10 +43,11 @@ function dridhJson(args: string[], cwd: string, timeout = 60_000): Promise<Json>
   })
 }
 
-// ------------------------------------------------------------------ glow (optional) and ANSI colour codes
+// ------------------------------------------------------------------ glow and ANSI colour codes
 
-/** Glow (https://github.com/charmbracelet/glow) renders markdown when it is on PATH or named by DRIDH_GLOW. */
-const glowBin = () => process.env.DRIDH_GLOW || "glow"
+/** Glow (https://github.com/charmbracelet/glow) renders markdown: DRIDH_GLOW, the path `dridh install` recorded
+ *  (it installs glow when missing), or PATH. */
+const glowBin = () => resolveGlow()
 
 function runGlow(markdown: string, width: number, mode: "dark" | "light"): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -899,7 +900,7 @@ export default Plugin.define({
       return (
         <box flexDirection="column">
           <text><span style={{ fg: colour() }}>{`${r().running ? "●" : r().state === "PAUSED" ? "⏸" : "○"} Research ${r().session_id}`}</span>
-            <span style={{ fg: c.muted }}>{`  ${r().shown_as} · ${r().step}`}</span></text>
+            <span style={{ fg: c.muted }}>{`  ${r().shown_as}${r().step_shown ? ` · ${r().step_shown}` : ""}`}</span></text>
           <text fg={c.muted}>{`  ${String(r().question).slice(0, 80)}`}</text>
           <Show when={r().disclosure && ["OPEN", "PAUSED"].includes(r().state)}><text fg={c.muted}>{`  ${String(r().disclosure).slice(0, 160)}`}</text></Show>
           <For each={r().summary ?? []}>{(line: string) => <text fg={c.muted}>{`  ${line}`}</text>}</For>
@@ -1681,6 +1682,9 @@ export default Plugin.define({
       const [view, setView] = createSignal<Json>(undefined)
       const [problem, setProblem] = createSignal<string>()
       const [rendered, setRendered] = createSignal<Seg[][]>()
+      // While glow renders, the reader says so; the stored Markdown is shown only when glow could not render it.
+      const [glowFailed, setGlowFailed] = createSignal(false)
+      const mode = () => (rendered() ? "glow" : glowFailed() ? "raw source: glow unavailable (run dridh install)" : "rendering…")
       let scroll: Json
       const load = () => dridhJson(["ui", "research-dossier", props.session], root()).then((v) => { setView(v); setProblem(undefined) })
         .catch((e) => setProblem((e as Error).message))
@@ -1688,7 +1692,8 @@ export default Plugin.define({
       createEffect(() => {
         const v = view()
         if (!v?.text) return
-        runGlow(v.text, Math.max(40, props.width() - 6), ctx.themeMode).then((out) => setRendered(parseAnsi(out))).catch(() => setRendered(undefined))
+        runGlow(v.display ?? v.text, Math.max(40, props.width() - 6), ctx.themeMode).then((out) => { setGlowFailed(false); setRendered(parseAnsi(out)) })
+          .catch(() => { setRendered(undefined); setGlowFailed(true) })
       })
       const inReview = () => view()?.dossier?.status === "IN_REVIEW"
       // While a decision's dialogs are open, the keys typed into them (a reviewer's name, a reason) must not reach this
@@ -1739,12 +1744,13 @@ export default Plugin.define({
               <text flexShrink={0}><span style={{ fg: c.heading }}><b>{`Research ${props.session} · revision ${view().dossier.revision}`}</b></span>
                 <span style={{ fg: view().dossier.status === "APPROVED" ? c.ok : view().dossier.status === "REJECTED" ? c.bad : c.warn }}>{`  ${String(view().dossier.status).replace("_", " ").toLowerCase()}`}</span>
                 <span style={{ fg: c.warn }}>{view().dossier.stale ? "  · stale: its evidence changed" : ""}</span></text>
-              <text fg={c.muted} flexShrink={0}>{`j/k scroll · r refresh · b research list${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""}`}</text>
+              <text fg={c.muted} flexShrink={0}>{`j/k scroll · r refresh · b research list${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""} · ${mode()}`}</text>
               <Show when={inReview() && view().dossier.stale}><text fg={c.warn} flexShrink={0}>Approval is blocked while cited evidence is stale; request changes or reject.</text></Show>
               {/* fills the space left and scrolls inside it; without shrinking it grows to the dossier's height and cannot scroll */}
               <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} flexShrink={1} minHeight={0} border borderColor={c.border} paddingLeft={1}>
                 <box flexDirection="column">
-                  <Show when={rendered()} fallback={<For each={String(view().text).split("\n")}>{(line: string) => <text fg={/^#{1,3}\s/.test(line) ? c.heading : c.text}>{line || " "}</text>}</For>}>
+                  <Show when={rendered()} fallback={<Show when={glowFailed()} fallback={<text fg={c.muted}>Rendering the dossier…</text>}>
+                    <For each={String(view().text).split("\n")}>{(line: string) => <text fg={/^#{1,3}\s/.test(line) ? c.heading : c.text}>{line || " "}</text>}</For></Show>}>
                     <For each={rendered()}>
                       {(line: Seg[]) => (
                         <text>

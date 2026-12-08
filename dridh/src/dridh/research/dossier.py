@@ -254,7 +254,9 @@ def _where(item: dict[str, Any] | None, excerpt: dict[str, Any] | None) -> str:
     if item["type"] == "CODE":
         lines = (excerpt or {}).get("locator", {}).get("lines") or source.get("lines")
         return f"`{source.get('path')}` {_span(lines)}".strip() + (" (uncommitted)" if item.get("uncommitted") else "")
-    title = source.get("title") or source.get("final_url") or source.get("url", "")
+    from dridh.research.web_capture import page_title
+
+    title = page_title(source.get("title")) or source.get("final_url") or source.get("url", "")
     return f"{title} ({source.get('registered_domain') or 'web page'})"
 
 

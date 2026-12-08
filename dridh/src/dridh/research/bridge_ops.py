@@ -126,12 +126,13 @@ def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]
     agent, opencode_session = _caller(request)
     operation, payload = request.operation, dict(request.payload or {})
     observation = payload.pop("observation", None)
+    caller_model = payload.pop("caller_model", None)  # set by the plugin from OpenCode's model.request, never by a model
     actor = f"agent:{agent}"
     if operation == "research.capabilities":
         return {**sessions.capabilities(workspace), "disclosure": disclosure.disclosure(workspace)}
     with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
         if operation == "research.start":
-            shown = disclosure.disclosure(workspace)
+            shown = disclosure.disclosure(workspace, disclosure.started_model(agent, caller_model))
             result = sessions.start(connection, workspace, question=str(payload.get("question", "")),
                                     mode=str(payload.get("mode", "")), actor=actor, new=payload.get("new") is True,
                                     model=shown, sources=[str(x) for x in payload.get("sources") or []])

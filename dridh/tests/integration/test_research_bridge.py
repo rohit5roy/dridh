@@ -184,6 +184,26 @@ def test_the_model_opencode_actually_calls_is_disclosed_before_it_receives_anyth
     assert switched["allowed"] is False and switched["sessions"] == [sid]
 
 
+def test_research_started_by_the_coordinator_discloses_the_model_its_researcher_inherits(project) -> None:
+    """Seen in the live research run: research.start disclosed "OpenCode default", so the Researcher's first call (on the
+    Coordinator's model, which OpenCode gives a subagent without a model of its own) was stopped as undisclosed, and
+    the conversation showed "Researcher failed". The plugin now passes the Coordinator's model with research.start."""
+    started = ok(call(project, "research.start", {"question": "Q", "mode": "codebase", "caller_model": "opencode-go/beam-contributor"},
+                      agent=COORDINATOR, session="ses_coordinator"))
+    assert started["disclosure"]["recipients"][0]["model"] == "opencode-go/beam-contributor"
+    assert "opencode-go/beam-contributor" in started["announce"]
+    assert model_request(project, "opencode-go/beam-contributor", conversation="ses_child")["allowed"] is True  # not stopped
+    assert model_request(project, "another/model", conversation="ses_child")["allowed"] is False  # a change still is
+
+
+def test_only_the_coordinators_research_start_uses_the_callers_model(project) -> None:
+    own = ok(call(project, "research.start", {"question": "Q1", "mode": "codebase", "caller_model": "opencode-go/x"}))
+    assert own["disclosure"]["recipients"][0]["model"] != "opencode-go/x"  # the Researcher itself: no parent to inherit
+    garbage = ok(call(project, "research.start", {"question": "Q2", "mode": "codebase", "new": True, "caller_model": ["x"]},
+                      agent=COORDINATOR, session="ses_coordinator"))
+    assert garbage["disclosure"]["recipients"][0]["model"] != ["x"]
+
+
 def test_the_model_check_reaches_only_the_research_a_conversation_can_reach(project) -> None:
     bound = ok(call(project, "research.start", {"question": "Q1", "mode": "codebase"}))["session_id"]
     ok(call(project, "research.plan", {"session_id": bound, "observation": {"state": "unset"},  # binds ses_researcher_0001

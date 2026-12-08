@@ -241,6 +241,29 @@ def test_each_budget_limit_pauses_at_the_limit_and_refuses_until_resumed(project
             sessions.require_open(connection, "RS-001", "agent")
 
 
+def test_a_pause_the_researcher_takes_itself_is_not_shown_as_a_limit_reached(project) -> None:
+    """Found reviewing the panels: the Researcher's own research.pause (taken when a limit is near) was shown as "a budget
+    limit was reached" beside a meter at 0 tokens. Only a limit Dridh measured says it was reached."""
+    start(project)
+    with tx(project) as connection:
+        sessions.agent_pause(connection, "RS-001", "agent", ["Which tests call refund()?"])
+    with tx(project) as connection:
+        own = sessions.status(connection, "RS-001")
+    assert own["shown_as"] == "Paused by the Researcher: a budget limit is near"
+    assert own["pause_detail"] == "Unanswered: Which tests call refund()?" and "still unanswered" in own["next"]
+    assert own["budget_shown"] is None  # nothing is near its limit: no meter claiming one was reached
+    start(project, "Q2", new=True)
+    with tx(project) as connection:
+        sessions.record_usage(connection, "RS-002", "tokens", json.loads(sessions.get(connection, "RS-002")["budget_json"])["max_total_tokens"])
+    with pytest.raises(DridhError, match="budget limit"):
+        with tx(project) as connection:
+            sessions.require_open(connection, "RS-002", "agent")
+    with tx(project) as connection:
+        measured = sessions.status(connection, "RS-002")
+    assert measured["shown_as"] == "Paused: a budget limit was reached"
+    assert measured["budget_shown"]["reason"] == "limit reached" and measured["budget_shown"]["percent"] == 100
+
+
 def test_captures_and_captured_size_and_duration_count_towards_the_budget(project) -> None:
     start(project)
     with tx(project) as connection:
@@ -577,6 +600,24 @@ def test_both_panels_read_the_same_research_status_from_ui_state(project) -> Non
         sessions.close(connection, "RS-001", "cli:person")
     after = research_summary(project)
     assert after["sessions"] == [] and after["closed"]["controls"] == []  # no control a closed session cannot use
+
+
+def test_the_research_list_puts_what_needs_the_person_first_and_says_each_state_once(project) -> None:
+    """From the UX review: stopped and open sessions were listed above dossiers waiting for a decision, and a card said
+    "Dossier in review · in review"."""
+    from dridh.ui.state import research_summary
+
+    for question in ("Q1", "Q2", "Q3", "Q4", "Q5"):
+        start(project, question, new=True)
+    with tx(project) as connection:
+        sessions.stop(connection, "RS-002", "cli:person")
+        connection.execute("UPDATE research_session SET state='IN_REVIEW' WHERE id='RS-003'")
+        connection.execute("UPDATE research_session SET state='APPROVED' WHERE id='RS-004'")
+    listed = research_summary(project)["sessions"]
+    assert [s["session_id"] for s in listed] == ["RS-003", "RS-002", "RS-005", "RS-001", "RS-004"]
+    shown = {s["session_id"]: s for s in listed}
+    assert shown["RS-003"]["step_shown"] is None and shown["RS-004"]["step_shown"] is None  # the state says it all
+    assert shown["RS-001"]["step_shown"] == shown["RS-001"]["step"] and shown["RS-002"]["step_shown"]
 
 
 def test_the_panels_show_what_the_research_established_by_classification() -> None:

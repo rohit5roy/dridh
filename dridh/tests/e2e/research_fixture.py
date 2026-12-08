@@ -108,7 +108,7 @@ def _project(project: Path):
 
 def lifecycle(project: Path) -> dict[str, str]:
     from dridh.research import executions, sessions
-    from dridh.state.store import StateStore
+    from dridh.state.store import RecordedRefusal, StateStore
 
     info = _project(project)
     out: dict[str, str] = {"project": str(project)}
@@ -122,8 +122,12 @@ def lifecycle(project: Path) -> dict[str, str]:
             executions.on_event(c, opencode_session_id=conversation, type_=executions.STARTED, seq=1, event_id="e1",
                                 continuous_from=1)
 
-        sid = opened("Is the refund path covered by tests?")  # the Researcher pauses itself at a budget limit
-        sessions.agent_pause(c, sid, ACTOR, ["Which tests call refund()?"])
+        sid = opened("Is the refund path covered by tests?")  # Dridh measures a limit reached: the next call pauses it
+        sessions.record_usage(c, sid, "tokens", json.loads(sessions.get(c, sid)["budget_json"])["max_total_tokens"])
+        try:
+            sessions.require_open(c, sid, ACTOR)
+        except RecordedRefusal:
+            pass
         out["budget"] = sid
         sid = opened("Where are refunds logged?")
         turn(sid, "conv-interrupted")
@@ -147,6 +151,9 @@ def lifecycle(project: Path) -> dict[str, str]:
                 executions.on_event(c, opencode_session_id=conversation, type_="session.execution.succeeded", seq=3,
                                     event_id="e3", continuous_from=1, source="replay")
             out[reason] = sid
+        sid = opened("Which tests call refund()?")  # the Researcher pauses itself near a limit, saying what is unanswered
+        sessions.agent_pause(c, sid, ACTOR, ["Which tests call refund()?"])
+        out["researcher_paused"] = sid
     return out
 
 
