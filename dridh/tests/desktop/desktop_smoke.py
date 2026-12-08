@@ -105,12 +105,14 @@ def main() -> int:
            "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local/share"),
            "XDG_STATE_HOME": str(home / ".local/state"), "XDG_CACHE_HOME": str(home / ".cache"), "DISPLAY": DISPLAY}
     xvfb = app_process = recorder = stub = None
+    recording: list[float] = []  # when --record started: each step's time in the video, to cut it by step
     code = 1
 
     def step(name: str, ok: bool = True, detail: object = "") -> None:
         shot = out / f"{name}.png"
         run(["import", "-window", "root", str(shot)], env=env)
-        steps.append({"step": name, "passed": ok, "detail": detail, "screenshot": shot.name})
+        steps.append({"step": name, "passed": ok, "detail": detail, "screenshot": shot.name,
+                      **({"at": round(time.time() - recording[0], 1)} if recording else {})})  # seconds into desktop.mp4
         print(f"{'PASS' if ok else 'FAIL'} {name} {detail}")
         if not ok:
             raise Failed(name)
@@ -252,6 +254,7 @@ def main() -> int:
             recorder = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "x11grab", "-video_size", f"{WIDTH}x{HEIGHT}",  # noqa: S603
                                          "-framerate", "20", "-i", DISPLAY, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                                          "-crf", "23", str(out / "desktop.mp4")], stdin=subprocess.PIPE, env=env)
+            recording.append(time.time())
         flags = ["--no-sandbox", "--disable-gpu", "--force-device-scale-factor=1", *(["--force-dark-mode"] if args.dark else []),
                  *([f"--remote-debugging-port={os.environ['DRIDH_SMOKE_CDP']}"] if os.environ.get("DRIDH_SMOKE_CDP") else [])]
         app_process = subprocess.Popen([str(app / "ai.opencode"), *flags],  # noqa: S603
@@ -415,7 +418,9 @@ def main() -> int:
         before = colour(SEND_BUTTON)
         click(JOURNEY_FULL_SCREEN, 3)
         after = colour(SEND_BUTTON)
-        step("21-journey-full-screen", sum(before) < 600 and sum(after) > 720,  # the send button, then the full-screen page over it
+        # the send button, then the full-screen page over it: a marked change of colour (white in the light theme, near
+        # black in the dark one)
+        step("21-journey-full-screen", sum(abs(a - b) for a, b in zip(before, after, strict=True)) > 150,
              f"the journey covers the whole window: send button rgb {before} before, {after} while full screen")
         keys("Escape", wait=2)
         # The step-4 note was the person's to send (its text also kept the send button dark for step 21); cleared now

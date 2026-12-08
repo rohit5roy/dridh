@@ -18,6 +18,7 @@
 #
 # Everything runs in containers for this machine's architecture (arm64 or amd64); DRIDH_TEST_ARCH=amd64|arm64 overrides.
 #   ./scripts/test-local.sh desktop-capture [PROJECT]  # every research screen of a real project in the desktop app
+#   ./scripts/test-local.sh site-media                 # the website's animations, from recordings (see cmd_site_media)
 #   ./scripts/test-local.sh searxng-up      # start a real SearXNG (JSON enabled) on 127.0.0.1:8888
 #   ./scripts/test-local.sh searxng-test    # run the live SearXNG test against it
 #   ./scripts/test-local.sh searxng-down    # stop it again
@@ -164,8 +165,30 @@ cmd_e2e() {
   # repository's .local-evidence (or E2E_EVIDENCE_DIR, which must be inside the repository).
   local evidence="${E2E_EVIDENCE_DIR:-$ROOT/.local-evidence/e2e}"
   case "$evidence" in "$ROOT"/*) ;; *) echo "E2E_EVIDENCE_DIR must be inside $ROOT" >&2; return 2 ;; esac
-  compose run --rm --no-deps -w /repo runner python3 dridh/tests/e2e/run_docker_e2e.py \
+  # E2E_TUI_RECORD=1 also records the terminal smoke's screen as it changes (tui-recording.jsonl), for the website.
+  compose run --rm --no-deps -w /repo -e E2E_TUI_RECORD runner python3 dridh/tests/e2e/run_docker_e2e.py \
     --evidence-dir "/repo/${evidence#"$ROOT"/}" --run-id "${E2E_RUN_ID:-local-$(date +%H%M%S)}"
+}
+
+cmd_site_media() {
+  # The website's four animations (docs/site/assets/media/), from recordings made by:
+  #   E2E_TUI_RECORD=1 E2E_EVIDENCE_DIR=$PWD/.local-evidence/e2e-media E2E_RUN_ID=media ./scripts/test-local.sh e2e
+  #   ./scripts/test-local.sh desktop --dark --record   (the smoke reads buttons for the light theme: a dark run can stop
+  #     after 18c; end the feature segment there, or at the last step it reached)
+  #   ./scripts/test-local.sh desktop-capture /repo/.local-evidence/live/project --dark --record
+  compose run --rm --no-deps test bash -lc '
+    set -euo pipefail
+    cd /repo; media=docs/site/assets/media; tui=.local-evidence/e2e-media/media/scenario; live=.local-evidence/live/screens-desktop
+    build() { uv run --no-project --quiet --with pillow==13.0.0 python3 scripts/site_media.py "$@"; }
+    build tui --recording $tui/tui-recording.jsonl --steps $tui/tui-screens/steps.json \
+      --segments 9-feature-overview:15-execution-lot-review,21a-run-running:22-automation-auto-release --out $media/feature-terminal.gif
+    build tui --recording $tui/tui-recording.jsonl --steps $tui/tui-screens/steps.json \
+      --segments 23a-research-summary-on-overview:26-research-stopped,34-research-approved-reader:34-research-approved-confirmation \
+      --out $media/research-terminal.gif
+    build video --video .local-evidence/desktop/desktop.mp4 --steps .local-evidence/desktop/steps.json \
+      --segments 2-dridh-tab-overview:9-approved,18b-run-running:18d-run-resumed --out $media/feature-desktop.gif
+    build video --video $live/capture.mp4 --steps $live/shots.json --segments research-tab-01:dossier-10 \
+      --out $media/research-desktop.gif'
 }
 
 cmd_searxng_up() {
@@ -325,19 +348,23 @@ desktop_run() {
 }
 
 cmd_desktop() {
-  # CI's desktop-e2e job: the real app on a virtual screen, Xvfb + xdotool + OCR.
+  # CI's desktop-e2e job: the real app on a virtual screen, Xvfb + xdotool + OCR. Extra options go to the smoke:
+  # --dark (the app's dark theme), --record (the screen to desktop.mp4, each step's time in steps.json).
   desktop_run '
     out=/repo/.local-evidence/desktop; rm -rf "$out"
-    python3.13 dridh/tests/desktop/desktop_smoke.py --app "$app" --dridh /tmp/venv/bin/dridh --out "$out"
+    python3.13 dridh/tests/desktop/desktop_smoke.py --app "$app" --dridh /tmp/venv/bin/dridh --out "$out" '"$*"'
     python3 .github/scripts/scan_secrets.py --paths "$out"'
 }
 
 cmd_desktop_capture() {
   # Every research screen of a real research project (default: the live-research run) in the real desktop app.
-  local project="${1:-/repo/.local-evidence/live/project}"
+  local project="${1:-/repo/.local-evidence/live/project}"  # then --dark, --record (capture.mp4), --feature-only
+  # A project under /tmp is copied there from .local-evidence first (one built in a container, where SQLite works,
+  # keeps that path as its root): e.g. desktop-capture /tmp/auto-release --feature-only --dark
   desktop_run '
     out=/repo/.local-evidence/live/screens-desktop; rm -rf "$out"
-    python3.13 dridh/tests/desktop/desktop_capture.py --app "$app" --dridh /tmp/venv/bin/dridh --project '"$project"' --out "$out"
+    case '"$project"' in /tmp/*) rm -rf '"$project"'; cp -a /repo/.local-evidence/$(basename '"$project"') '"$project"' ;; esac
+    python3.13 dridh/tests/desktop/desktop_capture.py --app "$app" --dridh /tmp/venv/bin/dridh --project '"$project"' --out "$out" '"${*:2}"'
     python3 .github/scripts/scan_secrets.py --paths "$out"'
 }
 
@@ -390,8 +417,9 @@ case "$command" in
   wheel) cmd_wheel ;;
   e2e) cmd_e2e ;;
   compat) cmd_compat "$@" ;;
-  desktop) cmd_desktop ;;
+  desktop) cmd_desktop "$@" ;;
   desktop-capture) cmd_desktop_capture "$@" ;;
+  site-media) cmd_site_media ;;
   searxng-up) cmd_searxng_up ;;
   searxng-test) cmd_searxng_test ;;
   searxng-down) cmd_searxng_down ;;

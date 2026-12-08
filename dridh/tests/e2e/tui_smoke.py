@@ -37,6 +37,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -200,12 +201,49 @@ class StepFailed(AssertionError):
     pass
 
 
+class Recorder:
+    """The screen as it changes, for the website's animations (--record): sampled every 0.2 s, each new frame kept as
+    one JSON line {"t": seconds since the start, "ansi": the screen}. It only reads the screen, as the steps do."""
+
+    def __init__(self, path: Path) -> None:
+        self.path, self.start = path, time.monotonic()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def begin(self) -> Recorder:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._thread.start()
+        return self
+
+    def at(self) -> float:
+        return round(time.monotonic() - self.start, 2)
+
+    def _run(self) -> None:
+        last = ""
+        with self.path.open("w", encoding="utf-8") as frames:
+            while not self._stop.is_set():
+                try:
+                    ansi = screen(ansi=True)
+                except Exception:  # noqa: BLE001 - the session may be between states; the next sample follows
+                    ansi = last
+                if ansi != last:
+                    frames.write(json.dumps({"t": self.at(), "ansi": ansi}) + "\n")
+                    frames.flush()
+                    last = ansi
+                self._stop.wait(0.2)
+
+    def end(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+
 class Smoke:
     def __init__(self, out: Path, *, require_side_by_side: bool = True, required_screenshots: tuple[str, ...] = FULL_REQUIRED_SCREENSHOTS) -> None:
         self.out = out
         self.require_side_by_side = require_side_by_side
         self.required_screenshots = required_screenshots
         self.steps: list[dict[str, str]] = []
+        self.recorder: Recorder | None = None  # --record: each step also says when it happened in the recording
 
     def save(self, name: str) -> None:
         text, ansi = screen(), screen(ansi=True)
@@ -229,6 +267,9 @@ class Smoke:
     def save_plain(self, name: str) -> None:
         """A screen without the side-by-side layout: Dridh's own prompt on the terminal, while OpenCode steps aside."""
         self._write(name, screen(), screen(ansi=True))
+
+    def _when(self) -> dict[str, float]:
+        return {"at": self.recorder.at()} if self.recorder else {}
 
     def save_failure(self, name: str, text: str) -> str | None:
         """Best-effort raw failure capture; never applies the successful screenshot layout guard."""
@@ -259,7 +300,7 @@ class Smoke:
                 except Exception as exc:  # noqa: BLE001 - optional screenshots never fail the smoke
                     print(f"--  {name}: state seen, screenshot skipped: {type(exc).__name__}: {exc}", flush=True)
                     return False
-                self.steps.append({"step": name, "saw": needle})
+                self.steps.append({"step": name, "saw": needle, **self._when()})
                 print(f"ok  {name}: {needle} (seen)", flush=True)
                 return True
             time.sleep(0.1)
@@ -286,7 +327,7 @@ class Smoke:
                         save_error = self.save_failure(f"{name}-FAILED", text)
                         suffix = f"\n{save_error}" if save_error else ""
                         raise StepFailed(f"{exc}\nLast screen:\n{text[-1500:]}{suffix}") from exc
-                self.steps.append({"step": name, "saw": needle})
+                self.steps.append({"step": name, "saw": needle, **self._when()})
                 print(f"ok  {name}: {needle}", flush=True)
                 return
             time.sleep(0.5)
@@ -319,6 +360,7 @@ def main() -> int:
     parser.add_argument("--multi-project", help="a delivered feature across two repositories (tests/e2e/multi_repo_fixture.py): merged from the panel")
     parser.add_argument("--merge-phrase", help="the confirmation `dridh deliver merge` asks for in --multi-project")
     parser.add_argument("--multi-only", action="store_true", help="only the --multi-project journey, from OpenCode's home screen (no model)")
+    parser.add_argument("--record", help="also record the screen as it changes to this file (JSON lines), for the website")
     args = parser.parse_args()
 
     opencode, dridh = Path(args.opencode).resolve(), Path(args.dridh).resolve()
@@ -392,6 +434,8 @@ def main() -> int:
         required = (FIRST_RUN_REQUIRED_SCREENSHOTS if args.first_run_only else MULTI_ONLY_REQUIRED_SCREENSHOTS if args.multi_only
                     else FULL_REQUIRED_SCREENSHOTS)
         smoke = Smoke(out, require_side_by_side=not light, required_screenshots=required)
+        if args.record:
+            smoke.recorder = Recorder(Path(args.record).resolve()).begin()
         raw_json = ('{"ok"', '"error":')
         try:
             if args.multi_only:
@@ -543,6 +587,8 @@ def main() -> int:
                 print(err.read_text()[-2000:], file=sys.stderr)
             return 1
         finally:
+            if smoke.recorder:
+                smoke.recorder.end()
             subprocess.run(["tmux", "kill-session", "-t", SESSION], capture_output=True, check=False)  # noqa: S603, S607
             (out / "steps.json").write_text(json.dumps({
                 "required_screenshots": list(smoke.required_screenshots),

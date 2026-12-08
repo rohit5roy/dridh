@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -39,6 +40,9 @@ def main() -> int:
     parser.add_argument("--dridh", required=True)
     parser.add_argument("--project", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--dark", action="store_true", help="the app's dark theme")
+    parser.add_argument("--feature-only", action="store_true", help="every screen of the Dridh - Feature tab, then stop")
+    parser.add_argument("--record", action="store_true", help="also record the screen to --out/capture.mp4 (ffmpeg), each shot's time in shots.json")
     args = parser.parse_args()
     app, dridh, project, out = Path(args.app), Path(args.dridh), Path(args.project).resolve(), Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -56,11 +60,13 @@ def main() -> int:
            "HOME": str(home), "XDG_CONFIG_HOME": str(local / "config"), "XDG_DATA_HOME": str(local / "share"),
            "XDG_STATE_HOME": str(local / "state"), "XDG_CACHE_HOME": str(local / "cache"), "DISPLAY": DISPLAY}
     shots: list[dict] = []
+    recording: list[float] = []  # when --record started
 
     def shot(name: str, detail: str = "") -> None:
         path = out / f"{len(shots) + 1:02d}-{name}.png"
         run(["import", "-window", "root", str(path)], env=env)
-        shots.append({"n": len(shots) + 1, "name": name, "file": path.name, "detail": detail})
+        shots.append({"n": len(shots) + 1, "name": name, "file": path.name, "detail": detail,
+                      **({"at": round(time.time() - recording[0], 1)} if recording else {})})  # seconds into capture.mp4
         print(f"shot {path.name} {detail}", flush=True)
         (out / "shots.json").write_text(json.dumps(shots, indent=2))
 
@@ -104,12 +110,14 @@ def main() -> int:
         return (int(found[1]), int(found[2]), int(found[3])) if found else (255, 255, 255)
 
     def dark_between(top: tuple[int, int] | None, bottom: tuple[int, int] | None) -> tuple[int, int] | None:
-        """A dark (contrast) button between two words, at the first one's left edge: its centre row and a point in it."""
+        """A contrast button between two words, below the first: what stands out from the page's background there
+        (black on the light theme, grey on the dark one). Returns a point inside it."""
         if top is None or bottom is None:
             return None
         x = bottom[0]
+        ground = colour((x, top[1] + 12))
         for y in range(top[1] + 12, bottom[1] - 8, 3):
-            if max(colour((x, y))) < 90:
+            if sum(abs(a - b) for a, b in zip(colour((x, y)), ground, strict=True)) > 120:
                 return (x + 20, y + 10)
         return None
 
@@ -125,7 +133,7 @@ def main() -> int:
             previous = text
             wheel(5, 6, at)
 
-    xvfb = app_process = None
+    xvfb = app_process = recorder = None
     code = 1
     try:
         installed = run([str(dridh), "install"], env=env, timeout=300)
@@ -139,7 +147,13 @@ def main() -> int:
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(2)
         log = (out / "app.log").open("w")
-        app_process = subprocess.Popen([str(app / "ai.opencode"), "--no-sandbox", "--disable-gpu", "--force-device-scale-factor=1"],  # noqa: S603
+        if args.record and shutil.which("ffmpeg"):
+            recorder = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "x11grab", "-video_size", f"{WIDTH}x{HEIGHT}",  # noqa: S603
+                                         "-framerate", "20", "-i", DISPLAY, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                                         "-crf", "23", str(out / "capture.mp4")], stdin=subprocess.PIPE, env=env)
+            recording.append(time.time())
+        app_process = subprocess.Popen([str(app / "ai.opencode"), "--no-sandbox", "--disable-gpu", "--force-device-scale-factor=1",
+                                        *(["--force-dark-mode"] if args.dark else [])],  # noqa: S603
                                        cwd=app, env=env, stdout=log, stderr=subprocess.STDOUT)
         deadline = time.time() + 600  # under emulation the app starts slowly
         while time.time() < deadline and not run(["xdotool", "search", "--name", "OpenCode"], env=env).stdout.strip():
@@ -158,6 +172,23 @@ def main() -> int:
         click(FIRST_SESSION, 15)
         click(SIDE_PANEL, 20)
         shot("dridh-tab")
+        if args.feature_only:
+            pages("feature-tab", PANEL_BODY)
+            # the corner badge's status dialog, and from it the evaluator's choice of provider
+            wheel(4, 60)
+            badge = find("attention", above=140)
+            if badge:
+                click(badge, 4)
+                shot("status-dialog")
+                change = find("Change")
+                if change:
+                    click(change, 4)
+                    shot("evaluator-dialog")
+                    run(["xdotool", "key", "Escape"], env=env)
+                    time.sleep(2)
+                run(["xdotool", "key", "Escape"], env=env)
+            code = 0
+            return code
         wheel(4, 60)
         for _ in range(20):  # the Dridh tab's one research line, with its button
             if "Open Dridh - Research" in screen_text():
@@ -176,10 +207,8 @@ def main() -> int:
         if start:
             click(start, 5)
             shot("start-research-dialog")
-            cancel = find("Cancel")
-            if cancel is None:
-                raise SystemExit("no Cancel button in the Start research dialog")
-            click(cancel, 3)
+            run(["xdotool", "key", "Escape"], env=env)  # OCR cannot read its Cancel on the dark theme
+            time.sleep(3)
         def dossier_row() -> tuple[tuple[int, int] | None, int | None]:
             """The first row under the Dossiers heading: its folder name ("001-WHICH-…/") when OCR reads it, else the
             row's middle, 39 px under the heading (OCR placed the row's "RS-001" label 30 px below where it is drawn)."""
@@ -212,6 +241,8 @@ def main() -> int:
         pages("dossier", DIALOG_BODY, limit=150)  # to the end: a real comparison dossier ran past 60 screens
         code = 0
     finally:
+        if recorder is not None:
+            recorder.communicate(b"q", timeout=30)  # ffmpeg finishes the file on q
         for process in (app_process, xvfb):
             if process is not None:
                 process.terminate()

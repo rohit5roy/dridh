@@ -30,6 +30,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl xz-utils procps git tmux fonts-dejavu-core \
+      ffmpeg gifsicle fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/*
 
 # Node.js 24, pinned and checksum-verified like the E2E image.

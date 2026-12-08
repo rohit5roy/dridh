@@ -10,7 +10,7 @@
 curl -fsSL https://github.com/rohit5roy/dridh/releases/latest/download/install.sh | bash
 ```
 
-![Dridh inside an OpenCode session: the conversation with the Coordinator, and the Dridh sidebar with the stages, documents, the open checklist and the next step](docs/site/assets/img/opencode-session-sidebar.png)
+![Dridh inside an OpenCode session: the conversation on the left, and the Dridh panel beside it with the stages, documents, a run paused by the person, automation, and the next step](docs/site/assets/img/opencode-session-sidebar.png)
 
 ## The problem
 
@@ -222,7 +222,7 @@ follows the app's light and dark themes. OpenCode's browser version does not loa
 
 ![Approving the technical design: Dridh shows what is approved and the phrase you type](docs/site/assets/img/desktop-approve-window.png)
 
-![The Coverage view: every approved flow with its story, state and proof, and the selected flow's ledger entry opened with g](docs/site/assets/img/opencode-coverage-ledger.png)
+![The Coverage view: every approved flow with its story, state, the test that proves it and its code, and the selected flow's details above](docs/site/assets/img/opencode-coverage-ledger.png)
 
 ![The Metrics view: stories and runs, and the Models by agent table showing which model each agent uses and why](docs/site/assets/img/opencode-metrics-models.png)
 

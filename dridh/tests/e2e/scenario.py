@@ -538,7 +538,9 @@ def tui_smoke_step(multi: dict[str, Any] | None = None) -> None:
     completed = subprocess.run(
         [str(Path(DRIDH).with_name("python")), "/opt/e2e/tui_smoke.py", "--opencode", OPENCODE,
          "--dridh", DRIDH, "--out", str(output), "--feature-project", str(project),
-         *(["--multi-project", str(multi["project"]), "--merge-phrase", multi["phrase"]] if multi else [])],
+         *(["--multi-project", str(multi["project"]), "--merge-phrase", multi["phrase"]] if multi else []),
+         # the screen as it changes, for the website's animations (E2E_TUI_RECORD; off in CI)
+         *(["--record", str(EVIDENCE / "tui-recording.jsonl")] if os.environ.get("E2E_TUI_RECORD") else [])],
         env=base_env(), capture_output=True, text=True, timeout=900, check=False,
     )
     (EVIDENCE / "tui-smoke.log").write_text(completed.stdout + completed.stderr, encoding="utf-8")
