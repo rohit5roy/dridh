@@ -60,7 +60,7 @@ def one(case_id: str, mode: str, question: str, model: str, args: argparse.Names
     home, project = work / "home", work / "project"
     home.mkdir(parents=True)
     _seed_opencode_auth(home)
-    env = {k: v for k, v in os.environ.items() if k != "OPENCODE_CONFIG_DIR"} | {"HOME": str(home)}
+    env = {k: v for k, v in os.environ.items() if k not in {"OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"}} | {"HOME": str(home)}
     dridh = str(Path(args.dridh).absolute())
     py = str(Path(dridh).with_name("python"))
     built = run([py, "-c", f"from dridh.research import benchmark; benchmark.build({case_id!r}, {str(project)!r})"], env)

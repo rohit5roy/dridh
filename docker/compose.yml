@@ -26,6 +26,9 @@ services:
       - venv:/opt/venv
     environment:
       DRIDH_OPENCODE_BIN: /opt/opencode-cli/node_modules/.bin/opencode
+      # GitHub's runners set XDG_CONFIG_HOME, and OpenCode (so Dridh) follows it: a test that moves HOME must clear it.
+      # Set here too, so a test that forgets fails locally as it would in CI.
+      XDG_CONFIG_HOME: /root/.config-ci
     # One-shot runs (`docker compose run --rm test …`); nothing listens here.
     command: ["bash"]
 

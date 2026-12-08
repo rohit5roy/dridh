@@ -112,7 +112,7 @@ def main() -> int:
     home = base / "home"
     home.mkdir()
     _seed_opencode_auth(home)
-    env = {k: v for k, v in os.environ.items() if k != "OPENCODE_CONFIG_DIR"} | {"HOME": str(home)}
+    env = {k: v for k, v in os.environ.items() if k not in {"OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"}} | {"HOME": str(home)}
     run([dridh, "install"], env)
     oc_env = env | {"OPENCODE_CONFIG_DIR": str(home / ".config" / "opencode"), "OPENCODE_DISABLE_AUTOUPDATE": "1"}
     chains = [args.model] if args.fallback else [[m] for m in args.model]

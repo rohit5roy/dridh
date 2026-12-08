@@ -338,8 +338,10 @@ def main() -> int:
             (other / f"mod{i:04d}.py").write_text(f"def f{i}(value):\n    return value + {i}\n")
         install_env = {**os.environ, "HOME": str(home)}
         # The parent E2E process points OpenCode at its shared config directory. This nested smoke needs a fresh installer
-        # config under its throwaway HOME, both to avoid touching the E2E install and to verify the installer record.
+        # config under its throwaway HOME, both to avoid touching the E2E install and to verify the installer record. A
+        # machine's XDG_CONFIG_HOME (GitHub's runners set one) would move it too: OpenCode, and so Dridh, would use it.
         install_env.pop("OPENCODE_CONFIG_DIR", None)
+        install_env.pop("XDG_CONFIG_HOME", None)
         install = subprocess.run([str(dridh), "install"], env=install_env,  # noqa: S603
                                  capture_output=True, text=True, timeout=300, check=False)
         if install.returncode != 0:

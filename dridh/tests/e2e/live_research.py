@@ -56,7 +56,7 @@ class Run:
         self.dridh = shutil.which("dridh") or "/opt/venv/bin/dridh"
         self.opencode = os.environ["DRIDH_OPENCODE_BIN"]
         key = json.loads(Path(args.auth).read_text())["opencode-go"]["key"]
-        self.env = {k: v for k, v in os.environ.items() if k != "OPENCODE_CONFIG_DIR"} | {
+        self.env = {k: v for k, v in os.environ.items() if k not in {"OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"}} | {
             "HOME": str(self.home), "OPENCODE_GO_KEY": key, "OPENCODE_DISABLE_AUTOUPDATE": "1"}
         self.oc_env = self.env | {"OPENCODE_CONFIG_DIR": str(self.home / ".config" / "opencode")}
 
