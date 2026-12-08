@@ -15,10 +15,12 @@
 #   ./scripts/test-local.sh e2e             # full-system Docker E2E from the host
 #   ./scripts/test-local.sh compat 2.2.5    # CI's opencode-compat job for one exact older OpenCode
 #   ./scripts/test-local.sh desktop         # CI's desktop-e2e job (amd64; emulated and slow on arm64 hosts)
+#   ./scripts/test-local.sh desktop-capture [PROJECT]  # every research screen of a real project in the desktop app
 #   ./scripts/test-local.sh searxng-up      # start a real SearXNG (JSON enabled) on 127.0.0.1:8888
 #   ./scripts/test-local.sh searxng-test    # run the live SearXNG test against it
 #   ./scripts/test-local.sh searxng-down    # stop it again
 #   ./scripts/test-local.sh live            # print the opt-in live-evaluation commands
+#   ./scripts/test-local.sh live-research [QUESTION]  # a real research session end to end, with screenshots (opt-in, costly)
 #   ./scripts/test-local.sh full            # build + lint + mandatory pytest + plugin + wheel
 #   ./scripts/test-local.sh clean [--caches] # remove disposable containers (and, with --caches, the caches too)
 set -euo pipefail
@@ -231,9 +233,10 @@ cmd_compat() {
   '
 }
 
-cmd_desktop() {
-  # CI's desktop-e2e job: the wheel in a clean venv, the newest OpenCode desktop
-  # app (AppImage, digest-verified, cached per release tag), Xvfb + xdotool + OCR.
+# The newest OpenCode desktop app (AppImage, digest-verified like CI, cached per release tag) and the wheel in a
+# clean venv, then $1 run inside the amd64 desktop container with $app and /tmp/venv/bin/dridh set.
+desktop_run() {
+  local inner="$1"
   mkdir -p "$ROOT/.local-evidence"
   compose run --rm --no-deps test bash -lc '
     set -euo pipefail
@@ -244,6 +247,17 @@ cmd_desktop() {
     DRIDH_SKIP_ASSET_BUILD=1 uv build --wheel --out-dir /repo/.local-evidence/dist >/dev/null 2>&1
     ls /repo/.local-evidence/dist
   '
+  # The AppImage is downloaded here, on the host: from inside Docker the release-asset host can be unreachable when
+  # Docker's resolver keeps returning one dead address first. The container checks the digest again.
+  local release tag url
+  release=$(curl -fsSL "https://api.github.com/repos/anomalyco/opencode/releases/latest")
+  tag=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])' <<<"$release")
+  url=$(python3 -c 'import json,sys; print(next(a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if a["name"] == "opencode-desktop-linux-x86_64.AppImage"))' <<<"$release")
+  if [ ! -s "$ROOT/.local-evidence/appimage/$tag/opencode.AppImage" ]; then
+    mkdir -p "$ROOT/.local-evidence/appimage/$tag"
+    curl -fsSL --retry 5 --retry-all-errors -o "$ROOT/.local-evidence/appimage/$tag/opencode.AppImage.part" "$url"
+    mv "$ROOT/.local-evidence/appimage/$tag/opencode.AppImage.part" "$ROOT/.local-evidence/appimage/$tag/opencode.AppImage"
+  fi
   compose build desktop
   compose run --rm --no-deps desktop bash -lc '
     set -euo pipefail
@@ -255,7 +269,7 @@ cmd_desktop() {
     test -n "$url" || { echo "$asset is missing from $repo $tag" >&2; exit 1; }
     app=/opt/appimage/$tag
     if [ ! -d "$app/squashfs-root" ]; then
-      rm -rf "$app"; mkdir -p "$app"; curl -fsSL -o "$app/opencode.AppImage" "$url"
+      rm -rf "$app"; mkdir -p "$app"; cp "/repo/.local-evidence/appimage/$tag/opencode.AppImage" "$app/opencode.AppImage"
       if [[ "$digest" == sha256:* ]]; then echo "${digest#sha256:}  $app/opencode.AppImage" | sha256sum --check
       else echo "warning: no published digest for $asset in $tag" >&2; fi
       chmod +x "$app/opencode.AppImage"
@@ -263,10 +277,42 @@ cmd_desktop() {
     fi
     echo "OpenCode desktop app under test: $tag"
     python3.13 -m venv /tmp/venv && /tmp/venv/bin/python -m pip install --quiet /repo/.local-evidence/dist/dridh-*.whl
-    out=/repo/.local-evidence/desktop; rm -rf "$out"
-    python3.13 dridh/tests/desktop/desktop_smoke.py --app "$app/squashfs-root" --dridh /tmp/venv/bin/dridh --out "$out"
-    python3 .github/scripts/scan_secrets.py --paths "$out"
+    app="$app/squashfs-root"
+    '"$inner"'
   '
+}
+
+cmd_desktop() {
+  # CI's desktop-e2e job: the real app on a virtual screen, Xvfb + xdotool + OCR.
+  desktop_run '
+    out=/repo/.local-evidence/desktop; rm -rf "$out"
+    python3.13 dridh/tests/desktop/desktop_smoke.py --app "$app" --dridh /tmp/venv/bin/dridh --out "$out"
+    python3 .github/scripts/scan_secrets.py --paths "$out"'
+}
+
+cmd_desktop_capture() {
+  # Every research screen of a real research project (default: the live-research run) in the real desktop app.
+  local project="${1:-/repo/.local-evidence/live/project}"
+  desktop_run '
+    out=/repo/.local-evidence/live/screens-desktop; rm -rf "$out"
+    python3.13 dridh/tests/desktop/desktop_capture.py --app "$app" --dridh /tmp/venv/bin/dridh --project '"$project"' --out "$out"
+    python3 .github/scripts/scan_secrets.py --paths "$out"'
+}
+
+cmd_live_research() {
+  # A real research session end to end, in containers: real SearXNG, the real Coordinator and Researcher on your
+  # model, Jev on OpenCode Go, and every terminal screen saved for review. Needs your OpenCode auth file (mounted
+  # read-only, never copied into the evidence). Costly and opt-in.
+  local question="${1:-Which browser is best for agentic capabilities?}"
+  local auth="${DRIDH_OPENCODE_AUTH_FILE:-$HOME/.local/share/opencode/auth.json}"
+  test -f "$auth" || { echo "no OpenCode auth file at $auth (opencode auth login, or set DRIDH_OPENCODE_AUTH_FILE)" >&2; return 2; }
+  cmd_searxng_up
+  sync_container
+  compose run --rm --no-deps -v "$auth:/run/secrets/opencode-auth.json:ro" -w /repo/dridh test \
+    uv run --no-project --with pillow==13.0.0 --with pyyaml==6.0.2 python tests/e2e/live_research.py \
+      --question "$question" --model "${LIVE_MODEL:-opencode-go/beam-contributor}" \
+      --jev-model "${LIVE_JEV_MODEL:-subq-savant-1.4-free}" --out /repo/.local-evidence/live --decide
+  python3 "$ROOT/.github/scripts/scan_secrets.py" --paths "$ROOT/.local-evidence/live"
 }
 
 cmd_full() {
@@ -303,10 +349,12 @@ case "$command" in
   e2e) cmd_e2e ;;
   compat) cmd_compat "$@" ;;
   desktop) cmd_desktop ;;
+  desktop-capture) cmd_desktop_capture "$@" ;;
   searxng-up) cmd_searxng_up ;;
   searxng-test) cmd_searxng_test ;;
   searxng-down) cmd_searxng_down ;;
   live) cmd_live ;;
+  live-research) cmd_live_research "$@" ;;
   full) cmd_full ;;
   clean) cmd_clean "$@" ;;
   *) usage; exit 2 ;;
