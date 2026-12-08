@@ -27,6 +27,7 @@
 # that), so Code Reacher needs no Hugging Face access. A release without it, or an install from a checkout or a wheel,
 # leaves Dridh to download it on first use.
 #   --no-glow           do not install glow here; `dridh install` still installs it if it is missing
+#   --no-searxng        do not prepare Dridh's own SearXNG (web search); the first web search prepares it instead
 #   --config-dir DIR    OpenCode configuration directory (default: OPENCODE_CONFIG_DIR or ~/.config/opencode)
 #   --no-configure      install the dridh command only; do not run `dridh install`
 #   --dry-run           show what `dridh install` would change, write nothing to the OpenCode configuration
@@ -46,7 +47,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-/nonexistent}")" 2>/dev/null && pwd || 
 LOCAL_BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"
 
 source_kind="auto"; source_value=""; config_args=(); configure=1; dry_run=0
-check_only=0; want_embeddings=1; want_glow=1; model_archive=""
+check_only=0; want_embeddings=1; want_glow=1; want_searxng=1; model_archive=""
 
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 say() { printf '==> %s\n' "$*"; }
@@ -101,6 +102,7 @@ while [ $# -gt 0 ]; do
     --no-embeddings) want_embeddings=0; shift ;;
     --model) [ $# -ge 2 ] || die "--model needs a dridh-embedding-model.tar.gz"; model_archive="$2"; shift 2 ;;
     --no-glow) want_glow=0; shift ;;
+    --no-searxng) want_searxng=0; shift ;;
     -h|--help) [ -f "$0" ] && awk 'NR>1 && /^set -euo/ {exit} NR>1 && /^#/ {sub(/^# ?/, ""); print}' "$0"; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
@@ -162,6 +164,11 @@ else row model later "Dridh downloads it on first use (only releases ship it; or
 if [ "$want_glow" -eq 0 ]; then row glow skip "--no-glow: dridh install installs it if it is missing"
 elif have glow; then row glow ok "$(glow --version 2>/dev/null | head -1)"
 else row glow missing "will install glow $GLOW_VERSION"; plan+=(glow); fi
+
+# Web search without setup: Dridh runs its own SearXNG, in Docker when it is running, otherwise natively (with uv).
+if [ "$want_searxng" -eq 0 ]; then row searxng skip "--no-searxng: the first web search prepares it"
+elif have docker && docker info >/dev/null 2>&1; then row searxng install "Dridh's own SearXNG: the pinned Docker image (127.0.0.1 only)"
+else row searxng install "Dridh's own SearXNG, natively (Docker is not running): a pinned source in its own Python environment"; fi
 
 if [ "$source_kind" = checkout ] && [ ! -f "$HERE/dridh/src/dridh/assets/plugin/dridh-bridge/dist/index.js" ]; then
   if have npm; then row node ok "$(node --version 2>/dev/null) (builds the OpenCode plugin)"
@@ -364,6 +371,13 @@ if [ "$configure" -eq 1 ]; then
     say "adding the Dridh plugin and agent profiles to the OpenCode configuration"
     "$dridh_bin" install ${config_args[@]+"${config_args[@]}"} >/dev/null
   fi
+fi
+
+# --- 6. web search without setup: Dridh's own SearXNG ------------------------------------------------------------
+# Not fatal: without it research still covers the codebase, and the first web search prepares it again.
+if [ "$want_searxng" -eq 1 ] && [ "$dry_run" -eq 0 ]; then
+  say "preparing Dridh's own SearXNG for web search"
+  "$dridh_bin" searxng install || say "note: SearXNG could not be prepared now (above); the first web search tries again, or run: dridh searxng install"
 fi
 
 if [ "$configure" -eq 0 ]; then

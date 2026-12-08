@@ -81,6 +81,8 @@ function useDridhState(env: Env, project: () => string) {
 /** Health problems already announced, per project, for as long as the app runs: the panel is re-created when dialogs and
  *  views change, and a problem that was there before must not pop up again over what the person is doing. */
 const ANNOUNCED = new Map<string, Set<string>>()
+/** Projects whose first-run Jev setup ran in this app session (`dridh jev first-run` itself asks only once per project). */
+const JEV_FIRST_RUN = new Set<string>()
 
 export function DridhPanel(props: { env: Env; session: MountedSession; screen: SessionScreen }) {
   const ui = props.env.ctx.ui
@@ -102,6 +104,11 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
     ANNOUNCED.set(project(), new Set(problems.map((c) => `${c.id}:${c.state}`)))
     if (fresh.length) {
       props.env.ctx.toast.show({ title: `Dridh: ${health.summary}`, description: `${`${fresh[0].label}: ${fresh[0].detail}`.slice(0, 140)}${fresh.length > 1 ? ` (and ${fresh.length - 1} more)` : ""}`, variant: "default" })
+    }
+    // The first health check also sets Jev up: what already works here is saved; otherwise the person is asked, once.
+    if (!JEV_FIRST_RUN.has(project())) {
+      JEV_FIRST_RUN.add(project())
+      void firstRunJev(props.env, project(), live.refresh)
     }
   })
   const openDocument = (stage: string, heading?: string) => { setFocus(heading); setOpen(stage) }
@@ -780,7 +787,28 @@ function Evaluator(props: { env: Env; project: string; jev: Json; refresh: () =>
 }
 
 /** Choose an evaluator in two steps: where Jev's advice comes from, then the model, a test with sample text, and whether it goes first. */
-function EvaluatorDialog(props: { env: Env; project: string; close: () => void; done: () => Promise<void> }) {
+/** The first health check of a project: Jev (`dridh jev first-run`): a provider that already works is saved and
+ *  announced, and when none does the evaluator picker opens with what was found here (asked once per project); then web
+ *  search (`dridh searxng first-run`): started if needed and asked one real search, its result announced. */
+async function firstRunJev(env: Env, project: string, refresh: () => Promise<void>) {
+  const { ctx, desk } = env
+  const reply = readReply<Json>(await desk.record({ project, args: ["jev", "first-run"] }).catch((e: unknown) => failure(e)))
+  if (!reply.ok) return
+  if (reply.data.status === "set_up") {
+    ctx.toast.show({ title: "Dridh: Jev is set up", description: reply.data.detail, variant: "success" })
+    void refresh()
+  }
+  if (reply.data.status === "needs_choice") {
+    ctx.dialogs.open((dialog) => <EvaluatorDialog env={env} project={project} intro={reply.data} close={() => dialog.close()} done={refresh} />)
+  }
+  // and web search: Dridh's own SearXNG (or the listed provider) is started if needed and asked one real search
+  const web = readReply<Json>(await desk.record({ project, args: ["searxng", "first-run"] }).catch((e: unknown) => failure(e)))
+  if (!web.ok) return
+  if (web.data.status === "ready") ctx.toast.show({ title: "Dridh: web search is ready", description: web.data.detail, variant: "success" })
+  if (web.data.status === "failed") ctx.toast.show({ title: "Dridh: web search is not working", description: `${web.data.detail} ${web.data.fix ?? ""}`.trim().slice(0, 240), variant: "error" })
+}
+
+function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close: () => void; done: () => Promise<void> }) {
   const { ctx, desk } = props.env
   const ui = ctx.ui
   const [view, setView] = createSignal<Json>()
@@ -834,7 +862,7 @@ function EvaluatorDialog(props: { env: Env; project: string; close: () => void; 
     <ui.Dialog title={preset() ? `${preset()!.label}: pick a model` : "Choose the evaluator"}
       description={preset() ? "Loaded from the provider. Nothing from your project is sent while testing." : "Where should Jev's advice come from? You can change this any time."} size="fit"
       footer={<>
-        <ui.Button variant="ghost" onClick={preset() ? () => setPreset(undefined) : props.close}>{preset() ? "Back" : "Cancel"}</ui.Button>
+        <ui.Button variant="ghost" onClick={preset() ? () => setPreset(undefined) : props.close}>{preset() ? "Back" : props.intro ? "Not now" : "Cancel"}</ui.Button>
         <Show when={preset()}>
           <ui.Button variant="neutral" busy={busy().startsWith("Testing")} disabled={!model().trim() || Boolean(busy())} onClick={() => void run()}>Test</ui.Button>
           <ui.Button variant="contrast" busy={busy() === "Saving…"} disabled={!model().trim() || Boolean(busy())} onClick={() => void save()}>{test() && !test().ok ? "Save anyway" : "Save"}</ui.Button>
@@ -843,6 +871,19 @@ function EvaluatorDialog(props: { env: Env; project: string; close: () => void; 
       <div class="dridh-dialog">
         <Show when={error()}><Problem error={error()!} /></Show>
         <Show when={!view() && !error()}><div class="dridh-muted"><ui.Loader size="small" /></div></Show>
+        <Show when={props.intro && !preset()}>
+          {/* opened by the first health check: why, and what is already on this machine */}
+          <div class="dridh-callout" role="note">
+            <strong>Set up Jev, Dridh's evaluator</strong>
+            <span class="dridh-small">Jev advises at each checkpoint; it never approves anything. {props.intro!.detail}</span>
+            <Show when={(props.intro!.found ?? []).length}>
+              <ul class="dridh-health">
+                <For each={props.intro!.found}>{(item: Json) => <li class="dridh-small">{item.label}: {item.why}</li>}</For>
+              </ul>
+            </Show>
+            <span class="dridh-muted dridh-small">Not now keeps the fixed fallback; Evaluator (Jev) → Change… opens this again.</span>
+          </div>
+        </Show>
         <Show when={view() && !preset()}>
           <div class="dridh-choices" role="list">
             <For each={view().presets}>

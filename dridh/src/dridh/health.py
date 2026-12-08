@@ -68,7 +68,7 @@ def _jev(info: WorkspaceInfo, live: bool) -> dict[str, str]:
     first = state["providers"][0]
     name = f"{first['name']} · {first['model']}"
     if not state["configured"]:
-        return _check("jev", "Jev evaluator", INFO, "Not set up: reviews use the fixed fallback, without Jev's advice.", "Optional: dridh jev setup")
+        return _check("jev", "Jev evaluator", INFO, "Not set up: reviews use the fixed fallback, without Jev's advice.", "Choose an evaluator: /dridh-evaluator in OpenCode, Evaluator (Jev) → Change… in the desktop app, or dridh jev setup.")
     if first["key"] == "missing":
         return _check("jev", "Jev evaluator", WARN, f"{name}: the key is not set.", f"Export {first['key_env'] or 'OPENCODE_PROVIDER_CREDENTIAL'} before starting OpenCode, or run dridh jev setup.")
     if live:
@@ -86,18 +86,30 @@ def _jev(info: WorkspaceInfo, live: bool) -> dict[str, str]:
 def _research(info: WorkspaceInfo, live: bool) -> dict[str, str]:
     """Which research this project can do: codebase research always; web research needs a search provider, which a live
     check asks one tiny question (no project data)."""
-    from dridh.research import search, sessions
+    from dridh.common.errors import DridhError
+    from dridh.research import search, searxng_local, sessions
 
-    caps = sessions.capabilities(info)
-    if not caps["web"]["available"]:
-        return _check("research", "Research", INFO, "Codebase research only: no web search provider is configured.",
-                      "Optional: add one under research.search in dridh.yaml (SearXNG, Brave, Tavily or Exa).")
-    names = ", ".join(f"{p['name']} ({p['kind']})" for p in caps["web"]["providers"])
+    providers, why = sessions.search_providers(info)
+    if not providers:  # information, not a fault: codebase research works; the fix says how to add web search
+        return _check("research", "Research", INFO, f"Codebase research only: {why}.",
+                      "Start Docker, or run `dridh searxng install --native`; or add a provider under research.search in "
+                      "dridh.yaml (SearXNG, Brave, Tavily or Exa).")
+    first = providers[0]
+    managed = searxng_local.is_managed(first)
+    names = "Dridh's own SearXNG" if managed else ", ".join(f"{p.name} ({p.kind})" for p in providers)
     if live:
-        provider = sessions.research_config(info).search.providers[0]
-        result = search.probe(provider, timeout=LIVE_PROBE_SECONDS)
+        try:
+            ready = searxng_local.resolve(first)
+        except DridhError as exc:
+            return _check("research", "Research", WARN, f"Web research via {names}: {exc.message}", exc.recovery or "")
+        result = search.probe(ready, timeout=max(LIVE_PROBE_SECONDS, 15.0) if managed else LIVE_PROBE_SECONDS)
         return _check("research", "Research", OK if result["ok"] else WARN,
                       f"Web research via {names}: {result['detail']}", result["fix"])
+    if managed:
+        state = searxng_local.status()
+        when = "running" if state["running"] else "starts when a search needs it" if state["prepared"] else \
+            "the first web search fetches it; `dridh searxng install` prepares it now"
+        return _check("research", "Research", OK, f"Codebase and web research via Dridh's own SearXNG ({state['how']}; {when}).")
     return _check("research", "Research", OK, f"Codebase and web research via {names}.")
 
 

@@ -171,6 +171,9 @@ def main() -> int:
         click(SESSIONS, 5)
         click(FIRST_SESSION, 15)
         click(SIDE_PANEL, 20)
+        if re.search(r"Set\s+up\s+Jev", screen_text()):  # the first health check asks for an evaluator: not now
+            run(["xdotool", "key", "Escape"], env=env)
+            time.sleep(3)
         shot("dridh-tab")
         if args.feature_only:
             pages("feature-tab", PANEL_BODY)

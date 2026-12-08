@@ -30,6 +30,8 @@ export const RECORD: readonly (readonly string[])[] = [
   ["repo", "move"],
   ["jev", "add"],
   ["jev", "use"],
+  ["jev", "first-run"], // the first health check: saves a provider that already works, or says what was found
+  ["searxng", "first-run"], // the first health check: starts the project's web search if needed and runs one real search
   ["feature", "create"],
   ["ideator", "start"],
   ["init", "--mode"],
@@ -57,6 +59,7 @@ export function permittedRecord(args: readonly string[]): boolean {
 export const SLOW: readonly (readonly string[])[] = [
   ["repo", "add"],
   ["repo", "clone"],
+  ["searxng", "first-run"], // the first web search can wait for the SearXNG image to download
 ]
 
 /** Decisions. Each one asks for the typed confirmation Dridh shows; the person types it in the app's dialog. */

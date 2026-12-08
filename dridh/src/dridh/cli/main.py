@@ -2897,6 +2897,62 @@ jev_app = typer.Typer(
 app.add_typer(jev_app, name="jev")
 
 
+searxng_app = typer.Typer(help="Dridh's own SearXNG: web search without setup (127.0.0.1 only; Docker, or a native install).",
+                          no_args_is_help=True)
+app.add_typer(searxng_app, name="searxng")
+
+
+@searxng_app.command("install")
+def searxng_install(native: bool = typer.Option(False, "--native", help="Install it natively, without Docker.")) -> None:
+    """Prepare it ahead of the first web search: the pinned Docker image, or the pinned source natively."""
+    from dridh.research import searxng_local
+
+    _emit(searxng_local.install(native=native), "searxng")
+
+
+@searxng_app.command("start")
+def searxng_start() -> None:
+    """Start it now (a web search also starts it); it stops by itself after 30 idle minutes."""
+    from dridh.research import searxng_local
+
+    url = searxng_local.ensure_running()
+    _emit({**searxng_local.status(), "detail": f"Dridh's SearXNG is answering at {url}."}, "searxng")
+
+
+@searxng_app.command("stop")
+def searxng_stop() -> None:
+    """Stop it; the next web search starts it again."""
+    from dridh.research import searxng_local
+
+    _emit({**searxng_local.stop(), "detail": "Dridh's SearXNG is stopped; the next web search starts it again."}, "searxng")
+
+
+@searxng_app.command("status")
+def searxng_status() -> None:
+    """How it would run here (Docker or native), whether it is ready, and whether it is running."""
+    from dridh.research import searxng_local
+
+    _emit(searxng_local.status(), "searxng")
+
+
+@searxng_app.command("first-run")
+def searxng_first_run(again: bool = typer.Option(False, "--again", help="Check again even if it worked before."),
+                      project: str = PROJECT_OPTION) -> None:
+    """At the first health check: start the project's web search if needed and run one real search (nothing about the
+    project), so research can search the web from the start, or say what to do."""
+    from dridh.research import searxng_local
+
+    _emit(searxng_local.first_run(_workspace(project), again=again), "searxng-first-run")
+
+
+@searxng_app.command("watch", hidden=True)
+def searxng_watch() -> None:
+    """Run by Dridh beside its SearXNG: stops it once it has been idle, then exits."""
+    from dridh.research import searxng_local
+
+    searxng_local.watch()
+
+
 def _jev_human_only() -> None:
     """Changing the provider changes where project summaries are sent, so only a person at a terminal does it."""
     from dridh.approvals.human_approval import refuse_agent_session
@@ -2924,6 +2980,16 @@ def jev_status(project: str = PROJECT_OPTION) -> None:
     from dridh.jev import providers
 
     _emit(providers.status(_workspace(project)), "jev-status")
+
+
+@jev_app.command("first-run")
+def jev_first_run(again: bool = typer.Option(False, "--again", help="Look again even if this project was set up or asked before."),
+                  project: str = PROJECT_OPTION) -> None:
+    """At the first health check: set Jev up from what already works here (a SystemOne key that answers is saved), or
+    say what was found so the panel can ask the person, once. Sends only sample text, never project data."""
+    from dridh.jev import providers
+
+    _emit(providers.first_run(_workspace(project), again=again), "jev-first-run")
 
 
 @jev_app.command("check")

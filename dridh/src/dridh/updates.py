@@ -276,6 +276,29 @@ def busy(ps_output: str | None = None, prefix: str | None = None, pid: int | Non
 # -------------------------------------------------------------------------------------------------- installing
 
 
+def prepare_searxng(prefix: str) -> bool:
+    """After an update: prepare the new release's pinned SearXNG in the background (the image, or the native install),
+    so the first web search does not wait for it. Only where Dridh's SearXNG was set up before (``install.sh
+    --no-searxng`` is respected), with the newly installed dridh, whose pins are the new ones. Never fails the update."""
+    import shutil
+
+    from dridh.research import searxng_local
+
+    if not (searxng_local.home() / "settings.yml").is_file():
+        return False
+    binary = Path(prefix) / "bin" / "dridh"
+    found = str(binary) if binary.is_file() else shutil.which("dridh")
+    if not found:
+        return False
+    try:
+        log = (searxng_local.home() / "after-update.log").open("ab")
+        subprocess.Popen([found, "searxng", "install"], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,  # noqa: S603
+                         start_new_session=True)
+    except OSError:
+        return False
+    return True
+
+
 @dataclass
 class Runtime:
     """What the updater touches outside itself; tests replace these."""
@@ -288,6 +311,7 @@ class Runtime:
     installed: Callable[[], str | None] = release_install
     latest: Callable[[], str | None] = latest_version
     prefix: str = field(default_factory=lambda: sys.prefix)
+    prepare: Callable[[str], bool] = prepare_searxng  # after a successful update, in the background
 
 
 def fetch_manifest(tag: str, runtime: Runtime) -> dict[str, Any] | None:
@@ -328,6 +352,8 @@ def install_release(version: str, base: Path, runtime: Runtime) -> dict[str, Any
         args = ["bash", str(path), "--release", tag, "--config-dir", str(base)]
         if not _has_embeddings(runtime):
             args.append("--no-embeddings")
+        if b"--no-searxng" in script:  # SearXNG is prepared after the update, in the background; an older script lacks the flag
+            args.append("--no-searxng")
         try:
             result = runtime.run(args, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS, check=False,
                                  stdin=subprocess.DEVNULL, cwd=work)
@@ -419,7 +445,7 @@ def auto(base: Path | None = None, runtime: Runtime | None = None, *, environ: d
             return {"action": "failed", "version": current, "latest": latest, "reason": outcome["error"]}
         _record(state, base, last_check=_now(), latest=latest, previous=current, current=latest, updated_at=_now(),
                 pending=None, last_error=None)
-        return {"action": "updated", "from": current, "version": latest}
+        return {"action": "updated", "from": current, "version": latest, "searxng_preparing": runtime.prepare(runtime.prefix)}
 
 
 def update_now(base: Path | None = None, runtime: Runtime | None = None, *,
@@ -460,7 +486,8 @@ def update_now(base: Path | None = None, runtime: Runtime | None = None, *,
             return {"ok": False, "action": "failed", "version": current, "latest": latest, "reason": outcome["error"]}
         _record(state, base, last_check=_now(), latest=latest, previous=current, current=latest, updated_at=_now(),
                 pending=None, last_error=None, held_back=None)
-        return {"ok": True, "action": "updated", "from": current, "version": latest}
+        return {"ok": True, "action": "updated", "from": current, "version": latest,
+                "searxng_preparing": runtime.prepare(runtime.prefix)}
 
 
 # ------------------------------------------------------------------------------------- migrated projects

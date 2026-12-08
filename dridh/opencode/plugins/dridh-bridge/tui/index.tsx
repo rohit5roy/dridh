@@ -198,6 +198,7 @@ export default Plugin.define({
           if (fresh.length) {
             ctx.ui.toast.show({ title: `Dridh: ${next.health.summary}`, message: `${`${fresh[0].label}: ${fresh[0].detail}`.slice(0, 140)}${fresh.length > 1 ? ` (and ${fresh.length - 1} more)` : ""}  /dridh-health shows all.`, variant: "warning", duration: 9000 })
           }
+          if (first) void firstRunJev(folder)
         }
         setState(next)
         setUnset(false)
@@ -294,6 +295,26 @@ export default Plugin.define({
     /** Folders re-indexed this session because their vectors were stale (never retried in a loop). */
     const reindexed = new Set<string>()
     const healthSeen = new Map<string, Set<string>>()  // the problems already announced per folder, so a toast is not repeated
+
+    /** Jev at the first health check (`dridh jev first-run`): what already works here is saved and announced; when none
+     *  does, a notice says what was found and how to choose. Asked once per project; no dialog over the conversation. */
+    async function firstRunJev(folder: string) {
+      const result = await dridhJson(["jev", "first-run"], folder).catch(() => undefined)
+      if (!result || folder !== root()) return
+      if (result.status === "set_up") {
+        ctx.ui.toast.show({ title: "Dridh: Jev is set up", message: result.detail, variant: "success", duration: 8000 })
+      } else if (result.status === "needs_choice") {
+        const found = (result.found ?? []).map((f: Json) => `${f.label} (${f.why})`).join("; ")
+        ctx.ui.toast.show({ title: "Dridh: set up Jev, the evaluator",
+          message: `${found ? `Found: ${found}. ` : "No evaluator was found here. "}Choose one with /dridh-evaluator. Until then reviews use the fixed fallback.`,
+          variant: "warning", duration: 15000 })
+      }
+      // and web search: Dridh's own SearXNG (or the listed provider) is started if needed and asked one real search
+      const web = await dridhJson(["searxng", "first-run"], folder, 180_000).catch(() => undefined)
+      if (!web || folder !== root()) return
+      if (web.status === "ready") ctx.ui.toast.show({ title: "Dridh: web search is ready", message: web.detail, variant: "success", duration: 8000 })
+      if (web.status === "failed") ctx.ui.toast.show({ title: "Dridh: web search is not working", message: `${web.detail} ${web.fix ?? ""}`.trim(), variant: "warning", duration: 15000 })
+    }
     /** The change fingerprint seen at the previous refresh (re-index once it holds still), and one whose update failed. */
     const changeSeen = new Map<string, string>()
     const failedFingerprint = new Map<string, string>()
@@ -1158,16 +1179,17 @@ export default Plugin.define({
                       </For>
                     </box>
                   </Show>
-                  <Show when={state()?.jev && (state().jev.needs_choice || state().jev.configured || state().jev.providers.length > 1)}>
+                  <Show when={state()?.jev}>{/* always: an evaluator that is not set up says so, and how to choose one */}
                     <box flexDirection="column">
                       <text fg={c.muted}>EVALUATOR (JEV)</text>
-                      <For each={state().jev.providers}>
+                      <For each={state().jev.providers.filter((p: Json) => p.base_url)}>
                         {(p: Json) => (
                           <text>{`${p.priority}  `}{String(p.name).padEnd(14)}{String(p.model).slice(0, 26).padEnd(28)}
                             <span style={{ fg: p.unreachable ? c.bad : p.last === "HEALTHY" ? c.ok : p.key === "missing" ? c.warn : c.muted }}>{p.unreachable ? "not reachable" : p.last === "HEALTHY" ? "reachable" : p.key === "missing" ? "key missing" : "not used yet"}</span></text>
                         )}
                       </For>
                       <Show when={state().jev.needs_choice}><text fg={c.warn}>{`⚠ ${state().jev.reason} Choose another: /dridh-evaluator`}</text></Show>
+                      <Show when={!state().jev.configured}><text fg={c.muted}>{"Jev, the evaluator, is not set up: reviews use the fixed fallback. Choose one: /dridh-evaluator"}</text></Show>
                     </box>
                   </Show>
                   <Show when={state()?.coverage}>

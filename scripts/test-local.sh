@@ -85,10 +85,11 @@ cmd_py() {
   mkdir -p "$ev"
   rm -f "$ev/pytest-category-a.xml" "$ev/pytest-containers.xml"  # never judge a previous run's results
   compose run --rm --no-deps test uv run --no-sync pytest -m "not live and not docker" -q -rs -p no:cacheprovider \
-    --ignore=tests/integration/test_story_containers.py --junitxml /repo/.local-evidence/pytest-category-a.xml || true
+    --ignore=tests/integration/test_story_containers.py --ignore=tests/integration/test_searxng_container.py \
+    --junitxml /repo/.local-evidence/pytest-category-a.xml || true
   rm -rf "$ev/pytest-containers-tmp"
   compose run --rm --no-deps runner uv run --no-sync pytest -m "not live and not docker" -q -rs -p no:cacheprovider \
-    --basetemp "$ev/pytest-containers-tmp" tests/integration/test_story_containers.py \
+    --basetemp "$ev/pytest-containers-tmp" tests/integration/test_story_containers.py tests/integration/test_searxng_container.py \
     --junitxml /repo/.local-evidence/pytest-containers.xml || true
   compose run --rm --no-deps -w /repo test python3 .github/scripts/summarize_results.py junit \
     .local-evidence/pytest-category-a.xml .local-evidence/pytest-containers.xml --json .local-evidence/summary-python.json

@@ -127,26 +127,38 @@ def _request(provider: ResearchSearchProviderConfig, query: str, limit: int,
                                   headers={**headers, "Content-Type": "application/json", **auth})
 
 
+PROBE_QUERY = "open source software"  # a query any working web search answers; nothing about the project
+
+
 def probe(provider: ResearchSearchProviderConfig, *, timeout: float = 5.0,
-          transport: Any = None) -> dict[str, Any]:
-    """One tiny search, for `dridh health --live`: does the provider answer with results? Nothing is recorded."""
+          transport: Any = None, query: str = PROBE_QUERY) -> dict[str, Any]:
+    """One real search, for health checks: does the provider answer with results, and (SearXNG) from which engines?
+    Nothing about the project is sent and nothing is recorded."""
     import time
+    from collections import Counter
 
     began = time.monotonic()
     try:
-        data = json.loads((transport or _transport)(_request(provider, "dridh health check", 1), timeout))
+        data = json.loads((transport or _transport)(_request(provider, query, 5), timeout))
         found = len(_results(provider, data))
+        engines = Counter(e for item in (data.get("results") or []) if isinstance(item, dict)
+                          for e in (item.get("engines") or [])) if provider.kind == "searxng" else Counter()
     except DridhError as exc:
         return {"ok": False, "detail": exc.message, "fix": exc.recovery or ""}
     except Exception as exc:  # noqa: BLE001 - every failure is explained, never raised
         what, fix = _failure(provider, exc)
         return {"ok": False, "detail": what, "fix": fix}
     seconds = time.monotonic() - began
+    down = _unresponsive(data) if provider.kind == "searxng" else []
     if not found:
-        down = _unresponsive(data)
         return {"ok": False, "detail": f"{provider.name} answered but found nothing"
-                + (f" ({len(down)} engines did not answer)" if down else ""), "fix": "Check its engines are enabled and reachable."}
-    return {"ok": True, "detail": f"{provider.name} answered in {seconds:.1f} s.", "fix": ""}
+                + (f": every engine failed ({'; '.join(down)})" if down else ""), "down": down,
+                "fix": "The search engines may be refusing this network: try again later, or add a Brave, Tavily or Exa "
+                       "key under research.search.providers in dridh.yaml." if down else "Check its engines are enabled and reachable."}
+    by = f" from {', '.join(engines)}" if engines else ""
+    return {"ok": True, "detail": f"{provider.name} found {found} results{by} in {seconds:.1f} s"
+            + (f" ({'; '.join(down)} did not answer)" if down else "") + ".", "fix": "", "results": found,
+            "engines": dict(engines), "down": down}
 
 
 def _results(provider: ResearchSearchProviderConfig, data: Any) -> list[dict[str, str]]:

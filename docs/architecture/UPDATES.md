@@ -72,6 +72,14 @@ script checks the wheel and the embedding model against their checksums and refr
 backing up anything it changes. The output goes to `dridh/update.log` in the OpenCode configuration. Afterwards Dridh
 checks that `dridh --version` reports the new version.
 
+Then, where Dridh's own SearXNG was set up (web search, [Research](RESEARCH-USE.md#web-research-setup)), the new
+`dridh searxng install` runs in the background to prepare the new release's pinned SearXNG: the image in Docker, or a
+native install beside the old one (each pinned version has its own Python environment, so a running SearXNG is never
+changed underneath; older ones are removed once none runs). The first web search after an update does not wait for it,
+and a SearXNG still running from before keeps answering until it idles out. Its output goes to
+`~/.local/share/dridh/searxng/after-update.log`. Where SearXNG was never set up (`install.sh --no-searxng`), nothing is
+done. The update passes `--no-searxng` to the release's `install.sh` so it is not prepared twice.
+
 Only installs made by the install command update themselves (their uv tool environment holds `uv-receipt.toml`). A
 checkout or development install is left alone. One updater runs at a time (a lock in the OpenCode configuration), so
 several OpenCode windows starting together do not collide.

@@ -279,6 +279,20 @@ def main() -> int:
         click(SESSIONS, 3)
         click(FIRST_SESSION, 6)
         click(SIDE_PANEL, 8)
+        # 1b: the first health check sets Jev up. This machine has no evaluator (no SystemOne key, no local model server),
+        # so the evaluator picker opens once, saying so; nothing is saved, and "Not now" keeps the fixed fallback.
+        asked = False
+        for _ in range(15):
+            if re.search(r"Set\s+up\s+Jev", screen_text()):
+                asked = True
+                break
+            time.sleep(2)
+        record = home / ".opencode" / "dridh" / "state" / "jev-first-run.json"
+        recorded = json.loads(record.read_text()) if record.is_file() else {}
+        jev_listed = state().get("jev", {}).get("configured")
+        step("1b-jev-first-run-asks", asked and dialog_open() and bool(recorded) and not jev_listed,
+             f"picker shown {asked}; recorded {sorted(recorded)}; configured {jev_listed}")
+        keys("Escape", wait=2)  # Not now
         step("2-dridh-tab-overview")
 
         click(REVIEW_BUTTON, 5)

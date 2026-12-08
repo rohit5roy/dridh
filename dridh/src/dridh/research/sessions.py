@@ -41,8 +41,9 @@ ALL_MODES = (*FIRST_RELEASE_MODES, *WEB_MODES, *GENERAL_MODES, *MARKET_MODES)
 SOURCES = ("web", "code", "provided")  # where a session's evidence comes from: public web pages, this code, the person
 IMPLIED_SOURCES = {"codebase": ("code",), "problem": ("code",), "build_vs_buy": ("web",), "market": ("web",),
                    "competitive": ("web",)}  # comparison, technology and feasibility say theirs
-WEB_SETUP = ("Add a web search provider under research.search in dridh.yaml (SearXNG, Brave, Tavily or Exa: a name, its "
-             "kind and the environment variable holding its key), then start again. Or research what this codebase or "
+WEB_SETUP = ("Start Docker (Dridh then runs its own SearXNG for web search), or run `dridh searxng install --native`; or "
+             "add a web search provider under research.search in dridh.yaml (SearXNG, Brave, Tavily or Exa: a name, its "
+             "kind and the environment variable holding its key). Then start again. Or research what this codebase or "
              "information you provide can establish.")
 REASON_TEXT = {
     "budget": "Paused: a budget limit was reached",
@@ -131,10 +132,24 @@ def researcher_installed() -> tuple[bool, str]:
     return False, "the installed Dridh has no Researcher agent; run `dridh install` (or `dridh upgrade`) to add it"
 
 
+def search_providers(workspace: WorkspaceInfo) -> tuple[list[Any], str]:
+    """The search providers in effect, and why there are none when there are none. A provider listed in dridh.yaml
+    always wins; with none listed, Dridh's own SearXNG (research.search.dridh_searxng, on by default) when it can run here."""
+    from dridh.research import searxng_local
+
+    config = research_config(workspace)
+    if config.search.providers:
+        return list(config.search.providers), ""
+    if not config.search.dridh_searxng:
+        return [], "research.search.dridh_searxng is false in dridh.yaml and no search provider is listed"
+    ok, why = searxng_local.available()
+    return ([searxng_local.provider()], "") if ok else ([], why)
+
+
 def capabilities(workspace: WorkspaceInfo) -> dict[str, Any]:
     """What this installation can research and how it is configured (§3.1). Read-only, no network."""
     config = research_config(workspace)
-    search = config.search.providers
+    search, no_web = search_providers(workspace)
     web = bool(search)
     installed, missing = researcher_installed()
     modes = []
@@ -144,14 +159,15 @@ def capabilities(workspace: WorkspaceInfo) -> dict[str, Any]:
         elif mode in FIRST_RELEASE_MODES or mode in GENERAL_MODES:
             available, why = True, ""
         elif mode in WEB_MODES or mode in MARKET_MODES:
-            available, why = web, "" if web else "needs a web search provider in dridh.yaml (research.search)"
+            available, why = web, "" if web else f"needs web search: {no_web}"
         else:
             available, why = True, ""
         modes.append({"mode": mode, "available": available, "reason": why})
     return {
         "available": installed, "reason": missing,
         "modes": modes,
-        "web": {"available": web, "providers": [{"name": p.name, "kind": p.kind} for p in search],
+        "web": {"available": web, "reason": no_web,
+                "providers": [{"name": p.name, "kind": p.kind, "dridh_runs_it": p.base_url == "dridh://searxng"} for p in search],
                 "fallback": config.search.fallback,
                 "proxy": bool(config.web.proxy.url)},
         "budget": config.budget.model_dump(),
@@ -239,7 +255,7 @@ def _sources(workspace: WorkspaceInfo, mode: str, sources: list[str] | None) -> 
     if unknown:
         raise _error("Unknown evidence source.", f"got {', '.join(unknown)}; use {', '.join(SOURCES)}")
     chosen = list(dict.fromkeys(stated or IMPLIED_SOURCES.get(mode, ())))
-    if "web" in chosen and not research_config(workspace).search.providers:
+    if "web" in chosen and not search_providers(workspace)[0]:
         raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE,
                          "This research needs public web sources, and no web search provider is configured, so the "
                          "Researcher could not find or capture any. No session was opened.",

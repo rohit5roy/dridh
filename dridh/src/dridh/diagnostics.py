@@ -194,7 +194,7 @@ def check_jev(project: Path | None) -> Check | None:
     if state["needs_choice"]:
         return Check("jev", "Jev evaluator", WARN, f"{summary}; it did not answer the last few times.", "Run `dridh jev check`, then `dridh jev setup` to choose another.")
     if not state["configured"]:
-        return Check("jev", "Jev evaluator", WARN, "not set up; reviews use the fixed fallback without Jev's advice.", "Run `dridh jev setup` (optional).")
+        return Check("jev", "Jev evaluator", WARN, "not set up; reviews use the fixed fallback without Jev's advice.", "Choose an evaluator: run `dridh jev setup`, or /dridh-evaluator in OpenCode.")
     if first["key"] == "missing":
         return Check("jev", "Jev evaluator", WARN, f"{summary}.", f"Export {first['key_env'] or 'OPENCODE_PROVIDER_CREDENTIAL'} or run `dridh jev setup`.")
     return Check("jev", "Jev evaluator", PASS, summary)
@@ -265,6 +265,25 @@ def check_docker(run: Runner) -> Check:
     return Check("docker", "Docker", PASS, f"daemon {_first_line(completed.stdout)}")
 
 
+def check_searxng() -> Check:
+    """Dridh's own SearXNG, the web search a project gets without setup: can it run here, and is it ready?"""
+    from dridh.research import searxng_local
+
+    try:
+        state = searxng_local.status()
+    except Exception as exc:  # noqa: BLE001 - a diagnostic must report, never raise
+        return Check("searxng", "Web search (Dridh's SearXNG)", WARN, f"could not be checked: {type(exc).__name__}.", "")
+    if state["how"] is None:
+        return Check("searxng", "Web search (Dridh's SearXNG)", WARN,
+                     "neither Docker nor a native install is available, so research can search only the codebase.",
+                     "Start Docker, or run `dridh searxng install --native`; or add a provider under research.search in dridh.yaml.")
+    if not state["prepared"]:
+        return Check("searxng", "Web search (Dridh's SearXNG)", PASS,
+                     f"{state['how']}: the image is fetched by the first web search.", "Run `dridh searxng install` to fetch it now.")
+    return Check("searxng", "Web search (Dridh's SearXNG)", PASS,
+                 f"{state['how']}, ready{', running' if state['running'] else ''}; engines {', '.join(state['engines'])}.")
+
+
 def check_credentials(env: Mapping[str, str]) -> Check:
     present = [name for name in CREDENTIAL_NAMES if env.get(name)]
     auth_file = Path(env.get("OPENCODE_AUTH_FILE") or Path.home() / ".local" / "share" / "opencode" / "auth.json")
@@ -289,7 +308,8 @@ def run_checks(
     jev = check_jev(project)
     if jev is not None:
         checks.append(jev)
-    checks += [*check_sqlite(), *check_optional_packages(), check_git(run), check_glow(env, run), check_docker(run), check_credentials(env)]
+    checks += [*check_sqlite(), *check_optional_packages(), check_git(run), check_glow(env, run), check_docker(run), check_searxng(),
+               check_credentials(env)]
     return checks
 
 

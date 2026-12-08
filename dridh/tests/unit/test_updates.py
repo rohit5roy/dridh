@@ -34,6 +34,8 @@ class Fake:
         self.slept = 0
         self.installed_version: str | None = None
         self.latest: str | None = None  # where GitHub's latest-release link leads (None: offline)
+        self.prepared: list[str] = []  # the dridh prefixes asked to prepare SearXNG after an update
+        self.searxng_set_up = False
 
     def fetch(self, url: str) -> bytes | None:
         self.fetched.append(url)
@@ -65,8 +67,12 @@ class Fake:
         def sleep(_seconds: float) -> None:
             self.slept += 1
 
+        def prepare(prefix: str) -> bool:
+            self.prepared.append(prefix)
+            return self.searxng_set_up
+
         return updates.Runtime(fetch=self.fetch, run=self.run, processes=self.processes, sleep=sleep, clock=lambda: clock,
-                               installed=lambda: release, latest=lambda: self.latest, prefix="/opt/dridh-tool")
+                               installed=lambda: release, latest=lambda: self.latest, prefix="/opt/dridh-tool", prepare=prepare)
 
     @property
     def install_runs(self) -> list[list[str]]:
@@ -175,7 +181,8 @@ def test_a_migrating_release_installs_itself_automatically(base: Path) -> None:
 def test_a_safe_newer_release_installs_itself_with_its_own_install_script(base: Path) -> None:
     fake = Fake(release_files("0.13.1"), installs="0.13.1")
     result = updates.auto(base, fake.runtime(), environ=NO_ENV)
-    assert result == {"action": "updated", "from": "0.13.0", "version": "0.13.1"}
+    assert result == {"action": "updated", "from": "0.13.0", "version": "0.13.1", "searxng_preparing": False}
+    assert fake.prepared == ["/opt/dridh-tool"]  # the new release's dridh, after it is installed
     (args,) = fake.install_runs
     assert args[2:] == ["--release", "v0.13.1", "--config-dir", str(base)]  # glow too, before Dridh is replaced
     state = updates.load_state(base)
@@ -365,3 +372,48 @@ def test_one_updater_at_a_time(tmp_path: Path) -> None:
 def test_health_reports_the_version_and_that_updates_are_automatic(base: Path) -> None:
     state, detail, _fix = updates.health_check(base, NO_ENV)
     assert state == "ok" and "Dridh 0.13.0" in detail and "automatically" in detail
+
+
+def test_a_successful_update_prepares_the_new_releases_searxng_in_the_background(base: Path) -> None:
+    fake = Fake(release_files("0.13.1"), installs="0.13.1")
+    fake.searxng_set_up = True
+    assert updates.auto(base, fake.runtime(), environ=NO_ENV)["searxng_preparing"] is True
+    fake.prepared.clear()
+    failed = Fake(release_files("0.13.1"), installs="0.13.1")
+    failed.install_exit = 1
+    assert updates.auto(base, failed.runtime(), environ=NO_ENV)["action"] == "failed" and failed.prepared == []
+
+
+def test_preparing_searxng_runs_the_new_dridh_only_where_searxng_was_set_up(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import time
+
+    monkeypatch.setenv("DRIDH_SEARXNG_HOME", str(tmp_path / "searxng"))
+    prefix = tmp_path / "tool"
+    (prefix / "bin").mkdir(parents=True)
+    seen = tmp_path / "seen.txt"
+    (prefix / "bin" / "dridh").write_text(f'#!/bin/sh\necho "$@" > {seen}\n')
+    (prefix / "bin" / "dridh").chmod(0o755)
+    assert updates.prepare_searxng(str(prefix)) is False and not seen.exists()  # never set up (install.sh --no-searxng)
+    from dridh.research import searxng_local
+
+    searxng_local.ensure_settings()
+    assert updates.prepare_searxng(str(prefix)) is True
+    for _ in range(50):
+        if seen.exists():
+            break
+        time.sleep(0.1)
+    assert seen.read_text().strip() == "searxng install"
+
+
+def test_a_script_that_knows_no_searxng_is_told_to_leave_it_to_the_background_and_an_older_one_is_not(base: Path) -> None:
+    """The release's install.sh would prepare SearXNG itself; the update does that after, in the background. A rollback
+    runs an older install.sh, which would refuse a flag it does not know."""
+    files = release_files("0.13.1")
+    files[updates.release_url("v0.13.1", "install.sh")] = b"#!/bin/bash\n# --no-searxng   do not prepare Dridh's SearXNG\n"
+    fake = Fake(files, installs="0.13.1")
+    assert updates.auto(base, fake.runtime(), environ=NO_ENV)["action"] == "updated"
+    assert fake.install_runs[0][-1] == "--no-searxng"
+    older = Fake(release_files("0.13.2"), installs="0.13.2")
+    assert updates.update_now(base, older.runtime())["action"] == "updated"
+    (run,) = older.install_runs
+    assert "--no-searxng" not in run

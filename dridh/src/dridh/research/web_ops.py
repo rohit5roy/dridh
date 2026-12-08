@@ -10,13 +10,14 @@ from dridh.workspace.layout import WorkspaceInfo
 
 
 def _web_available(workspace: WorkspaceInfo) -> Any:
-    from dridh.research.sessions import research_config
+    from dridh.research.sessions import research_config, search_providers
 
     config = research_config(workspace)
-    if not config.search.providers:
+    providers, why = search_providers(workspace)
+    if not providers:
         raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "Web research is not available in this installation.",
-                         recovery="Configure a search provider under research.search in dridh.yaml, or research the "
-                                  "codebase instead.")
+                         recovery=(why or "Configure a search provider under research.search in dridh.yaml")
+                         + ". Or research the codebase instead.")
     return config
 
 
@@ -32,10 +33,13 @@ def dispatch(connection: sqlite3.Connection, workspace: WorkspaceInfo, operation
         return comparison.score(connection, session_id, actor)
     config = _web_available(workspace)
     if operation == "research.search":
-        from dridh.research import search
+        from dridh.research import search, searxng_local
+        from dridh.research.sessions import search_providers
 
+        # Dridh's own SearXNG is started here when it is not running (it stops by itself when idle)
+        chosen = [searxng_local.resolve(p) for p in search_providers(workspace)[0]]
         return search.search(connection, session_id=session_id, query=str(payload.get("query", "")),
-                             providers=list(config.search.providers), fallback=config.search.fallback, actor=actor,
+                             providers=chosen, fallback=config.search.fallback, actor=actor,
                              limit=int(payload.get("limit", 10)), filters=dict(payload.get("filters") or {}))
     if operation == "research.capture":
         from dridh.research import web_capture, web_evidence

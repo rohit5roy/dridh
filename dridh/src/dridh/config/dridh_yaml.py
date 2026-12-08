@@ -313,6 +313,9 @@ class ResearchSearchConfig(BaseModel):
 
     providers: list[ResearchSearchProviderConfig] = Field(default_factory=list)
     fallback: bool = False  # by default only the first provider ever receives a query
+    # With no provider listed, web research uses the SearXNG Dridh runs on this machine (research/searxng_local.py);
+    # false keeps the project to codebase research.
+    dridh_searxng: bool = True
 
 
 class ResearchWebProxyConfig(BaseModel):

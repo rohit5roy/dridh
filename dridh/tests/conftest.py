@@ -29,6 +29,20 @@ def no_ambient_xdg_config():  # type: ignore[no-untyped-def]
 
 
 @pytest.fixture(scope="session", autouse=True)
+def searxng_home(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
+    """Dridh's own SearXNG keeps its settings, secret and state under the user's data folder; tests use their own."""
+    import os
+
+    saved = os.environ.get("DRIDH_SEARXNG_HOME")
+    os.environ["DRIDH_SEARXNG_HOME"] = str(tmp_path_factory.mktemp("searxng"))
+    yield
+    if saved is None:
+        os.environ.pop("DRIDH_SEARXNG_HOME", None)
+    else:
+        os.environ["DRIDH_SEARXNG_HOME"] = saved
+
+
+@pytest.fixture(scope="session", autouse=True)
 def stand_in_glow(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
     """`dridh install` installs glow when it is missing (install/glow.py); tests never download it. A stand-in named by
     DRIDH_GLOW is what every install in a test finds, unless the test sets its own."""

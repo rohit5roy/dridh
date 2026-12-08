@@ -20,13 +20,13 @@ a feature.
 
 **Kinds of research (`--mode`):** `codebase` (how this code behaves) and `problem` (why something goes wrong here) use
 this code; `comparison`, `technology` and `feasibility` use the sources you name; `build_vs_buy`, `market` and
-`competitive` use public web pages and need a web search provider.
+`competitive` use public web pages and need web search, which Dridh provides itself (its own SearXNG, below).
 
 **Where the evidence comes from (`--source`)**, for comparison, technology and feasibility: `web` (public pages),
 `code` (this repository) and `provided` (what you give the Researcher in the conversation); repeat for several. Research
-that needs the web is refused **before a session opens** when no web search provider is configured, with how to add one
-(see Web research setup below): such a session could not find or capture any source. A comparison of things in this
-codebase, or of information you provide, works without one.
+that needs the web is refused **before a session opens** when web search cannot run here (no Docker and no native
+SearXNG, and no provider listed), with how to fix that (see Web research setup below): such a session could not find or
+capture any source. A comparison of things in this codebase, or of information you provide, works without it.
 
 ## What leaves your machine
 
@@ -228,6 +228,30 @@ The release that adds research upgrades each project's database the first time i
 `dridh update rollback` restores the projects it upgraded. See [Updates](UPDATES.md).
 
 ## Web research setup
+
+**Nothing to set up.** With no provider listed, research searches through **Dridh's own SearXNG**, which Dridh runs on
+this machine:
+
+- reachable only from 127.0.0.1, with its own random secret (in `~/.local/share/dridh/searxng/`, readable by you only);
+- JSON answers on, and the engines that answered real automated queries when this release was made: Brave, Yahoo and
+  DuckDuckGo (Google, Qwant and Bing refused them). Three independent engines, so one refusing does not stop a search;
+- in Docker when Docker is running (a pinned image), otherwise natively from a pinned, checksum-verified source in its
+  own Python environment (installed with uv);
+- prepared by `install.sh` (skip with `--no-searxng`), started by the first web search, stopped after 30 idle minutes.
+
+The first health check of a project (when a panel first opens it) starts it and runs one real search, nothing about the
+project, and says how many results came back and from which engines, or what to do: start Docker, run
+`dridh searxng install --native`, or, if every engine refuses your network, add a Brave, Tavily or Exa key below.
+
+| Command | What |
+|---|---|
+| `dridh searxng status` | Docker or native, prepared, running, its engines |
+| `dridh searxng install [--native]` | Prepare it now (the image, or the native install) |
+| `dridh searxng start`, `dridh searxng stop` | By hand; a search starts it anyway |
+| `dridh searxng first-run [--again]` | Start it and run one real search, as the first health check does |
+
+To use your own provider instead, list it; a listed provider always wins. `research.search.dridh_searxng: false` keeps a
+project to codebase research.
 
 ```yaml
 research:
