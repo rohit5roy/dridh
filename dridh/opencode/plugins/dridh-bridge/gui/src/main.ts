@@ -22,8 +22,10 @@ import HELPER from "./confirm.py?raw"
 
 /** The installed plugin directory, where the installer records the dridh command (dridh-bin). */
 function pluginDirectory(): string {
+  // OpenCode's own rule, as the installer's: OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode, else ~/.config/opencode
   const configured = process.env.OPENCODE_CONFIG_DIR?.trim()
-  const base = configured && isAbsolute(configured) ? configured : join(homedir(), ".config", "opencode")
+  const xdg = process.env.XDG_CONFIG_HOME?.trim()
+  const base = configured && isAbsolute(configured) ? configured : xdg && isAbsolute(xdg) ? join(xdg, "opencode") : join(homedir(), ".config", "opencode")
   return join(base, "dridh", "plugin", "dridh-bridge")
 }
 

@@ -6,7 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
 
-const { resolveDridhExecutable, resolveGlow, recordedExecutable, recordFiles, missingExecutableMessage } = await import(
+const { resolveDridhExecutable, resolveGlow, recordedExecutable, recordFiles, missingExecutableMessage, opencodeConfigDir } = await import(
   new URL("../dist/executable.js", import.meta.url)
 )
 const { BridgeClient } = await import(new URL("../dist/bridge-client.js", import.meta.url))
@@ -129,4 +129,11 @@ test("glow is found as dridh is: DRIDH_GLOW, then the glow-bin that dridh instal
   writeFileSync(join(plugin, "glow-bin"), "/no/longer/there/glow\n")
   assert.equal(resolveGlow({ env, pluginDirectory: plugin }), onPath, "an unusable record falls back to PATH")
   assert.equal(resolveGlow({ env: { HOME: home, PATH: "/nowhere" }, pluginDirectory: plugin }), "glow")
+})
+
+test("the OpenCode configuration directory follows OpenCode's own rule, XDG_CONFIG_HOME included", () => {
+  assert.equal(opencodeConfigDir({ OPENCODE_CONFIG_DIR: "/c", XDG_CONFIG_HOME: "/x", HOME: "/h" }), "/c")
+  assert.equal(opencodeConfigDir({ XDG_CONFIG_HOME: "/x", HOME: "/h" }), join("/x", "opencode"))
+  assert.equal(opencodeConfigDir({ XDG_CONFIG_HOME: "relative", HOME: "/h" }), join("/h", ".config", "opencode"))
+  assert.ok(recordFiles({ XDG_CONFIG_HOME: "/x", HOME: "/h" }, "/p").includes(join("/x", "opencode", "dridh", "plugin", "dridh-bridge", "dridh-bin")))
 })

@@ -7,7 +7,7 @@
  *
  *   1. DRIDH_BIN, when set: an explicit choice is used as given.
  *   2. The `dridh-bin` file beside dist/ and tui/, then the one under the OpenCode configuration directory
- *      (OPENCODE_CONFIG_DIR, or ~/.config/opencode, the same rule as the installer). A recorded value is used only
+ *      (OPENCODE_CONFIG_DIR, $XDG_CONFIG_HOME/opencode or ~/.config/opencode, the installer's and OpenCode's rule). A recorded value is used only
  *      when it is an absolute path to an executable file; anything else (a bare "dridh", a path that no longer
  *      exists) is skipped rather than trusted.
  *   3. The first executable `dridh` on PATH.
@@ -40,11 +40,20 @@ export function isExecutableFile(path: string): boolean {
   }
 }
 
+/** Where OpenCode reads its global configuration, by its own rule (the installer's too): OPENCODE_CONFIG_DIR, else
+ *  $XDG_CONFIG_HOME/opencode (an absolute one), else ~/.config/opencode. */
+export function opencodeConfigDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const configured = env.OPENCODE_CONFIG_DIR?.trim()
+  if (configured) return configured
+  const xdg = env.XDG_CONFIG_HOME?.trim()
+  if (xdg && isAbsolute(xdg)) return join(xdg, "opencode")
+  return env.HOME ? join(env.HOME, ".config", "opencode") : undefined
+}
+
 /** The dridh-bin (or another record) files to consult, nearest first. */
 export function recordFiles(env: NodeJS.ProcessEnv = process.env, pluginDirectory = defaultPluginDirectory(), name = EXECUTABLE_FILE): string[] {
   const files = [join(pluginDirectory, name)]
-  const configured = env.OPENCODE_CONFIG_DIR?.trim()
-  const base = configured ? configured : env.HOME ? join(env.HOME, ".config", "opencode") : undefined
+  const base = opencodeConfigDir(env)
   if (base && isAbsolute(base)) {
     const installed = join(base, "dridh", "plugin", "dridh-bridge", name)
     if (!files.includes(installed)) files.push(installed)

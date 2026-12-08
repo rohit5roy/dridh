@@ -26,6 +26,7 @@ import platform
 import shutil
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -134,12 +135,24 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def opencode_config_dir(env: Mapping[str, str] | None = None) -> Path:
+    """Where OpenCode reads its global configuration, by its own rule: OPENCODE_CONFIG_DIR, else
+    $XDG_CONFIG_HOME/opencode (an absolute XDG_CONFIG_HOME, as the XDG specification requires), else ~/.config/opencode.
+    Installing anywhere else would put Dridh where OpenCode never looks."""
+    env = os.environ if env is None else env
+    if configured := env.get("OPENCODE_CONFIG_DIR"):
+        return Path(configured).expanduser()
+    xdg = env.get("XDG_CONFIG_HOME", "")
+    if xdg and Path(xdg).is_absolute():
+        return Path(xdg) / "opencode"
+    return Path.home() / ".config" / "opencode"
+
+
 def resolve_layout(config_dir: str | Path | None = None, config_file: str | None = None) -> Layout:
     """Resolve the configuration directory and the file Dridh updates."""
 
     if config_dir is None:
-        configured = os.environ.get("OPENCODE_CONFIG_DIR")
-        base = Path(configured) if configured else Path.home() / ".config" / "opencode"
+        base = opencode_config_dir()
     else:
         base = Path(config_dir)
     base = base.expanduser()

@@ -49,8 +49,12 @@ def main() -> int:
     exclude.parent.mkdir(parents=True, exist_ok=True)
     kept = exclude.read_text() if exclude.is_file() else ""
     exclude.write_text(kept + "".join(f"{entry}\n" for entry in ("/.config/", "/.local/", "/.cache/", "/.pki/", "/.bun/", "/.npm/") if entry not in kept))
-    env = {**os.environ, "HOME": str(home), "DISPLAY": DISPLAY}
-    env.pop("OPENCODE_CONFIG_DIR", None)
+    # The app's profile, OpenCode's configuration and every other XDG folder stay inside the container, as in
+    # desktop_smoke.py: Electron's profile on the host-shared project folder left the window black.
+    local = Path("/tmp/desktop-capture")
+    env = {**{k: v for k, v in os.environ.items() if k not in ("OPENCODE_CONFIG_DIR", "NODE_OPTIONS")},
+           "HOME": str(home), "XDG_CONFIG_HOME": str(local / "config"), "XDG_DATA_HOME": str(local / "share"),
+           "XDG_STATE_HOME": str(local / "state"), "XDG_CACHE_HOME": str(local / "cache"), "DISPLAY": DISPLAY}
     shots: list[dict] = []
 
     def shot(name: str, detail: str = "") -> None:
@@ -112,7 +116,7 @@ def main() -> int:
         installed = run([str(dridh), "install"], env=env, timeout=300)
         if installed.returncode != 0:
             raise SystemExit(f"dridh install failed: {installed.stderr[-400:]}")
-        opencode_json = home / ".config" / "opencode" / "opencode.json"
+        opencode_json = local / "config" / "opencode" / "opencode.json"  # where OpenCode and dridh install both look
         settings = json.loads(opencode_json.read_text()) if opencode_json.is_file() else {}
         opencode_json.write_text(json.dumps({**settings, "enabled_providers": []}, indent=2))  # nothing can reach a model
         run(["git", "config", "--global", "--add", "safe.directory", "*"], env=env)
@@ -165,7 +169,7 @@ def main() -> int:
             wheel(5, 2)
         else:
             raise SystemExit("no dossier row on the Research tab")
-        pages("dossier", DIALOG_BODY, limit=60)
+        pages("dossier", DIALOG_BODY, limit=150)  # to the end: a real comparison dossier ran past 60 screens
         code = 0
     finally:
         for process in (app_process, xvfb):

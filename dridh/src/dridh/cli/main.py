@@ -103,7 +103,7 @@ PROJECT_OPTION = typer.Option(
     help="Workspace root (the project that holds .opencode/dridh/). Default: the nearest directory at or above the current one "
          "that holds a Dridh workspace, else the nearest Git root, else the current directory.",
 )
-CONFIG_DIR_OPTION = typer.Option(None, "--config-dir", help="OpenCode configuration directory. Defaults to OPENCODE_CONFIG_DIR or ~/.config/opencode.")
+CONFIG_DIR_OPTION = typer.Option(None, "--config-dir", help="OpenCode configuration directory. Defaults to OpenCode's own: OPENCODE_CONFIG_DIR, $XDG_CONFIG_HOME/opencode or ~/.config/opencode.")
 CONFIG_FILE_OPTION = typer.Option(None, "--config-file", help="opencode.json or opencode.jsonc, when both exist.")
 DRY_RUN_OPTION = typer.Option(False, "--dry-run", help="Show the exact changes without writing anything.")
 FORCE_OPTION = typer.Option(False, "--force", help="Replace or remove files Dridh does not manage. Originals are backed up first.")

@@ -318,7 +318,13 @@ def test_environment_and_default_select_the_configuration_directory(tmp_path: Pa
     monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(custom))
     assert resolve_layout().config_dir == custom.resolve()
     monkeypatch.delenv("OPENCODE_CONFIG_DIR")
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert resolve_layout().config_dir == (tmp_path / "home" / ".config" / "opencode").resolve()
+    # OpenCode's own rule: with XDG_CONFIG_HOME set it reads $XDG_CONFIG_HOME/opencode, so Dridh installs there too
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    assert resolve_layout().config_dir == (tmp_path / "xdg" / "opencode").resolve()
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative/xdg")  # not absolute: ignored, as the XDG specification says
     assert resolve_layout().config_dir == (tmp_path / "home" / ".config" / "opencode").resolve()
 
 
