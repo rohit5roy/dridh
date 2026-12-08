@@ -287,7 +287,7 @@ def test_health_says_which_research_this_project_can_do_and_a_live_check_asks_th
     answers = {"ok": b'{"results": [{"url": "https://a.example", "title": "A", "content": "x"}]}', "html": b"<html>"}
     clean_env.setattr(search, "_transport", lambda request, timeout: answers["ok"])
     live = by_id(health(info, live=True))["research"]
-    assert live["state"] == "ok" and "local answered" in live["detail"]
+    assert live["state"] == "ok" and "local found 1 result in" in live["detail"]  # a real search: how many came back
     clean_env.setattr(search, "_transport", lambda request, timeout: answers["html"])
     live = by_id(health(info, live=True))["research"]
     assert live["state"] == "warn" and "not with JSON" in live["detail"] and "search.formats" in live["fix"]

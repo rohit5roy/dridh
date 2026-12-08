@@ -44,6 +44,7 @@ def _get(url: str, path: str) -> bytes:
 @pytest.fixture()
 def searxng(tmp_path, monkeypatch):  # type: ignore[no-untyped-def]
     monkeypatch.setenv("DRIDH_SEARXNG_HOME", str(tmp_path / "searxng"))
+    monkeypatch.delenv("DRIDH_SEARXNG", raising=False)
     subprocess.run(["docker", "rm", "-f", sx.CONTAINER], capture_output=True, check=False, timeout=60)  # noqa: S607
     real = sx._healthy  # noqa: SLF001
 

@@ -69,6 +69,7 @@ services:
       - venv:/opt/venv
     environment:
       DRIDH_OPENCODE_BIN: /opt/opencode-cli/node_modules/.bin/opencode
+      XDG_CONFIG_HOME: /root/.config-ci  # as GitHub's runners set one (see the test service)
       # the images these tests build and run follow the architecture under test, as everything else here does
       DOCKER_DEFAULT_PLATFORM: ${DOCKER_DEFAULT_PLATFORM:-}
     command: ["bash"]

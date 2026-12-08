@@ -159,7 +159,7 @@ def capabilities(workspace: WorkspaceInfo) -> dict[str, Any]:
         elif mode in FIRST_RELEASE_MODES or mode in GENERAL_MODES:
             available, why = True, ""
         elif mode in WEB_MODES or mode in MARKET_MODES:
-            available, why = web, "" if web else f"needs web search: {no_web}"
+            available, why = web, "" if web else f"needs a web search provider: {no_web}"
         else:
             available, why = True, ""
         modes.append({"mode": mode, "available": available, "reason": why})

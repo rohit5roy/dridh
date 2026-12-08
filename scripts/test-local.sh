@@ -72,8 +72,10 @@ cmd_py() {
   sync_container
   # OPENCODE_CONFIG_DIR is left alone: the container has no developer config,
   # so capability detection behaves like a clean CI runner.
+  # The runner service: the same image, with the host's Docker, as CI's Python job has (a test that behaves differently
+  # where Docker runs, such as Dridh's own SearXNG becoming available, then fails here as it would in CI).
   if [ "$#" -gt 0 ]; then
-    compose run --rm --no-deps test uv run --no-sync pytest "$@"
+    compose run --rm --no-deps runner uv run --no-sync pytest "$@"
     return
   fi
   # The whole mandatory suite, judged exactly as CI judges it: JUnit, then
@@ -84,7 +86,7 @@ cmd_py() {
   local ev="$ROOT/.local-evidence"
   mkdir -p "$ev"
   rm -f "$ev/pytest-category-a.xml" "$ev/pytest-containers.xml"  # never judge a previous run's results
-  compose run --rm --no-deps test uv run --no-sync pytest -m "not live and not docker" -q -rs -p no:cacheprovider \
+  compose run --rm --no-deps runner uv run --no-sync pytest -m "not live and not docker" -q -rs -p no:cacheprovider \
     --ignore=tests/integration/test_story_containers.py --ignore=tests/integration/test_searxng_container.py \
     --junitxml /repo/.local-evidence/pytest-category-a.xml || true
   rm -rf "$ev/pytest-containers-tmp"

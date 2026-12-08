@@ -156,7 +156,7 @@ def probe(provider: ResearchSearchProviderConfig, *, timeout: float = 5.0,
                 "fix": "The search engines may be refusing this network: try again later, or add a Brave, Tavily or Exa "
                        "key under research.search.providers in dridh.yaml." if down else "Check its engines are enabled and reachable."}
     by = f" from {', '.join(engines)}" if engines else ""
-    return {"ok": True, "detail": f"{provider.name} found {found} results{by} in {seconds:.1f} s"
+    return {"ok": True, "detail": f"{provider.name} found {found} result{'' if found == 1 else 's'}{by} in {seconds:.1f} s"
             + (f" ({'; '.join(down)} did not answer)" if down else "") + ".", "fix": "", "results": found,
             "engines": dict(engines), "down": down}
 

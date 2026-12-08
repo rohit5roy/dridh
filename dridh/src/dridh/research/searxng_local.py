@@ -200,7 +200,10 @@ def status(run: Runner = _run) -> dict[str, Any]:
 
 
 def available(run: Runner = _run) -> tuple[bool, str]:
-    """Whether a search can start it: Docker is running (the image is fetched if needed), or it is installed natively."""
+    """Whether a search can start it: Docker is running (the image is fetched if needed), or it is installed natively.
+    DRIDH_SEARXNG=off turns it off for this process (the test suite, which must never search the web)."""
+    if os.environ.get("DRIDH_SEARXNG", "").strip().lower() in ("off", "0", "false", "no"):
+        return False, "Dridh's own SearXNG is turned off here (DRIDH_SEARXNG=off)"
     if docker_usable(run) or native_installed():
         return True, ""
     return False, ("Dridh's own SearXNG needs Docker running, or a native install: start Docker, or run "

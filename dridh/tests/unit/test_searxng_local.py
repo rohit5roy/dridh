@@ -34,6 +34,7 @@ class Docker:
 @pytest.fixture()
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
     monkeypatch.setenv("DRIDH_SEARXNG_HOME", str(tmp_path / "searxng"))
+    monkeypatch.delenv("DRIDH_SEARXNG", raising=False)  # on for these tests; Docker and the network are stood in for
     monkeypatch.setattr(sx.shutil, "which", lambda name: f"/usr/bin/{name}")
     (tmp_path / "project").mkdir()
     info, _ = init_workspace(tmp_path / "project", mode="new")
@@ -82,6 +83,11 @@ def test_turning_dridhs_searxng_off_keeps_the_project_to_codebase_research(proje
 def test_without_docker_or_a_native_install_it_says_what_to_do(project) -> None:  # type: ignore[no-untyped-def]
     ok, why = sx.available(run=Docker(usable=False))
     assert not ok and "start Docker" in why and "dridh searxng install --native" in why
+
+
+def test_it_can_be_turned_off_for_a_process(project, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setenv("DRIDH_SEARXNG", "off")
+    assert sx.available(run=Docker()) == (False, "Dridh's own SearXNG is turned off here (DRIDH_SEARXNG=off)")
 
 
 def test_it_starts_in_docker_on_127_0_0_1_with_its_settings_copied_in(project, monkeypatch) -> None:  # type: ignore[no-untyped-def]

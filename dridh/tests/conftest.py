@@ -33,13 +33,17 @@ def searxng_home(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-u
     """Dridh's own SearXNG keeps its settings, secret and state under the user's data folder; tests use their own."""
     import os
 
-    saved = os.environ.get("DRIDH_SEARXNG_HOME")
+    # Where Docker runs (CI), it would be available, and a test that expects no web search would search the web for
+    # real: off for every test, unless a SearXNG test turns it back on.
+    saved = {name: os.environ.get(name) for name in ("DRIDH_SEARXNG_HOME", "DRIDH_SEARXNG")}
     os.environ["DRIDH_SEARXNG_HOME"] = str(tmp_path_factory.mktemp("searxng"))
+    os.environ["DRIDH_SEARXNG"] = "off"
     yield
-    if saved is None:
-        os.environ.pop("DRIDH_SEARXNG_HOME", None)
-    else:
-        os.environ["DRIDH_SEARXNG_HOME"] = saved
+    for name, value in saved.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
 
 
 @pytest.fixture(scope="session", autouse=True)
