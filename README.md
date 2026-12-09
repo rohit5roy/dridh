@@ -10,7 +10,7 @@
 curl -fsSL https://github.com/rohit5roy/dridh/releases/latest/download/install.sh | bash
 ```
 
-![Dridh inside an OpenCode session: the conversation with the Coordinator, and the Dridh sidebar with the stages, documents, the open checklist and the next step](docs/site/assets/img/opencode-session-sidebar.png)
+![Dridh inside an OpenCode session: the conversation on the left, and the Dridh panel beside it with the stages, documents, a run paused by the person, automation, and the next step](docs/site/assets/img/opencode-session-sidebar.png)
 
 ## The problem
 
@@ -34,7 +34,8 @@ curl -fsSL https://github.com/rohit5roy/dridh/releases/latest/download/install.s
 The installer checks everything first and shows its plan, then installs what is missing: the `dridh` command (through
 [uv](https://docs.astral.sh/uv/), with Python 3.13), local embeddings for code search (the model comes with the
 release, checksum-verified, into `~/.cache/dridh/fastembed`, so it needs no Hugging Face access), and
-[glow](https://github.com/charmbracelet/glow) for rendered documents. It adds the Dridh plugin and agents to your
+[glow](https://github.com/charmbracelet/glow) for rendered documents (`dridh install` also installs glow, pinned and
+checksum-verified, whenever it is missing, however Dridh was installed). It adds the Dridh plugin and agents to your
 OpenCode configuration, backing up every file it changes, and never changes your default agent. It finishes with
 `dridh doctor`. Add `--check` (after `bash -s --`) to see the plan without changing anything.
 
@@ -221,7 +222,7 @@ follows the app's light and dark themes. OpenCode's browser version does not loa
 
 ![Approving the technical design: Dridh shows what is approved and the phrase you type](docs/site/assets/img/desktop-approve-window.png)
 
-![The Coverage view: every approved flow with its story, state and proof, and the selected flow's ledger entry opened with g](docs/site/assets/img/opencode-coverage-ledger.png)
+![The Coverage view: every approved flow with its story, state, the test that proves it and its code, and the selected flow's details above](docs/site/assets/img/opencode-coverage-ledger.png)
 
 ![The Metrics view: stories and runs, and the Models by agent table showing which model each agent uses and why](docs/site/assets/img/opencode-metrics-models.png)
 
@@ -232,13 +233,15 @@ follows the app's light and dark themes. OpenCode's browser version does not loa
 | | |
 |---|---|
 | Where am I? | `dridh feature status`, `dridh execute status`, `dridh feature check-delivery` |
+| Pause and resume a run | `dridh execute pause <run>` (no story starts; the agents at work stop within seconds, their worktrees kept), `dridh execute resume <run>` (continues where it stopped), `dridh execute stop <run>` (for good). In the panels: `/dridh-run-pause`, `/dridh-run-resume`, `/dridh-run-stop`, and the Execution card's buttons in the desktop app; automation likewise (`/dridh-automation-pause`, …) |
 | Is every flow done? | `/dridh-coverage` in OpenCode (or `v` in the Dridh panel), `dridh coverage` in a terminal: each approved flow, its story, whether a passing test proves it or an approved deviation explains it, and its code |
 | How is it going? | `/dridh-metrics` in OpenCode (or `m` in the Dridh panel), `dridh observe` in a terminal: stories, repairs, which model each agent uses and why, model tokens and cost by stage, model and story, reviews, deviations, code index |
 | Search your code | `dridh index`, `dridh code search "<query>"`, `dridh code for <story>` (in OpenCode the index is updated on its own when files change); `dridh code summarize` adds one-sentence summaries for code with few doc comments, so search finds it by what it does |
 | Deviations | `dridh ledger approve LDG-NN --reviewer <name>`, `dridh ledger reject`, `dridh ledger draft --story <blocked story>` |
 | Other repositories | `dridh repo list`, `dridh repo add <name> <folder or URL>`, `dridh repo clone <name>`, `dridh repo move <name> <folder>`, `dridh code search "<query>" --repository <name>` |
 | Merge | `dridh deliver merge <run_id>` (with `delivery.merge: true`): dependency order across repositories, documents last |
-| Which evaluator gives Jev's advice | `dridh jev status`; `dridh jev setup` picks a provider (OpenCode SystemOne, OpenRouter, LiteLLM, a local server) and a model, tests it and saves it. `/dridh-evaluator` in OpenCode, or **Evaluator (Jev) → Change...** in the desktop panel, does the same. See [Jev providers](docs/architecture/JEV-PROVIDERS.md) |
+| Web search | Nothing to set up: Dridh runs its own SearXNG (Docker, or natively) on 127.0.0.1 and starts it when research searches. `dridh searxng status`; your own provider goes under `research.search` in `dridh.yaml` |
+| Which evaluator gives Jev's advice | Set up at the first health check from what already works here (a SystemOne key that answers is saved; otherwise the picker asks). `dridh jev status`; `dridh jev setup` picks a provider (OpenCode SystemOne, OpenRouter, LiteLLM, a local server) and a model, tests it and saves it. `/dridh-evaluator` in OpenCode, or **Evaluator (Jev) → Change...** in the desktop panel, does the same. See [Jev providers](docs/architecture/JEV-PROVIDERS.md) |
 | Is Dridh ready here? | `dridh health` (add `--live` to test Jev). The panels show the same, and warn once when something needs attention. See [Health and activity](docs/architecture/HEALTH-AND-ACTIVITY.md) |
 | Check the setup | `dridh doctor` |
 | Safety | `dridh backup`, `dridh restore`, `dridh integrity`, `dridh recovery` |
@@ -253,7 +256,7 @@ Commands print readable text in a terminal and JSON when piped; add `--json` to 
 - **An automatic update failed or waits**: `dridh update status` says why; the install output is in `dridh/update.log` in the OpenCode configuration. Run `dridh update` to try again.
 - **"modified" managed files**: you or another tool edited a Dridh file in the OpenCode configuration; run `dridh upgrade --force` (originals are backed up first).
 - **The model stops with a free-tier limit**: start a new session (`dridh start`); Dridh continues from its own saved state.
-- **The reviewer shows raw Markdown**: glow is not installed; run the installer again or install glow yourself.
+- **The reviewer shows raw Markdown**: glow could not be found; run `dridh install` again (it installs glow when missing), or set `DRIDH_GLOW` to its path.
 
 ## Licence
 

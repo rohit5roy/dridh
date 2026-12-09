@@ -83,6 +83,7 @@ def base_env(**extra: str) -> dict[str, str]:
         # The model is a local stub, so OpenCode must not depend on reaching models.dev (a refused connection can stall its first call).
         "OPENCODE_DISABLE_MODELS_FETCH": "1",
         "OPENCODE_DISABLE_AUTOUPDATE": "1",
+        "DRIDH_SEARXNG": "off",  # no web search from this sealed container; Dridh's SearXNG has its own container test
         "DRIDH_BIN": DRIDH,
         "DRIDH_OPENCODE_BIN": OPENCODE,
         "PYTHONDONTWRITEBYTECODE": "1",
@@ -273,6 +274,7 @@ def main() -> int:
             "ideator.md",
             "planner.md",
             "technical-designer.md",
+            "researcher.md",
             "workers/code-summarizer.md",
             "workers/designer-doc-generator.md",
             "workers/designer-handoff.md",
@@ -537,7 +539,9 @@ def tui_smoke_step(multi: dict[str, Any] | None = None) -> None:
     completed = subprocess.run(
         [str(Path(DRIDH).with_name("python")), "/opt/e2e/tui_smoke.py", "--opencode", OPENCODE,
          "--dridh", DRIDH, "--out", str(output), "--feature-project", str(project),
-         *(["--multi-project", str(multi["project"]), "--merge-phrase", multi["phrase"]] if multi else [])],
+         *(["--multi-project", str(multi["project"]), "--merge-phrase", multi["phrase"]] if multi else []),
+         # the screen as it changes, for the website's animations (E2E_TUI_RECORD; off in CI)
+         *(["--record", str(EVIDENCE / "tui-recording.jsonl")] if os.environ.get("E2E_TUI_RECORD") else [])],
         env=base_env(), capture_output=True, text=True, timeout=900, check=False,
     )
     (EVIDENCE / "tui-smoke.log").write_text(completed.stdout + completed.stderr, encoding="utf-8")

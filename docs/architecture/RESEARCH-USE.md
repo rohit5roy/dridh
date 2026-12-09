@@ -1,0 +1,316 @@
+# Using research
+
+How the Researcher works as built: what you do, what Dridh does, and the commands. The design and its reasons are in
+the research design, `docs/architecture/RESEARCH.md`.
+
+**Evidence first. Decisions second. Execution third.** Dridh captures the evidence, the Researcher (an OpenCode agent)
+records findings that Dridh checks mechanically, and you decide on the Research Dossier.
+
+## Starting
+
+| How | What happens |
+|---|---|
+| Ask the Coordinator ("Investigate why refunds post twice") | It suggests research and asks; a clear request starts it at once, announced in one line. It chooses the kind of research from your request, or asks you when that is unclear |
+| `/dridh-research [--mode M] [--source S] <question>` in the terminal panel | Without `--mode`, it asks what kind of research; for a comparison, technology assessment or feasibility study it also asks where the evidence comes from. What will receive the research is shown before the Researcher runs |
+| **Start research** in the desktop app | The same, in a dialog: the question, the kind of research and, when needed, where the evidence comes from |
+| `dridh research start "<question>" --mode M [--source S]` | The same, from a terminal; `--mode` is required |
+
+Nothing starts by itself, nothing starts in a kind of research you did not choose, and an approved dossier never starts
+a feature.
+
+**Kinds of research (`--mode`):** `codebase` (how this code behaves) and `problem` (why something goes wrong here) use
+this code; `comparison`, `technology` and `feasibility` use the sources you name; `build_vs_buy`, `market` and
+`competitive` use public web pages and need web search, which Dridh provides itself (its own SearXNG, below).
+
+**Where the evidence comes from (`--source`)**, for comparison, technology and feasibility: `web` (public pages),
+`code` (this repository) and `provided` (what you give the Researcher in the conversation); repeat for several. Research
+that needs the web is refused **before a session opens** when web search cannot run here (no Docker and no native
+SearXNG, and no provider listed), with how to fix that (see Web research setup below): such a session could not find or
+capture any source. A comparison of things in this codebase, or of information you provide, works without it.
+
+## What leaves your machine
+
+Before the Researcher receives anything, Dridh shows each model that will: the Researcher's and, when Jev's advisory
+review applies (see below), Jev's. For each: model, provider, endpoint, whether the endpoint is on this machine, what it
+is for and what it receives, and what you **declared** about where the model really runs. With no Jev provider
+configured, Jev receives nothing and is not listed. A local endpoint can forward to a remote model, so "fully local" is shown only as "Declared fully
+local — not independently verified", and only when you declared it in `dridh.yaml`:
+
+```yaml
+research:
+  models:
+    ollama/qwen3:
+      upstream: local
+      proxy: false
+```
+
+A changed model or provider is disclosed again before it receives anything. This includes a model chosen when the conversation runs (picked in the app, or `opencode run -m`): before each model call of the Researcher, OpenCode asks Dridh, and a model not yet shown for that research is recorded as a new disclosure and the call is stopped until you resume. With web research, queries go to your one
+configured search provider.
+
+## What the Researcher can and cannot do
+
+It reaches research only through the `dridh_research` tool, and code through read-only Code Reacher and
+`read`/`glob`/`grep` (never `.opencode/dridh/` or `.git/`). It cannot edit, run commands, browse, approve, stop, resume
+or close. Dridh checks every call again: the calling agent, the session's state, its budget, and that the call belongs
+to the Researcher's current turn.
+
+## Evidence and findings
+
+- **Code** is captured with its exact commit, file version and lines; code you have not committed is marked
+  uncommitted. **Call paths** and **Git history** are captured the same way.
+- **Web pages** (with a search provider) are fetched by Dridh: public addresses only, every redirect checked, and the
+  page's main text stored with its URL, domain, publisher's owner (when known) and retrieval time.
+- **Relationships between code captures** come from Code Reacher: a test counts as a second source for what code
+  does only when the call graph shows it calls that code, and code is a copy when duplicate detection finds it
+  near-identical. Without an index of the repository, a test that merely names a symbol is recorded as related (so it
+  never corroborates) but is not a second source; index the repository (`dridh index`) for the call graph.
+- **Findings** are VERIFIED (the capture says it), CORROBORATED (independent sources say it), INFERRED, CONTESTED or
+  UNVERIFIED. Sources from the same file, the same commit, generated, vendored or copied code, or publishers with the
+  same owner are never independent; a test corroborates what code does, never what it should do. Every number cites an
+  observation or a calculation Dridh computed.
+
+Findings are never edited or deleted. The same claim cannot be recorded twice; a wrong finding is **withdrawn** with
+its reason and stays listed under "Withdrawn findings" in the dossier, and a corrected one is recorded. When the
+dossier is generated, Dridh re-checks whether each cited capture still matches the code, including captures reused
+from an earlier session (which keep their original session, capture time and hash).
+
+Mechanical checks prove the evidence exists, matches its hash and contains the quoted words; they do not prove a source
+is true. That judgement is yours.
+
+## Budgets and stopping
+
+Each session has limits in `dridh.yaml` (`research.budget`: tokens, cost, minutes, captures, captured size, operations).
+At a limit it pauses and says what is unanswered.
+
+| You | Command | Terminal panel | Desktop app |
+|---|---|---|---|
+| Stop now | `dridh research stop RS-001` | `/dridh-research-stop` | **Stop** |
+| Resume | `dridh research resume RS-001` | `/dridh-research-resume` | **Resume** |
+| Close for good | `dridh research close RS-001` | `/dridh-research-close` | **Close…** |
+
+Stop is recorded first, then OpenCode is asked to interrupt the turn; every research call is refused from that moment.
+A turn OpenCode interrupts or that fails pauses the session with that reason. If Dridh cannot tell how a turn ended, it
+pauses with "outcome unknown" rather than guess.
+
+## Where research is in the panels
+
+Research has its own **Research** tab in both panels, beside the feature's tabs, because it is its own lifecycle, not a
+stage of a feature. It works with or without a feature:
+
+- **Terminal panel:** press `e` (or pick **Research** in the tab row). Every session is listed with its state, step and
+  next action; press `1`–`9` to open that session's dossier, and `b` in the reader to come back to the list.
+- In both panels what needs you comes first: dossiers waiting for your decision, then paused sessions, then open ones,
+  then decided ones (newest first within each).
+- **Desktop app:** the **Dridh - Research** tab beside the **Dridh - Feature** tab in the side panel (or the palette command
+  *Dridh: Open research*): **Start research**, a card per session, and the **Dossiers** list.
+
+The Dridh overview keeps one line about research (how many sessions, how many dossiers wait for you) that names, or
+in the app opens, the Research tab.
+
+## Deciding
+
+The dossier is in `docs/dridh/research/NNN-TITLE/001-RESEARCH-DOSSIER.md` (with its JSON), on the **Research** tab, and
+in the **Research** group of `/dridh-files` and **All documents**.
+
+```bash
+dridh research approve RS-001 --reviewer "Your Name"
+```
+
+```bash
+dridh research request-changes RS-001 --reviewer "Your Name" --reason "Check the webhook retries too"
+```
+
+```bash
+dridh research reject RS-001 --reviewer "Your Name" --reason "The evidence does not support the conclusion"
+```
+
+Each asks you to type a confirmation naming the revision and its hash. The terminal panel runs the same commands on
+the real terminal (keys `a`, `c`, `x` in the reader). The desktop app has **Approve…**, **Request changes…** and
+**Reject…** on the research card and in the reading view: it runs the same command in a private terminal of its own and
+shows Dridh's confirmation in a dialog, where you type it. Agents cannot use any of these. A dossier whose evidence
+changed is marked stale.
+
+The research card shows what matters about the research: findings, how many are verified, whether validation passes,
+and the dossier's state. A budget bar appears only while the research runs, when a limit is 80% used or more, or when
+it paused at a limit; `dridh research status` shows every budget.
+
+## The plan, comparisons and the dossier, as built
+
+**The plan** (`research.plan`) must list the research questions and state the method; each change is a new plan
+revision. Anything else in it (sources to look at, exclusions, options) is the Researcher's own notes: Dridh records it
+but does not require it. The dossier cites the plan revision that produced it.
+
+**A comparison** (comparison and build versus buy) has three steps, each a separate operation:
+
+1. **Define** (`research.comparison.define`): the Researcher proposes the options (for build versus buy, including
+   building in house), the criteria with their definitions, weights summing to 100, the scoring rules and the
+   assumptions. You confirm them together: `dridh research confirm RS-001 --reviewer "Your Name"`; the confirmation is
+   bound to their hash, and any change needs confirming again.
+2. **Map** (`research.comparison.map`): one cell per option and criterion, each SUPPORTED (by findings that cite
+   evidence), ASSUMPTION (a confirmed assumption) or MISSING (with why).
+3. **Score** (`research.comparison.score`): Dridh computes the result, never the model. A missing value counts from
+   worst to best, a criterion no option has a value for is unscored and its weight is not handed to the others, prices
+   are never converted between currencies, overlapping results are reported as not separable, and a sensitivity line
+   says whether the leader changes when one weight moves by 10 points.
+
+**The dossier** reads as a story: *At a glance*, then 1 The problem, 2 What we set out to achieve, 3 What we looked
+for, 4 Where we looked (the sources of truth), 5 What we found, 6 How we reached the answer (with any calculations),
+7 The answer, 8 What we recommend (and where in the code), 9 How sure we are and what we do not know, 10 How the
+research was done; then every finding in detail and the appendices (evidence register, evidence map, withdrawn findings,
+reproducibility: the Dridh version, research standards, calculation engine, the Researcher's model and the plan
+revision). A comparison adds its scorecard and sensitivity. The Markdown is generated from the dossier's JSON, which
+is the record.
+
+Record who owns a publisher when it matters for independence: `dridh research owner vendor.example "Vendor Inc."`.
+
+**Where publisher ownership comes from, and what it cannot do.** Dridh knows who owns a domain only from a small list
+that ships with it (`research/ownership.json`) or from what a person records with `dridh research owner` (your own
+confirmation, or a legal notice you point to). It does not look ownership up on the internet, and it never guesses one
+from a page's text, branding or WHOIS data. When ownership is not recorded it stays **unknown**: two web sources with
+an unknown owner are never counted as independent, so they cannot make a finding CORROBORATED. Record an owner when you
+know it and it matters; the dossier lists the independence analysis that was used for every corroborated finding.
+
+## Jev's advisory review
+
+When a Jev provider is configured (`dridh jev setup`), Jev reviews each dossier revision after Dridh's own checks have
+passed and before you decide. The Researcher produces findings, Dridh validates them mechanically, **Jev reviews them
+analytically**, and **you decide**. Jev's review is advice: it never approves, rejects or blocks anything, and the
+Researcher cannot treat it as evidence.
+
+- **What it checks:** whether each cited excerpt supports its claim; whether each classification fits its evidence;
+  whether the conclusions follow; whether the research questions are answered; whether sources counted as independent
+  are related; whether a disagreement was missed; whether assumptions are kept apart from observations; whether a
+  recommendation is proportionate. It cannot tell whether a source is true or a product works as its page says.
+- **What it receives:** the claims, classifications, cited excerpts and conclusions of that revision, in bounded
+  requests; never your database, workspace or evidence store. Jev answers typed questions, not free text: what you read is
+  Dridh's wording of Jev's choice, with a suggested next step. The provider's own confidence is shown (and whether it is
+  the provider's probability or the model's own say-so); it is not proof of accuracy.
+- **Where you see it:** the research card has one line ("Jev review (advice only): 2 concerns · 6 checks"), and the
+  reader ends with a separate section, **not part of the dossier**, naming the provider and model, when it ran, each
+  concern, and what the Researcher answered. A new revision needs a new review: the card says "Revision 2 has not been
+  reviewed (revision 1 was)" until it has one.
+- **The Researcher's part:** the concerns come back to it when it generates the dossier. It can collect more evidence,
+  correct a classification or clarify the reasoning and generate a new revision (reviewed again), or answer a concern as
+  addressed or disagreed, with a note. You see both positions, and you may decide on any revision without it.
+- **If Jev is down:** research carries on; the review says it was unavailable or failed. A later provider in Jev's list
+  answers if the first does not, and the review says so.
+- **Limits and cost:** at most `research.review.max_rounds` automatic reviews per session (default 2) and
+  `research.review.max_findings` findings per review (default 16, the most consequential first). Set
+  `research.review.enabled: false` to switch it off. A paused or over-budget session is not reviewed.
+  `dridh research review RS-001` asks for one more yourself; asking is your consent to what receives the dossier.
+
+```yaml
+research:
+  review:
+    enabled: true
+    max_rounds: 2
+    max_findings: 16
+```
+
+## Evidence views
+
+In the terminal panel's reader and the desktop app's reading view, the evidence is part of the dossier: **Appendix A**
+(the evidence register: every source, where and when it was captured, and whether it is still current) and **Appendix B** (the evidence map: which
+source each finding rests on). `dridh research evidence-view RS-001` gives the same as data, with the source
+relationships and the graph, and `dridh research evidence EV-001` shows one capture, re-checked against its hash. There
+is no separate evidence screen in the panels in this release.
+
+## After research
+
+`dridh research accept RS-001 F-001 F-003 --reviewer "Your Name"` makes findings of the approved dossier available to
+the Ideator and Technical Designer as proposed context; you still confirm each answer. Other commands: `status`
+(`--check` re-checks freshness), `evidence`, `evidence-view`, `findings`, `validate`, `dossier`, `review` (Jev's advisory review, above), `prune` (removes never-cited
+captures of sessions closed over 30 days, after listing them), and `benchmark` (the known-answer corpus).
+
+## Upgrading
+
+The release that adds research upgrades each project's database the first time it opens it, after a verified backup;
+`dridh update rollback` restores the projects it upgraded. See [Updates](UPDATES.md).
+
+## Web research setup
+
+**Nothing to set up.** With no provider listed, research searches through **Dridh's own SearXNG**, which Dridh runs on
+this machine:
+
+- reachable only from 127.0.0.1, with its own random secret (in `~/.local/share/dridh/searxng/`, readable by you only);
+- JSON answers on, and the engines that answered real automated queries when this release was made: Brave, Yahoo and
+  DuckDuckGo (Google, Qwant and Bing refused them). Three independent engines, so one refusing does not stop a search;
+- in Docker when Docker is running (a pinned image), otherwise natively from a pinned, checksum-verified source in its
+  own Python environment (installed with uv);
+- prepared by `install.sh` (skip with `--no-searxng`), started by the first web search, stopped after 30 idle minutes.
+
+The first health check of a project (when a panel first opens it) starts it and runs one real search, nothing about the
+project, and says how many results came back and from which engines, or what to do: start Docker, run
+`dridh searxng install --native`, or, if every engine refuses your network, add a Brave, Tavily or Exa key below.
+
+| Command | What |
+|---|---|
+| `dridh searxng status` | Docker or native, prepared, running, its engines |
+| `dridh searxng install [--native]` | Prepare it now (the image, or the native install) |
+| `dridh searxng start`, `dridh searxng stop` | By hand; a search starts it anyway |
+| `dridh searxng first-run [--again]` | Start it and run one real search, as the first health check does |
+
+To use your own provider instead, list it; a listed provider always wins. `research.search.dridh_searxng: false` keeps a
+project to codebase research.
+
+```yaml
+research:
+  search:
+    providers:
+      - name: brave
+        kind: brave              # searxng, brave, tavily or exa
+        key_env: BRAVE_SEARCH_API_KEY
+    fallback: false              # only the first provider ever receives a query
+  web:
+    proxy:
+      url: http://proxy.example:3128     # only if your network requires one; it must enforce its own restrictions
+      credentials_env: RESEARCH_PROXY_CREDENTIALS
+```
+
+Install the optional extra for better page text, PDFs, domains and copy detection: `dridh[research-web]`.
+
+### Checking a SearXNG instance
+
+A self-hosted SearXNG needs no key, but Dridh asks it for JSON and SearXNG only answers JSON when its `settings.yml`
+allows it (restart it after the change):
+
+```yaml
+search:
+  formats:
+    - html
+    - json
+```
+
+Point Dridh at the instance's own address; Dridh adds `/search` itself, so `/search` must not be in `base_url`:
+
+```yaml
+research:
+  search:
+    providers:
+      - name: local-searxng
+        kind: searxng
+        base_url: http://127.0.0.1:8080     # from another container, use its service name, not localhost
+```
+
+Check it from the machine where Dridh runs:
+
+```bash
+curl -sS -i -G "http://127.0.0.1:8080/search" --data-urlencode 'q=OpenCode AI coding agents' --data-urlencode 'format=json'
+```
+
+| What comes back | Meaning |
+|---|---|
+| 200, JSON with a non-empty `results` list | Working |
+| 403 | JSON is not enabled (or a proxy refused it); Dridh says so and names `search.formats` |
+| 429 | Rate limiting |
+| 200 with HTML | Wrong address, a proxy or login page in front, or the HTML format only |
+| JSON with `results: []` | The search ran but found nothing; look at `unresponsive_engines` |
+
+Dridh never records a malformed answer (JSON without a `results` list, or HTML) as an empty search: the search fails with
+what happened and what to do. A real but thin answer is recorded with a warning and the names of the engines that did not
+answer. These filters in a search are sent to SearXNG: `language`, `categories`, `time_range` (`day`, `month`, `year`),
+`safesearch` (`0`–`2`) and `pageno`; the discovery record lists the ones that were applied.
+
+The automated tests use a stand-in server and canned answers; they do not prove that your SearXNG works. To run the one
+test that does, start a SearXNG with JSON enabled and run
+`DRIDH_SEARXNG_URL=http://127.0.0.1:8080 pytest tests/integration/test_research_searxng_live.py`. It is skipped otherwise.

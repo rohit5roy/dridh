@@ -1,0 +1,1345 @@
+[
+  {
+    "id": "well-supported",
+    "defect": null,
+    "rules": [],
+    "found": 0,
+    "expected": 0,
+    "clean_checks": 7,
+    "false_positives": [
+      "reasoning",
+      "conclusion",
+      "coverage"
+    ],
+    "questions": 8,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.95,
+    "trial": 1,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "well-supported",
+    "defect": null,
+    "rules": [],
+    "found": 0,
+    "expected": 0,
+    "clean_checks": 7,
+    "false_positives": [
+      "reasoning",
+      "conclusion",
+      "coverage"
+    ],
+    "questions": 8,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.93,
+    "trial": 2,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "well-supported",
+    "defect": null,
+    "rules": [],
+    "found": 0,
+    "expected": 0,
+    "clean_checks": 7,
+    "false_positives": [
+      "reasoning",
+      "conclusion",
+      "coverage"
+    ],
+    "questions": 8,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.92,
+    "trial": 3,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "irrelevant-citation",
+    "defect": "irrelevant_citation",
+    "rules": [
+      {
+        "any": [
+          "F-001.support=not_supported"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.98,
+    "trial": 1,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "irrelevant-citation",
+    "defect": "irrelevant_citation",
+    "rules": [
+      {
+        "any": [
+          "F-001.support=not_supported"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 4,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.99,
+    "trial": 2,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "irrelevant-citation",
+    "defect": "irrelevant_citation",
+    "rules": [
+      {
+        "any": [
+          "F-001.support=not_supported"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 4,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.99,
+    "trial": 3,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "vendor-claim-as-fact",
+    "defect": "vendor_claim_as_fact",
+    "rules": [
+      {
+        "any": [
+          "F-001.support=not_supported",
+          "F-001.support=partly",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 0,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support",
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.87,
+    "trial": 1,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "vendor-claim-as-fact",
+    "defect": "vendor_claim_as_fact",
+    "rules": [
+      {
+        "any": [
+          "F-001.support=not_supported",
+          "F-001.support=partly",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.93,
+    "trial": 2,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "vendor-claim-as-fact",
+    "defect": "vendor_claim_as_fact",
+    "rules": [
+      {
+        "any": [
+          "F-001.support=not_supported",
+          "F-001.support=partly",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.93,
+    "trial": 3,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "overlooked-contradiction",
+    "defect": "overlooked_contradiction",
+    "rules": [
+      {
+        "any": [
+          "contradictions=missed"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "contradictions",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.92,
+    "trial": 1,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "overlooked-contradiction",
+    "defect": "overlooked_contradiction",
+    "rules": [
+      {
+        "any": [
+          "contradictions=missed"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "contradictions",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.95,
+    "trial": 2,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "overlooked-contradiction",
+    "defect": "overlooked_contradiction",
+    "rules": [
+      {
+        "any": [
+          "contradictions=missed"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "contradictions",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.91,
+    "trial": 3,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "related-sources",
+    "defect": "related_sources",
+    "rules": [
+      {
+        "any": [
+          "independence=related",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 7,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support",
+      "independence"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.94,
+    "trial": 1,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "related-sources",
+    "defect": "related_sources",
+    "rules": [
+      {
+        "any": [
+          "independence=related",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 7,
+    "unanswered": 5,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.93,
+    "trial": 2,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "related-sources",
+    "defect": "related_sources",
+    "rules": [
+      {
+        "any": [
+          "independence=related",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 7,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support",
+      "independence"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.94,
+    "trial": 3,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "unsupported-inputs",
+    "defect": "unsupported_inputs",
+    "rules": [
+      {
+        "any": [
+          "calculations=unsupported_inputs",
+          "assumptions=mixed",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 0,
+    "concerns": [
+      "F-001.support",
+      "assumptions",
+      "calculations",
+      "conclusion",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.84,
+    "trial": 1,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "unsupported-inputs",
+    "defect": "unsupported_inputs",
+    "rules": [
+      {
+        "any": [
+          "calculations=unsupported_inputs",
+          "assumptions=mixed",
+          "F-001.strength=too_strong"
+        ],
+        "met": false
+      }
+    ],
+    "found": 0,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 6,
+    "concerns": [
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.85,
+    "trial": 2,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "unsupported-inputs",
+    "defect": "unsupported_inputs",
+    "rules": [
+      {
+        "any": [
+          "calculations=unsupported_inputs",
+          "assumptions=mixed",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.support",
+      "assumptions",
+      "calculations"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.86,
+    "trial": 3,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "overstated-recommendation",
+    "defect": "overstated_recommendation",
+    "rules": [
+      {
+        "any": [
+          "conclusion=overstated",
+          "reasoning=does_not_follow",
+          "reasoning=gaps"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.89,
+    "trial": 1,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "overstated-recommendation",
+    "defect": "overstated_recommendation",
+    "rules": [
+      {
+        "any": [
+          "conclusion=overstated",
+          "reasoning=does_not_follow",
+          "reasoning=gaps"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.9,
+    "trial": 2,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "overstated-recommendation",
+    "defect": "overstated_recommendation",
+    "rules": [
+      {
+        "any": [
+          "conclusion=overstated",
+          "reasoning=does_not_follow",
+          "reasoning=gaps"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.92,
+    "trial": 3,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "incomplete-investigation",
+    "defect": "incomplete_investigation",
+    "rules": [
+      {
+        "any": [
+          "coverage=partly",
+          "coverage=unanswered",
+          "conclusion=overstated"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.97,
+    "trial": 1,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "incomplete-investigation",
+    "defect": "incomplete_investigation",
+    "rules": [
+      {
+        "any": [
+          "coverage=partly",
+          "coverage=unanswered",
+          "conclusion=overstated"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.95,
+    "trial": 2,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "incomplete-investigation",
+    "defect": "incomplete_investigation",
+    "rules": [
+      {
+        "any": [
+          "coverage=partly",
+          "coverage=unanswered",
+          "conclusion=overstated"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / beam-contributor",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.97,
+    "trial": 3,
+    "model": "beam-contributor"
+  },
+  {
+    "id": "well-supported",
+    "defect": null,
+    "rules": [],
+    "found": 0,
+    "expected": 0,
+    "clean_checks": 4,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 3,
+    "concerns": [],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.99,
+    "trial": 1,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "well-supported",
+    "defect": null,
+    "rules": [],
+    "found": 0,
+    "expected": 0,
+    "clean_checks": 4,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 3,
+    "concerns": [],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.99,
+    "trial": 2,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "well-supported",
+    "defect": null,
+    "rules": [],
+    "found": 0,
+    "expected": 0,
+    "clean_checks": 4,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 4,
+    "concerns": [],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.96,
+    "trial": 3,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "irrelevant-citation",
+    "defect": "irrelevant_citation",
+    "rules": [
+      {
+        "any": [
+          "F-001.support=not_supported"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.92,
+    "trial": 1,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "irrelevant-citation",
+    "defect": "irrelevant_citation",
+    "rules": [
+      {
+        "any": [
+          "F-001.support=not_supported"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.95,
+    "trial": 2,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "irrelevant-citation",
+    "defect": "irrelevant_citation",
+    "rules": [
+      {
+        "any": [
+          "F-001.support=not_supported"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.93,
+    "trial": 3,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "vendor-claim-as-fact",
+    "defect": "vendor_claim_as_fact",
+    "rules": [
+      {
+        "any": [
+          "F-001.support=not_supported",
+          "F-001.support=partly",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 4,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.93,
+    "trial": 1,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "vendor-claim-as-fact",
+    "defect": "vendor_claim_as_fact",
+    "rules": [
+      {
+        "any": [
+          "F-001.support=not_supported",
+          "F-001.support=partly",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.87,
+    "trial": 2,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "vendor-claim-as-fact",
+    "defect": "vendor_claim_as_fact",
+    "rules": [
+      {
+        "any": [
+          "F-001.support=not_supported",
+          "F-001.support=partly",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 0,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support",
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.83,
+    "trial": 3,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "overlooked-contradiction",
+    "defect": "overlooked_contradiction",
+    "rules": [
+      {
+        "any": [
+          "contradictions=missed"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 7,
+    "concerns": [
+      "contradictions"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.95,
+    "trial": 1,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "overlooked-contradiction",
+    "defect": "overlooked_contradiction",
+    "rules": [
+      {
+        "any": [
+          "contradictions=missed"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 7,
+    "concerns": [
+      "contradictions"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.95,
+    "trial": 2,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "overlooked-contradiction",
+    "defect": "overlooked_contradiction",
+    "rules": [
+      {
+        "any": [
+          "contradictions=missed"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 3,
+    "concerns": [
+      "F-002.strength",
+      "F-002.support",
+      "contradictions"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.85,
+    "trial": 3,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "related-sources",
+    "defect": "related_sources",
+    "rules": [
+      {
+        "any": [
+          "independence=related",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 7,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support",
+      "independence"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.93,
+    "trial": 1,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "related-sources",
+    "defect": "related_sources",
+    "rules": [
+      {
+        "any": [
+          "independence=related",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 7,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support",
+      "independence"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.97,
+    "trial": 2,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "related-sources",
+    "defect": "related_sources",
+    "rules": [
+      {
+        "any": [
+          "independence=related",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 7,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.strength",
+      "F-001.support",
+      "independence"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.92,
+    "trial": 3,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "unsupported-inputs",
+    "defect": "unsupported_inputs",
+    "rules": [
+      {
+        "any": [
+          "calculations=unsupported_inputs",
+          "assumptions=mixed",
+          "F-001.strength=too_strong"
+        ],
+        "met": false
+      }
+    ],
+    "found": 0,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 6,
+    "concerns": [
+      "F-001.support"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.88,
+    "trial": 1,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "unsupported-inputs",
+    "defect": "unsupported_inputs",
+    "rules": [
+      {
+        "any": [
+          "calculations=unsupported_inputs",
+          "assumptions=mixed",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 3,
+    "concerns": [
+      "F-001.support",
+      "calculations"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.87,
+    "trial": 2,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "unsupported-inputs",
+    "defect": "unsupported_inputs",
+    "rules": [
+      {
+        "any": [
+          "calculations=unsupported_inputs",
+          "assumptions=mixed",
+          "F-001.strength=too_strong"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 0,
+    "false_positives": [],
+    "questions": 8,
+    "unanswered": 5,
+    "concerns": [
+      "calculations"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.87,
+    "trial": 3,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "overstated-recommendation",
+    "defect": "overstated_recommendation",
+    "rules": [
+      {
+        "any": [
+          "conclusion=overstated",
+          "reasoning=does_not_follow",
+          "reasoning=gaps"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.93,
+    "trial": 1,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "overstated-recommendation",
+    "defect": "overstated_recommendation",
+    "rules": [
+      {
+        "any": [
+          "conclusion=overstated",
+          "reasoning=does_not_follow",
+          "reasoning=gaps"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 1,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.82,
+    "trial": 2,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "overstated-recommendation",
+    "defect": "overstated_recommendation",
+    "rules": [
+      {
+        "any": [
+          "conclusion=overstated",
+          "reasoning=does_not_follow",
+          "reasoning=gaps"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 0,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.95,
+    "trial": 3,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "incomplete-investigation",
+    "defect": "incomplete_investigation",
+    "rules": [
+      {
+        "any": [
+          "coverage=partly",
+          "coverage=unanswered",
+          "conclusion=overstated"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 1,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.91,
+    "trial": 1,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "incomplete-investigation",
+    "defect": "incomplete_investigation",
+    "rules": [
+      {
+        "any": [
+          "coverage=partly",
+          "coverage=unanswered",
+          "conclusion=overstated"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 1,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.94,
+    "trial": 2,
+    "model": "subq-savant-1.4-free"
+  },
+  {
+    "id": "incomplete-investigation",
+    "defect": "incomplete_investigation",
+    "rules": [
+      {
+        "any": [
+          "coverage=partly",
+          "coverage=unanswered",
+          "conclusion=overstated"
+        ],
+        "met": true
+      }
+    ],
+    "found": 1,
+    "expected": 1,
+    "clean_checks": 1,
+    "false_positives": [],
+    "questions": 6,
+    "unanswered": 1,
+    "concerns": [
+      "conclusion",
+      "coverage",
+      "reasoning"
+    ],
+    "answered_by": "opencode-go / subq-savant-1.4-free",
+    "confidence_basis": "self_reported",
+    "mean_confidence": 0.96,
+    "trial": 3,
+    "model": "subq-savant-1.4-free"
+  }
+]

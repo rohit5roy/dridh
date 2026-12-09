@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -79,6 +80,7 @@ def _execute(code: str, call_id: str) -> dict:
 def _role(system: str) -> str:
     for role in (
         "dridh/coordinator",
+        "dridh/researcher",
         "dridh/workers/planner-indexer",
         "dridh/workers/planner-component",
         "dridh/workers/planner-testing",
@@ -224,10 +226,38 @@ def decide(request: dict) -> dict:
     role = _role(system)
     last_index = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
     user_text = _text(messages[last_index]) if messages else ""
+    if len(user_text) > 1 and user_text.startswith('"') and user_text.endswith('"'):  # some OpenCode releases send it JSON-quoted
+        try:
+            user_text = json.loads(user_text, strict=False)
+        except ValueError:
+            pass
     results = [m for m in messages[last_index + 1 :] if m.get("role") == "tool"]
     step = len(results)
     last_result = _text(results[-1]) if results else ""
     _state["last_result"] = last_result[:300]
+    _state["results"] = [_text(r)[:600] for r in results]
+
+    route = re.search(r"ROUTE:(\{.*\})\s*$", user_text, re.S)
+    packed = re.search(r"ROUTE64:([A-Za-z0-9+/=]+)", user_text)  # a script inside another (a subagent's prompt), base64
+    if packed and route is None:  # the Coordinator's own message carries it too, inside its plain ROUTE
+        import base64
+
+        route = re.match(r"(.*)", base64.b64decode(packed.group(1)).decode(), re.S)
+    if route and role in ("dridh/coordinator", "dridh/ideator", "dridh/researcher"):  # a scenario: the agent's scripted choices
+        script = json.loads(route.group(1), strict=False)
+        calls = script.get("calls", [])
+        if step < len(calls):
+            call = calls[step]
+            if call["tool"] == "subagent":  # OpenCode's own tool: the Coordinator hands work to the Researcher
+                return _tool_call("subagent", call["arguments"], f"call_route_{step + 1}")
+            if call["tool"] == "hold":  # keep the turn running until it is interrupted (or the time runs out)
+                time.sleep(float(call.get("seconds", 60)))
+                return {"content": "HOLD_ENDED"}
+            arguments = {"operation": call["operation"], "payload": call.get("payload", {})}
+            if "execute" in _tool_names(request):  # agents with execute reach Dridh's tools through it
+                return _execute(f"return await tools.dridh.{call['tool']}({json.dumps(arguments)})", f"call_route_{step + 1}")
+            return _tool_call(f"dridh_{call['tool']}", arguments, f"call_route_{step + 1}")  # the others get them directly
+        return {"content": "ROUTE_DONE " + script.get("reply", "")}
 
     if role == "dridh/workers/planner-indexer":
         return {"content": json.dumps(_planner_indexer(user_text))}
@@ -336,6 +366,7 @@ class Handler(BaseHTTPRequestHandler):
                 "tool_names": [call["name"] for call in action.get("tool_calls", [])],
                 "user_head": (_text(users[-1]) if users else "")[:160],
                 "last_result_head": _state.get("last_result", ""),
+                "results": _state.get("results", []),
             }
         )
         self.send_response(200)

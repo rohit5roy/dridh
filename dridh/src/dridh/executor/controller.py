@@ -35,6 +35,8 @@ except ImportError:  # Windows: no cross-process driver lock
     fcntl = None  # type: ignore[assignment]
 
 TERMINAL = ("COMPLETED", "STOPPED", "FAILED")
+PAUSED_BY_YOU = "Paused by you. Resume continues where it stopped; no work is lost."
+STATUS_POLL_SECONDS = 2.0  # how often a driving process looks for a pause or stop from elsewhere
 
 
 class ExecutionController:
@@ -210,6 +212,15 @@ class ExecutionController:
     def stop(self, run_id: str, *, actor: str) -> dict[str, Any]:
         return self._set_run(run_id, "STOPPED", "stopped by a human", actor)
 
+    def pause(self, run_id: str, *, actor: str) -> dict[str, Any]:
+        """A person pauses a running run: no story starts; the process driving it interrupts the agents at work within
+        seconds (their stories go back to not started, their worktrees and commits kept), and `resume` continues from
+        there. Unlike stop, nothing ends: a paused run is resumed."""
+        run = self._run(run_id)
+        if run["status"] != "RUNNING":
+            raise DridhError(ErrorCode.INVALID_TRANSITION, f"The run is {run['status'].lower()}, not running: there is nothing to pause.")
+        return self._set_run(run_id, "PAUSED", PAUSED_BY_YOU, actor)
+
     @contextlib.contextmanager
     def _driver_lock(self, run_id: str, *, wait: bool = False) -> Iterator[bool]:
         """Hold the run's driver lock. Yields ``True`` if acquired, ``False`` if another live process holds it.
@@ -296,7 +307,11 @@ class ExecutionController:
                             running[task] = story["story_id"]
                 if not running:
                     return self._settle(run_id, stories)
-                done, _pending = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+                done: set[asyncio.Task[StoryOutcome]] = set()
+                while not done:  # a pause or stop from another process takes effect within seconds, not when a story ends
+                    done, _pending = await asyncio.wait(running, timeout=STATUS_POLL_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+                    if not done and self._run(run_id)["status"] != "RUNNING":
+                        return self.status(run_id)  # `finally` interrupts the agents at work and resets their stories
                 updates: dict[str, str] = {}
                 for task in done:
                     story_id = running.pop(task)
@@ -313,7 +328,7 @@ class ExecutionController:
             for task in running:
                 task.cancel()
             if running:
-                await asyncio.gather(*running, return_when=asyncio.ALL_COMPLETED, return_exceptions=True)
+                await asyncio.gather(*running, return_exceptions=True)  # gather waits for all; it takes no return_when
                 await self._status({sid: "NOT_STARTED" for sid in running.values()}, session_id)
         return self.status(run_id)
 

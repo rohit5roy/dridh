@@ -14,22 +14,31 @@ import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import type { MainContext } from "@opencode/plugin/gui/main"
-import { missingExecutableMessage, resolveDridhExecutable } from "../../src/executable.ts"
+import { missingExecutableMessage, panelOpencode, resolveDridhExecutable } from "../../src/executable.ts"
 import { readCliResult } from "../../src/cli-result.ts"
-import { CONFIRM, failure, permitted, pythonFromShebang, READ, RECORD, SLOW, success, type Challenge } from "./commands.ts"
+import { CONFIRM, failure, permitted, permittedRecord, pythonFromShebang, READ, SLOW, success, type Challenge } from "./commands.ts"
 import { DridhDesktop } from "./contract.ts"
 import HELPER from "./confirm.py?raw"
 
 /** The installed plugin directory, where the installer records the dridh command (dridh-bin). */
 function pluginDirectory(): string {
+  // OpenCode's own rule, as the installer's: OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode, else ~/.config/opencode
   const configured = process.env.OPENCODE_CONFIG_DIR?.trim()
-  const base = configured && isAbsolute(configured) ? configured : join(homedir(), ".config", "opencode")
+  const xdg = process.env.XDG_CONFIG_HOME?.trim()
+  const base = configured && isAbsolute(configured) ? configured : xdg && isAbsolute(xdg) ? join(xdg, "opencode") : join(homedir(), ".config", "opencode")
   return join(base, "dridh", "plugin", "dridh-bridge")
 }
 
 const executable = () => resolveDridhExecutable({ pluginDirectory: pluginDirectory() })
 
-const environment = () => ({ ...process.env, DRIDH_OUTPUT: "json", NO_COLOR: "1", DRIDH_DECISION_SOURCE: "DESKTOP" })
+/** The app's own OpenCode (resources/opencode-cli), for commands that run agents: the app does not put it on PATH. */
+const bundledOpencode = () => {
+  const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
+  const here = panelOpencode(process.env, [resources ? join(resources, "opencode-cli") : undefined])
+  return here ? { DRIDH_OPENCODE_BIN: here } : {}
+}
+
+const environment = () => ({ ...process.env, ...bundledOpencode(), DRIDH_OUTPUT: "json", NO_COLOR: "1", DRIDH_DECISION_SOURCE: "DESKTOP" })
 
 /** Runs a listed command with --json and returns its data, or throws Dridh's own error. */
 function runJson(project: string, args: readonly string[]): Promise<unknown> {
@@ -126,7 +135,7 @@ export function main(ctx: MainContext) {
       try { return success(await runJson(project, args)) } catch (e) { return failure(e) }
     },
     async record({ project, args }) {
-      if (!permitted(RECORD, args)) return failure(new Error(`Not a record the panel may make: ${args.join(" ")}`))
+      if (!permittedRecord(args)) return failure(new Error(`Not a record the panel may make: ${args.join(" ")}`))
       try { return success(await runJson(project, args)) } catch (e) { return failure(e) }
     },
     async begin({ project, args }) {

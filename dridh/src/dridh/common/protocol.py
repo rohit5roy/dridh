@@ -36,8 +36,12 @@ CODE_REACHER_OPERATIONS = frozenset({
 WORKSPACE_OPERATIONS = frozenset({"workspace.init", "workspace.status"})
 ORCHESTRATION_OPERATIONS = WORKSPACE_OPERATIONS | IDEATOR_OPERATIONS | DESIGNER_OPERATIONS | PLANNER_OPERATIONS | COORDINATOR_OPERATIONS
 # Called by the plugin's OpenCode hooks only (not in the agent tool's allow-list); see dridh.hooks.
-HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event"})
-ALLOWED_OPERATIONS = RUNTIME_OPERATIONS | JEV_OPERATIONS | ORCHESTRATION_OPERATIONS | CODE_REACHER_OPERATIONS | HOOK_OPERATIONS
+HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event", "hook.research_event",
+                             "hook.research_reconcile", "hook.research_model"})
+from dridh.research.bridge_ops import RESEARCH_OPERATIONS  # noqa: E402
+
+ALLOWED_OPERATIONS = (RUNTIME_OPERATIONS | JEV_OPERATIONS | ORCHESTRATION_OPERATIONS | CODE_REACHER_OPERATIONS | HOOK_OPERATIONS
+                      | RESEARCH_OPERATIONS)
 _UNAVAILABLE_REQUEST_ID = "unavailable"
 
 
@@ -259,6 +263,9 @@ def dispatch(request: BridgeRequest) -> BridgeSuccess:
 
 def _dispatch(request: BridgeRequest) -> BridgeSuccess:
     workspace_root = validate_workspace_root(request.workspace_root)
+    from dridh.research.bridge_ops import refuse_researcher_elsewhere
+
+    refuse_researcher_elsewhere(request.operation, request.caller.agent if request.caller else None)
     if request.operation == "runtime.ping":
         data: dict[str, Any] = {
             "status": "healthy",
@@ -280,6 +287,11 @@ def _dispatch(request: BridgeRequest) -> BridgeSuccess:
                     "problems": ["Workspace: this project is not set up yet."],
                     "setup": {"needed": True, "ask": SETUP_QUESTION, "modes": ["new", "existing"], "then": "workspace.init {mode}",
                               "existing_then": "code_reacher.index"}}
+    elif request.operation in RESEARCH_OPERATIONS:
+        from dridh.research.bridge_ops import dispatch_research
+        from dridh.workspace.layout import open_workspace
+
+        data = dispatch_research(request, open_workspace(workspace_root))
     elif request.operation in ORCHESTRATION_OPERATIONS:
         from dridh.orchestration.bridge_ops import dispatch_orchestration
 

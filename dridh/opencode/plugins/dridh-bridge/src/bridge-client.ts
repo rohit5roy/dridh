@@ -51,9 +51,15 @@ export const COORDINATOR_OPERATIONS = ["coordinator.create_feature", "coordinato
 export const WORKSPACE_OPERATIONS = ["workspace.init", "workspace.status"] as const
 
 // Called by the plugin's own OpenCode hooks, never offered to agents through the dridh.bridge tool.
-export const HOOK_OPERATIONS = ["hook.context", "hook.tool_call", "hook.session_event"] as const
+/** The only operations the restricted dridh_research tool sends (RESEARCH.md §8.2); Dridh checks the caller again. */
+export const RESEARCH_OPERATIONS = ["research.capabilities", "research.start", "research.status", "research.pause", "research.plan",
+  "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture", "research.evidence.get", "research.finding.record", "research.finding.withdraw",
+  "research.contradiction.record", "research.calculate", "research.comparison.define", "research.comparison.map",
+  "research.comparison.score", "research.evidence.view", "research.handoff.link", "research.handoff.context",
+  "research.validate", "research.generate", "research.review.respond"] as const
+export const HOOK_OPERATIONS = ["hook.context", "hook.tool_call", "hook.session_event", "hook.research_event", "hook.research_reconcile", "hook.research_model"] as const
 
-export type BridgeOperation = (typeof HOOK_OPERATIONS)[number] | (typeof RUNTIME_OPERATIONS)[number] | (typeof JEV_OPERATIONS)[number] | (typeof IDEATOR_OPERATIONS)[number] | (typeof DESIGNER_OPERATIONS)[number] | (typeof PLANNER_OPERATIONS)[number] | (typeof COORDINATOR_OPERATIONS)[number] | (typeof CODE_REACHER_OPERATIONS)[number] | (typeof WORKSPACE_OPERATIONS)[number]
+export type BridgeOperation = (typeof HOOK_OPERATIONS)[number] | (typeof RESEARCH_OPERATIONS)[number] | (typeof RUNTIME_OPERATIONS)[number] | (typeof JEV_OPERATIONS)[number] | (typeof IDEATOR_OPERATIONS)[number] | (typeof DESIGNER_OPERATIONS)[number] | (typeof PLANNER_OPERATIONS)[number] | (typeof COORDINATOR_OPERATIONS)[number] | (typeof CODE_REACHER_OPERATIONS)[number] | (typeof WORKSPACE_OPERATIONS)[number]
 
 export interface BridgeCaller {
   source: "plugin"

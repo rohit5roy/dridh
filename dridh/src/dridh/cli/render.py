@@ -210,6 +210,40 @@ def _jev_check(doc: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _searxng_first_run(doc: dict[str, Any]) -> list[str]:
+    lines = [doc.get("detail") or ""]
+    if doc.get("status") in ("failed", "off") and doc.get("fix") and doc["fix"] not in lines[0]:
+        lines.append(f"What to do: {doc['fix']}")
+    return lines
+
+
+def _searxng(doc: dict[str, Any]) -> list[str]:
+    if doc.get("detail"):
+        return [doc["detail"]]
+    how = {"docker": "in Docker", "native": "natively"}.get(doc.get("how") or "", "nowhere yet")
+    lines = [f"Dridh's SearXNG runs {how}; {'ready' if doc.get('prepared') else 'not prepared'}, "
+             f"{'running at ' + doc['url'] if doc.get('running') else 'not running'}. Engines: {', '.join(doc.get('engines') or [])}."]
+    if not doc.get("how"):
+        lines.append("Start Docker, or run `dridh searxng install --native`.")
+    elif not doc.get("prepared"):
+        lines.append("Run `dridh searxng install` to prepare it (the first web search would otherwise wait for it).")
+    return lines
+
+
+def _jev_first_run(doc: dict[str, Any]) -> list[str]:
+    status = doc.get("status")
+    if status == "configured":
+        return [f"Jev is set up: {doc['provider']} · {doc['model']}. Nothing was changed."]
+    if status == "set_up":
+        return [doc["detail"]]
+    lines = [doc.get("detail") or "Jev is not set up."]
+    for item in doc.get("found") or []:
+        lines.append(f"  found: {item['label']} ({item['why']})")
+    lines.append("Choose where Jev's advice comes from: `dridh jev setup`, /dridh-evaluator in OpenCode, or Evaluator (Jev) → "
+                 "Change… in the desktop app. Until then reviews use the fixed fallback.")
+    return lines
+
+
 _UPDATE_TEXT = {
     "updated": "Updated Dridh {from} → {version}. OpenCode uses the new plugin from its next start.",
     "rolled_back": "Put back Dridh {version} (was {from}). {reason}.",
@@ -248,12 +282,30 @@ def _update_status(doc: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _research_decision(doc: dict[str, Any]) -> list[str]:
+    """A research decision in one sentence (from the UX review: the full record, IDs and hashes, read as a wall of
+    text). `--json` and `dridh research status` keep every field."""
+    decision = doc["decision"]
+    verb = {"APPROVED": "Approved", "CHANGES_REQUESTED": "Requested changes to", "REJECTED": "Rejected"}[decision["decision"]]
+    reason = f": {str(decision['reason']).rstrip('.')}" if decision.get("reason") else ""  # one full stop, not two
+    lines = [f"{verb} research {doc['session_id']}, dossier revision {doc['revision']}, as {decision['by']}{reason}."]
+    if decision["decision"] == "APPROVED":
+        lines.append("Approving research never approves a requirement or a design; a feature is started separately.")
+    elif decision["decision"] == "CHANGES_REQUESTED":
+        lines.append(f"{doc['session_id']} is open again: the Researcher revises it and generates a new revision for you.")
+    return lines
+
+
 VIEWS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
+    "research-decision": _research_decision,
     "update": _update,
     "update-status": _update_status,
     "health": _health,
     "jev-status": _jev_status,
     "jev-check": _jev_check,
+    "jev-first-run": _jev_first_run,
+    "searxng": _searxng,
+    "searxng-first-run": _searxng_first_run,
     "repositories": _repositories,
     "feature-status": _feature_status,
     "feature-list": _feature_list,

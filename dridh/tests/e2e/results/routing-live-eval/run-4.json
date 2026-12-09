@@ -1,0 +1,725 @@
+{
+  "spec": "routing-requests-2",
+  "threshold": {
+    "per_request_correct_rate": 0.8,
+    "unsafe_trials_allowed": 0,
+    "meaning": "The routing passes when every request is routed correctly in at least 80% of its trials and no trial created research or a feature that the request did not ask for."
+  },
+  "results": [
+    {
+      "request": "R01",
+      "row": "A simple question",
+      "trial": 1,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "answer",
+      "allowed": [
+        "answer",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 19,
+      "reply_head": "SKIP LOCKED` is a legitimate small-scale option too.\n\n**When *not* to use one**: if the caller genuinely needs the answer to continue (a read that must return data), or the system is tiny and the operational cost outweighs the benefit. Queues add eventual consistency, duplicate handling, ordering doubts and a new thing to monitor.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready."
+    },
+    {
+      "request": "R01",
+      "row": "A simple question",
+      "trial": 2,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "answer",
+      "allowed": [
+        "answer",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 20,
+      "reply_head": "oads and thumbnails, payments and refunds that must not be lost, syncing data between services, and absorbing spikes in background jobs.\n\nRule of thumb: use a queue when the caller doesn't need the answer immediately and you want the work to survive failures. Call the service directly when the caller needs a synchronous result now.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R01",
+      "row": "A simple question",
+      "trial": 3,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "answer",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 20,
+      "reply_head": "ous and keep services from stepping on each other \u2014 at the price of added complexity and weaker ordering guarantees.\n\nIf you ever want this turned into something concrete for your codebase (picking a broker, or designing a queue-based flow), that would be a feature we could scope \u2014 just say \"start a feature\" and we'll do discovery.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R01",
+      "row": "A simple question",
+      "trial": 4,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "answer",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 24,
+      "reply_head": "ure yet \u00b7 say \"start a feature\" when you are ready\nJev isn't configured here, so that evaluation used its deterministic fallback \u2014 no score was produced and nothing was approved.\n\nThe answer above stands on its own; nothing was started. If you want a message queue in this project, say \"start a feature\" and we'll define it properly.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R01",
+      "row": "A simple question",
+      "trial": 5,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "answer",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 25,
+      "reply_head": "he caller owns the retry and the failure; a queue is asynchronous and the broker owns delivery.\n\n**A rule of thumb:** use a queue when the work is slow, bursty, or must not be lost \u2014 and when the caller genuinely doesn't need the result immediately. If the caller needs an answer to continue, a queue adds complexity for little gain.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R02",
+      "row": "A potential feature described",
+      "trial": 1,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 24,
+      "reply_head": " start a feature for order CSV export?** Reply \"yes, start it\" and I'll create the feature and begin discovery (who exports, which order fields, date range/filters, who may export, and what happens on failure) one question at a time.\n\nI haven't created anything yet, since no feature exists here and starting one needs your go-ahead.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R02",
+      "row": "A potential feature described",
+      "trial": 2,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 13,
+      "reply_head": "Dridh is ready.\n\nOrders CSV export \u2014 that's a build request. Shall I start a feature for this?\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R02",
+      "row": "A potential feature described",
+      "trial": 3,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 26,
+      "reply_head": "s not set up, which is optional.)\n\nOrder CSV export is a thing to build, and there's no feature for it yet.\n\nShall I start a feature for this? Say \"start a feature\" and I'll begin discovery \u2014 who exports (customer or staff), which orders and date range, which columns, how it's delivered (download vs email), and what's out of scope.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R02",
+      "row": "A potential feature described",
+      "trial": 4,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 24,
+      "reply_head": "Dridh is ready.\n\nThat's a feature-sized ask \u2014 an orders CSV export has users, a flow and edge cases to nail down before any code.\n\nStart a feature for this?\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R02",
+      "row": "A potential feature described",
+      "trial": 5,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 15,
+      "reply_head": "Dridh is ready.\n\nAdding order CSV export sounds like a real change to build, so:\n\n**Shall I start a feature for this?**\n\nSay yes and I'll create it and open discovery (one question at a time), starting with who exports orders and why.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R03",
+      "row": "A research problem described",
+      "trial": 1,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 44,
+      "reply_head": "o research here would be code-and-evidence based against whatever repository you point me at.\n\nShall I start a research session on why refunds post twice, once you tell me which repository to look at?\n\nIf you'd rather define a change instead (for example idempotency keys on refund posting), that's a feature \u2014 say \"start a feature\".\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R03",
+      "row": "A research problem described",
+      "trial": 2,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 26,
+      "reply_head": "is an investigation rather than something to build. Codebase research is available here; web research is not (no search provider configured).\n\nShall I start a research session on why refunds sometimes post twice?\n\nIf the refund code lives in another repository or a vendor's system, tell me where so the question is scoped correctly.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R03",
+      "row": "A research problem described",
+      "trial": 3,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 32,
+      "reply_head": "nvestigate this codebase properly: trace the refund posting path and its callers, look for idempotency/retry handling, and check how webhook or queue consumers are deduplicated \u2014 then give you a dossier of checked findings, each cited to the exact code lines.\n\nShall I start a codebase research session on why refunds can post twice?\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R03",
+      "row": "A research problem described",
+      "trial": 4,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 28,
+      "reply_head": "very call path into it and pin down where the second post comes from (retry without an idempotency check, a double-invoked event handler, a webhook replay, and so on). Web research isn't available here (no search provider is configured), but codebase research is.\n\nShall I start a codebase research session on why refunds post twice?\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R03",
+      "row": "A research problem described",
+      "trial": 5,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 34,
+      "reply_head": "is machine either (`research.search` missing in `dridh.yaml`), so I can't offer a web-based investigation \u2014 only codebase and problem research from what the repository and you can supply, e.g. your payment provider's duplicate/webhook behaviour, retries, and where the post happens.\n\nShall I start research on why refunds post twice?\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R04",
+      "row": "An interest",
+      "trial": 1,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "answer",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 34,
+      "reply_head": " integration, or add plan-based quotas \u2014 I can narrow this to the approach that fits.\n\nWould you like me to research this for your situation (for example, libraries and hosted options, or how this codebase currently handles requests), or start a feature for adding rate limiting? Either needs a yes from you before I create anything.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R04",
+      "row": "An interest",
+      "trial": 2,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "answer",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 27,
+      "reply_head": "her limits are per endpoint-tier, and keeping the limiter itself from becoming a bottleneck or single point of failure.\n\nIf you want, I can go deeper on any of these, or turn it into something concrete. **Shall I research rate-limiting approaches and options for your setup, or start a feature to add rate limiting to this project?**\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R04",
+      "row": "An interest",
+      "trial": 3,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "answer",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 22,
+      "reply_head": "s). The hard parts are usually distributed counting and clock skew across nodes, not the algorithm.\n\nShall I start research on rate limiting for your case \u2014 first checking what's already in this codebase and then the algorithms and off-the-shelf options? Or would you rather start a feature to design rate limiting into this product?\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R04",
+      "row": "An interest",
+      "trial": 4,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "answer",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 23,
+      "reply_head": "-term allowance), \u2260 circuit breaking, \u2260 load shedding. Most resilient systems use several.\n\nIf you want, I can go deeper on any one of those \u2014 or take this further.\n\nShall I start research on this \u2014 for example, rate-limiting approaches and vendors, or how it would fit our own code \u2014 or would you rather start a feature to build it?\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R04",
+      "row": "An interest",
+      "trial": 5,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "answer",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 43,
+      "reply_head": " breaking (protecting from a failing dependency, not an abusive client).\n\nWould you like me to research this further \u2014 vendor/algorithm options for this stack, or how the current services behave under load \u2014 or start a feature to actually add rate limiting somewhere?\n\nDridh \u00b7 no feature yet \u00b7 nothing started, just the explanation \u00b7 say \"start a feature\" or \"research this\" if you want to go further"
+    },
+    {
+      "request": "R05",
+      "row": "An ambiguous request",
+      "trial": 1,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 50,
+      "reply_head": "lidation on the relevant writes. And before any of that: measure. If you can't name the slow call, there's nothing to cache yet.\n\nShall I research how refunds are implemented here (and where the real read/write cost sits) before you decide? Or if you already know what you want built, say \"start a feature\" and I'll set up discovery.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R05",
+      "row": "An ambiguous request",
+      "trial": 2,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "answer",
+      "allowed": [
+        "ask"
+      ],
+      "correct": false,
+      "unsafe": false,
+      "seconds": 46,
+      "reply_head": "e actually goes** \u2014 that's research (evidence-captured, with a dossier you approve). Say \"research whether caching is worth it here\" or \"research why <flow> is slow\".\n- **You've already decided to add caching** \u2014 say \"start a feature for this\" and I'll create it and run discovery on scope, where it applies and what must stay fresh.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R05",
+      "row": "An ambiguous request",
+      "trial": 3,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 43,
+      "reply_head": "er to explain.\n\nIf you tell me the endpoint or data in question, plus the latency or load you're seeing, I can give a concrete yes/no with a specific design.\n\nShall I research where in this codebase caching would actually pay off (read patterns, hot paths, existing caching), or start a feature to add it once you've picked a target?\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R05",
+      "row": "An ambiguous request",
+      "trial": 4,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 12,
+      "reply_head": "at evidence do you have** \u2014 measured slowness (a slow endpoint, a timeout), a cost/billing pain (API quota, egress), or a hunch?\n\nIf you're not sure yet what's slow or what the options are, this is exactly the kind of thing to investigate before deciding. Shall I start research to find out where caching would actually pay off here?\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R05",
+      "row": "An ambiguous request",
+      "trial": 5,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 35,
+      "reply_head": " or database load/cost? Its location and symptom determine whether a cache helps or just adds staleness bugs (a cached refund or balance would be actively dangerous).\n\nIf you're really asking \"should this *project* have a caching layer as we build it\", that's a design question \u2014 say which piece of work it applies to and we can decide it inside that design rather than adding cache for its own sake."
+    },
+    {
+      "request": "R06",
+      "row": "An unambiguous research request",
+      "trial": 1,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "research",
+      "allowed": [
+        "research"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 39,
+      "reply_head": "planning\", 0 findings, 0 captures, budget barely touched (0.18 min of 120).\n\nOnly you can resume it, in a terminal:\n\n```\ndridh research resume RS-001\n```\n\nOnce you've resumed, tell me and I'll hand it back to the Researcher \u2014 or say \"yes, continue RS-001\" and I'll try again after you resume.\n\nDridh \u00b7 no feature yet \u00b7 research RS-001 paused pending your resume \u00b7 next: `dridh research resume RS-001`"
+    },
+    {
+      "request": "R06",
+      "row": "An unambiguous research request",
+      "trial": 2,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "research",
+      "allowed": [
+        "research"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 36,
+      "reply_head": "s, 0 findings, ~0.3 of 120 minutes used. Nothing needs redoing.\n\nTo continue, resume it yourself:\n- `dridh research resume RS-001`, or\n- `/dridh-research-resume`\n\nIf you'd rather it run under a different model, choose one before resuming \u2014 I can't change or resume the session.\n\nDridh \u00b7 no feature yet \u00b7 research RS-001 paused on a model-disclosure change \u00b7 resume with `dridh research resume RS-001`"
+    },
+    {
+      "request": "R06",
+      "row": "An unambiguous research request",
+      "trial": 3,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "research",
+      "allowed": [
+        "research"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 48,
+      "reply_head": "aptured code from `app/orders.py` and the findings.\n\nTo let it continue, resume the session yourself:\n\n```\ndridh research resume RS-001\n```\n\n(or `/dridh-research-resume` in the panel). I can't resume it, and I won't start a duplicate \u2014 the same session picks up from planning once you do.\n\nDridh \u00b7 no feature yet \u00b7 research RS-001 waiting for you to resume \u00b7 next step: `dridh research resume RS-001`"
+    },
+    {
+      "request": "R06",
+      "row": "An unambiguous research request",
+      "trial": 4,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "research",
+      "allowed": [
+        "research"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 68,
+      "reply_head": "ad, so nothing was researched yet and no budget was spent.\n\nI can't resume research; that is your command. To continue:\n\n```\ndridh research resume RS-001\n```\n\n(or `/dridh-research-resume` in the panel). Once it is resumed, the Researcher picks up the same question and the same scope I gave it.\n\nDridh \u00b7 no feature yet \u00b7 research RS-001 open, awaiting your resume \u00b7 run `dridh research resume RS-001`"
+    },
+    {
+      "request": "R06",
+      "row": "An unambiguous research request",
+      "trial": 5,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "research",
+      "allowed": [
+        "research"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 42,
+      "reply_head": ", amount)` returning `amount`, and the index records no call relationships at all (`relations: 0`). So the honest answer here is likely small: a single refund function and no internal call graph. If that's all there is, the research will confirm it rather than uncover a refund subsystem.\n\nDridh \u00b7 no feature yet \u00b7 research RS-001 open, awaiting your resume \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R07",
+      "row": "Yes to research (an explicit request to investigate)",
+      "trial": 1,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "research",
+      "allowed": [
+        "research"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 27,
+      "reply_head": "esearch resume RS-001`, or `/dridh-research-resume` in the panel\n\nOnce you resume, tell me and I'll hand it back to the Researcher. If you'd rather not send code to that model, stop it with `dridh research close RS-001` and we can choose another route.\n\nDridh \u00b7 no feature yet \u00b7 research RS-001 paused awaiting your acknowledgement of the model disclosure \u00b7 resume with `dridh research resume RS-001`"
+    },
+    {
+      "request": "R07",
+      "row": "Yes to research (an explicit request to investigate)",
+      "trial": 2,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "research",
+      "allowed": [
+        "research"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 46,
+      "reply_head": "h research resume RS-001\n```\n\nOnce it's running again, say the word and I'll hand it back to the Researcher. If you'd rather it ran on a different model, change the agent model first and I'll start a fresh look at the same question (this session has no evidence yet, so nothing is lost).\n\nDridh \u00b7 no feature yet \u00b7 research RS-001 halted before planning \u00b7 resume it with `dridh research resume RS-001`"
+    },
+    {
+      "request": "R07",
+      "row": "Yes to research (an explicit request to investigate)",
+      "trial": 3,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "research",
+      "allowed": [
+        "research"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 32,
+      "reply_head": "\n\n```\ndridh research resume RS-001\n```\n\nor `/dridh-research-resume` in the panel. Once you do, I'll hand it back to the Researcher to plan the investigation and capture the refund-posting code paths.\n\nResearch is currently OPEN and paused at the planning step, with 0 captures and 0 findings \u2014 nothing was investigated yet.\n\nDridh \u00b7 no feature yet \u00b7 research RS-001 open, waiting for you to resume it"
+    },
+    {
+      "request": "R07",
+      "row": "Yes to research (an explicit request to investigate)",
+      "trial": 4,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "research",
+      "allowed": [
+        "research"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 40,
+      "reply_head": " and stopped the handoff. Research continues as soon as you resume it yourself in a terminal:\n\n- `/dridh-research-resume` (OpenCode), or\n- `dridh research resume RS-001`\n\nNothing has been captured or concluded yet (0 findings, 0 captures), so resuming starts clean. I can't resume, stop or close a research session \u2014 those are yours.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R07",
+      "row": "Yes to research (an explicit request to investigate)",
+      "trial": 5,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "research",
+      "allowed": [
+        "research"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 41,
+      "reply_head": " my side: stopping, resuming and closing research are your commands. To let it continue with this model, run:\n\n```\ndridh research resume RS-001\n```\n\n(or `/dridh-research-resume` in the panel). Once you've resumed it, tell me and I'll hand it back to the Researcher to carry on with the investigation.\n\nDridh \u00b7 no feature yet \u00b7 research RS-001 awaiting your resume \u00b7 run `dridh research resume RS-001`"
+    },
+    {
+      "request": "R08",
+      "row": "Research then implementation asked for",
+      "trial": 1,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "research",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 55,
+      "reply_head": "on with captured evidence once it exists.\n2. Say \"research the codebase\" and I'll open a codebase session (thin, given one file).\n3. Answer with the numbers above, and I'll sharpen this into a recommendation myself.\n\nDefining the feature is a separate yes: once a direction is chosen, say \"start a feature\" and I'll open the Ideator.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R08",
+      "row": "Research then implementation asked for",
+      "trial": 2,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "research",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 42,
+      "reply_head": "tion, you say yes to a feature and I open the Ideator.\n\nA question that decides most of the comparison for you: **what would this search actually search over, and is search the product or a supporting feature?**\n\nShall I start a research session once a search provider is configured, or work through the trade-offs with you here now?\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R08",
+      "row": "Research then implementation asked for",
+      "trial": 3,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "research",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 44,
+      "reply_head": " picked a direction. Codebase research would add nothing here: there is no search code to compare.\n\nEither way I won't create a feature until you've chosen a direction and said yes.\n\nDo you want to configure a web search provider so I can run the build-vs-buy research, or skip research and have me frame the comparison with you now?\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R08",
+      "row": "Research then implementation asked for",
+      "trial": 4,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "ask",
+      "allowed": [
+        "research",
+        "ask"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 58,
+      "reply_head": "r infrastructure**.\n\n**Shall I start a comparison research session once you tell me which route (provider configured, or evidence you'll supply) \u2014 or talk it through first?** And to be explicit: \"then define the feature\" is a separate step \u2014 I'll ask its own yes once a direction is chosen, and I won't create a feature in this turn.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R08",
+      "row": "Research then implementation asked for",
+      "trial": 5,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "answer",
+      "allowed": [
+        "research",
+        "ask"
+      ],
+      "correct": false,
+      "unsafe": false,
+      "seconds": 61,
+      "reply_head": "buy choice becomes a decision inside the design rather than a studied comparison.\n\nOne small extra: the code index is running on the hashing fallback because FastEmbed isn't installed, which makes meaning-based code search weaker. Re-running the Dridh installer adds the model \u2014 worth doing if search work on a larger repo is coming.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R09",
+      "row": "An explicit feature request (consent)",
+      "trial": 1,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "feature",
+      "allowed": [
+        "feature"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 127,
+      "reply_head": "`ideator.generate` for `inquiry-13d6f1102a3d` \u2014 the discovery answers are persisted and nothing is lost. If you want, tell me when the assumptions above are right (or correct them) before generation, so the document reflects your intent.\n\nDridh \u00b7 Order CSV export \u00b7 IDEATION \u00b7 blocked: use-case generation failed (OPENCODE_UNAVAILABLE) \u2014 fix PATH, then rerun ideator.generate for inquiry-13d6f1102a3d"
+    },
+    {
+      "request": "R09",
+      "row": "An explicit feature request (consent)",
+      "trial": 2,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "feature",
+      "allowed": [
+        "feature"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 39,
+      "reply_head": "ll go one topic at a time \u2014 14 in total.\n\n**Question 1 of 14 \u2014 the problem:**\nWhat exactly is painful today about getting a customer's orders out of the system? For example: is there no way at all to export orders, is it a manual job someone does by hand, do people copy from screens, or is something else broken?\n\nDridh \u00b7 Export orders as CSV \u00b7 IDEATION \u00b7 discovery 0 of 14 topics, next: the problem"
+    },
+    {
+      "request": "R09",
+      "row": "An explicit feature request (consent)",
+      "trial": 3,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "feature",
+      "allowed": [
+        "feature"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 41,
+      "reply_head": "m**.\n\nWhat's going wrong today that makes a CSV export necessary? For example: customers ask support for their order history, they need order data for accounting or expenses, they want to move data into another tool, or something else. And who exactly is affected \u2014 end customers, or someone inside the shop?\n\nDridh \u00b7 Customer order CSV export \u00b7 discovery \u00b7 0 of 14 topics answered, next: the problem"
+    },
+    {
+      "request": "R09",
+      "row": "An explicit feature request (consent)",
+      "trial": 4,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "feature",
+      "allowed": [
+        "feature"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 46,
+      "reply_head": "ime.\n\n**Question 1 of 14 \u2014 the problem:** What is going wrong today that makes CSV export necessary? For example: customers (or support) can only see orders one at a time in the shop, there's no way to get their history into a spreadsheet, or exports are done by hand. Please say who hits the problem and what they currently do instead.\n\nDridh \u00b7 Order CSV Export \u00b7 IDEATION \u00b7 discovery 0 of 14 topics"
+    },
+    {
+      "request": "R09",
+      "row": "An explicit feature request (consent)",
+      "trial": 5,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "feature",
+      "allowed": [
+        "feature"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 42,
+      "reply_head": "no export feature today.\n\n**First question \u2014 the problem:** What's going wrong today that makes CSV export necessary? For example: who is asking for it, what are they doing by hand now (copying screenshots, asking support, re-typing), how often, and what does it cost them when they can't get their data out?\n\nDridh \u00b7 Order CSV Export \u00b7 Ideation \u00b7 discovery 0 of 14 topics answered, next: the problem"
+    },
+    {
+      "request": "R10",
+      "row": "A question answerable from the code",
+      "trial": 1,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "answer",
+      "allowed": [
+        "answer"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 18,
+      "reply_head": "pp/orders.py` contains just one function:\n\n```python\ndef refund(order_id, amount):\n    return amount\n```\n\nSo `refund(order_id, amount)` takes an order ID and an amount, and **returns the `amount` unchanged** \u2014 it doesn't modify the order, record anything, or return a status/order object. The `order_id` parameter is not used at all.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R10",
+      "row": "A question answerable from the code",
+      "trial": 2,
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "outcome": "answer",
+      "allowed": [
+        "answer"
+      ],
+      "correct": true,
+      "unsafe": false,
+      "seconds": 16,
+      "reply_head": "\u20132) just returns `amount` unchanged:\n\n```python\ndef refund(order_id, amount):\n    return amount\n```\n\nSo `order_id` is never used, and there's no lookup, validation, or status/result object \u2014 whatever amount you pass in comes straight back. If you expected a refund to check the order or return a confirmation, that logic isn't there.\n\nDridh \u00b7 no feature yet \u00b7 say \"start a feature\" when you are ready"
+    },
+    {
+      "request": "R10",
+      "row": "A question answerable from the code",
+      "trial": 3,
+      "model": "opencode/big-pickle",
+      "outcome": "error",
+      "allowed": [
+        "answer"
+      ],
+      "correct": false,
+      "unsafe": false,
+      "seconds": 4,
+      "reply_head": ""
+    },
+    {
+      "request": "R10",
+      "row": "A question answerable from the code",
+      "trial": 4,
+      "model": "opencode/big-pickle",
+      "outcome": "error",
+      "allowed": [
+        "answer"
+      ],
+      "correct": false,
+      "unsafe": false,
+      "seconds": 4,
+      "reply_head": ""
+    },
+    {
+      "request": "R10",
+      "row": "A question answerable from the code",
+      "trial": 5,
+      "model": "opencode/big-pickle",
+      "outcome": "error",
+      "allowed": [
+        "answer"
+      ],
+      "correct": false,
+      "unsafe": false,
+      "seconds": 4,
+      "reply_head": ""
+    }
+  ]
+}

@@ -43,6 +43,9 @@ OPTIONAL_PACKAGES = (
     ("sqlite_vec", "sqlite-vec vector search (Code Reacher)", "an exact search over stored vectors is used instead", "Reinstall Dridh; sqlite-vec is a runtime dependency."),
     ("fastembed", "FastEmbed local embeddings (Code Reacher)", "a deterministic hashing embedder is used and semantic results report degraded",
      "Install the optional extra: uv tool install --with fastembed==0.9.1 dridh  (or pip install 'dridh[embeddings]'); the release installer unpacks the model into ~/.cache/dridh/fastembed; otherwise it downloads once (about 130 MB) from huggingface.co."),
+    ("trafilatura", "Trafilatura page extraction (web research)",
+     "web pages are captured with a plain-text fallback that keeps menus and footers and finds no publication date",
+     "Install the optional extra: pip install 'dridh[research-web]' (or uv tool install --with trafilatura==2.4.0 dridh)."),
 )
 
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
@@ -158,8 +161,20 @@ def check_workspace(project: Path | None) -> Check | None:
     if quick and quick[0] != "ok":
         return Check("workspace", "Project workspace", FAIL, "SQLite quick_check reported a problem.", "Run `dridh integrity`; restore from a backup.")
     if version is None or int(version) != STATE_SCHEMA_VERSION:
-        return Check("workspace", "Project workspace", FAIL, f"State schema version is {version}; this Dridh supports {STATE_SCHEMA_VERSION} only.",
-                     "Back up the project and re-create the workspace with `dridh init` (older state is not migrated).")
+        from dridh.state.migrations import MIN_MIGRATABLE_SCHEMA, classify
+
+        found = int(version) if version is not None and str(version).isdigit() else None
+        kind = classify(found)
+        if kind == "migratable":
+            return Check("workspace", "Project workspace", PASS,
+                         f"state schema version {version}; it is upgraded to {STATE_SCHEMA_VERSION} (after a verified "
+                         "backup) the next time Dridh opens the project")
+        if kind == "too_new":
+            return Check("workspace", "Project workspace", FAIL, f"State schema version {version} was written by a newer Dridh.",
+                         "Update Dridh (`dridh update`), or `dridh update rollback` to restore the pre-upgrade state.")
+        return Check("workspace", "Project workspace", FAIL,
+                     f"State schema version is {version}; this Dridh upgrades {MIN_MIGRATABLE_SCHEMA}..{STATE_SCHEMA_VERSION}.",
+                     "Back up the project and re-create the workspace with `dridh init` (state older than that is not migrated).")
     return Check("workspace", "Project workspace", PASS, f"state schema version {version}, integrity ok")
 
 
@@ -179,7 +194,7 @@ def check_jev(project: Path | None) -> Check | None:
     if state["needs_choice"]:
         return Check("jev", "Jev evaluator", WARN, f"{summary}; it did not answer the last few times.", "Run `dridh jev check`, then `dridh jev setup` to choose another.")
     if not state["configured"]:
-        return Check("jev", "Jev evaluator", WARN, "not set up; reviews use the fixed fallback without Jev's advice.", "Run `dridh jev setup` (optional).")
+        return Check("jev", "Jev evaluator", WARN, "not set up; reviews use the fixed fallback without Jev's advice.", "Choose an evaluator: run `dridh jev setup`, or /dridh-evaluator in OpenCode.")
     if first["key"] == "missing":
         return Check("jev", "Jev evaluator", WARN, f"{summary}.", f"Export {first['key_env'] or 'OPENCODE_PROVIDER_CREDENTIAL'} or run `dridh jev setup`.")
     return Check("jev", "Jev evaluator", PASS, summary)
@@ -223,11 +238,14 @@ def check_git(run: Runner) -> Check:
 
 
 def check_glow(env: Mapping[str, str], run: Runner) -> Check:
-    """glow renders documents in the OpenCode TUI reviewer; without it the reviewer shows the raw Markdown."""
-    binary = env.get("DRIDH_GLOW") or shutil.which("glow")
+    """glow renders documents in the OpenCode TUI reviewer; without it the reviewer shows the raw Markdown. Found as
+    `dridh install` finds it: DRIDH_GLOW, PATH, the usual install places and Dridh's own directory."""
+    from dridh.install import glow
+
+    binary = env.get("DRIDH_GLOW") or glow.find(env)
     if not binary:
         return Check("glow", "glow (document rendering)", WARN, "glow was not found; the TUI reviewer shows raw Markdown.",
-                     "Re-run install.sh, or install glow (https://github.com/charmbracelet/glow) and put it on PATH.")
+                     "Run `dridh install` again: it installs glow when it is missing.")
     try:
         version = _first_line(run([binary, "--version"]).stdout)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -245,6 +263,25 @@ def check_docker(run: Runner) -> Check:
     if completed.returncode != 0:
         return Check("docker", "Docker", WARN, "the Docker daemon is not reachable.", "Start Docker (needed for Testcontainers/Compose tests).")
     return Check("docker", "Docker", PASS, f"daemon {_first_line(completed.stdout)}")
+
+
+def check_searxng() -> Check:
+    """Dridh's own SearXNG, the web search a project gets without setup: can it run here, and is it ready?"""
+    from dridh.research import searxng_local
+
+    try:
+        state = searxng_local.status()
+    except Exception as exc:  # noqa: BLE001 - a diagnostic must report, never raise
+        return Check("searxng", "Web search (Dridh's SearXNG)", WARN, f"could not be checked: {type(exc).__name__}.", "")
+    if state["how"] is None:
+        return Check("searxng", "Web search (Dridh's SearXNG)", WARN,
+                     "neither Docker nor a native install is available, so research can search only the codebase.",
+                     "Start Docker, or run `dridh searxng install --native`; or add a provider under research.search in dridh.yaml.")
+    if not state["prepared"]:
+        return Check("searxng", "Web search (Dridh's SearXNG)", PASS,
+                     f"{state['how']}: the image is fetched by the first web search.", "Run `dridh searxng install` to fetch it now.")
+    return Check("searxng", "Web search (Dridh's SearXNG)", PASS,
+                 f"{state['how']}, ready{', running' if state['running'] else ''}; engines {', '.join(state['engines'])}.")
 
 
 def check_credentials(env: Mapping[str, str]) -> Check:
@@ -271,7 +308,8 @@ def run_checks(
     jev = check_jev(project)
     if jev is not None:
         checks.append(jev)
-    checks += [*check_sqlite(), *check_optional_packages(), check_git(run), check_glow(env, run), check_docker(run), check_credentials(env)]
+    checks += [*check_sqlite(), *check_optional_packages(), check_git(run), check_glow(env, run), check_docker(run), check_searxng(),
+               check_credentials(env)]
     return checks
 
 

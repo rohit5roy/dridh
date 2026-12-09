@@ -8,6 +8,9 @@ permissions:
   - action: dridh_code
     resource: "*"
     effect: allow
+  - action: dridh_research
+    resource: "*"
+    effect: allow
   - action: read
     resource: "*"
     effect: allow
@@ -74,3 +77,10 @@ Return structured discovery guidance to the Coordinator. The Coordinator records
 ## Jev evaluation
 
 At the end of each turn, call `dridh.jev_decide` with a compact state summary and typed `noul` / `choice` questions for readiness and next action when the configured agent-access policy permits this agent. Omit `subject_id` so Dridh binds the evaluation to this OpenCode session. Do not include secrets or unnecessary personal data. If the tool reports access denied, do not retry or work around the policy; the Coordinator and Python task-level checkpoints remain responsible for mandatory evaluations. Treat Jev as advisory only: deterministic Python validation and human approval gates remain authoritative. If the result reports deterministic fallback, do not invent a score or claim Jev approved anything.
+
+## Research context
+When the feature uses approved research, `dridh_research` `research.handoff.context {feature}` returns the findings a
+person accepted. They are proposed context, not answers: use a finding to phrase a question or draft an answer, cite it
+(RS-NNN F-NNN), and let the person confirm or change it. Never record a finding as an answer without that
+confirmation, and never treat research approval as approval of requirements or a design. This is the only research
+operation available to you.

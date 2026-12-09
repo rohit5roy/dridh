@@ -348,3 +348,76 @@ def status(workspace: WorkspaceInfo) -> dict[str, Any]:
                        + (f"; {next(p['name'] for p in providers[1:] if p['last'] == 'HEALTHY')} is answering instead." if first["unreachable"] and covered else ".")
                        if first["unreachable"]
                        else None if configured else "Jev is not set up, so reviews use the fixed fallback.")}
+
+
+# --- the first health check: set Jev up from what is already on this machine -----------------------------------------
+
+FIRST_RUN_FILE = "jev-first-run.json"  # in the workspace's state folder: the first check runs (and asks) once
+LOCAL_SERVERS = {"ollama": "http://127.0.0.1:11434/v1", "litellm": "http://127.0.0.1:4000"}
+DETECT_TIMEOUT_SECONDS = 1.5
+
+
+def detect(*, opener: Callable[..., Any] | None = None) -> list[dict[str, Any]]:
+    """What could answer Jev here, without asking anything of the person: a key already in the environment, or a local
+    model server already running. Reads names and addresses only; no key is shown or sent anywhere but its provider."""
+    found: list[dict[str, Any]] = []
+    if any(os.environ.get(name) for name in BUILTIN_KEY_ENVS):
+        found.append({"preset": "opencode", "label": PRESETS["opencode"]["label"], "why": "a SystemOne key is set",
+                      "ready": True})
+    if os.environ.get("OPENROUTER_API_KEY"):
+        found.append({"preset": "openrouter", "label": PRESETS["openrouter"]["label"], "why": "OPENROUTER_API_KEY is set",
+                      "ready": False})
+    for preset, base in LOCAL_SERVERS.items():
+        request = urllib.request.Request(f"{base}/models", headers={"Accept": "application/json"})
+        try:
+            with (opener or urllib.request.urlopen)(request, timeout=DETECT_TIMEOUT_SECONDS) as response:
+                document = json.loads(response.read(1_000_000).decode("utf-8"))
+        except Exception:  # noqa: BLE001 - nothing listening is the usual answer
+            continue
+        models = [item["id"] for item in (document.get("data") or []) if isinstance(item, dict) and isinstance(item.get("id"), str)]
+        found.append({"preset": preset, "label": PRESETS[preset]["label"], "why": f"running at {base}", "base_url": base,
+                      "models": models[:20], "ready": False})
+    return found
+
+
+def _first_run_record(workspace: WorkspaceInfo) -> Any:
+    return workspace.root / "state" / FIRST_RUN_FILE
+
+
+def first_run(workspace: WorkspaceInfo, *, opener: Callable[..., Any] | None = None, again: bool = False) -> dict[str, Any]:
+    """At the first health check: if Jev is not set up, find what already works and save it; otherwise say what was found
+    so the panel can ask the person, once. A provider with a known model (SystemOne) is tested with sample text and saved
+    when it answers; one that needs a model chosen (OpenRouter, a local server) is offered, never chosen for the person.
+
+    Returns ``status``: ``configured`` (already set up, nothing done), ``set_up`` (saved now), ``needs_choice`` (ask the
+    person; first time only) or ``asked`` (asked before; the health check keeps the way to set it up)."""
+    try:
+        listed = load_config(workspace.root / CONFIG_FILENAME).jev.providers
+    except (OSError, ValueError):
+        listed = []
+    if listed:
+        return {"status": "configured", "provider": listed[0].name, "model": listed[0].model}
+    record = _first_run_record(workspace)
+    if record.is_file() and not again:
+        try:
+            return {**json.loads(record.read_text(encoding="utf-8")), "status": "asked"}
+        except (OSError, ValueError):
+            pass
+    found = detect(opener=opener)
+    tried: list[str] = []
+    if any(item["preset"] == "opencode" for item in found):
+        spec = builtin_spec()
+        result = probe(spec, opener=opener)
+        if result["ok"]:
+            upsert(workspace, spec.to_config(), first=True)
+            outcome = {"status": "set_up", "provider": spec.name, "model": spec.model, "latency_ms": result["latency_ms"],
+                       "detail": f"{PRESETS['opencode']['label']} · {spec.model} answered with sample text, so Jev uses it."}
+            record.write_text(json.dumps(outcome), encoding="utf-8")
+            return outcome
+        tried.append(f"{PRESETS['opencode']['label']}: {result['detail']}")
+    outcome = {"status": "needs_choice", "found": found, "tried": tried,
+               "detail": ("Nothing on this machine answered Jev yet: " + "; ".join(tried)) if tried else
+                         ("Found: " + "; ".join(f"{item['label']} ({item['why']})" for item in found) + ". Choose one and its model.") if found else
+                         "No evaluator was found on this machine. Choose where Jev's advice comes from."}
+    record.write_text(json.dumps({k: v for k, v in outcome.items() if k != "status"}), encoding="utf-8")
+    return outcome

@@ -100,21 +100,54 @@ def latest_version(timeout: float = FETCH_TIMEOUT_SECONDS) -> str | None:
 
 def this_release() -> dict[str, Any]:
     """What this install would publish in its own release.json."""
+    from dridh.state.migrations import MIN_MIGRATABLE_SCHEMA
     from dridh.state.store import STATE_SCHEMA_VERSION
 
-    return {"version": dridh.__version__, "schema_version": STATE_SCHEMA_VERSION, "bridge_protocol": dridh.BRIDGE_PROTOCOL_VERSION}
+    return {"version": dridh.__version__, "schema_version": STATE_SCHEMA_VERSION, "bridge_protocol": dridh.BRIDGE_PROTOCOL_VERSION,
+            "min_migratable_schema": MIN_MIGRATABLE_SCHEMA, "migrations": "automatic"}
+
+
+MIGRATION_MODES = ("automatic", "manual")
+
+
+def _integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def compatibility(manifest: dict[str, Any] | None) -> tuple[str, str]:
-    """Whether a release can replace this install without stranding the person's projects."""
-    if not manifest or "schema_version" not in manifest or "bridge_protocol" not in manifest:
+    """Whether a release can replace this install without stranding the person's projects (RESEARCH.md §2.2).
+
+    ``version``, ``schema_version`` and ``bridge_protocol`` are required. ``min_migratable_schema`` and ``migrations``
+    are optional together: a release has both (it upgrades older project databases itself) or neither (a legacy
+    release, judged by the exact-match rule). Anything incomplete, invalid or a downgrade waits for the person."""
+    if not manifest or set(manifest) <= {"version"}:
         return UNKNOWN, "it does not say which projects it can open"
+    schema, bridge = manifest.get("schema_version"), manifest.get("bridge_protocol")
+    if not isinstance(manifest.get("version"), str) or not _integer(schema) or not _integer(bridge) or schema < 1:
+        return UNKNOWN, "its release description is incomplete or invalid"
     here = this_release()
-    if manifest.get("schema_version") != here["schema_version"]:
-        return BREAKING, (f"it cannot open projects made with Dridh {here['version']} "
-                          f"(project database version {here['schema_version']} → {manifest.get('schema_version')})")
-    if manifest.get("bridge_protocol") != here["bridge_protocol"]:
-        return BREAKING, f"its OpenCode plugin speaks another bridge protocol ({here['bridge_protocol']} → {manifest.get('bridge_protocol')})"
+    if here["schema_version"] > schema:
+        return BREAKING, (f"it is older than the project database version this Dridh writes "
+                          f"({here['schema_version']} → {schema}), and Dridh never downgrades a project")
+    has_min, has_mode = "min_migratable_schema" in manifest, "migrations" in manifest
+    if not has_min and not has_mode:  # a legacy release: exact match only
+        if schema != here["schema_version"]:
+            return BREAKING, (f"it cannot open projects made with Dridh {here['version']} "
+                              f"(project database version {here['schema_version']} → {schema})")
+    else:
+        low, mode = manifest.get("min_migratable_schema"), manifest.get("migrations")
+        if not (has_min and has_mode) or not _integer(low) or low > schema or mode not in MIGRATION_MODES:
+            return UNKNOWN, "its upgrade description (min_migratable_schema and migrations) is incomplete or invalid"
+        if not low <= here["schema_version"] <= schema:
+            return BREAKING, (f"it cannot upgrade projects made with Dridh {here['version']} "
+                              f"(project database version {here['schema_version']}; it upgrades {low}..{schema})")
+        if mode != "automatic":
+            return BREAKING, "its project upgrade needs your go-ahead"
+    if bridge != here["bridge_protocol"]:
+        return BREAKING, f"its OpenCode plugin speaks another bridge protocol ({here['bridge_protocol']} → {bridge})"
+    if schema != here["schema_version"]:
+        return SAFE, (f"it upgrades your projects' database ({here['schema_version']} → {schema}) the first time it "
+                      "opens each one, after a verified backup")
     return SAFE, "it opens the same projects"
 
 
@@ -243,6 +276,29 @@ def busy(ps_output: str | None = None, prefix: str | None = None, pid: int | Non
 # -------------------------------------------------------------------------------------------------- installing
 
 
+def prepare_searxng(prefix: str) -> bool:
+    """After an update: prepare the new release's pinned SearXNG in the background (the image, or the native install),
+    so the first web search does not wait for it. Only where Dridh's SearXNG was set up before (``install.sh
+    --no-searxng`` is respected), with the newly installed dridh, whose pins are the new ones. Never fails the update."""
+    import shutil
+
+    from dridh.research import searxng_local
+
+    if not (searxng_local.home() / "settings.yml").is_file():
+        return False
+    binary = Path(prefix) / "bin" / "dridh"
+    found = str(binary) if binary.is_file() else shutil.which("dridh")
+    if not found:
+        return False
+    try:
+        log = (searxng_local.home() / "after-update.log").open("ab")
+        subprocess.Popen([found, "searxng", "install"], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,  # noqa: S603
+                         start_new_session=True)
+    except OSError:
+        return False
+    return True
+
+
 @dataclass
 class Runtime:
     """What the updater touches outside itself; tests replace these."""
@@ -255,6 +311,7 @@ class Runtime:
     installed: Callable[[], str | None] = release_install
     latest: Callable[[], str | None] = latest_version
     prefix: str = field(default_factory=lambda: sys.prefix)
+    prepare: Callable[[str], bool] = prepare_searxng  # after a successful update, in the background
 
 
 def fetch_manifest(tag: str, runtime: Runtime) -> dict[str, Any] | None:
@@ -290,9 +347,13 @@ def install_release(version: str, base: Path, runtime: Runtime) -> dict[str, Any
     with tempfile.TemporaryDirectory(prefix="dridh-update-") as work:
         path = Path(work) / "install.sh"
         path.write_bytes(script)
-        args = ["bash", str(path), "--release", tag, "--no-glow", "--config-dir", str(base)]
+        # No --no-glow: install.sh installs its prerequisites, glow among them (a no-op once present), before it replaces
+        # Dridh, so a glow that cannot be installed stops the update before anything changes. dridh install needs it.
+        args = ["bash", str(path), "--release", tag, "--config-dir", str(base)]
         if not _has_embeddings(runtime):
             args.append("--no-embeddings")
+        if b"--no-searxng" in script:  # SearXNG is prepared after the update, in the background; an older script lacks the flag
+            args.append("--no-searxng")
         try:
             result = runtime.run(args, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS, check=False,
                                  stdin=subprocess.DEVNULL, cwd=work)
@@ -304,7 +365,20 @@ def install_release(version: str, base: Path, runtime: Runtime) -> dict[str, Any
     check = runtime.run([str(command), "--version"], capture_output=True, text=True, timeout=60, check=False)
     first = (check.stdout or "").splitlines()[:1]
     if check.returncode == 0 and first and first[0].strip() == f"dridh {version}":
-        return {"ok": True, "log": str(log)}
+        # The command alone is half an update: the plugin and agents in OpenCode's configuration must be that version too
+        # (install.sh can stop after replacing the command, before `dridh install` has run).
+        from dridh.common.errors import DridhError
+        from dridh.install.installer import _load_manifest, resolve_layout
+
+        try:
+            configured = (_load_manifest(resolve_layout(base)) or {}).get("dridh_version")
+        except DridhError:  # an unreadable manifest is not a finished update
+            configured = None
+        if configured == version:
+            return {"ok": True, "log": str(log)}
+        return {"ok": False, "log": str(log),
+                "error": f"dridh {version} is installed but OpenCode's configuration is still at {configured or 'no version'} "
+                         f"(install.sh exited {result.returncode}; see {log}). Run `dridh upgrade` to finish."}
     return {"ok": False, "error": f"install.sh exited {result.returncode}; dridh does not report {version} (see {log})", "log": str(log)}
 
 
@@ -334,6 +408,9 @@ def auto(base: Path | None = None, runtime: Runtime | None = None, *, environ: d
     off = auto_disabled(state, environ)
     if off:
         return {"action": "off", "reason": off, "version": current}
+    if rollback_intent_path(base).exists():
+        return {"action": "rollback_in_progress", "version": current,
+                "reason": "a rollback is in progress; run `dridh update rollback` to finish it"}
     not_release = runtime.installed()
     if not_release:
         return {"action": "skipped", "reason": not_release, "version": current}
@@ -368,7 +445,7 @@ def auto(base: Path | None = None, runtime: Runtime | None = None, *, environ: d
             return {"action": "failed", "version": current, "latest": latest, "reason": outcome["error"]}
         _record(state, base, last_check=_now(), latest=latest, previous=current, current=latest, updated_at=_now(),
                 pending=None, last_error=None)
-        return {"action": "updated", "from": current, "version": latest}
+        return {"action": "updated", "from": current, "version": latest, "searxng_preparing": runtime.prepare(runtime.prefix)}
 
 
 def update_now(base: Path | None = None, runtime: Runtime | None = None, *,
@@ -382,6 +459,9 @@ def update_now(base: Path | None = None, runtime: Runtime | None = None, *,
     if not_release:
         return {"ok": False, "action": "skipped", "version": current,
                 "reason": f"{not_release}; update it the way it was installed (for a checkout: ./install.sh)"}
+    if rollback_intent_path(base).exists():
+        return {"ok": False, "action": "refused", "version": current,
+                "reason": "a rollback is in progress; run `dridh update rollback` to finish it"}
     with exclusive(base) as mine:
         if not mine:
             return {"ok": False, "action": "skipped", "version": current, "reason": "another update is running"}
@@ -406,16 +486,228 @@ def update_now(base: Path | None = None, runtime: Runtime | None = None, *,
             return {"ok": False, "action": "failed", "version": current, "latest": latest, "reason": outcome["error"]}
         _record(state, base, last_check=_now(), latest=latest, previous=current, current=latest, updated_at=_now(),
                 pending=None, last_error=None, held_back=None)
-        return {"ok": True, "action": "updated", "from": current, "version": latest}
+        return {"ok": True, "action": "updated", "from": current, "version": latest,
+                "searxng_preparing": runtime.prepare(runtime.prefix)}
 
 
-def rollback(base: Path | None = None, runtime: Runtime | None = None) -> dict[str, Any]:
-    """Put back the version the last update replaced, and hold the newer one back from automatic updates."""
+# ------------------------------------------------------------------------------------- migrated projects
+
+
+ROLLBACK_INTENT = "rollback-intent.json"
+ROLLBACK_LOCK_TIMEOUT_SECONDS = 5.0
+
+
+@contextlib.contextmanager
+def _state_lock(base: Path) -> Iterator[None]:
+    """Serialise read-modify-write of update.json between processes (a migrating project and the updater)."""
+    path = base / "dridh" / "update-state.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as handle:
+        try:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except ImportError:  # pragma: no cover
+            pass
+        yield
+
+
+def record_migration(entry: dict[str, Any], base: Path | None = None) -> None:
+    """Remember a project this Dridh version upgraded, with its post-migration snapshot and backup (§2.3)."""
+    base = base or config_dir()
+    with _state_lock(base):
+        state = load_state(base)
+        migrated = state.setdefault("migrated", {})
+        entries = [e for e in migrated.get(entry["dridh_version"], []) if e.get("workspace_dir") != entry["workspace_dir"]]
+        migrated[entry["dridh_version"]] = [*entries, entry]
+        save_state(state, base)
+
+
+def rollback_intent_path(base: Path) -> Path:
+    return base / "dridh" / ROLLBACK_INTENT
+
+
+def _read_rollback_intent(base: Path) -> dict[str, Any] | None:
+    path = rollback_intent_path(base)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("projects"), list):
+        from dridh.common.errors import DridhError, ErrorCode
+
+        raise DridhError(ErrorCode.STATE_CORRUPT, "The rollback record is unreadable.", details=(str(path),),
+                         recovery="Keep the file. Restore each project from its pre-migration backup with `dridh restore`.")
+    return data
+
+
+def _write_rollback_intent(base: Path, intent: dict[str, Any]) -> None:
+    from dridh.state.migrations import _atomic_write_json
+
+    rollback_intent_path(base).parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_json(rollback_intent_path(base), intent)
+
+
+def refuse_if_rollback_pending(workspace_dir: Path, base: Path | None = None) -> None:
+    """Every entry point refuses a project named by an unfinished rollback (§2.3)."""
+    try:
+        base = base or config_dir()
+        intent = _read_rollback_intent(base)
+    except Exception:  # an unreadable updater configuration must not stop a project from opening on its own
+        return
+    if intent is None:
+        return
+    resolved = str(Path(workspace_dir).resolve())
+    if any(str(Path(p["workspace_dir"]).resolve()) == resolved for p in intent["projects"]):
+        from dridh.common.errors import DridhError, ErrorCode
+
+        raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "A rollback is in progress for this project.",
+                         details=(str(Path(workspace_dir).parent.parent),),
+                         recovery="Run `dridh update rollback` to finish it. Nothing was changed.")
+
+
+def _preflight(project: dict[str, Any]) -> dict[str, Any]:
+    """Phase 1 for one project: what changed since its upgrade, whether its backup verifies, whether there is room."""
+    import shutil
+
+    from dridh.common.errors import DridhError
+    from dridh.state.backup import verify_backup
+    from dridh.state.migrations import state_manifest
+
+    workspace_dir = Path(project["workspace_dir"])
+    db = workspace_dir / "state" / "dridh.sqlite"
+    result: dict[str, Any] = {"project": project["project"], "changed": [], "backup_ok": False, "room": False}
+    if not db.is_file():
+        result["changed"] = ["the project's database is missing"]
+        return result
+    current = state_manifest(db)
+    recorded = project["manifest"]
+    if current["database"] != recorded["database"]:
+        result["changed"].append("the database")
+    for name in sorted(set(current["files"]) | set(recorded["files"])):
+        if current["files"].get(name) != recorded["files"].get(name):
+            state = "appeared" if name not in recorded["files"] else "disappeared" if name not in current["files"] else "changed"
+            result["changed"].append(f"state/{name} {state}")
+    try:
+        verified = verify_backup(Path(project["backup"]), expected_schema=int(project["from"]))
+        result["backup_ok"] = verified["sha256"] == project["backup_sha256"]
+        if not result["backup_ok"]:
+            result["backup_error"] = "the backup archive is not the one recorded"
+    except DridhError as exc:
+        result["backup_error"] = exc.message
+    size = Path(project["backup"]).stat().st_size if Path(project["backup"]).exists() else 0
+    result["room"] = shutil.disk_usage(workspace_dir).free > size * 4 + (16 << 20)
+    return result
+
+
+def _extract_state(project: dict[str, Any], target: Path) -> None:
+    """Extract only ``.opencode/dridh/state/`` (and the snapshot as ``state/dridh.sqlite``) from the backup into
+    ``target``, then verify it against the backup's recorded hashes. Nothing outside ``state/`` is ever installed."""
+    import hashlib
+    import shutil
+    import zipfile
+
+    from dridh.common.errors import DridhError, ErrorCode
+    from dridh.state.backup import _validated_members, integrity_check
+
+    prefix = (".opencode", "dridh", "state")
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    with zipfile.ZipFile(project["backup"], "r") as bundle:
+        recorded = json.loads(bundle.read("backup.json"))["files"]
+        for info, member in _validated_members(bundle):
+            if info.is_dir():
+                continue
+            if member.as_posix() == "state.sqlite":
+                destination = target / "dridh.sqlite"
+            elif member.parts[:3] == prefix and len(member.parts) > 3:
+                destination = target.joinpath(*member.parts[3:])
+            else:
+                continue  # never installed: rollback restores state/ only
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with bundle.open(info, "r") as source, destination.open("xb") as output:
+                shutil.copyfileobj(source, output)
+            if hashlib.sha256(destination.read_bytes()).hexdigest() != recorded[member.as_posix()]:
+                raise DridhError(ErrorCode.STATE_CORRUPT, "A restored file does not match its backup.",
+                                 details=(member.as_posix(),))
+    verdict = integrity_check(target / "dridh.sqlite", full=True)
+    if not verdict["ok"] or verdict["schema_version"] != int(project["from"]):
+        raise DridhError(ErrorCode.STATE_CORRUPT, "The restored database failed its checks.", details=(project["project"],))
+
+
+def _restore_project(base: Path, intent: dict[str, Any], index: int) -> None:
+    """Phase 2 for one project, each sub-step recorded before the next starts, resumable after a crash."""
+    project = intent["projects"][index]
+    workspace_dir = Path(project["workspace_dir"])
+    state_dir = workspace_dir / "state"
+    extracted = workspace_dir / f".state-restore-{intent['id']}"
+    aside = workspace_dir / project["aside_name"]
+
+    def mark(step: str) -> None:
+        project["step"] = step
+        _write_rollback_intent(base, intent)
+
+    step = project.get("step")
+    if step is None:  # 2a: extract the backup beside state/ and verify it
+        _extract_state(project, extracted)
+        mark(step := "extracted")
+    if step == "extracted":  # 2b: move state/ aside (resume: verify the extraction again by redoing it)
+        if not aside.exists():
+            _extract_state(project, extracted)
+            os.replace(state_dir, aside)
+        mark(step := "moved_aside")
+    if step == "moved_aside":  # 2c: the verified extraction becomes state/
+        if not state_dir.exists():
+            if not extracted.exists():
+                _extract_state(project, extracted)
+            os.replace(extracted, state_dir)
+        mark(step := "restored")
+    if step == "restored":  # 2d: verify state/ against the backup, then the project is done
+        from dridh.common.errors import DridhError, ErrorCode
+        from dridh.state.backup import integrity_check
+
+        verdict = integrity_check(state_dir / "dridh.sqlite", full=True)
+        if not verdict["ok"] or verdict["schema_version"] != int(project["from"]):
+            raise DridhError(ErrorCode.STATE_CORRUPT, "The restored project failed its checks.", details=(project["project"],))
+        mark("done")
+
+
+def _lock_all(projects: list[dict[str, Any]]) -> list[Any]:
+    """Take every project's workspace lock exclusively, in canonical-path order; on any failure release and raise."""
+    from dridh.workspace.lock import WorkspaceLock
+
+    held: list[Any] = []
+    try:
+        for project in sorted(projects, key=lambda p: str(Path(p["workspace_dir"]).resolve())):
+            if Path(project["workspace_dir"]).is_dir():
+                held.append(WorkspaceLock(Path(project["workspace_dir"]), "exclusive", timeout=ROLLBACK_LOCK_TIMEOUT_SECONDS))
+    except BaseException:
+        for lock in held:
+            lock.release()
+        raise
+    return held
+
+
+def rollback(base: Path | None = None, runtime: Runtime | None = None, *, discard_changes: bool = False,
+             confirm: Callable[[str, str], None] | None = None) -> dict[str, Any]:
+    """Put back the version the last update replaced, and hold the newer one back from automatic updates.
+
+    Projects that version upgraded are restored to their pre-migration state as one unit (RESEARCH.md §2.3): every
+    project's lock is held through preflight, restore and the reinstall; nothing is touched unless every project is
+    unchanged since its upgrade (or ``discard_changes`` after a typed confirmation) and every backup verifies; an
+    interrupted rollback resumes from its record."""
+    from dridh.common.errors import DridhError
+    from dridh.workspace.lock import rollback_marker
+
     runtime = runtime or Runtime()
     base = base or config_dir()
     state = load_state(base)
     current = dridh.__version__
-    previous = state.get("previous")
+    intent = _read_rollback_intent(base)
+    previous = intent["previous"] if intent else state.get("previous")
     if not previous:
         return {"ok": False, "action": "nothing_to_undo", "version": current, "reason": "no earlier update is recorded"}
     not_release = runtime.installed()
@@ -428,11 +720,59 @@ def rollback(base: Path | None = None, runtime: Runtime | None = None) -> dict[s
         if running:
             return {"ok": False, "action": "busy", "version": current, "reason": "Dridh work is running; try again when it finishes",
                     "running": running}
-        outcome = install_release(previous, base, runtime)
-        if not outcome["ok"]:
-            return {"ok": False, "action": "failed", "version": current, "reason": outcome["error"]}
+        projects = intent["projects"] if intent else [dict(p) for p in state.get("migrated", {}).get(current, [])]
+        try:
+            locks = _lock_all(projects)
+        except DridhError as exc:
+            return {"ok": False, "action": "busy", "version": current, "reason": exc.message, "projects": [exc.details[0]] if exc.details else []}
+        try:
+            if intent is None:
+                checks = [_preflight(project) for project in projects]
+                changed = [c for c in checks if c["changed"]]
+                blocked = [c for c in checks if not c["backup_ok"] or not c["room"]]
+                if blocked or (changed and not discard_changes):
+                    return {"ok": False, "action": "refused", "version": current, "projects": checks,
+                            "reason": "nothing was changed: " + ("a backup does not verify or there is no room to restore it"
+                                                                 if blocked else "some projects changed since the upgrade; "
+                                                                 "`dridh update rollback --discard-changes` keeps their newer state aside")}
+                if changed:
+                    if confirm is None:
+                        return {"ok": False, "action": "refused", "version": current, "projects": checks,
+                                "reason": "discarding changes needs a typed confirmation in a terminal"}
+                    summary = "\n".join(f"{c['project']}: {', '.join(c['changed'])}" for c in changed)
+                    confirm(f"discard changes in {len(changed)} project{'s' if len(changed) != 1 else ''}",
+                            "These projects changed since Dridh upgraded them. Their newer state is moved aside, not "
+                            f"deleted:\n{summary}")
+                stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+                changed_names = {c["project"] for c in changed}
+                intent = {"id": stamp, "from_version": current, "previous": previous, "projects": [
+                    {**p, "step": None,
+                     "aside_name": f"state-{'discarded' if p['project'] in changed_names else 'pre-rollback'}-{current}-{stamp}"}
+                    for p in sorted(projects, key=lambda p: str(Path(p["workspace_dir"]).resolve()))]}
+                _write_rollback_intent(base, intent)
+                for project in intent["projects"]:
+                    if Path(project["workspace_dir"]).is_dir():
+                        rollback_marker(Path(project["workspace_dir"])).write_text(
+                            f"Rolling back Dridh {current} to {previous}. Run `dridh update rollback` to finish.\n", encoding="utf-8")
+            for index in range(len(intent["projects"])):
+                _restore_project(base, intent, index)
+            outcome = install_release(previous, base, runtime)
+            if not outcome["ok"]:
+                return {"ok": False, "action": "failed", "version": current, "reason": outcome["error"],
+                        "projects": [p["project"] for p in intent["projects"]],
+                        "next": "every project is restored; run `dridh update rollback` again to finish the reinstall"}
+            for project in intent["projects"]:
+                rollback_marker(Path(project["workspace_dir"])).unlink(missing_ok=True)
+            rollback_intent_path(base).unlink(missing_ok=True)
+        finally:
+            for lock in locks:
+                lock.release()
+        state = load_state(base)
+        state.get("migrated", {}).pop(current, None)
         _record(state, base, held_back=current, current=previous, previous=None, updated_at=_now(), pending=None, last_error=None)
         return {"ok": True, "action": "rolled_back", "from": current, "version": previous,
+                "projects": [{"project": p["project"], "kept_aside": str(Path(p["workspace_dir"]) / p["aside_name"])}
+                             for p in intent["projects"]],
                 "reason": f"{current} is held back from automatic updates; dridh update installs it again"}
 
 

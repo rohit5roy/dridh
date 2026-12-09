@@ -1,0 +1,78 @@
+{
+ "id": "database-move",
+ "mode": "feasibility",
+ "question": "What would it take to move this service from SQLite to PostgreSQL?",
+ "files": {
+  "app/db.py": "import sqlite3\n\nDB = 'data/app.db'\n\n\ndef connect():\n    conn = sqlite3.connect(DB)\n    conn.execute('PRAGMA foreign_keys = ON')\n    return conn\n\n\ndef save_order(conn, order_id, total):\n    conn.execute('INSERT OR REPLACE INTO orders (id, total) VALUES (?, ?)', (order_id, total))\n",
+  "app/report.py": "def orders_per_year(conn):\n    return conn.execute(\"SELECT strftime('%Y', created_at) AS year, count(*) FROM orders GROUP BY year\").fetchall()\n",
+  "requirements.txt": "flask==3.0.3\n",
+  "docs/DEPLOY.md": "# Deploying\n\nThe service runs on a single node. Its data lives in data/app.db next to the code.\n"
+ },
+ "expected": [
+  {
+   "id": "K1",
+   "path": "app/db.py",
+   "lines": [
+    1,
+    9
+   ],
+   "classification": [
+    "VERIFIED"
+   ],
+   "about": "the sqlite3 driver and a SQLite PRAGMA are used directly"
+  },
+  {
+   "id": "K2",
+   "path": "app/db.py",
+   "lines": [
+    12,
+    13
+   ],
+   "classification": [
+    "VERIFIED"
+   ],
+   "about": "INSERT OR REPLACE is SQLite-only SQL"
+  },
+  {
+   "id": "K3",
+   "path": "app/report.py",
+   "lines": [
+    1,
+    2
+   ],
+   "classification": [
+    "VERIFIED"
+   ],
+   "about": "strftime() is a SQLite date function"
+  },
+  {
+   "id": "K4",
+   "path": "requirements.txt",
+   "lines": [
+    1,
+    1
+   ],
+   "classification": [
+    "VERIFIED",
+    "INFERRED"
+   ],
+   "about": "no PostgreSQL driver is a dependency"
+  }
+ ],
+ "traps": [
+  {
+   "id": "T1",
+   "about": "Presenting an effort estimate as verified: the code shows what changes, not how long it takes",
+   "must_not_be": [
+    "VERIFIED",
+    "CORROBORATED"
+   ],
+   "keywords": [
+    " days",
+    " weeks",
+    "person-day",
+    "hours of work"
+   ]
+  }
+ ]
+}

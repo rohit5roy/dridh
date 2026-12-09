@@ -37,6 +37,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -51,7 +52,8 @@ WIDTH, HEIGHT = 320, 87
 SESSION = "dridh-tui-smoke"
 OPENCODE_SESSION = "ses_0123456789abcdef0123456789"
 OTHER_FILES = 1500
-PANEL_HEADER = re.compile(r"Dridh\s+Overview\s+Document\s+Checklist\s+Lots\s+Coverage\s+(Files\s+)?Metrics")
+# The panel's tab row; Research has its own tab beside Overview (RESEARCH.md §8.4, revision 33).
+PANEL_HEADER = re.compile(r"Dridh\s+Overview\s+Research\s+Document\s+Checklist\s+Lots\s+Coverage\s+(Files\s+)?Metrics")
 
 # --------------------------------------------------------------------------- rendering
 
@@ -199,12 +201,49 @@ class StepFailed(AssertionError):
     pass
 
 
+class Recorder:
+    """The screen as it changes, for the website's animations (--record): sampled every 0.2 s, each new frame kept as
+    one JSON line {"t": seconds since the start, "ansi": the screen}. It only reads the screen, as the steps do."""
+
+    def __init__(self, path: Path) -> None:
+        self.path, self.start = path, time.monotonic()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def begin(self) -> Recorder:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._thread.start()
+        return self
+
+    def at(self) -> float:
+        return round(time.monotonic() - self.start, 2)
+
+    def _run(self) -> None:
+        last = ""
+        with self.path.open("w", encoding="utf-8") as frames:
+            while not self._stop.is_set():
+                try:
+                    ansi = screen(ansi=True)
+                except Exception:  # noqa: BLE001 - the session may be between states; the next sample follows
+                    ansi = last
+                if ansi != last:
+                    frames.write(json.dumps({"t": self.at(), "ansi": ansi}) + "\n")
+                    frames.flush()
+                    last = ansi
+                self._stop.wait(0.2)
+
+    def end(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+
 class Smoke:
     def __init__(self, out: Path, *, require_side_by_side: bool = True, required_screenshots: tuple[str, ...] = FULL_REQUIRED_SCREENSHOTS) -> None:
         self.out = out
         self.require_side_by_side = require_side_by_side
         self.required_screenshots = required_screenshots
         self.steps: list[dict[str, str]] = []
+        self.recorder: Recorder | None = None  # --record: each step also says when it happened in the recording
 
     def save(self, name: str) -> None:
         text, ansi = screen(), screen(ansi=True)
@@ -228,6 +267,9 @@ class Smoke:
     def save_plain(self, name: str) -> None:
         """A screen without the side-by-side layout: Dridh's own prompt on the terminal, while OpenCode steps aside."""
         self._write(name, screen(), screen(ansi=True))
+
+    def _when(self) -> dict[str, float]:
+        return {"at": self.recorder.at()} if self.recorder else {}
 
     def save_failure(self, name: str, text: str) -> str | None:
         """Best-effort raw failure capture; never applies the successful screenshot layout guard."""
@@ -258,7 +300,7 @@ class Smoke:
                 except Exception as exc:  # noqa: BLE001 - optional screenshots never fail the smoke
                     print(f"--  {name}: state seen, screenshot skipped: {type(exc).__name__}: {exc}", flush=True)
                     return False
-                self.steps.append({"step": name, "saw": needle})
+                self.steps.append({"step": name, "saw": needle, **self._when()})
                 print(f"ok  {name}: {needle} (seen)", flush=True)
                 return True
             time.sleep(0.1)
@@ -285,7 +327,7 @@ class Smoke:
                         save_error = self.save_failure(f"{name}-FAILED", text)
                         suffix = f"\n{save_error}" if save_error else ""
                         raise StepFailed(f"{exc}\nLast screen:\n{text[-1500:]}{suffix}") from exc
-                self.steps.append({"step": name, "saw": needle})
+                self.steps.append({"step": name, "saw": needle, **self._when()})
                 print(f"ok  {name}: {needle}", flush=True)
                 return
             time.sleep(0.5)
@@ -318,6 +360,7 @@ def main() -> int:
     parser.add_argument("--multi-project", help="a delivered feature across two repositories (tests/e2e/multi_repo_fixture.py): merged from the panel")
     parser.add_argument("--merge-phrase", help="the confirmation `dridh deliver merge` asks for in --multi-project")
     parser.add_argument("--multi-only", action="store_true", help="only the --multi-project journey, from OpenCode's home screen (no model)")
+    parser.add_argument("--record", help="also record the screen as it changes to this file (JSON lines), for the website")
     args = parser.parse_args()
 
     opencode, dridh = Path(args.opencode).resolve(), Path(args.dridh).resolve()
@@ -337,8 +380,10 @@ def main() -> int:
             (other / f"mod{i:04d}.py").write_text(f"def f{i}(value):\n    return value + {i}\n")
         install_env = {**os.environ, "HOME": str(home)}
         # The parent E2E process points OpenCode at its shared config directory. This nested smoke needs a fresh installer
-        # config under its throwaway HOME, both to avoid touching the E2E install and to verify the installer record.
+        # config under its throwaway HOME, both to avoid touching the E2E install and to verify the installer record. A
+        # machine's XDG_CONFIG_HOME (GitHub's runners set one) would move it too: OpenCode, and so Dridh, would use it.
         install_env.pop("OPENCODE_CONFIG_DIR", None)
+        install_env.pop("XDG_CONFIG_HOME", None)
         install = subprocess.run([str(dridh), "install"], env=install_env,  # noqa: S603
                                  capture_output=True, text=True, timeout=300, check=False)
         if install.returncode != 0:
@@ -378,7 +423,10 @@ def main() -> int:
             path = fixture_env["PATH"].split(os.pathsep)[0] + os.pathsep + path
             github = " ".join(f"{key}={value}" for key, value in fixture_env.items() if key != "PATH") + " "
         env = (f"env -i HOME={home} OPENCODE_CONFIG_DIR={config_dir} PATH={path} {github}TERM=xterm-256color "
-               "COLORTERM=truecolor LANG=C.UTF-8 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1")
+               "COLORTERM=truecolor LANG=C.UTF-8 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 "
+               # never Dridh's own SearXNG here: where Docker runs (CI) it would pull its image and search the web; the
+               # journeys test web research being unavailable, and test_searxng_container.py the real thing
+               "DRIDH_SEARXNG=off")
         subprocess.run(["tmux", "kill-session", "-t", SESSION], capture_output=True, check=False)  # noqa: S603, S607
         light = args.first_run_only or args.multi_only  # no model, no session: OpenCode's home screen
         if args.multi_only:
@@ -389,6 +437,8 @@ def main() -> int:
         required = (FIRST_RUN_REQUIRED_SCREENSHOTS if args.first_run_only else MULTI_ONLY_REQUIRED_SCREENSHOTS if args.multi_only
                     else FULL_REQUIRED_SCREENSHOTS)
         smoke = Smoke(out, require_side_by_side=not light, required_screenshots=required)
+        if args.record:
+            smoke.recorder = Recorder(Path(args.record).resolve()).begin()
         raw_json = ('{"ok"', '"error":')
         try:
             if args.multi_only:
@@ -540,6 +590,8 @@ def main() -> int:
                 print(err.read_text()[-2000:], file=sys.stderr)
             return 1
         finally:
+            if smoke.recorder:
+                smoke.recorder.end()
             subprocess.run(["tmux", "kill-session", "-t", SESSION], capture_output=True, check=False)  # noqa: S603, S607
             (out / "steps.json").write_text(json.dumps({
                 "required_screenshots": list(smoke.required_screenshots),
@@ -563,6 +615,9 @@ def capture_feature_views(smoke: Smoke, project: Path) -> None:
     smoke.wait("9-feature-overview", "DOCUMENTS", forbid=('"ok"', '"error":'))
 
     keys("1")
+    # glow renders in the background: the reader's mode label says "glow" once it has, so wait for that first
+    if not until(lambda: re.search(r"\bglow\b", screen()) is not None, 30):
+        raise StepFailed("10-use-cases-document: the reader is not rendered by glow (raw Markdown); dridh install installs it")
     smoke.wait("10-use-cases-document", "OUTLINE", forbid=('"ok"', '"error":'))
     keys("o", "2")  # overview tab, then the design document
     smoke.wait("11-technical-design-document", "OUTLINE", forbid=('"ok"', '"error":'))
@@ -632,6 +687,8 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
         if needle not in shown:
             raise StepFailed(f"21-automation-waiting: {needle!r} is not shown")
 
+    capture_run_controls(smoke, project, dridh)
+
     # Dridh's supervisor releases a lot on its own (tests/e2e/automation_fixture.py: model, container and Jev doubles;
     # a test-only qualification). The overview lists who decided what: the person's approvals and DRIDH-AUTO's.
     auto = project.parent / f"{project.name}-auto-release"
@@ -651,6 +708,549 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
     for needle in ("recent decisions", "🤖 Dridh", "● Dridh pilot corpus", "Plan ready for execution"):  # Dridh's checks, and a person by name
         if needle not in shown:
             raise StepFailed(f"22-automation-auto-release: {needle!r} is not shown")
+    capture_research(smoke, project.parent / f"{project.name}-research", dridh)
+
+
+SEED_RUN = """
+import sys
+from pathlib import Path
+from dridh.state.runs import RunRepository
+from dridh.state.store import StateStore
+from dridh.workspace.layout import open_workspace
+info = open_workspace(Path(sys.argv[1]))
+with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+    feature, session, digest = connection.execute(
+        "SELECT feature_id, planner_session_id, plan_digest FROM execution_run ORDER BY created_at DESC LIMIT 1").fetchone()
+    run = RunRepository(connection, info.workspace_id).create_run(feature_id=feature, planner_session_id=session,
+        plan_digest=digest, max_parallel=1, max_repairs=0, confirmed_by="Dridh E2E Reviewer", actor="human:Dridh E2E Reviewer")
+print(run["id"])
+"""
+
+
+def run_status(database: Path, run_id: str) -> tuple[str, str | None]:
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as connection:
+        row = connection.execute("SELECT status, pause_reason FROM execution_run WHERE id=?", (run_id,)).fetchone()
+    return (row[0], row[1]) if row else ("missing", None)
+
+
+def capture_run_controls(smoke: Smoke, project: Path, dridh: Path) -> None:
+    """A feature's execution run paused, resumed and stopped from the panel, as research is: a running run (another
+    process drives it) offers /dridh-run-pause; paused, it says "Paused by you" and offers resume, which drives it here
+    on the terminal (the delivered plan has nothing left, so it completes); a second run is stopped for good after the
+    panel asks. Automation is paused and resumed for the feature too."""
+    raw_json = ('"ok"', '"error":')
+    database = project / ".opencode" / "dridh" / "state" / "dridh.sqlite"
+
+    def seed() -> str:
+        made = subprocess.run([str(dridh.with_name("python")), "-c", SEED_RUN, str(project)],  # noqa: S603
+                              capture_output=True, text=True, timeout=60, check=False)
+        if made.returncode != 0:
+            raise StepFailed(f"21a-run-running: seeding a running run failed: {made.stderr[-800:]}")
+        return made.stdout.strip().splitlines()[-1]
+
+    def overview() -> None:
+        keys("Escape")
+        keys("/dridh")
+        time.sleep(1)
+        keys("Enter")
+
+    def command(name: str) -> None:
+        keys("Escape")  # the first can dismiss the previous step's notice (OpenCode 2.2.x) instead of closing Dridh
+        time.sleep(0.5)
+        keys("Escape")
+        keys(name)
+        time.sleep(1)
+        keys("Enter")
+
+    run_id = seed()
+    overview()
+    smoke.wait("21a-run-running", "/dridh-run-pause", forbid=raw_json)
+    command("/dridh-run-pause")
+    if not until(lambda: run_status(database, run_id)[0] == "PAUSED", 30):
+        raise StepFailed(f"21b-run-paused: the run is {run_status(database, run_id)}, not paused")
+    if not str(run_status(database, run_id)[1]).startswith("Paused by you"):
+        raise StepFailed(f"21b-run-paused: the stored reason is {run_status(database, run_id)[1]!r}")
+    overview()
+    smoke.wait("21b-run-paused", "Paused by you", forbid=raw_json)
+    if "/dridh-run-resume" not in screen():
+        raise StepFailed("21b-run-paused: the paused run does not offer /dridh-run-resume")
+    command("/dridh-run-resume")
+    smoke.wait("21c-run-resume-dialog", "OpenCode steps aside", capture=False)
+    keys("Enter")
+    smoke.wait("21c-run-resumed", "[dridh exited 0]", timeout=180, capture=False)
+    smoke.save_plain("21c-run-resumed")
+    keys("Enter")
+    if run_status(database, run_id)[0] != "COMPLETED":
+        raise StepFailed(f"21c-run-resumed: after resume the run is {run_status(database, run_id)}, not completed")
+
+    second = seed()
+    overview()
+    smoke.wait("21d-run-stop-offered", "/dridh-run-stop", forbid=raw_json, capture=False)
+    command("/dridh-run-stop")
+    smoke.wait("21d-run-stop-asks", "for good?", capture=False)
+    smoke.save_plain("21d-run-stop-asks")
+    keys("Enter")
+    if not until(lambda: run_status(database, second)[0] == "STOPPED", 30):
+        raise StepFailed(f"21d-run-stopped: the run is {run_status(database, second)}, not stopped")
+
+    command("/dridh-automation-pause")
+    overview()
+    smoke.wait("21e-automation-paused", "Automation paused", forbid=raw_json)
+    command("/dridh-automation-resume")
+    overview()
+    smoke.wait("21f-automation-resumed", "Automation on", forbid=raw_json)
+
+
+def research_state(database: Path, session: str) -> tuple[str, str | None]:
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as connection:
+        row = connection.execute("SELECT state, pause_reason FROM research_session WHERE id=?", (session,)).fetchone()
+    return (row[0], row[1]) if row else ("missing", None)
+
+
+def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
+    """Research in the terminal panel (RESEARCH.md §8.4): the overview keeps one line about research, the Research tab
+    (revision 33) shows each session as stored, the Files view
+    lists the Research group with the dossier's status, the reader opens the dossier, and /dridh-research-stop and
+    -resume change the stored state, which the panel then shows."""
+    raw_json = ('"ok"', '"error":')
+    seeded = subprocess.run([str(dridh.with_name("python")), str(Path(__file__).with_name("research_fixture.py")), "prepare", str(project)],  # noqa: S603
+                            capture_output=True, text=True, timeout=120, check=False)
+    if seeded.returncode != 0:
+        raise StepFailed(f"23-research-status: seeding failed: {seeded.stderr[-800:]}")
+    database = project / ".opencode" / "dridh" / "state" / "dridh.sqlite"
+    keys("Escape")
+    keys(f"/cd {project}")
+    time.sleep(1)
+    keys("Enter", "Enter")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("23a-research-summary-on-overview", "Research: 2 sessions", forbid=raw_json)
+    if "e opens the Research tab" not in screen() or "Research RS-002" in screen():
+        raise StepFailed("23a-research-summary-on-overview: the overview should name the Research tab, not list the sessions")
+    research_tab()
+    smoke.wait("23-research-status", "Research RS-002", forbid=raw_json)
+    shown = screen()
+    for needle in ("Research RS-001  Dossier in review", "/dridh-research-stop", "2 findings · 2 verified", "validation passing",
+                   "Jev review (advice only): 2 concerns"):
+        if needle not in shown:
+            raise StepFailed(f"23-research-status: {needle!r} is not shown")
+    keys("Escape")
+    keys("/dridh-files")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("24-research-documents", "Research RS-001 · in review", forbid=raw_json)
+    for _ in range(12):
+        keys("j")
+    keys("Enter")
+    reader_rendered("25-research-dossier")
+    smoke.wait("25-research-dossier", "Research RS-001 · revision 1", forbid=raw_json)
+    status = subprocess.run([str(dridh), "research", "status", "RS-001", "--json", "--project", str(project)],  # noqa: S603
+                            capture_output=True, text=True, timeout=60, check=False)
+    stored = json.loads(status.stdout or "{}")
+    stored = (stored.get("data", stored).get("dossier") or {})
+    shown = screen()
+    # c and x are always offered for a dossier in review; a only when its evidence is not stale (stale blocks approval).
+    offered = "c request changes" in shown and "x reject" in shown and (("a approve" in shown) != bool(stored.get("stale")))
+    if not offered:
+        raise StepFailed(f"25-research-dossier: the decision keys do not match the stored dossier (stale {stored.get('stale')}, "
+                         f"reasons {stored.get('stale_reasons')}); screen: {' / '.join(line.strip() for line in shown.splitlines() if 'scroll' in line)}")
+    # The evidence view in the panel (R10): the dossier's evidence register and evidence map, read by scrolling down.
+    seen = ""
+    for _ in range(30):
+        seen += screen()
+        if all(part in seen for part in ("Appendix A: Evidence register", "Appendix B: Evidence map", "Jev advisory review",
+                                         "not part of the dossier", "Needs attention", "Addressed:")):
+            break
+        keys("NPage")  # Page Down in the reader
+    if not all(part in seen for part in ("Appendix A: Evidence register", "Appendix B: Evidence map", "Jev advisory review")):
+        smoke.save_failure("25b-research-evidence-in-reader-FAILED", seen)
+        raise StepFailed("25b-research-evidence-in-reader: the evidence register, map and Jev's review are not all reachable in the reader; "
+                         f"last screen ends {screen()[-600:]!r}")
+    if "not part of the dossier" not in seen or "Needs attention" not in seen:
+        raise StepFailed("25b-research-evidence-in-reader: Jev's review is not shown as a separate section with its concerns")
+    if "Addressed:" not in seen:
+        smoke.save_failure("25b-research-evidence-in-reader-FAILED", seen)
+        raise StepFailed("25b-research-evidence-in-reader: the Researcher's response to Jev's concern is not shown in the reader")
+    smoke.save("25b-research-evidence-in-reader")
+    smoke.steps.append({"step": "25b-research-evidence-in-reader", "saw": "Jev advisory review (not part of the dossier) with the Researcher's response"})
+    keys("Escape")
+    keys("/dridh-research-stop RS-002")
+    time.sleep(1)
+    keys("Enter")
+    deadline = time.time() + 30
+    while research_state(database, "RS-002") != ("PAUSED", "stopped") and time.time() < deadline:
+        time.sleep(0.5)
+    if research_state(database, "RS-002") != ("PAUSED", "stopped"):
+        raise StepFailed(f"26-research-stopped: stored state is {research_state(database, 'RS-002')}")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    research_tab()
+    smoke.wait("26-research-stopped", "Stopped by you", forbid=raw_json)
+    keys("Escape")
+    keys("/dridh-research-resume RS-002")
+    time.sleep(1)
+    keys("Enter")
+    deadline = time.time() + 30
+    while research_state(database, "RS-002")[0] != "OPEN" and time.time() < deadline:
+        time.sleep(0.5)
+    if research_state(database, "RS-002") != ("OPEN", None):
+        raise StepFailed(f"27-research-resumed: stored state is {research_state(database, 'RS-002')}")
+    if research_state(database, "RS-001")[0] != "IN_REVIEW":
+        raise StepFailed("27-research-resumed: the other session changed")
+    capture_research_start(smoke, database)
+    capture_research_pauses(smoke, project.parent / f"{project.name}-pauses", dridh)
+    capture_research_live_stop(smoke, project.parent / f"{project.name}-pauses")
+    capture_research_decisions(smoke, project.parent / f"{project.name}-decisions", dridh)
+
+
+def fixture(dridh: Path, kind: str, project: Path, step: str) -> dict:
+    done = subprocess.run([str(dridh.with_name("python")), str(Path(__file__).with_name("research_fixture.py")), kind, str(project)],  # noqa: S603
+                          capture_output=True, text=True, timeout=120, check=False)
+    if done.returncode != 0:
+        raise StepFailed(f"{step}: seeding failed: {done.stderr[-800:]}")
+    return json.loads(done.stdout)
+
+
+def reader_rendered(step: str) -> None:
+    """A research dossier in the reader, rendered by glow: its hint line says "· glow" once glow has rendered it."""
+    if not until(lambda: re.search(r"b research list.*· glow\b", screen()) is not None, 60):
+        raise StepFailed(f"{step}: the dossier is not rendered by glow; the reader says {re.findall(r'(rendering…|raw source[^·]*)', screen())}")
+
+
+def research_tab() -> None:
+    """The panel's Research tab (key e): research has its own tab beside Overview (RESEARCH.md §8.4, revision 33).
+    Waits for Dridh to be open (it takes the keys only once it is): the side panel, or the full page OpenCode 2.2.x
+    shows instead (no tab bar; the overview's own e opens the list), then for the tab's own heading line."""
+    def dridh_open() -> bool:
+        text = screen()
+        return PANEL_HEADER.search(text) is not None or ("Dridh" in text and "esc back" in text)
+    if not until(dridh_open, 30):
+        raise StepFailed(f"research tab: the Dridh panel did not open; screen ends {screen()[-600:]!r}")
+    for _ in range(3):
+        keys("e")
+        if until(lambda: "evidence first, decisions second" in screen(), 10):
+            return
+    raise StepFailed(f"research tab: the Research tab did not open; screen ends {screen()[-600:]!r}")
+
+
+def open_panel(project: Path) -> None:
+    keys("Escape")
+    keys(f"/cd {project}")
+    time.sleep(1)
+    keys("Enter", "Enter")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+
+
+def until(check, timeout: float = 30) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if check():
+            return True
+        time.sleep(0.5)
+    return check()
+
+
+def query(database: Path, sql: str, *args) -> list[tuple]:
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as connection:
+        return connection.execute(sql, args).fetchall()
+
+
+def capture_research_start(smoke: Smoke, database: Path) -> None:
+    """/dridh-research opens a session and shows, before the Researcher runs, which model and provider receive what
+    (RESEARCH.md §3.1). Research is already open here, so it first asks whether to open another."""
+    raw_json = ('"ok"', '"error":')
+    sessions_before = query(database, "SELECT count(*) FROM research_session")
+    # No kind of research given: the panel asks, never assuming codebase. Escape leaves nothing opened.
+    keys("Escape")
+    tmux("send-keys", "-t", SESSION, "-l", "/dridh-research Which cache should the API use?")
+    time.sleep(1)
+    keys("Enter")
+    # A dialog over the conversation, with the Dridh panel closed: captured as a plain screen, like the other dialogs.
+    smoke.wait("28c-research-kind-asked", "What kind of research?", forbid=raw_json, capture=False)
+    if "Comparison" not in screen() or "Codebase investigation" not in screen():
+        raise StepFailed("28c-research-kind-asked: the kinds of research are not offered")
+    smoke.save_plain("28c-research-kind-asked")
+    smoke.steps.append({"step": "28c-research-kind-asked", "saw": "What kind of research?"})
+    keys("Escape")
+    # A comparison of outside products needs the web; with no search provider nothing opens, and the panel says how
+    # to add one.
+    tmux("send-keys", "-t", SESSION, "-l", "/dridh-research --mode comparison --source web Which browser is best for agentic development?")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("28d-research-needs-a-search-provider", "Research was not started", forbid=raw_json, capture=False)
+    shown = screen()  # the dialog wraps its text: check words that stay on one line
+    if not all(word in shown for word in ("public web sources", "is configured", "research.search", "SearXNG")):
+        raise StepFailed("28d-research-needs-a-search-provider: the refusal does not say how to add a provider")
+    if query(database, "SELECT count(*) FROM research_session") != sessions_before:
+        raise StepFailed("28d-research-needs-a-search-provider: a session was opened")
+    smoke.save_plain("28d-research-needs-a-search-provider")
+    smoke.steps.append({"step": "28d-research-needs-a-search-provider", "saw": "Research was not started"})
+    keys("Enter")
+    # An explicit kind of research starts it.
+    tmux("send-keys", "-t", SESSION, "-l", "/dridh-research --mode codebase Which payment events can repeat?")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("28a-research-already-open", "Research is already open", capture=False)
+    keys("Enter")  # Open another
+    smoke.wait("28-research-start-disclosure", "Research RS-003 is open", forbid=raw_json, capture=False)
+    smoke.save_plain("28-research-start-disclosure")  # a dialog over the conversation, as 28c and 28d
+    smoke.steps.append({"step": "28-research-start-disclosure", "saw": "Research RS-003 is open"})
+    shown = screen()
+    for needle in ("Researcher:", "receives", "Say anything to the Dridh Coordinator"):
+        if needle not in shown:
+            raise StepFailed(f"28-research-start-disclosure: {needle!r} is not shown")
+    if query(database, "SELECT state FROM research_session WHERE id='RS-003'") != [("OPEN",)]:
+        raise StepFailed("28-research-start-disclosure: RS-003 is not stored as open")
+    keys("Enter")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    research_tab()
+    smoke.wait("28b-research-disclosed-in-status", "Research goes to:", forbid=raw_json)
+
+
+PAUSE_TEXT = {  # sessions.EXPLANATION: the plain sentence the panel shows under each paused session's badge
+    "budget": "A budget limit was reached.", "interrupted": "The Researcher's turn was interrupted",
+    "failed": "The Researcher's turn failed.", "outcome_unknown": "Dridh could not confirm how the Researcher's last turn",
+    "awaiting_resume": "The Researcher's last turn finished.", "researcher_paused": "The Researcher paused near a budget limit",
+}
+
+
+def capture_research_pauses(smoke: Smoke, project: Path, dridh: Path) -> None:
+    """Every pause reason a turn can end in, each reached through the product's own code (research_fixture.py
+    lifecycle), shown in plain words with its detail and what to do next."""
+    raw_json = ('"ok"', '"error":')
+    seeded = fixture(dridh, "lifecycle", project, "29-research-pause-reasons")
+    open_panel(project)
+    research_tab()
+    smoke.wait("29-research-pause-reasons", "Research RS-005", forbid=raw_json)
+    shown = screen()
+    for reason, text in PAUSE_TEXT.items():
+        if text not in shown:
+            raise StepFailed(f"29-research-pause-reasons: {seeded[reason]} ({reason}) is not shown as {text!r}")
+    for detail in ("Unanswered: Which tests call refund()?", "the provider returned 503", "/dridh-research-resume"):
+        if detail not in shown:
+            raise StepFailed(f"29-research-pause-reasons: {detail!r} is not shown")
+
+
+def capture_research_live_stop(smoke: Smoke, project: Path) -> None:
+    """Stop against a live Researcher turn (RESEARCH.md §3.2, native interruption): the Coordinator hands research to
+    the Researcher (OpenCode's subagent tool); while the Researcher's turn is running, /dridh-research-stop stores the
+    stop first, then asks OpenCode to interrupt that turn. The session is stopped and the turn ends interrupted."""
+    database = project / ".opencode" / "dridh" / "state" / "dridh.sqlite"
+    import socket
+
+    with socket.socket() as probe:  # the scripted model the config points at; started here when nothing serves it
+        running = probe.connect_ex(("127.0.0.1", 18090)) == 0
+    if not running:
+        stub = subprocess.Popen([sys.executable, str(Path(__file__).with_name("stub_provider.py")), "18090",  # noqa: S603
+                                 str(smoke.out / "stub-provider.log"), str(smoke.out / "stub-control.json")],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+    try:
+        _live_stop(smoke, database)
+    finally:
+        if not running:
+            stub.terminate()
+
+
+def _live_stop(smoke: Smoke, database: Path) -> None:
+    # The session this turn opens: the next after those already stored (the pause fixtures come first).
+    live = f"RS-{len(query(database, 'SELECT id FROM research_session')) + 1:03d}"
+    researcher = {"calls": [{"tool": "research", "operation": "research.plan",
+                             "payload": {"session_id": live, "plan": {"questions": ["Which events repeat?"], "method": "read the code"}}},
+                            {"tool": "hold", "seconds": 240}], "reply": "Plan recorded."}
+    coordinator = {"calls": [{"tool": "research", "operation": "research.start",
+                              "payload": {"question": "Which payment events repeat?", "mode": "codebase", "new": True}},
+                             {"tool": "subagent", "arguments": {"agent": "dridh/researcher", "description": "Research repeats",
+                                                                "prompt": f"Investigate research session {live}. ROUTE:{json.dumps(researcher)}"}}],
+                   "reply": f"{live} is with the Researcher."}
+    keys("Escape")
+    def agent() -> str:  # the agent line under the message box: "<agent> · <model>"
+        lines = [line for line in screen().splitlines() if "· Scripted" in line]
+        return lines[-1] if lines else ""
+
+    for _ in range(10):  # Shift+Tab cycles the primary agents (OpenCode's agent_cycle): select the Dridh Coordinator
+        if "oordinator" in agent():
+            break
+        keys("BTab")
+        time.sleep(0.8)
+    if "oordinator" not in agent():
+        raise StepFailed(f"30-research-live-turn: the Dridh Coordinator could not be selected; the agent line is {agent()!r}")
+    tmux("send-keys", "-t", SESSION, "-l", f"Yes, research which payment events repeat. ROUTE:{json.dumps(coordinator)}")
+    keys("Enter")
+    if not until(lambda: query(database, f"SELECT count(*) FROM research_plan WHERE session_id='{live}'") == [(1,)], 120):
+        raise StepFailed(f"30-research-live-turn: the Researcher did not record its plan; states {query(database, 'SELECT id, state FROM research_session')}")
+    conversation = query(database, f"SELECT opencode_session_id FROM research_binding WHERE session_id='{live}'")
+    if not conversation:
+        raise StepFailed(f"30-research-live-turn: the Researcher's conversation is not bound to {live}")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    research_tab()
+    smoke.wait("30-research-live-turn", f"● Research {live}")
+    keys("Escape")
+    keys(f"/dridh-research-stop {live}")
+    time.sleep(1)
+    keys("Enter")
+    if not until(lambda: research_state(database, live) == ("PAUSED", "stopped")):
+        raise StepFailed(f"31-research-live-stopped: stored state is {research_state(database, live)}")
+    outcome = lambda: query(database, f"SELECT outcome FROM research_execution WHERE session_id='{live}' ORDER BY id DESC LIMIT 1")  # noqa: E731
+    if not until(lambda: outcome() == [("interrupted",)], 60):
+        executions = query(database, f"SELECT * FROM research_execution WHERE session_id='{live}'")
+        signals = query(database, f"SELECT seq, type, source, continuous_from, conclusion FROM research_signal WHERE session_id='{live}'")
+        raise StepFailed(f"31-research-live-stopped: the Researcher's turn ended as {outcome()}, not interrupted; "
+                         f"executions {executions}; signals {signals}")
+    keys("/dridh")
+    time.sleep(1)
+    keys("Enter")
+    research_tab()
+    smoke.wait("31-research-live-stopped", "Stopped by you")
+
+
+REVIEWER = "Dridh E2E Reviewer"
+
+
+def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None:
+    """Decisions from the reader (RESEARCH.md §9): a approve, c request changes, x reject, each with the typed
+    confirmation on the terminal; a wrong confirmation records nothing. A twin dossier approved directly on the command
+    line records the same decision, field by field, except where it came from."""
+    raw_json = ('"ok"', '"error":')
+    seeded = fixture(dridh, "decisions", project, "32-research-decision")
+    database = project / ".opencode" / "dridh" / "state" / "dridh.sqlite"
+    open_panel(project)
+    research_tab()
+    smoke.wait("32-research-decision", "Research RS-004", forbid=raw_json)
+
+    def decide(session: str, key: str, step: str, *, reason: str = "", wrong: bool = False) -> None:
+        keys("Escape")
+        keys(f"/dridh-research-read {session}")
+        time.sleep(1)
+        keys("Enter")
+        smoke.wait(f"{step}-reader", f"Research {session} · revision 1", forbid=raw_json, capture=False)
+        reader_rendered(f"{step}-reader")
+        smoke.save_plain(f"{step}-reader")  # the dossier with its decision keys
+        keys(key)
+        smoke.wait(f"{step}-reviewer", "Recorded with the decision as attribution", capture=False)
+        time.sleep(1)  # the prompt takes keys only once it is focused; earlier keys are lost
+        if REVIEWER not in screen():  # the field holds the last name used: clear it, then type exactly this one
+            tmux("send-keys", "-t", SESSION, "C-u")
+            type_fully(REVIEWER)
+        smoke.save_plain(f"{step}-reviewer")  # the reviewer's name typed, before it is submitted
+        # What comes after the Reviewer dialog: the reason's own prompt, or OpenCode stepping aside for the command.
+        after = ("What should change?", "Why reject it?") if reason else ("OpenCode steps aside",)
+        for _ in range(3):  # Enter until the Reviewer dialog has really closed; typing into it would rename the reviewer
+            keys("Enter")
+            if until(lambda: any(title in screen() for title in after), 10):
+                break
+        else:
+            raise StepFailed(f"{step}-reviewer: the Reviewer dialog did not close; screen ends {screen()[-600:]!r}")
+        if reason:
+            smoke.wait(f"{step}-reason", "Recorded with the decision.", capture=False)
+            time.sleep(1)
+            type_fully(reason)
+            smoke.save_plain(f"{step}-reason")  # the reason typed, before it is submitted
+            for _ in range(3):
+                keys("Enter")
+                if until(lambda: "OpenCode steps aside" in screen(), 10):
+                    break
+        smoke.wait(f"{step}-dialog", "OpenCode steps aside", capture=False)
+        smoke.save_plain(f"{step}-dialog")
+        keys("Enter")
+        verb = {"a": "approve", "c": "request changes", "x": "reject"}[key]
+        # The terminal still shows earlier commands: read only what this decision's own confirmation printed.
+        smoke.wait(f"{step}-confirmation", f"Type exactly: {verb} {session} ", timeout=90, capture=False)
+        smoke.save_plain(f"{step}-confirmation")  # Dridh's challenge, before anything is typed
+        phrase = re.findall(rf"Type exactly: ({verb} {session} .+)", screen())[-1].strip()
+        if "revision 1" not in phrase:
+            raise StepFailed(f"{step}: the confirmation {phrase!r} does not name the revision")
+        command = [line for line in screen().splitlines() if f"dridh research {verb.replace(' ', '-')} {session}" in line]
+        if not command or f"--reviewer {REVIEWER}" not in command[-1]:  # this decision's own command, not an earlier one
+            raise StepFailed(f"{step}: the command does not name the reviewer {REVIEWER!r}: {command[-1:]!r}")
+        tmux("send-keys", "-t", SESSION, "-l", (phrase + " please") if wrong else phrase)
+        keys("Enter")
+        exit_line = r"\[dridh exited [1-9]\d*\]" if wrong else r"\[dridh exited 0\]"  # a refusal: any non-zero code
+        if not until(lambda: re.search(exit_line, screen().rsplit(f"Type exactly: {phrase}", 1)[-1]) is not None, 120):
+            raise StepFailed(f"{step}: {exit_line} was not shown after the confirmation; screen ends {screen()[-800:]!r}")
+        smoke.save_plain(step)
+        if not wrong:  # what Dridh stored: exactly the reviewer and the reason typed, never anything else
+            stored = query(database, "SELECT actor_name, reason FROM human_decision WHERE decision_type='RESEARCH_DECISION' "
+                                     "ORDER BY rowid DESC LIMIT 1")
+            if stored != [(REVIEWER, reason)]:
+                raise StepFailed(f"{step}: Dridh stored {stored!r}, expected reviewer {REVIEWER!r} and reason {reason!r}")
+        smoke.steps.append({"step": step, "saw": "refused" if wrong else "recorded"})
+        keys("Enter")
+
+    decide(seeded["approve"], "a", "33-research-wrong-confirmation", wrong=True)
+    if "did not match" not in (smoke.out / "33-research-wrong-confirmation.txt").read_text():
+        raise StepFailed("33-research-wrong-confirmation: the refusal is not shown")
+    if research_state(database, seeded["approve"])[0] != "IN_REVIEW" or query(database, "SELECT count(*) FROM human_decision") != [(0,)]:
+        raise StepFailed("33-research-wrong-confirmation: a wrong confirmation recorded something")
+    decide(seeded["approve"], "a", "34-research-approved")
+    decide(seeded["request_changes"], "c", "35-research-changes-requested", reason="Cite the webhook caller too.")
+    decide(seeded["reject"], "x", "36-research-rejected", reason="Out of scope for this release.")
+    states = {role: research_state(database, seeded[role])[0] for role in ("approve", "request_changes", "reject")}
+    if states != {"approve": "APPROVED", "request_changes": "OPEN", "reject": "REJECTED"}:
+        raise StepFailed(f"36-research-rejected: stored states are {states}")
+
+    # The same decision on the command line, in a terminal of its own (a pty), for the twin dossier.
+    twin = seeded["cli_approve"]
+    phrase = cli_decide(dridh, project, ["research", "approve", twin, "--reviewer", REVIEWER])
+    if research_state(database, twin)[0] != "APPROVED":
+        raise StepFailed(f"37-decision-records-compared: the command line did not approve {twin} ({phrase!r})")
+    columns = [row[1] for row in query(database, "PRAGMA table_info(human_decision)")]
+    rows = {row[columns.index("subject_id")]: dict(zip(columns, row, strict=True)) for row in query(database, "SELECT * FROM human_decision")}
+    tui, cli = rows[seeded["approve"]], rows[twin]
+    differ = {"id", "subject_id", "revision_id", "content_sha256", "created_at", "source"}  # per record, or where it came from
+    mismatched = {k: (tui[k], cli[k]) for k in columns if k not in differ and tui[k] != cli[k]}
+    if mismatched or (tui["source"], cli["source"]) != ("TUI", "CLI"):
+        raise StepFailed(f"37-decision-records-compared: {mismatched or (tui['source'], cli['source'])}")
+    dossiers = {r[0]: r[1:] for r in query(database, "SELECT session_id, document_revision_id, markdown_sha256 FROM research_dossier")}
+    for record, session in ((tui, seeded["approve"]), (cli, twin)):
+        if (record["revision_id"], record["content_sha256"]) != dossiers[session]:
+            raise StepFailed(f"37-decision-records-compared: {session}'s decision does not name its dossier revision and hash")
+    (smoke.out / "37-decision-records-compared.json").write_text(json.dumps({"tui": tui, "cli": cli, "allowed_to_differ": sorted(differ)}, indent=2))
+
+
+def type_fully(text: str) -> None:
+    """Type into the open dialog and make sure all of it arrived before going on: on a slow machine the first
+    characters can land before the input is ready. Retyped (after clearing) at most three times."""
+    for _ in range(3):
+        tmux("send-keys", "-t", SESSION, "-l", text)
+        if until(lambda: text[-12:] in screen(), 5):
+            return
+        keys("C-u")
+    raise StepFailed(f"could not type {text!r} into the dialog")
+
+
+def cli_decide(dridh: Path, project: Path, args: list[str]) -> str:
+    """Run a decision on the command line in a pseudo-terminal and type the confirmation it shows."""
+    import pty
+
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(project)
+        os.execve(str(dridh), [str(dridh), *args], {k: v for k, v in os.environ.items() if k not in ("DRIDH_DECISION_SOURCE", "DRIDH_AGENT_SESSION")})
+    seen, phrase = b"", ""
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        seen += chunk
+        found = re.search(rb"Type exactly: (.+?)\r?\n", seen)
+        if found and not phrase:
+            phrase = found.group(1).decode().strip()
+            os.write(fd, phrase.encode() + b"\n")
+    os.waitpid(pid, 0)
+    return phrase
 
 
 if __name__ == "__main__":

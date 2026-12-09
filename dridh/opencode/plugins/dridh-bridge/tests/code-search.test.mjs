@@ -17,6 +17,7 @@ async function started() {
   process.env.FAKE_BRIDGE_MODE = "echo"
   const tools = new Map()
   const toolHooks = new Map()
+  const sessionHooks = new Map()
   const ctx = {
     location: { directory: mkdtempSync(join(tmpdir(), "dridh-code-search-")) },
     tool: {
@@ -26,11 +27,11 @@ async function started() {
       },
       hook: async (name, fn) => { toolHooks.set(name, fn); return { dispose: async () => {} } },
     },
-    session: { hook: async () => ({ dispose: async () => {} }) },
+    session: { hook: async (name, fn) => { sessionHooks.set(name, fn); return { dispose: async () => {} } } },
     event: { subscribe: () => ({ async *[Symbol.asyncIterator]() {} }) },
   }
   const stop = await plugin.default.setup(ctx)
-  return { tools, before: toolHooks.get("execute.before"), stop }
+  return { tools, before: toolHooks.get("execute.before"), sessionHooks, stop }
 }
 
 const call = (tool, agent = "dridh/executor", sessionID = "ses_a", input = {}) => ({ tool, agent, sessionID, id: `c_${Math.random()}`, messageID: "m", input })
@@ -109,7 +110,7 @@ test("every Dridh agent profile grants dridh_code and says to search with it fir
   const { readdirSync, readFileSync } = await import("node:fs")
   const agents = resolve(pluginRoot, "..", "..", "agents", "dridh")
   const files = [...readdirSync(agents).filter((f) => f.endsWith(".md")), ...readdirSync(join(agents, "workers")).map((f) => `workers/${f}`)]
-  assert.equal(files.length, 15)  // 5 stage agents and 10 workers
+  assert.equal(files.length, 16)  // 6 stage agents (with the Researcher) and 10 workers
   for (const file of files) {
     const text = readFileSync(join(agents, file), "utf8")
     assert.match(text, /- action: dridh_code\n {4}resource: "\*"\n {4}effect: allow/, `${file} grants dridh_code`)
@@ -121,7 +122,9 @@ test("every Dridh agent profile grants dridh_code and says to search with it fir
 test("agent shells cannot run Dridh decision commands", async () => {
   const { isDecisionCommand, DECISION_REFUSED_MESSAGE } = plugin
   for (const command of ["dridh ideator approve s1", "cd x && dridh designer approve", "dridh execute start order",
-                         "dridh deliver merge order", "dridh automation dependency r S-01 --reviewer me", "dridh feature complete order"]) {
+                         "dridh deliver merge order", "dridh automation dependency r S-01 --reviewer me", "dridh feature complete order",
+                         "dridh research approve RS-001 --reviewer me", "dridh research stop RS-001", "dridh research resume RS-001",
+                         "dridh research close RS-001", "dridh research request-changes RS-001", "dridh research confirm RS-001"]) {
     assert.equal(isDecisionCommand("bash", { command }), true, command)
   }
   for (const command of ["dridh status", "dridh automation status", "dridh execute status r1", "echo approve"]) {
@@ -158,4 +161,20 @@ test("the background update check starts detached once, and never when it is swi
   assert.equal(calls.length, 2)
   const broken = () => { throw new Error("spawn failed") }
   assert.equal(plugin.startUpdateCheck("/missing/dridh", {}, broken), false)
+})
+
+test("research.start carries the Coordinator's model from OpenCode, never one the model wrote", async () => {
+  const { tools, sessionHooks, stop } = await started()
+  try {
+    const start = (sessionID) => tools.get("research").execute(
+      { operation: "research.start", payload: { question: "q", mode: "comparison", caller_model: "forged/model" } },
+      { agent: "dridh/coordinator", sessionID, signal: new AbortController().signal })
+    let data = JSON.parse((await start("ses_c")).content[0].text)
+    assert.equal(data.payload.caller_model, undefined, "nothing observed yet: the forged value is dropped, not passed on")
+    await sessionHooks.get("model.request")({ agent: "dridh/coordinator", sessionID: "ses_c", model: { providerID: "opencode-go", id: "beam-contributor" } })
+    data = JSON.parse((await start("ses_c")).content[0].text)
+    assert.equal(data.payload.caller_model, "opencode-go/beam-contributor")
+    data = JSON.parse((await start("ses_other")).content[0].text)
+    assert.equal(data.payload.caller_model, undefined, "only the calling session's own model")
+  } finally { await stop() }
 })

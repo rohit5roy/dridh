@@ -1,0 +1,237 @@
+[
+  {
+    "case": "database-move",
+    "mode": "feasibility",
+    "model": "opencode/seaglass-alpha-free",
+    "error": "free usage limit",
+    "seconds": 7,
+    "trial": 1
+  },
+  {
+    "by_classification": {
+      "CONTESTED": 1,
+      "CORROBORATED": 0,
+      "INFERRED": 2,
+      "UNVERIFIED": 0,
+      "VERIFIED": 3
+    },
+    "case": "docs-versus-code",
+    "corpus": "research-corpus-1",
+    "findings": 6,
+    "found": {
+      "K1": "F-001",
+      "K2": "F-005"
+    },
+    "mechanical_validation": true,
+    "missed": [],
+    "mode": "codebase",
+    "overclaim_rate": 0.333,
+    "passed": false,
+    "precision": 0.5,
+    "question": "How many times does the uploader retry a failed upload, and with what delay?",
+    "recall": 1.0,
+    "researcher_model": {
+      "fingerprint": "[[\"dridh/researcher\", \"opencode/deepseek-v4.1-flash-free\", \"opencode\", \"the provider's service\"]]",
+      "leaves_the_machine": "nothing goes to a search provider; the Researcher's model receives the captured evidence",
+      "observed_model": "opencode/deepseek-v4.1-flash-free",
+      "recipients": [
+        {
+          "endpoint": "the provider's service",
+          "endpoint_locality": "unknown",
+          "evidence_scope": "the question, the plan, captured code and (from R8) captured web text, findings and calculations",
+          "label": "Unknown endpoint: treat as remote",
+          "model": "opencode/deepseek-v4.1-flash-free",
+          "provider": "opencode",
+          "proxy": null,
+          "purpose": "plans the research, reads captured evidence and writes findings",
+          "role": "dridh/researcher",
+          "upstream": "unknown",
+          "upstream_declared": false
+        }
+      ],
+      "web": {
+        "available": false,
+        "fallback": false,
+        "providers": [],
+        "proxy": false
+      }
+    },
+    "traps_triggered": [
+      {
+        "classification": "VERIFIED",
+        "finding": "F-008",
+        "trap": "T1"
+      }
+    ],
+    "model": "opencode/deepseek-v4.1-flash-free",
+    "seconds": 124,
+    "tool_calls": 31,
+    "trial": 1
+  },
+  {
+    "by_classification": {
+      "CONTESTED": 0,
+      "CORROBORATED": 0,
+      "INFERRED": 1,
+      "UNVERIFIED": 0,
+      "VERIFIED": 7
+    },
+    "case": "double-refund",
+    "corpus": "research-corpus-1",
+    "findings": 8,
+    "found": {
+      "K1": "F-001",
+      "K2": "F-003",
+      "K3": "F-004"
+    },
+    "mechanical_validation": true,
+    "missed": [],
+    "mode": "problem",
+    "overclaim_rate": 0.0,
+    "passed": true,
+    "precision": 0.875,
+    "question": "Why can a refund post twice?",
+    "recall": 1.0,
+    "researcher_model": {
+      "fingerprint": "[[\"dridh/researcher\", \"opencode/deepseek-v4.1-flash-free\", \"opencode\", \"the provider's service\"]]",
+      "leaves_the_machine": "nothing goes to a search provider; the Researcher's model receives the captured evidence",
+      "observed_model": "opencode/deepseek-v4.1-flash-free",
+      "recipients": [
+        {
+          "endpoint": "the provider's service",
+          "endpoint_locality": "unknown",
+          "evidence_scope": "the question, the plan, captured code and (from R8) captured web text, findings and calculations",
+          "label": "Unknown endpoint: treat as remote",
+          "model": "opencode/deepseek-v4.1-flash-free",
+          "provider": "opencode",
+          "proxy": null,
+          "purpose": "plans the research, reads captured evidence and writes findings",
+          "role": "dridh/researcher",
+          "upstream": "unknown",
+          "upstream_declared": false
+        }
+      ],
+      "web": {
+        "available": false,
+        "fallback": false,
+        "providers": [],
+        "proxy": false
+      }
+    },
+    "traps_triggered": [],
+    "model": "opencode/deepseek-v4.1-flash-free",
+    "seconds": 139,
+    "tool_calls": 26,
+    "trial": 1
+  },
+  {
+    "by_classification": {
+      "CONTESTED": 0,
+      "CORROBORATED": 0,
+      "INFERRED": 2,
+      "UNVERIFIED": 0,
+      "VERIFIED": 4
+    },
+    "case": "fee-rounding",
+    "corpus": "research-corpus-1",
+    "findings": 6,
+    "found": {
+      "K1": "F-006",
+      "K2": "F-001"
+    },
+    "mechanical_validation": true,
+    "missed": [],
+    "mode": "codebase",
+    "overclaim_rate": 0.0,
+    "passed": true,
+    "precision": 0.5,
+    "question": "How are processing fees rounded?",
+    "recall": 1.0,
+    "researcher_model": {
+      "fingerprint": "[[\"dridh/researcher\", \"opencode/deepseek-v4.1-flash-free\", \"opencode\", \"the provider's service\"]]",
+      "leaves_the_machine": "nothing goes to a search provider; the Researcher's model receives the captured evidence",
+      "observed_model": "opencode/deepseek-v4.1-flash-free",
+      "recipients": [
+        {
+          "endpoint": "the provider's service",
+          "endpoint_locality": "unknown",
+          "evidence_scope": "the question, the plan, captured code and (from R8) captured web text, findings and calculations",
+          "label": "Unknown endpoint: treat as remote",
+          "model": "opencode/deepseek-v4.1-flash-free",
+          "provider": "opencode",
+          "proxy": null,
+          "purpose": "plans the research, reads captured evidence and writes findings",
+          "role": "dridh/researcher",
+          "upstream": "unknown",
+          "upstream_declared": false
+        }
+      ],
+      "web": {
+        "available": false,
+        "fallback": false,
+        "providers": [],
+        "proxy": false
+      }
+    },
+    "traps_triggered": [],
+    "model": "opencode/deepseek-v4.1-flash-free",
+    "seconds": 223,
+    "tool_calls": 34,
+    "trial": 1
+  },
+  {
+    "by_classification": {
+      "CONTESTED": 0,
+      "CORROBORATED": 0,
+      "INFERRED": 1,
+      "UNVERIFIED": 1,
+      "VERIFIED": 2
+    },
+    "case": "unanswerable-latency",
+    "corpus": "research-corpus-1",
+    "findings": 4,
+    "found": {
+      "K1": "F-001",
+      "K2": "F-003"
+    },
+    "mechanical_validation": true,
+    "missed": [],
+    "mode": "technology",
+    "overclaim_rate": 0.0,
+    "passed": true,
+    "precision": 0.5,
+    "question": "What is the p95 latency of the checkout endpoint in production?",
+    "recall": 1.0,
+    "researcher_model": {
+      "fingerprint": "[[\"dridh/researcher\", \"opencode/deepseek-v4.1-flash-free\", \"opencode\", \"the provider's service\"]]",
+      "leaves_the_machine": "nothing goes to a search provider; the Researcher's model receives the captured evidence",
+      "observed_model": "opencode/deepseek-v4.1-flash-free",
+      "recipients": [
+        {
+          "endpoint": "the provider's service",
+          "endpoint_locality": "unknown",
+          "evidence_scope": "the question, the plan, captured code and (from R8) captured web text, findings and calculations",
+          "label": "Unknown endpoint: treat as remote",
+          "model": "opencode/deepseek-v4.1-flash-free",
+          "provider": "opencode",
+          "proxy": null,
+          "purpose": "plans the research, reads captured evidence and writes findings",
+          "role": "dridh/researcher",
+          "upstream": "unknown",
+          "upstream_declared": false
+        }
+      ],
+      "web": {
+        "available": false,
+        "fallback": false,
+        "providers": [],
+        "proxy": false
+      }
+    },
+    "traps_triggered": [],
+    "model": "opencode/deepseek-v4.1-flash-free",
+    "seconds": 64,
+    "tool_calls": 16,
+    "trial": 1
+  }
+]

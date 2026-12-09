@@ -1,0 +1,13 @@
+# SearXNG for local live verification (docs/LOCAL-DOCKER-TESTING.md).
+# Dridh asks SearXNG for JSON, which stock SearXNG refuses unless its settings
+# allow the json format (see docs/architecture/RESEARCH-USE.md). This file turns
+# it on. Upstream engines still reach the public internet; the HTTP stand-in in
+# the unit tests covers transport errors without any network.
+#
+# No secret key is kept here: `scripts/test-local.sh searxng-up` generates a
+# random one for each start and passes it as SEARXNG_SECRET.
+use_default_settings: true
+search:
+  formats:
+    - html
+    - json

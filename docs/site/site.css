@@ -450,3 +450,69 @@ button:active { transform: scale(.97); }
   .doctree > span > i { display: none; }  /* a phone shows the files and their status; the feature names are in the folder names */
   .doctree > span > em { padding-left: 12px; }
 }
+
+/* Watch it work: four recordings of the real apps, one per tab; the description alternates sides. */
+.demo { display: flex; flex-direction: column; gap: 24px; }
+.demo-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); background: var(--raise); }
+.demo-tabs button { display: flex; align-items: baseline; gap: 10px; padding: 14px 16px; border: 0; border-right: 1px solid var(--line); background: transparent;
+  color: var(--dim); cursor: pointer; text-align: left; font: 600 13px var(--mono); transition: color 150ms ease, background-color 150ms ease; }
+.demo-tabs button:last-child { border-right: 0; }
+.demo-tabs button small { font: 500 11px var(--mono); color: var(--line-strong); }
+.demo-tabs button:hover { color: var(--text); }
+.demo-tabs button[aria-selected="true"] { color: var(--text); background: var(--base); box-shadow: inset 0 -2px 0 var(--amber); }
+.demo-tabs button[aria-selected="true"] small { color: var(--amber); }
+.demo-panel { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(0, 2.6fr); gap: 32px; align-items: start; }
+.demo-panel[hidden] { display: none; }
+/* The panels slide like a carousel, the way the tabs move: forward, the shown panel leaves to the left as the next
+   comes in from the right, both at once; back to an earlier tab, the other way. Stacked in one cell, so the page
+   does not jump while both are on screen. */
+.demo-stage { display: grid; overflow: clip; overflow-clip-margin: 32px; }
+.demo-stage > .demo-panel { grid-area: 1 / 1; }
+.demo-panel.is-out { animation: demo-out 1400ms cubic-bezier(.65, 0, .35, 1) forwards; }
+.demo-panel.is-in { animation: demo-in 1400ms cubic-bezier(.65, 0, .35, 1); }
+.demo.is-back .demo-panel.is-out { animation-name: demo-out-back; }
+.demo.is-back .demo-panel.is-in { animation-name: demo-in-back; }
+@keyframes demo-out { to { transform: translateX(-100%); opacity: .2; } }
+@keyframes demo-in { from { transform: translateX(100%); opacity: .2; } }
+@keyframes demo-out-back { to { transform: translateX(100%); opacity: .2; } }
+@keyframes demo-in-back { from { transform: translateX(-100%); opacity: .2; } }
+@media (prefers-reduced-motion: reduce) { .demo-panel.is-out, .demo-panel.is-in { animation: none; } }
+.demo-panel.is-flipped { grid-template-columns: minmax(0, 2.6fr) minmax(240px, 1fr); }
+.demo-panel.is-flipped .demo-text { order: 2; }
+.demo-text { display: flex; flex-direction: column; gap: 14px; padding-top: 4px; }
+.demo-text h3 { font: 700 18px/1.3 var(--mono); letter-spacing: -.02em; }
+.demo-text p { color: var(--dim); font-size: 15px; }
+.demo-text p b, .demo-text code { color: var(--text); }
+.demo-text ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.demo-text li { padding-left: 18px; position: relative; }
+.demo-text li::before { content: "›"; position: absolute; left: 2px; color: var(--amber); font-family: var(--mono); }
+.demo-note { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line); font: 11px/1.6 var(--mono) !important; color: var(--dim); }
+.demo-media { display: block; border: 1px solid var(--line); background: #000; box-shadow: var(--panel-shadow); cursor: zoom-in; transition: border-color 200ms ease; }
+.demo-media:hover { border-color: var(--line-strong); }
+.demo-media img { display: block; width: 100%; height: auto; }
+.demo-media img:not([src]) { visibility: hidden; }
+@media (max-width: 900px) {
+  .demo-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .demo-tabs button:nth-child(2) { border-right: 0; }
+  .demo-tabs button:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+  .demo-panel, .demo-panel.is-flipped { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .demo-panel.is-flipped .demo-text { order: 0; }
+}
+
+/* Image viewer: a screenshot or recording opens here, over the page, instead of on its own. */
+.shots a, .desk a { cursor: zoom-in; }
+.viewer { width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; color: var(--text); }
+.viewer::backdrop { background: #060604f2; backdrop-filter: blur(4px); }
+.viewer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.viewer-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 20px; font: 12px var(--mono); color: var(--dim); }
+.viewer-bar .viewer-actions { display: flex; gap: 8px; }
+.viewer button { min-width: 40px; height: 36px; padding: 0 12px; border: 1px solid var(--line-strong); background: var(--raise); color: var(--text); cursor: pointer;
+  font: 600 13px var(--mono); transition: border-color 150ms ease; }
+.viewer button:hover { border-color: var(--text); }
+.viewer button[disabled] { opacity: .35; cursor: default; }
+.viewer figure { margin: 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0 20px; }
+.viewer img { max-width: 100%; max-height: 100%; object-fit: contain; border: 1px solid var(--line); box-shadow: var(--panel-shadow); background: #000; }
+.viewer figcaption { padding: 12px 20px 20px; text-align: center; font: 13px var(--mono); color: var(--dim); }
+.viewer[open] img { animation: viewer-in 220ms var(--ease-out); }
+@keyframes viewer-in { from { opacity: 0; transform: scale(.98); } }
+@media (prefers-reduced-motion: reduce) { .viewer[open] img { animation: none; } }

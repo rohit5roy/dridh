@@ -13,7 +13,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && npm run build:desktop",
     "build:desktop": "npm --prefix gui ci --no-audit --no-fund && npm --prefix gui run build",
-    "test": "npm run build && node --test --test-reporter=spec tests/bridge-client.test.mjs tests/executable.test.mjs tests/cli-result.test.mjs tests/code-search.test.mjs tests/tui-plugin.test.mjs && npm --prefix gui test"
+    "test": "npm run build && node --test --test-reporter=spec tests/bridge-client.test.mjs tests/executable.test.mjs tests/cli-result.test.mjs tests/code-search.test.mjs tests/tui-plugin.test.mjs tests/research-events.test.mjs && npm --prefix gui test"
   },
   "dependencies": {
     "@opencode/plugin": "2.4.2"
