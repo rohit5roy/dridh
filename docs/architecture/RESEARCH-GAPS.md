@@ -47,51 +47,58 @@ friction.
 | 16 | The desktop markdown reader's modal is too small to use | D | Medium | Confirmed |
 | 17 | The person's question becomes the dossier's heading | A | Low | Confirmed |
 
-### 1. Jev appends `/chat/completions`
+### 1. Jev appends `/chat/completions` on decision models
 
-`src/dridh/jev/client.py` builds every request one of two fixed ways:
-
-- `kind: systemone` posts to `base_url + /inference/systemone/v1/systemone`.
-- `kind: openai_compatible` posts to `base_url + /chat/completions`, always.
-
-That breaks in several ways a person will hit:
-
-- A `base_url` that already ends in `/chat/completions` (what most provider pages show you to copy) becomes
-  `…/chat/completions/chat/completions`.
-- A provider whose OpenAI-compatible path is not `<base>/chat/completions` cannot be reached. OpenCode Go is one: its
-  base must be `https://opencode.ai/zen/go/v1`, and nothing tells the person that.
-- The only OpenCode preset is SystemOne (`kind: systemone`). A person who picks an OpenCode chat or reasoning model is
-  given the SystemOne path, or has to know to choose "custom" and work out the URL.
-- Every chat request sends `response_format: {type: json_object}`, `temperature: 0` and `max_tokens: 1200`. Reasoning
-  ("decision") models often reject `response_format` or `temperature`, or spend all 1200 tokens thinking and return an
-  empty answer. The 30-second client timeout cuts off slow reasoning models too. The review evaluation saw this: 31% of
-  answers from free reasoning models were unusable.
+Jev is meant to be a **decision model**: it answers typed questions (`noul`, `choice`, `score`) with real
+probabilities over the allowed answers. OpenCode's SystemOne API (`kind: systemone`, endpoint
+`/inference/systemone/v1/systemone`, model `jev-1.13-free`) is one, and Jev's readiness thresholds were tuned on it.
+Dridh also accepts ordinary chat models (`kind: openai_compatible`): they are asked the same questions in a prompt and
+reply with an answer and a confidence they state themselves. That is not a decision model.
 
 **Verified in a sandbox (2026-12-10)**, with `dridh jev add --test-only` on 0.14.0rc1 (sample text only, nothing
-saved). Jev itself works; the failures come from how the address is given and from slow models:
+saved):
 
-| Setup | Result |
-|---|---|
-| SystemOne preset (`opencode`), model `jev-1.13-free` | Answered, 284 ms |
-| Custom, `https://opencode.ai/zen/go/v1`, `beam-contributor` | Answered, 1.9 s |
-| Custom, `https://opencode.ai/zen/go/v1/chat/completions` (the full endpoint pasted) | **HTTP 404**: Dridh called `…/chat/completions/chat/completions` |
-| Custom, `https://opencode.ai/zen/go` (no `/v1`) | **HTTP 405** |
-| Custom, `https://opencode.ai/zen/go/v1`, `subq-savant-1.4-free` (a slow free model) | **Timeout**, and the message says "within 10 seconds" though the test took 21.5 s over two attempts |
-| Custom, `https://opencode.ai/zen/v1` (Zen instead of Go), `beam-contributor` | HTTP 400: the model is not on Zen |
-| OpenRouter, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` (a reasoning model) | Answered, 5.7 s |
-| OpenRouter, two free Gemma models | Rate-limited upstream (not a Dridh fault) |
+| Setup | Model | Result |
+|---|---|---|
+| Preset `opencode` (kind `systemone`), address `https://opencode.ai` | `jev-1.13-free` (decision) | Answered, 284–566 ms |
+| Preset `custom`, **same address, same model** | `jev-1.13-free` (decision) | **HTTP 405** |
+| Preset `opencode` with another address (`…/zen/go/v1`) | `jev-1.13-free` (decision) | HTTP 404 |
 
-So the cause in item 1 is the URL: a pasted endpoint gets `/chat/completions` added a second time, and a base without
-`/v1` reaches the wrong path. The 404 and 405 messages do not show the URL Dridh called, so the person cannot see why.
-A reasoning model did answer here, so `response_format` is not refused by every reasoning model, but slow models time
-out in the 10-second test.
+The cause is that **the kind is fixed by the preset, not chosen**. Only the `opencode` preset uses the decision API.
+Every other route, `custom` included, is forced to `openai_compatible`, so Dridh posts the decision model's request to
+`<address>/chat/completions` in the chat format, and the decision API refuses it. `dridh jev add` has no `--kind`
+option and the panels' picker has no choice either; only editing `kind: systemone` into `dridh.yaml` by hand works. A
+decision model on any address other than the preset's (a proxy, a gateway, a self-hosted or newer decision model) cannot
+be set up from the CLI wizard or the panels. The 404 and 405 messages do not name the URL called, so the person cannot
+see why.
 
-**Fix:** normalise the URL (strip a trailing
-`/chat/completions`, warn on a missing `/v1`); add OpenCode Zen/Go chat presets with the right base and session
-header; send `response_format` only when the provider's model list says it is supported, and retry once without it on
-a 400; let the timeout and token limit follow the model (longer for reasoning models), and report the timeout that
-actually applied; name the URL Dridh called in every HTTP error ("HTTP 404 from …/chat/completions/chat/completions:
-remove /chat/completions from the base URL"); show the exact URL Dridh will call in the picker before testing.
+The same tests with chat models (OpenCode Go `beam-contributor`, OpenRouter Nemotron) answered, and showed the same
+URL problem on the chat path: a pasted `…/chat/completions` is doubled (HTTP 404) and a base without `/v1` reaches the
+wrong path (HTTP 405). Those models are relevant only to the chat fallback, not to typed decisions.
+
+**A second, related gap: chat answers are dressed as decisions.** For a chat model, Dridh builds the `probabilities`
+field itself (`_spread` in `src/dridh/jev/client.py`): the chosen answer gets the stated confidence and the other
+answers share the rest. The result has exactly the shape of a decision model's answer. The record notes
+`confidence_basis: self_reported`, but the readiness checks (`src/dridh/jev/evaluation.py`) compare that number with
+thresholds tuned on SystemOne probabilities, with no regard to the basis. A chat model saying "0.9" passes the same
+threshold a real 0.9 probability would.
+
+**Fix:**
+
+- Make the kind an explicit choice, separate from the provider: "Decision model (typed answers with probabilities)"
+  or "Chat model (self-reported confidence)". Allow a decision model at any address (`--kind systemone` with
+  `--base-url`, and the same choice in the panels).
+- Detect it when testing: try the decision endpoint first; if it answers in the typed format, save `systemone`;
+  otherwise test the chat path and say plainly that this will be a chat model with self-reported confidence.
+- Normalise addresses on both paths: strip a pasted endpoint (`/chat/completions`, `/inference/systemone/...`), warn
+  when a chat base has no `/v1`, and show the exact URL that will be called before testing. Name that URL in every
+  HTTP error.
+- Stop presenting chat answers as decisions: do not synthesise `probabilities` for a chat model (record only the stated
+  choice and confidence), and do not apply SystemOne-tuned thresholds to self-reported numbers. Either give chat models
+  their own thresholds, calibrated on the known-answer corpus, or record their readiness as advice without a pass or
+  flag.
+- Report the timeout that actually applied (a slow model timed out after two 10-second attempts, but the message said
+  "within 10 seconds"), and allow a longer one for slow models.
 
 ### 2. MCP servers cannot be used
 
@@ -404,5 +411,5 @@ Decided:
 - **Jev keys** may be kept in `dridh.yaml` (or a user-level `~/.config/dridh/dridh.yaml`), in the same forms
   OpenCode's config allows: the key itself, `{env:…}` or `{file:…}` (item 3).
 - **MCP** reuses the servers configured in OpenCode; the person chooses which ones research may use (item 2).
-- **Item 1** was verified in a sandbox: Jev works; a pasted endpoint or a base without `/v1` breaks the URL, and slow
-  models time out in the test.
+- **Item 1** was verified in a sandbox: the SystemOne decision model works, but only through the `opencode` preset;
+  entered any other way it is sent to `/chat/completions` and refused.
