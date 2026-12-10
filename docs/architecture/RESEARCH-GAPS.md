@@ -354,6 +354,9 @@ stays, verbatim, under "We were asked".
 
 ## Proposal: a separate report-generation step
 
+The formats for each kind of research, and what one real dossier showed, are in
+[Research report formats](RESEARCH-REPORT-FORMATS.md).
+
 **Recommendation: yes.** Keep the dossier as the record, and add a report, generated from it, that is built for
 reading.
 
