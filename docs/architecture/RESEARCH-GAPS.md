@@ -29,7 +29,7 @@ friction.
 
 | # | Gap | Theme | Severity | Cause found in the code |
 |---|---|---|---|---|
-| 1 | Jev fails: it appends `/chat/completions` on decision models | E | High | Confirmed in part (see below) |
+| 1 | Jev fails: it appends `/chat/completions` on decision models | E | High | Confirmed in a sandbox (see below) |
 | 2 | MCP servers cannot be used | E | Medium | Confirmed |
 | 3 | Jev configuration is only possible from the terminal | C | Medium | Confirmed |
 | 4 | `dridh research confirm` and similar are not reachable from the TUI or desktop app | C | High | Confirmed |
@@ -67,11 +67,31 @@ That breaks in several ways a person will hit:
   empty answer. The 30-second client timeout cuts off slow reasoning models too. The review evaluation saw this: 31% of
   answers from free reasoning models were unusable.
 
-**To confirm:** the exact `base_url`, model and error the person saw. **Fix:** normalise the URL (strip a trailing
+**Verified in a sandbox (2026-12-10)**, with `dridh jev add --test-only` on 0.14.0rc1 (sample text only, nothing
+saved). Jev itself works; the failures come from how the address is given and from slow models:
+
+| Setup | Result |
+|---|---|
+| SystemOne preset (`opencode`), model `jev-1.13-free` | Answered, 284 ms |
+| Custom, `https://opencode.ai/zen/go/v1`, `beam-contributor` | Answered, 1.9 s |
+| Custom, `https://opencode.ai/zen/go/v1/chat/completions` (the full endpoint pasted) | **HTTP 404**: Dridh called `…/chat/completions/chat/completions` |
+| Custom, `https://opencode.ai/zen/go` (no `/v1`) | **HTTP 405** |
+| Custom, `https://opencode.ai/zen/go/v1`, `subq-savant-1.4-free` (a slow free model) | **Timeout**, and the message says "within 10 seconds" though the test took 21.5 s over two attempts |
+| Custom, `https://opencode.ai/zen/v1` (Zen instead of Go), `beam-contributor` | HTTP 400: the model is not on Zen |
+| OpenRouter, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` (a reasoning model) | Answered, 5.7 s |
+| OpenRouter, two free Gemma models | Rate-limited upstream (not a Dridh fault) |
+
+So the cause in item 1 is the URL: a pasted endpoint gets `/chat/completions` added a second time, and a base without
+`/v1` reaches the wrong path. The 404 and 405 messages do not show the URL Dridh called, so the person cannot see why.
+A reasoning model did answer here, so `response_format` is not refused by every reasoning model, but slow models time
+out in the 10-second test.
+
+**Fix:** normalise the URL (strip a trailing
 `/chat/completions`, warn on a missing `/v1`); add OpenCode Zen/Go chat presets with the right base and session
 header; send `response_format` only when the provider's model list says it is supported, and retry once without it on
-a 400; let the timeout and token limit follow the model (longer for reasoning models); show the exact URL Dridh will
-call in the picker before testing.
+a 400; let the timeout and token limit follow the model (longer for reasoning models), and report the timeout that
+actually applied; name the URL Dridh called in every HTTP error ("HTTP 404 from …/chat/completions/chat/completions:
+remove /chat/completions from the base URL"); show the exact URL Dridh will call in the picker before testing.
 
 ### 2. MCP servers cannot be used
 
@@ -82,10 +102,21 @@ configured.
 That is deliberate: evidence must be captured by Dridh so it can be checked, hashed and re-verified. But it also blocks
 legitimate sources: an internal wiki, a ticket system, a docs server, a database schema.
 
-**Fix:** let the person allow named MCP servers per project (`research.sources.mcp: [name, ...]` in `dridh.yaml`),
-disclosed at start like web search. Treat anything an MCP tool returns as a capture through Dridh: a new
-`research.capture_mcp` that calls the tool, stores the exact response, hashes it and gives it an evidence ID. The
-Researcher never cites raw MCP output directly. A tool that changes anything stays denied.
+**Decision (owner): reuse the MCP servers already configured in OpenCode.** Dridh does not configure, start or call
+MCP servers itself.
+
+**Fix:**
+
+- Dridh reads the MCP servers OpenCode has (the `mcp` section of the project's and the user's OpenCode config) and
+  lists them in the start dialog and in `dridh.yaml` as research sources: `research.sources.mcp: [server, ...]`. The
+  person chooses which ones research may use; they are named in the disclosure at start, like web search.
+- The Researcher's profile allows those servers' tools by name (OpenCode prefixes each tool with its server's name), and
+  only those. Everything else stays denied.
+- The call runs in OpenCode as usual. The plugin's `tool.execute.after` hook forwards the tool's name, arguments and
+  exact result to Dridh, which stores and hashes it as a capture with an evidence ID (source: "MCP server *name*,
+  tool *tool*"). A finding can cite only that capture, never the raw output in the conversation.
+- A tool that writes or changes anything is denied even on an allowed server: Dridh keeps a list of read-only tools per
+  server, and the person confirms it once when adding the server.
 
 ### 3. Jev configuration only from the terminal
 
@@ -95,9 +126,24 @@ The panels can choose and reorder providers (`Choose another evaluator`, `Use fi
   started from. Setting one means quitting OpenCode, exporting the variable in a shell and starting OpenCode again.
 - Base URL, model, timeout and fallback order beyond the first choice are edited with `dridh jev setup`.
 
-**Fix:** a Jev settings form in both panels: provider, base URL (with the URL shown as Dridh will call it), model
-(listed live), and a key stored in the operating system's keychain or Dridh's own encrypted secrets file, never in
-`dridh.yaml`. A Test button runs `dridh jev check` and shows the real error.
+**Decision (owner): keys may be kept in `dridh.yaml`, the way OpenCode allows keys in `opencode.json`.** Today
+`dridh.yaml` may hold only the *name* of an environment variable.
+
+**Fix:**
+
+- A provider's key may be given in three forms, matching OpenCode's config:
+  - `api_key: "{env:OPENROUTER_API_KEY}"`: read from that variable (today's behaviour, new spelling);
+  - `api_key: "{file:~/.secrets/openrouter}"`: read from a file;
+  - `api_key: "sk-..."`: the key itself.
+  The existing `key_env` keeps working.
+- The same settings may live in a user-level file, `~/.config/dridh/dridh.yaml`, merged under the project's, as
+  OpenCode merges its global and project config. A key used in every project belongs there.
+- A literal key in a file Git tracks is refused with the fix ("move it to ~/.config/dridh/dridh.yaml, or use
+  {env:…}"), so it is never committed by accident. Keys are never printed, never written to the ledger, and are
+  redacted from errors, as now.
+- A Jev settings form in both panels writes these: provider, base URL (with the URL shown as Dridh will call it),
+  model (listed live), key (stored in the user-level file by default, or as `{env:…}` if the person prefers), and
+  timeout. A Test button runs the same check as `dridh jev check` and shows the real error. No restart is needed.
 
 ### 4. `research confirm` and other human steps are terminal-only
 
@@ -351,7 +397,12 @@ Each phase can ship on its own. Phase 4 is the largest and the one that most cha
 1. **Report authorship:** written by the Researcher in the same session, or by a separate report agent that sees only
    the dossier JSON? The separate agent is stricter (it cannot know anything not recorded) and costs one more call.
 2. **Approval binding:** should approval bind the report too, or only the dossier, with the report shown as derived?
-3. **Secrets for Jev keys:** operating-system keychain, or Dridh's own encrypted file, or both?
-4. **MCP and browser scope:** allowed per project only, or per session with the person's consent at start?
-5. **Item 1:** the exact base URL, model and error from the failing Jev setup, to confirm which of the causes above it
-   was.
+3. **Browser scope:** allowed per project only, or per session with the person's consent at start?
+
+Decided:
+
+- **Jev keys** may be kept in `dridh.yaml` (or a user-level `~/.config/dridh/dridh.yaml`), in the same forms
+  OpenCode's config allows: the key itself, `{env:…}` or `{file:…}` (item 3).
+- **MCP** reuses the servers configured in OpenCode; the person chooses which ones research may use (item 2).
+- **Item 1** was verified in a sandbox: Jev works; a pasted endpoint or a base without `/v1` breaks the URL, and slow
+  models time out in the test.
