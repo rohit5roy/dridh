@@ -109,21 +109,37 @@ configured.
 That is deliberate: evidence must be captured by Dridh so it can be checked, hashed and re-verified. But it also blocks
 legitimate sources: an internal wiki, a ticket system, a docs server, a database schema.
 
-**Decision (owner): reuse the MCP servers already configured in OpenCode.** Dridh does not configure, start or call
-MCP servers itself.
+**Decision (owner): reuse the MCP servers already configured in OpenCode; the Researcher chooses which ones a
+session uses; read-only actions only.** Dridh does not configure or start MCP servers, and the person does not pick
+them per session.
 
 **Fix:**
 
-- Dridh reads the MCP servers OpenCode has (the `mcp` section of the project's and the user's OpenCode config) and
-  lists them in the start dialog and in `dridh.yaml` as research sources: `research.sources.mcp: [server, ...]`. The
-  person chooses which ones research may use; they are named in the disclosure at start, like web search.
-- The Researcher's profile allows those servers' tools by name (OpenCode prefixes each tool with its server's name), and
-  only those. Everything else stays denied.
-- The call runs in OpenCode as usual. The plugin's `tool.execute.after` hook forwards the tool's name, arguments and
-  exact result to Dridh, which stores and hashes it as a capture with an evidence ID (source: "MCP server *name*,
-  tool *tool*"). A finding can cite only that capture, never the raw output in the conversation.
-- A tool that writes or changes anything is denied even on an allowed server: Dridh keeps a list of read-only tools per
-  server, and the person confirms it once when adding the server.
+- **Which servers exist:** the ones OpenCode has (the `mcp` section of the project's and the user's OpenCode config).
+  `research.capabilities` lists them, with each server's tools and whether each tool is read-only, so the Researcher
+  sees what it can use.
+- **The Researcher chooses.** It names the servers it intends to use in the plan (`research.plan {..., sources: {mcp:
+  [{server, why}]}}`), so the choice and the reason are recorded and appear in the dossier's method section. Using a
+  server not named in the current plan is refused: a new plan revision adds it.
+- **Read-only, enforced by Dridh, not by the model's judgement.** Before any MCP call from the Researcher, the plugin's
+  `tool.execute.before` hook checks the tool against Dridh's rule and blocks it otherwise:
+  - allowed only when the server marks the tool read-only (MCP's `readOnlyHint: true`) and not destructive;
+  - a tool with no such mark is treated as able to write, and blocked;
+  - the person can widen or narrow this per tool in `dridh.yaml` (`research.mcp.read_only: [server.tool, ...]` to allow
+    a tool the server did not mark, `research.mcp.deny: [...]` to block one it did). Server marks are hints the server
+    gives about itself, so this override exists for servers that mark wrongly or not at all.
+  The Researcher's profile allows MCP tools in general; the hook is what decides, so the rule holds whatever the model
+  attempts.
+- **Disclosure.** An MCP call sends the Researcher's arguments (often a search query) to that server. The session's
+  disclosure lists each server the moment the plan names it, and the panels show it, as they do for web search. A
+  project can switch MCP off for research entirely (`research.sources.mcp: false`).
+- **Evidence.** The call runs in OpenCode as usual. The plugin's `tool.execute.after` hook forwards the tool's name,
+  arguments and exact result to Dridh, which stores and hashes it as a capture with an evidence ID (source: "MCP server
+  *name*, tool *tool*"). A finding can cite only that capture, never the raw output in the conversation.
+
+**To verify before building:** that OpenCode gives the plugin each MCP tool's annotations (`readOnlyHint`,
+`destructiveHint`). If it does not, Dridh reads them from the server's own tool list, a metadata request that runs
+nothing, or treats every tool as able to write until the person lists it in `research.mcp.read_only`.
 
 ### 3. Jev configuration only from the terminal
 
@@ -410,6 +426,7 @@ Decided:
 
 - **Jev keys** may be kept in `dridh.yaml` (or a user-level `~/.config/dridh/dridh.yaml`), in the same forms
   OpenCode's config allows: the key itself, `{env:…}` or `{file:…}` (item 3).
-- **MCP** reuses the servers configured in OpenCode; the person chooses which ones research may use (item 2).
+- **MCP** reuses the servers configured in OpenCode; the Researcher chooses which ones a session uses, and only
+  read-only tools may be called, enforced by Dridh (item 2).
 - **Item 1** was verified in a sandbox: the SystemOne decision model works, but only through the `opencode` preset;
   entered any other way it is sent to `/chat/completions` and refused.
