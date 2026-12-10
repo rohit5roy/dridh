@@ -81,6 +81,8 @@ function useDridhState(env: Env, project: () => string) {
 /** Health problems already announced, per project, for as long as the app runs: the panel is re-created when dialogs and
  *  views change, and a problem that was there before must not pop up again over what the person is doing. */
 const ANNOUNCED = new Map<string, Set<string>>()
+/** Projects whose first-run Jev setup ran in this app session (`dridh jev first-run` itself asks only once per project). */
+const JEV_FIRST_RUN = new Set<string>()
 
 export function DridhPanel(props: { env: Env; session: MountedSession; screen: SessionScreen }) {
   const ui = props.env.ctx.ui
@@ -92,13 +94,21 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
   createEffect(() => {
     const health = live.state()?.health
     if (!health) return
+    // The first look at a project raises only failures: its warnings are on the Dridh - Feature tab already ("need
+    // attention"). A problem that appears later is announced once.
+    const first = !ANNOUNCED.has(project())
     const announced = ANNOUNCED.get(project()) ?? new Set<string>()
     // A problem is known by the check that raised it, not its wording (details such as file counts change as work goes on).
     const problems: Json[] = (health.checks ?? []).filter((c: Json) => c.state === "warn" || c.state === "fail")
-    const fresh = problems.filter((c) => !announced.has(`${c.id}:${c.state}`))
+    const fresh = problems.filter((c) => !announced.has(`${c.id}:${c.state}`) && (!first || c.state === "fail"))
     ANNOUNCED.set(project(), new Set(problems.map((c) => `${c.id}:${c.state}`)))
     if (fresh.length) {
       props.env.ctx.toast.show({ title: `Dridh: ${health.summary}`, description: `${`${fresh[0].label}: ${fresh[0].detail}`.slice(0, 140)}${fresh.length > 1 ? ` (and ${fresh.length - 1} more)` : ""}`, variant: "default" })
+    }
+    // The first health check also sets Jev up: what already works here is saved; otherwise the person is asked, once.
+    if (!JEV_FIRST_RUN.has(project())) {
+      JEV_FIRST_RUN.add(project())
+      void firstRunJev(props.env, project(), live.refresh)
     }
   })
   const openDocument = (stage: string, heading?: string) => { setFocus(heading); setOpen(stage) }
@@ -123,7 +133,8 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
             onBack={() => setOpen(undefined)} refresh={live.refresh} onJourneys={() => setOpen("journeys")} />
         </Match>
         <Match when={live.state()}>
-          <Overview env={props.env} project={project()} state={live.state()} refresh={live.refresh} onOpen={(stage) => openDocument(stage)} onJourneys={() => setOpen("journeys")} />
+          <Overview env={props.env} project={project()} state={live.state()} refresh={live.refresh} onOpen={(stage) => openDocument(stage)} onJourneys={() => setOpen("journeys")}
+            onResearch={() => props.env.ctx.layout.open(`${props.env.ctx.id}:${RESEARCH_TAB}`, props.session)} />
         </Match>
       </Switch>
     </div>
@@ -133,7 +144,7 @@ export function DridhPanel(props: { env: Env; session: MountedSession; screen: S
 /** The stages where discovery is what a person is waiting on: the status card shows in full. */
 const EARLY_STAGES = new Set(["INITIALISED", "CODEBASE_INDEXING", "IDEATION", "USE_CASE_REVIEW"])
 
-function Overview(props: { env: Env; project: string; state: Json; refresh: () => Promise<void>; onOpen: (stage: string) => void; onJourneys: () => void }) {
+function Overview(props: { env: Env; project: string; state: Json; refresh: () => Promise<void>; onOpen: (stage: string) => void; onJourneys: () => void; onResearch: () => void }) {
   const ui = props.env.ctx.ui
   const feature = () => props.state.feature
   const timeline = (): Json[] => props.state.timeline ?? []
@@ -175,6 +186,7 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
         <StatusCard env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
       </Show>
 
+
       <section class="dridh-stack dridh-stack--tight">
         <h2 class="dridh-h2">Documents</h2>
         <Show when={docs().length} fallback={<p class="dridh-muted">No documents yet. They appear here as the agents write them.</p>}>
@@ -212,6 +224,13 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
           </Show>
         </Show>
       </section>
+
+      {/* below the documents, so what they lead to follows them (and the cards above keep their places) */}
+      <Show when={(props.state.runs ?? []).length || props.state.automation_control}>
+        <ExecutionCard env={props.env} project={props.project} state={props.state} refresh={props.refresh} />
+      </Show>
+
+      <ResearchSummary env={props.env} state={props.state} onResearch={props.onResearch} />
 
       <DocumentTree env={props.env} project={props.project} state={props.state} onOpen={props.onOpen} />
 
@@ -353,6 +372,313 @@ function StatusCard(props: { env: Env; project: string; state: Json; refresh: ()
   )
 }
 
+/** The side-panel tab for research (revision 33), "Dridh - Research", beside "Dridh - Feature". */
+export const RESEARCH_TAB = "research"
+
+/** The Dridh tab's one line about research: how many sessions and what waits for the person, and a button to the tab. */
+function ResearchSummary(props: { env: Env; state: Json; onResearch: () => void }) {
+  const ui = props.env.ctx.ui
+  const sessions = (): Json[] => props.state.research?.sessions ?? []
+  const waiting = () => sessions().filter((s) => s.state === "IN_REVIEW").length
+  const paused = () => sessions().filter((s) => s.state === "PAUSED").length
+  const line = () => sessions().length
+    ? [`${sessions().length} session${sessions().length === 1 ? "" : "s"}`, waiting() ? `${waiting()} dossier${waiting() === 1 ? "" : "s"} waiting for you` : "", paused() ? `${paused()} paused` : ""].filter(Boolean).join(" · ")
+    : "No research yet"
+  return (
+    <section class="dridh-status__line" aria-label="Research">
+      <strong class="dridh-small">Research</strong>
+      <span class="dridh-muted dridh-small">{line()}</span>
+      <ui.Button variant="ghost" size="small" icon="file-document" onClick={props.onResearch}>Open Dridh - Research</ui.Button>
+    </section>
+  )
+}
+
+/** The Research tab (RESEARCH.md §8.4, revision 33): research is its own lifecycle, not a stage of a feature, so its
+ *  sessions, dossiers and decisions have their own tab, with or without a feature. */
+export function ResearchPanel(props: { env: Env; session: MountedSession; screen: SessionScreen }) {
+  const ui = props.env.ctx.ui
+  const project = () => props.session.directory
+  const live = useDridhState(props.env, project)
+  return (
+    <div class="dridh">
+      <Switch>
+        <Match when={live.loading() && !live.state()}>
+          <div class="dridh-center"><ui.Loader size="large" /><span>Reading Dridh…</span></div>
+        </Match>
+        <Match when={live.error()?.code === "WORKSPACE_NOT_FOUND"}>
+          <div class="dridh-pad"><p class="dridh-muted">Set up Dridh for this project in the Dridh - Feature tab first.</p></div>
+        </Match>
+        <Match when={!live.state() && live.error()}>
+          <div class="dridh-pad"><Problem error={live.error()!} /></div>
+        </Match>
+        <Match when={live.state()}>
+          <ResearchTab env={props.env} project={project()} state={live.state()} refresh={live.refresh} />
+        </Match>
+      </Switch>
+    </div>
+  )
+}
+
+function ResearchTab(props: { env: Env; project: string; state: Json; refresh: () => Promise<void> }) {
+  const { ctx } = props.env
+  const ui = ctx.ui
+  const sessions = (): Json[] => props.state.research?.sessions ?? []
+  const dossiers = () => sessions().filter((s) => s.dossier)
+  const read = (session: string) => ctx.dialogs.open((dialog) => (
+    <ResearchReader env={props.env} project={props.project} session={session} close={() => dialog.close()} />
+  ))
+  return (
+    <div class="dridh-pad dridh-stack">
+      <header class="dridh-head">
+        <div class="dridh-eyebrow">Dridh</div>
+        <h1 class="dridh-title">Research</h1>
+        <p class="dridh-muted">Evidence first, decisions second. Research is its own lifecycle, with or without a feature.</p>
+      </header>
+      <div><ui.Button variant="contrast" icon="plus" onClick={() => ctx.dialogs.open((dialog) => (
+        <ResearchStartDialog env={props.env} project={props.project} close={() => dialog.close()} done={props.refresh} />
+      ))}>Start research</ui.Button></div>
+      <section class="dridh-stack dridh-stack--tight" aria-labelledby="dridh-research-sessions">
+        <h2 class="dridh-h2" id="dridh-research-sessions">Sessions</h2>
+        <Show when={sessions().length} fallback={<p class="dridh-muted">No research yet. Start research, or ask the Coordinator: it suggests research when a question needs evidence.</p>}>
+          <For each={sessions()}>
+            {(r: Json) => <ResearchCard env={props.env} project={props.project} session={r} refresh={props.refresh} />}
+          </For>
+        </Show>
+      </section>
+      <section class="dridh-stack dridh-stack--tight" aria-labelledby="dridh-research-dossiers">
+        <h2 class="dridh-h2" id="dridh-research-dossiers">Dossiers</h2>
+        <Show when={dossiers().length} fallback={<p class="dridh-muted">No dossier yet. A dossier appears when the Researcher has generated one for your decision.</p>}>
+          <div class="dridh-tree-card" role="list" aria-label="Research dossiers">
+            <For each={dossiers()}>
+              {(r: Json) => (
+                <button type="button" role="listitem" class="dridh-tree__row" onClick={() => read(r.session_id)} title={`Read the dossier of ${r.session_id}`}>
+                  <ui.Icon name="file-document" size="small" />
+                  <span class="dridh-mono dridh-tree__name">{String(r.folder).split("/").at(-1)}/</span>
+                  <span class="dridh-muted">{r.session_id} · revision {r.dossier.revision}</span>
+                  <span class={`dridh-tree__status dridh-tree__status--${r.dossier.stale ? "attention" : r.dossier.status === "APPROVED" ? "success" : r.dossier.status === "REJECTED" ? "danger" : "attention"}`}>
+                    {String(r.dossier.status).replace("_", " ").toLowerCase()}{r.dossier.stale ? " · stale" : ""}</span>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+      </section>
+    </div>
+  )
+}
+
+/** The feature's execution run and its automation, paused and resumed as research is (from the review of the panels:
+ *  a run could not be paused and continued, and no panel offered it): a short badge, one plain sentence, what to do
+ *  next, and only the controls the state allows. Resume drives the run in a background process; stop is final, so it
+ *  asks first. */
+function ExecutionCard(props: { env: Env; project: string; state: Json; refresh: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [busy, setBusy] = createSignal<string>()
+  const run = (): Json | undefined => (props.state.runs ?? []).at(-1)
+  const auto = (): Json | undefined => props.state.automation_control
+  const tone = (r: Json) => (r.status === "RUNNING" ? "success" : r.status === "PAUSED" ? "attention" : r.status === "FAILED" ? "danger" : "neutral")
+  const act = async (what: string, args: string[], done: string) => {
+    setBusy(what)
+    const reply = readReply<Json>(await desk.record({ project: props.project, args }).catch((e: unknown) => failure(e)))
+    setBusy(undefined)
+    if (!reply.ok) return ctx.toast.show({ title: "Nothing was changed", description: reply.error.message, variant: "error" })
+    ctx.toast.show({ title: done, variant: "success" })
+    await props.refresh()
+  }
+  const confirmThen = (title: string, description: string, label: string, go: () => void) => ctx.dialogs.open((dialog) => (
+    <ui.Dialog title={title} description={description} size="fit"
+      footer={<><ui.Button variant="ghost" onClick={() => dialog.close()}>Keep it</ui.Button>
+        <ui.Button variant="contrast" onClick={() => { dialog.close(); go() }}>{label}</ui.Button></>} />
+  ))
+  const has = (thing: Json | undefined, control: string) => (thing?.controls ?? []).includes(control)
+  return (
+    <section class="dridh-stack dridh-stack--tight" aria-labelledby="dridh-execution">
+      <h2 class="dridh-h2" id="dridh-execution">Execution</h2>
+      <Show when={run()}>{(r) => (
+        <div class="dridh-research" role="group" aria-label={`Run ${r().id.slice(0, 8)}`}>
+          <div class="dridh-status__line">
+            <strong class="dridh-small">Run {r().id.slice(0, 8)}</strong>
+            <span class={`dridh-pill dridh-pill--${tone(r())}`}>{r().badge ?? r().status}</span>
+            <Show when={(r().lots ?? []).length}><span class="dridh-muted dridh-small">{r().lots.length} lot{r().lots.length === 1 ? "" : "s"}</span></Show>
+          </div>
+          <Show when={r().explanation}><p class="dridh-small"><strong>{r().explanation}</strong></p></Show>
+          <Show when={r().next}><p class="dridh-small">{r().next}</p></Show>
+          <div class="dridh-actions">
+            <Show when={has(r(), "pause")}><ui.Button variant="ghost" size="small" busy={busy() === "pause"}
+              onClick={() => void act("pause", ["execute", "pause", r().id], `Run ${r().id.slice(0, 8)} paused: its agents stop within seconds`)}>Pause</ui.Button></Show>
+            <Show when={has(r(), "resume")}><ui.Button variant="contrast" size="small" busy={busy() === "resume"}
+              onClick={() => void act("resume", ["execute", "resume", r().id, "--background"], `Run ${r().id.slice(0, 8)} resumed`)}>Resume</ui.Button></Show>
+            <Show when={has(r(), "stop")}><ui.Button variant="ghost" size="small" busy={busy() === "stop"}
+              onClick={() => confirmThen(`Stop run ${r().id.slice(0, 8)} for good?`, "It cannot be resumed. Its story branches, worktrees and history are kept. To continue later instead, pause it.",
+                "Stop it", () => void act("stop", ["execute", "stop", r().id], `Run ${r().id.slice(0, 8)} stopped`))}>Stop…</ui.Button></Show>
+          </div>
+        </div>
+      )}</Show>
+      <Show when={auto()}>{(a) => (
+        <div class="dridh-research" role="group" aria-label="Automation">
+          <div class="dridh-status__line">
+            <strong class="dridh-small">Automation</strong>
+            <span class={`dridh-pill dridh-pill--${a().state === "ACTIVE" ? "success" : "attention"}`}>{a().badge}</span>
+          </div>
+          <p class="dridh-small">{a().explanation}</p>
+          <div class="dridh-actions">
+            <Show when={has(a(), "pause")}><ui.Button variant="ghost" size="small" busy={busy() === "auto-pause"}
+              onClick={() => void act("auto-pause", ["automation", "pause", props.state.feature.slug], "Automation paused")}>Pause</ui.Button></Show>
+            <Show when={has(a(), "resume")}><ui.Button variant="contrast" size="small" busy={busy() === "auto-resume"}
+              onClick={() => void act("auto-resume", ["automation", "resume", props.state.feature.slug], "Automation resumed")}>Resume</ui.Button></Show>
+            <Show when={has(a(), "stop")}><ui.Button variant="ghost" size="small" busy={busy() === "auto-stop"}
+              onClick={() => confirmThen("Stop automation for this feature for good?", "Its active run stops too. History and approvals are kept; you continue the feature by hand. To hold it for now, pause it.",
+                "Stop it", () => void act("auto-stop", ["automation", "stop", props.state.feature.slug], "Automation stopped"))}>Stop…</ui.Button></Show>
+          </div>
+        </div>
+      )}</Show>
+    </section>
+  )
+}
+
+function ResearchCard(props: { env: Env; project: string; session: Json; refresh: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [busy, setBusy] = createSignal<string>()
+  const r = () => props.session
+  const tone = () => (r().state === "PAUSED" ? (["failed", "outcome_unknown"].includes(r().pause_reason) ? "danger" : "attention") : r().running ? "success" : "neutral")
+  const decide = (verb: "approve" | "request-changes" | "reject") => ctx.dialogs.open((dialog) => (
+    <ResearchDecisionDialog env={props.env} project={props.project} session={r()} verb={verb} close={() => dialog.close()} done={props.refresh} />
+  ))
+  const run = async (action: "stop" | "resume" | "close") => {
+    setBusy(action)
+    const reply = readReply<Json>(await desk.record({ project: props.project, args: ["research", action, r().session_id, ...(action === "close" ? ["--yes"] : [])] })
+      .catch((e: unknown) => failure(e)))
+    if (reply.ok && action === "stop" && r().conversation) {
+      try { await (ctx as any).client.session.interrupt({ sessionID: r().conversation }) } catch { /* the stored stop already refuses every research call */ }
+    }
+    setBusy(undefined)
+    if (!reply.ok) return ctx.toast.show({ title: `Could not ${action} ${r().session_id}`, description: reply.error.message, variant: "error" })
+    ctx.toast.show({ title: `${r().session_id} ${action === "stop" ? "stopped" : action === "resume" ? "resumed" : "closed"}`, variant: "success" })
+    const id = r().session_id
+    await props.refresh()
+    // The list puts what needs the person first, so a resumed or stopped session moves to another group: keep its card
+    // in view, under the person's eyes, instead of leaving them where it was.
+    setTimeout(() => document.querySelector(`[data-research="${id}"]`)?.scrollIntoView({ block: "nearest" }), 50)
+  }
+  const close = () => ctx.dialogs.open((dialog) => (
+    <ui.Dialog title={`Close ${r().session_id}?`} description="It becomes read-only and cannot be resumed. Its evidence, findings and any dossier are kept." size="fit"
+      footer={<><ui.Button variant="ghost" onClick={() => dialog.close()}>Keep it</ui.Button>
+        <ui.Button variant="contrast" onClick={() => { dialog.close(); void run("close") }}>Close it</ui.Button></>}>
+      <p class="dridh-small">{r().question}</p>
+    </ui.Dialog>
+  ))
+  return (
+    <div class="dridh-research" role="group" aria-label={`Research ${r().session_id}`} data-research={r().session_id}>
+      {/* What needs the person first (from the UX review: every line had the same weight): the state, what happened and
+          what to do; then one line of what is established; the technical detail stays behind Details. */}
+      <div class="dridh-status__line">
+        <strong class="dridh-small">Research {r().session_id}</strong>
+        <span class={`dridh-pill dridh-pill--${tone()}`}>{r().badge ?? (r().running ? "Running" : r().shown_as)}</span>
+        <Show when={r().step_shown}><span class="dridh-muted dridh-small">{r().step_shown}</span></Show>
+      </div>
+      <p class="dridh-small">{r().question}</p>
+      <Show when={r().explanation}><p class="dridh-small"><strong>{r().explanation}</strong></p></Show>
+      <Show when={r().next}><p class="dridh-small">{r().next}</p></Show>
+      <For each={r().warnings ?? []}>{(w: string) => <div class="dridh-callout dridh-callout--attention dridh-small" role="alert">{w}</div>}</For>
+      <Show when={r().budget_shown}>{(b) => <Meter done={Math.min(Number(b().used), Number(b().limit))} total={Number(b().limit)} unit={b().label} text={b().text} />}</Show>
+      <Show when={r().overview}><p class="dridh-muted dridh-small">{r().overview}</p></Show>
+      <Show when={r().review?.headline}><p class={r().review.reviewed && r().review.counts?.concerns ? "dridh-small" : "dridh-muted dridh-small"}>Jev review (advice only): {r().review.headline}</p></Show>
+      <Show when={r().disclosure && ["OPEN", "PAUSED"].includes(r().state)}><p class="dridh-muted dridh-small">{r().disclosure}</p></Show>
+      <Show when={r().detail}><details class="dridh-details dridh-small"><summary>Details</summary><p class="dridh-muted">{r().detail}</p></details></Show>
+      <div class="dridh-actions">
+        <Show when={r().dossier?.status === "IN_REVIEW"}>
+          <ui.Button variant="contrast" size="small" icon="check" disabled={Boolean(r().dossier?.stale)} onClick={() => decide("approve")}>Approve…</ui.Button>
+          <ui.Button variant="ghost" size="small" onClick={() => decide("request-changes")}>Request changes…</ui.Button>
+          <ui.Button variant="ghost" size="small" onClick={() => decide("reject")}>Reject…</ui.Button>
+        </Show>
+        <Show when={(r().controls ?? []).includes("stop")}><ui.Button variant="ghost" size="small" busy={busy() === "stop"} onClick={() => void run("stop")}>Stop</ui.Button></Show>
+        <Show when={(r().controls ?? []).includes("resume")}><ui.Button variant="contrast" size="small" busy={busy() === "resume"} onClick={() => void run("resume")}>Resume</ui.Button></Show>
+        <Show when={(r().controls ?? []).includes("close")}><ui.Button variant="ghost" size="small" busy={busy() === "close"} onClick={close}>Close…</ui.Button></Show>
+      </div>
+    </div>
+  )
+}
+
+/** The kinds of research (RESEARCH.md §4); Dridh refuses one that is not available here and says why. */
+const RESEARCH_MODE_CHOICES = [
+  { value: "codebase", label: "Codebase investigation: how this code behaves" },
+  { value: "problem", label: "Problem investigation: why something goes wrong here" },
+  { value: "comparison", label: "Comparison: options against criteria you confirm" },
+  { value: "technology", label: "Technology assessment: what a technology can and cannot do" },
+  { value: "feasibility", label: "Feasibility study: whether it can be done here" },
+  { value: "build_vs_buy", label: "Build versus buy (needs a web search provider)" },
+  { value: "market", label: "Market research (needs a web search provider)" },
+  { value: "competitive", label: "Competitive analysis (needs a web search provider)" },
+]
+const RESEARCH_SOURCE_CHOICES = [
+  { value: "web", label: "Public web pages (needs a web search provider)" },
+  { value: "web,code", label: "Public web pages and this codebase" },
+  { value: "code", label: "This codebase" },
+  { value: "provided", label: "Information I provide" },
+]
+
+/** Start research on purpose: the question, then what will receive the research, shown before the Researcher runs. */
+function ResearchStartDialog(props: { env: Env; project: string; close: () => void; done: () => Promise<void> }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [question, setQuestion] = createSignal("")
+  const [mode, setMode] = createSignal<string>()
+  const [sources, setSources] = createSignal<string>()
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal<Failure>()
+  const [started, setStarted] = createSignal<Json>()
+  const needsSources = () => ["comparison", "technology", "feasibility"].includes(mode() ?? "")
+  const ready = () => Boolean(question().trim() && mode() && (!needsSources() || sources()))
+  const submit = async (fresh = false) => {
+    if (!ready() || busy()) return
+    setBusy(true)
+    setError(undefined)
+    const from = needsSources() ? (sources() ?? "").split(",").flatMap((x) => ["--source", x]) : []
+    const reply = readReply<Json>(await desk.record({ project: props.project, args: ["research", "start", question().trim(), "--mode", mode()!, ...from, ...(fresh ? ["--new"] : [])] })
+      .catch((e: unknown) => failure(e)))
+    setBusy(false)
+    if (!reply.ok) return setError(reply.error)
+    setStarted(reply.data)
+    await props.done()
+  }
+  return (
+    <ui.Dialog title="Start research" description="Dridh captures the evidence, the Researcher records checked findings, and you decide on the dossier." size="fit"
+      footer={<Show when={started()?.created} fallback={<><ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
+        <Show when={started() && !started().created}><ui.Button variant="ghost" busy={busy()} onClick={() => void submit(true)}>Open another session</ui.Button></Show>
+        <ui.Button variant="contrast" busy={busy()} disabled={!ready()} onClick={() => void submit()}>Start</ui.Button></>}>
+        <ui.Button variant="contrast" onClick={props.close}>Done</ui.Button></Show>}>
+      <div class="dridh-dialog dridh-stack">
+        <Show when={!started()?.created}>
+          <ui.TextInput value={question()} onInput={setQuestion} onSubmit={() => void submit()} label="Question"
+            placeholder="Why do refunds sometimes post twice?" size="large" class="dridh-wide" />
+          <ui.Select label="Kind of research" placeholder="Kind of research…" value={mode()} onChange={(v: string) => { setMode(v); setSources(undefined) }}
+            options={RESEARCH_MODE_CHOICES} />
+          <Show when={needsSources()}>
+            <ui.Select label="Where the evidence comes from" placeholder="Where the evidence comes from…" value={sources()} onChange={setSources}
+              options={RESEARCH_SOURCE_CHOICES} />
+          </Show>
+        </Show>
+        <Show when={started() && !started().created}>
+          <div class="dridh-callout">Research is already open: <For each={started().open_sessions}>{(s: Json) => <div class="dridh-small">{s.session_id}: {s.question}</div>}</For></div>
+        </Show>
+        <Show when={started()?.created}>
+          <p><strong>Research {started().session_id} is open.</strong> Say anything to the Dridh Coordinator and the Researcher starts.</p>
+          <div class="dridh-callout" role="note">
+            <strong class="dridh-small">What receives the research</strong>
+            <For each={started().disclosure?.recipients ?? []}>
+              {(r: Json) => <p class="dridh-small">Researcher: {r.model} via {r.provider} · {r.label}<br /><span class="dridh-muted">receives {r.evidence_scope}</span></p>}
+            </For>
+            <p class="dridh-muted dridh-small">{started().disclosure?.leaves_the_machine}</p>
+          </div>
+        </Show>
+        <Show when={error()}><Problem error={error()!} /></Show>
+      </div>
+    </ui.Dialog>
+  )
+}
+
 /** Start a feature (or discovery for a feature that has none) on purpose; the Coordinator then asks the first question. */
 function StartDialog(props: { env: Env; project: string; start: Json; close: () => void; done: () => Promise<void> }) {
   const { ctx, desk } = props.env
@@ -461,7 +787,28 @@ function Evaluator(props: { env: Env; project: string; jev: Json; refresh: () =>
 }
 
 /** Choose an evaluator in two steps: where Jev's advice comes from, then the model, a test with sample text, and whether it goes first. */
-function EvaluatorDialog(props: { env: Env; project: string; close: () => void; done: () => Promise<void> }) {
+/** The first health check of a project: Jev (`dridh jev first-run`): a provider that already works is saved and
+ *  announced, and when none does the evaluator picker opens with what was found here (asked once per project); then web
+ *  search (`dridh searxng first-run`): started if needed and asked one real search, its result announced. */
+async function firstRunJev(env: Env, project: string, refresh: () => Promise<void>) {
+  const { ctx, desk } = env
+  const reply = readReply<Json>(await desk.record({ project, args: ["jev", "first-run"] }).catch((e: unknown) => failure(e)))
+  if (!reply.ok) return
+  if (reply.data.status === "set_up") {
+    ctx.toast.show({ title: "Dridh: Jev is set up", description: reply.data.detail, variant: "success" })
+    void refresh()
+  }
+  if (reply.data.status === "needs_choice") {
+    ctx.dialogs.open((dialog) => <EvaluatorDialog env={env} project={project} intro={reply.data} close={() => dialog.close()} done={refresh} />)
+  }
+  // and web search: Dridh's own SearXNG (or the listed provider) is started if needed and asked one real search
+  const web = readReply<Json>(await desk.record({ project, args: ["searxng", "first-run"] }).catch((e: unknown) => failure(e)))
+  if (!web.ok) return
+  if (web.data.status === "ready") ctx.toast.show({ title: "Dridh: web search is ready", description: web.data.detail, variant: "success" })
+  if (web.data.status === "failed") ctx.toast.show({ title: "Dridh: web search is not working", description: `${web.data.detail} ${web.data.fix ?? ""}`.trim().slice(0, 240), variant: "error" })
+}
+
+function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close: () => void; done: () => Promise<void> }) {
   const { ctx, desk } = props.env
   const ui = ctx.ui
   const [view, setView] = createSignal<Json>()
@@ -515,7 +862,7 @@ function EvaluatorDialog(props: { env: Env; project: string; close: () => void; 
     <ui.Dialog title={preset() ? `${preset()!.label}: pick a model` : "Choose the evaluator"}
       description={preset() ? "Loaded from the provider. Nothing from your project is sent while testing." : "Where should Jev's advice come from? You can change this any time."} size="fit"
       footer={<>
-        <ui.Button variant="ghost" onClick={preset() ? () => setPreset(undefined) : props.close}>{preset() ? "Back" : "Cancel"}</ui.Button>
+        <ui.Button variant="ghost" onClick={preset() ? () => setPreset(undefined) : props.close}>{preset() ? "Back" : props.intro ? "Not now" : "Cancel"}</ui.Button>
         <Show when={preset()}>
           <ui.Button variant="neutral" busy={busy().startsWith("Testing")} disabled={!model().trim() || Boolean(busy())} onClick={() => void run()}>Test</ui.Button>
           <ui.Button variant="contrast" busy={busy() === "Saving…"} disabled={!model().trim() || Boolean(busy())} onClick={() => void save()}>{test() && !test().ok ? "Save anyway" : "Save"}</ui.Button>
@@ -524,6 +871,19 @@ function EvaluatorDialog(props: { env: Env; project: string; close: () => void; 
       <div class="dridh-dialog">
         <Show when={error()}><Problem error={error()!} /></Show>
         <Show when={!view() && !error()}><div class="dridh-muted"><ui.Loader size="small" /></div></Show>
+        <Show when={props.intro && !preset()}>
+          {/* opened by the first health check: why, and what is already on this machine */}
+          <div class="dridh-callout" role="note">
+            <strong>Set up Jev, Dridh's evaluator</strong>
+            <span class="dridh-small">Jev advises at each checkpoint; it never approves anything. {props.intro!.detail}</span>
+            <Show when={(props.intro!.found ?? []).length}>
+              <ul class="dridh-health">
+                <For each={props.intro!.found}>{(item: Json) => <li class="dridh-small">{item.label}: {item.why}</li>}</For>
+              </ul>
+            </Show>
+            <span class="dridh-muted dridh-small">Not now keeps the fixed fallback; Evaluator (Jev) → Change… opens this again.</span>
+          </div>
+        </Show>
         <Show when={view() && !preset()}>
           <div class="dridh-choices" role="list">
             <For each={view().presets}>
@@ -859,7 +1219,7 @@ function TypedDecisionDialog(props: { env: Env; project: string; args: string[];
   })()
   const confirm = async () => {
     const c = challenge()
-    if (!c || !typed().trim()) return
+    if (!c || typed() !== c.expected) return  // only the exact text is sent; Dridh checks it again
     setBusy(true)
     finished = true
     const reply = readReply<Json>(await desk.finish({ id: c.id, typed: typed() }).catch((e: unknown) => failure(e)))
@@ -872,7 +1232,7 @@ function TypedDecisionDialog(props: { env: Env; project: string; args: string[];
   return (
     <ui.Dialog title={props.title} description={props.description} size="fit"
       footer={<><ui.Button variant="ghost" onClick={props.close}>{outcome() ? "Close" : "Cancel"}</ui.Button>
-        <Show when={challenge()}><ui.Button variant="contrast" busy={busy()} disabled={!typed().trim()} onClick={() => void confirm()}>{props.action}</ui.Button></Show></>}>
+        <Show when={challenge()}><ui.Button variant="contrast" busy={busy()} disabled={typed() !== challenge()?.expected} onClick={() => void confirm()}>{props.action}</ui.Button></Show></>}>
       <div class="dridh-dialog">
         <Show when={error()}><Problem error={error()!} /></Show>
         <Show when={busy() && !challenge()}><div class="dridh-center"><ui.Loader size="large" /></div></Show>
@@ -882,6 +1242,7 @@ function TypedDecisionDialog(props: { env: Env; project: string; args: string[];
             <span class="dridh-field__label">To continue, type exactly</span>
             <code class="dridh-phrase">{challenge()!.expected}</code>
             <ui.TextInput value={typed()} onInput={setTyped} onSubmit={() => void confirm()} label="Confirmation" placeholder="Type the text above" size="large" class="dridh-wide" autofocus invalid={Boolean(typed()) && !challenge()!.expected.startsWith(typed())} />
+            <span class={`dridh-field__hint ${typed() === challenge()!.expected ? "dridh-field__hint--ok" : ""}`}>{confirmHint(typed(), challenge()!.expected, "Matches.")}</span>
           </div>
         </Show>
         <Show when={outcome()}>
@@ -897,9 +1258,16 @@ function TypedDecisionDialog(props: { env: Env; project: string; args: string[];
   )
 }
 
+/** Under a typed confirmation: whether it matches yet. The action stays disabled until it does; Dridh checks it again. */
+function confirmHint(typed: string, expected: string, ok: string): string {
+  if (typed === expected) return ok
+  if (typed && !expected.startsWith(typed)) return "Does not match the text above. Nothing is recorded until it does."
+  return "Dridh checks the text exactly; it is not filled in for you."
+}
+
 const TREE_TONE: Record<string, Tone> = {
   approved: "success", in_review: "attention", stale: "danger", edited: "attention", changes_requested: "danger",
-  missing: "danger", recorded: "neutral", untracked: "neutral",
+  missing: "danger", recorded: "neutral", untracked: "neutral", rejected: "danger", evidence_stale: "attention",
 }
 
 /** Every document Dridh wrote (`dridh ui documents`): one folder per feature, folders open and close, a reviewable
@@ -919,6 +1287,10 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
   const stageOf = (path: string) => Object.entries(props.state?.documents ?? {}).find(([, d]: [string, Json]) => d.document === path)?.[0]
   const toggle = (key: string) => setClosed((all) => ({ ...all, [key]: !all[key] }))
   const features = () => (tree()?.features ?? []).filter((f: Json) => f.folder)
+  const research = (): Json[] => tree()?.research ?? []
+  const openResearch = (session: string) => ctx.dialogs.open((dialog) => (
+    <ResearchReader env={props.env} project={props.project} session={session} close={() => dialog.close()} />
+  ))
 
   const Nodes = (p: { nodes: Json[]; depth: number; parent: string }): JSX.Element => (
     <ul class="dridh-tree" role={p.depth ? "group" : undefined}>
@@ -935,9 +1307,9 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
             </li>
           ) : (
             <li role="treeitem">
-              <button type="button" class={`dridh-tree__row ${stageOf(node.path) ? "" : "dridh-tree__row--plain"}`} style={{ "padding-left": `${24 + p.depth * 16}px` }}
-                title={stageOf(node.path) ? `Open ${node.path}` : node.path}
-                onClick={() => { const stage = stageOf(node.path); if (stage) props.onOpen(stage) }}>
+              <button type="button" class={`dridh-tree__row ${stageOf(node.path) || node.session ? "" : "dridh-tree__row--plain"}`} style={{ "padding-left": `${24 + p.depth * 16}px` }}
+                title={stageOf(node.path) || node.session ? `Open ${node.path}` : node.path}
+                onClick={() => { if (node.session) return openResearch(node.session); const stage = stageOf(node.path); if (stage) props.onOpen(stage) }}>
                 <ui.Icon name="file-document" size="small" />
                 <span class="dridh-mono dridh-tree__name">{node.name}</span>
                 <span class={`dridh-tree__status dridh-tree__status--${TREE_TONE[node.status] ?? "neutral"}`}>{node.label}</span>
@@ -957,7 +1329,7 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
       </div>
       <Show when={error()}><Problem error={error()!} /></Show>
       <Show when={tree()} fallback={<Show when={!error()}><div class="dridh-muted"><ui.Loader size="small" /></div></Show>}>
-        <Show when={features().length || tree().other?.length} fallback={<p class="dridh-muted">No documents yet. They appear here as the agents write them.</p>}>
+        <Show when={features().length || research().length || tree().other?.length} fallback={<p class="dridh-muted">No documents yet. They appear here as the agents write them.</p>}>
           <div class="dridh-tree-card" role="tree" aria-label="All documents">
             <For each={features()}>
               {(feature: Json) => {
@@ -978,6 +1350,25 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
                 )
               }}
             </For>
+            <Show when={research().length}>
+              <div class="dridh-tree__feature">
+                <div class="dridh-tree__row dridh-tree__row--feature dridh-muted">Research</div>
+                <For each={research()}>
+                  {(r: Json) => (
+                    <div class="dridh-tree__feature">
+                      <button type="button" class="dridh-tree__row dridh-tree__row--feature" onClick={() => openResearch(r.session_id)}>
+                        <ui.Icon name="file-document" size="small" />
+                        <span class="dridh-mono dridh-tree__name">{String(r.folder).split("/").at(-1)}/</span>
+                        <span class="dridh-muted">{r.session_id} · {r.dossier ? `${String(r.dossier.status).replace("_", " ").toLowerCase()}${r.dossier.stale ? " · stale" : ""}` : "no dossier yet"}</span>
+                      </button>
+                      <Show when={r.tree.length}>
+                        <Nodes nodes={r.tree.map((n: Json) => ({ ...n, session: r.session_id }))} depth={2} parent={r.folder} />
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
             <Show when={tree().other?.length}>
               <div class="dridh-tree__feature">
                 <div class="dridh-tree__row dridh-tree__row--feature dridh-muted">Older documents (before feature folders)</div>
@@ -991,11 +1382,91 @@ function DocumentTree(props: { env: Env; project: string; state: Json; onOpen: (
   )
 }
 
-function Meter(props: { done: number; total: number; unit?: string }) {
+/** A Research Dossier in a reading dialog: rendered text, status, staleness and the person's decision (Approve, Request
+ *  changes, Reject) with Dridh's typed confirmation, as amended in RESEARCH.md §9. Approval is disabled while cited
+ *  evidence is stale; Dridh refuses it too. */
+function ResearchReader(props: { env: Env; project: string; session: string; close: () => void }) {
+  const { ctx, desk } = props.env
+  const ui = ctx.ui
+  const [view, setView] = createSignal<Json>()
+  const [error, setError] = createSignal<Failure>()
+  const [tocOpen, setTocOpen] = createSignal(false)
+  let body: HTMLElement | undefined
+  // A dossier runs to dozens of screens: its sections, as the feature documents list theirs, jump to each part.
+  const sections = createMemo((): Json[] => (view()?.sections ?? []).filter((s: Json) => s.level >= 2 && s.level <= 3))
+  const jump = (title: string) => {
+    const headings = body?.querySelectorAll("h1, h2, h3, h4") ?? []
+    const target = [...headings].find((h) => h.textContent?.trim() === title) ?? [...headings].find((h) => h.textContent?.includes(title))
+    target?.scrollIntoView({ behavior: "smooth", block: "start" })
+    setTocOpen(false)
+  }
+  // One layer at a time (from the UX review: the decision opened over the reader, two dimmed layers): the reader
+  // closes and the decision dialog, which names the dossier and its revision, takes its place.
+  const decide = (verb: "approve" | "request-changes" | "reject") => {
+    const session = { session_id: props.session, dossier: view().dossier }
+    props.close()
+    ctx.dialogs.open((dialog) => (
+      <ResearchDecisionDialog env={props.env} project={props.project} session={session} verb={verb} close={() => dialog.close()} done={async () => {}} />
+    ))
+  }
+  void (async () => {
+    const reply = readReply<Json>(await desk.read({ project: props.project, args: ["ui", "research-dossier", props.session] }).catch((e: unknown) => failure(e)))
+    if (reply.ok) setView(reply.data); else setError(reply.error)
+  })()
+  return (
+    <ui.Dialog title={`Research ${props.session}`} description={view()?.session?.question ?? ""} size="x-large"
+      footer={<ui.Button variant="ghost" onClick={props.close}>Close</ui.Button>}>
+      <div class="dridh-dialog dridh-stack">
+        <Show when={error()}><Problem error={error()!} /></Show>
+        <Show when={view()} fallback={<Show when={!error()}><ui.Loader size="small" /></Show>}>
+          <Show when={view().dossier} fallback={<p class="dridh-muted">No dossier yet. {view().session?.shown_as} · {view().session?.step}</p>}>
+            <p class="dridh-small">
+              <span class={`dridh-pill dridh-pill--${view().dossier.status === "APPROVED" ? "success" : view().dossier.status === "REJECTED" ? "danger" : "attention"}`}>
+                {String(view().dossier.status).replace("_", " ").toLowerCase()}</span>
+              <span class="dridh-muted"> revision {view().dossier.revision} · SHA-256 {String(view().dossier.markdown_sha256).slice(0, 12)}…</span>
+            </p>
+            <Show when={view().dossier.stale}>
+              <div class="dridh-callout dridh-callout--attention" role="alert">Stale: {(view().dossier.stale_reasons ?? []).join("; ")}</div>
+            </Show>
+            <Show when={view().dossier.status === "IN_REVIEW"}>
+              <p class="dridh-small"><strong>Your decision.</strong>{view().dossier.stale
+                ? " Approval is disabled while cited evidence is stale; you can request changes or reject."
+                : " Approve, request changes or reject this revision; you type a confirmation that names it."}</p>
+              <div class="dridh-actions">
+                <For each={[["approve", "Approve…"], ["request-changes", "Request changes…"], ["reject", "Reject…"]] as const}>
+                  {([verb, label]) => <ui.Button variant={verb === "approve" ? "contrast" : "ghost"} size="small"
+                    disabled={verb === "approve" && Boolean(view().dossier.stale)}
+                    onClick={() => decide(verb)}>{label}</ui.Button>}
+                </For>
+              </div>
+            </Show>
+            <div class="dridh-doc__grid">
+              <Show when={sections().length}>
+                <nav class={`dridh-toc ${tocOpen() ? "dridh-toc--open" : ""}`} aria-label="Contents">
+                  <button type="button" class="dridh-toc__toggle" aria-expanded={tocOpen()} onClick={() => setTocOpen((v) => !v)}>
+                    <ui.Icon name="bullet-list" size="small" /> Contents <span class="dridh-muted">({sections().length})</span>
+                  </button>
+                  <ul class="dridh-toc__list">
+                    <For each={sections()}>
+                      {(s: Json) => <li class={`dridh-toc__item dridh-toc__item--l${s.level}`}><button type="button" onClick={() => jump(s.title)}>{s.title}</button></li>}
+                    </For>
+                  </ul>
+                </nav>
+              </Show>
+              <article class="dridh-prose" ref={body}><ui.Markdown text={view().text} /></article>
+            </div>
+          </Show>
+        </Show>
+      </div>
+    </ui.Dialog>
+  )
+}
+
+function Meter(props: { done: number; total: number; unit?: string; text?: string }) {
   return (
     <span class="dridh-meter" role="progressbar" aria-valuemin={0} aria-valuemax={props.total} aria-valuenow={props.done}>
       <span class="dridh-meter__bar"><span style={{ width: `${props.total ? (100 * props.done) / props.total : 0}%` }} /></span>
-      <span class="dridh-meter__text">{props.done} of {props.total} {props.unit ?? "checked"}</span>
+      <span class="dridh-meter__text">{props.text ?? `${props.done} of ${props.total} ${props.unit ?? "checked"}`}</span>
     </span>
   )
 }
@@ -1189,6 +1660,95 @@ function DocumentView(props: {
   )
 }
 
+/** A research decision in the app: the person's name (and reason), then Dridh's own typed confirmation naming the
+ *  session, the dossier revision and its hash. Dridh runs the same command as in a terminal (`dridh research approve`,
+ *  `reject`, `request-changes`) in a private pseudo-terminal; agents cannot reach it (RESEARCH.md §9). */
+function ResearchDecisionDialog(props: { env: Env; project: string; session: Json; verb: "approve" | "request-changes" | "reject"; close: () => void; done: () => Promise<void> }) {
+  const { ctx, desk, reviewer } = props.env
+  const ui = ctx.ui
+  const WORDS = { approve: ["Approve", "approved"], "request-changes": ["Request changes to", "sent back for changes"], reject: ["Reject", "rejected"] } as const
+  const [name, setName] = createSignal(reviewer.value?.name ?? "")
+  const [reason, setReason] = createSignal("")
+  const [step, setStep] = createSignal<"who" | "starting" | "type" | "saving">("who")
+  const [challenge, setChallenge] = createSignal<Challenge>()
+  const [typed, setTyped] = createSignal("")
+  const [error, setError] = createSignal<Failure>()
+  const needsReason = props.verb !== "approve"
+  let finished = false
+  onCleanup(() => { const c = challenge(); if (c && !finished) void desk.cancel(c.id) })
+  const d = () => props.session.dossier ?? {}
+  const start = async () => {
+    const who = name().trim()
+    if (!who || (needsReason && !reason().trim())) return
+    reviewer.set({ name: who })
+    setError(undefined)
+    setStep("starting")
+    const args = ["research", props.verb, props.session.session_id, "--reviewer", who, ...(needsReason ? ["--reason", reason().trim()] : [])]
+    const reply = readReply<Json>(await desk.begin({ project: props.project, args }).catch((e: unknown) => failure(e)))
+    if (!reply.ok) { setError(reply.error); return setStep("who") }
+    if (reply.data.done) { finished = true; await props.done(); return props.close() }
+    setChallenge(reply.data as Challenge)
+    setStep("type")
+  }
+  const confirm = async () => {
+    const c = challenge()
+    if (!c || typed() !== c.expected) return  // only the exact text is sent; Dridh checks it again
+    setStep("saving")
+    finished = true
+    const reply = readReply(await desk.finish({ id: c.id, typed: typed() }).catch((e: unknown) => failure(e)))
+    if (!reply.ok) {
+      setChallenge(undefined)
+      setTyped("")
+      setError(reply.error.code === "APPROVAL_REQUIRED" ? { ...reply.error, recovery: "Press Continue and type the confirmation exactly as shown." } : reply.error)
+      return setStep("who")
+    }
+    ctx.toast.show({ title: `Research ${props.session.session_id} ${WORDS[props.verb][1]}`, description: `Recorded by Dridh under ${name().trim()}.`, variant: "success" })
+    await props.done()
+    props.close()
+  }
+  const matches = () => Boolean(challenge()) && typed() === challenge()!.expected
+  return (
+    <ui.Dialog title={`${WORDS[props.verb][0]} research ${props.session.session_id}`}
+      description="Recorded under your name. Agents cannot decide on research; only you can, by typing the confirmation." size="fit"
+      footer={<><ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
+        <Show when={step() === "who" || step() === "starting"} fallback={
+          <ui.Button variant="contrast" busy={step() === "saving"} disabled={typed() !== challenge()?.expected} onClick={() => void confirm()}>{WORDS[props.verb][0].split(" ")[0]}</ui.Button>}>
+          <ui.Button variant="contrast" busy={step() === "starting"} disabled={!name().trim() || (needsReason && !reason().trim())} onClick={() => void start()}>Continue</ui.Button>
+        </Show></>}>
+      <div class="dridh-dialog">
+        <Show when={error()}><Problem error={error()!} /></Show>
+        <dl class="dridh-facts">
+          <dt>Dossier</dt><dd class="dridh-mono">{d().path}</dd>
+          <dt>Revision</dt><dd class="dridh-mono">{d().revision} · {String(d().markdown_sha256 ?? "").slice(0, 16)}…</dd>
+          <Show when={d().stale}><dt>Stale</dt><dd>{(d().stale_reasons ?? []).join("; ") || "its evidence changed"}</dd></Show>
+        </dl>
+        <Show when={step() === "who" || step() === "starting"}>
+          <label class="dridh-field">
+            <span class="dridh-field__label">Your name</span>
+            <ui.TextInput value={name()} onInput={setName} onSubmit={() => void start()} label="Your name" placeholder="Recorded with the decision" size="large" class="dridh-wide" autofocus />
+          </label>
+          <Show when={needsReason}>
+            <label class="dridh-field">
+              <span class="dridh-field__label">{props.verb === "reject" ? "Why reject it?" : "What should change?"}</span>
+              <ui.TextInput value={reason()} onInput={setReason} onSubmit={() => void start()} label="Reason" placeholder="Recorded with the decision" size="large" class="dridh-wide" />
+            </label>
+          </Show>
+        </Show>
+        <Show when={challenge()}>
+          <Show when={challenge()!.summary}><details class="dridh-details dridh-small"><summary>Technical details: the full path and SHA-256</summary><pre class="dridh-summary">{challenge()!.summary}</pre></details></Show>
+          <div class="dridh-field" ref={(el) => setTimeout(() => el.querySelector("input")?.focus(), 50)}>
+            <span class="dridh-field__label">To confirm, type exactly</span>
+            <code class="dridh-phrase">{challenge()!.expected}</code>
+            <ui.TextInput value={typed()} onInput={setTyped} onSubmit={() => void confirm()} label="Confirmation" placeholder="Type the text above" size="large" class="dridh-wide" autofocus invalid={Boolean(typed()) && !challenge()!.expected.startsWith(typed())} />
+            <span class={`dridh-field__hint ${matches() ? "dridh-field__hint--ok" : ""}`}>{confirmHint(typed(), challenge()!.expected, "Matches.")}</span>
+          </div>
+        </Show>
+        <p class="dridh-muted dridh-small">Approval never makes research an approved requirement or design; a feature is started separately.</p>
+      </div>
+    </ui.Dialog>
+  )
+}
+
 /** Approve: the person names themselves, Dridh shows what is approved and the phrase, the person types it. */
 function ApproveDialog(props: { env: Env; project: string; noun: string; doc: Json; approve: string[]; close: () => void; done: () => Promise<void> }) {
   const { ctx, desk, reviewer } = props.env
@@ -1216,7 +1776,7 @@ function ApproveDialog(props: { env: Env; project: string; noun: string; doc: Js
 
   const confirm = async () => {
     const c = challenge()
-    if (!c || !typed().trim()) return
+    if (!c || typed() !== c.expected) return  // only the exact text is sent; Dridh checks it again
     setStep("saving")
     finished = true
     const reply = readReply(await desk.finish({ id: c.id, typed: typed() }).catch((e: unknown) => failure(e)))
@@ -1237,7 +1797,7 @@ function ApproveDialog(props: { env: Env; project: string; noun: string; doc: Js
     <>
       <ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
       <Show when={step() === "who" || step() === "starting"} fallback={
-        <ui.Button variant="contrast" icon="check" busy={step() === "saving"} disabled={!typed().trim()} onClick={() => void confirm()}>Approve</ui.Button>
+        <ui.Button variant="contrast" icon="check" busy={step() === "saving"} disabled={typed() !== challenge()?.expected} onClick={() => void confirm()}>Approve</ui.Button>
       }>
         <ui.Button variant="contrast" busy={step() === "starting"} disabled={!name().trim()} onClick={() => void start()}>Continue</ui.Button>
       </Show>
@@ -1260,12 +1820,12 @@ function ApproveDialog(props: { env: Env; project: string; noun: string; doc: Js
           </label>
         </Show>
         <Show when={challenge()}>
-          <Show when={challenge()!.summary}><pre class="dridh-summary">{challenge()!.summary}</pre></Show>
+          <Show when={challenge()!.summary}><details class="dridh-details dridh-small"><summary>Technical details: the full path and SHA-256</summary><pre class="dridh-summary">{challenge()!.summary}</pre></details></Show>
           <div class="dridh-field" ref={(el) => setTimeout(() => el.querySelector("input")?.focus(), 50)}>
             <span class="dridh-field__label">To approve, type exactly</span>
             <code class="dridh-phrase">{challenge()!.expected}</code>
             <ui.TextInput value={typed()} onInput={setTyped} onSubmit={() => void confirm()} label="Confirmation" placeholder="Type the text above" size="large" class="dridh-wide" autofocus invalid={Boolean(typed()) && !challenge()!.expected.startsWith(typed())} />
-            <span class={`dridh-field__hint ${matches() ? "dridh-field__hint--ok" : ""}`}>{matches() ? "Matches. Press Approve." : "Dridh checks the text exactly; it is not filled in for you."}</span>
+            <span class={`dridh-field__hint ${matches() ? "dridh-field__hint--ok" : ""}`}>{confirmHint(typed(), challenge()!.expected, "Matches. Press Approve.")}</span>
           </div>
         </Show>
         <p class="dridh-muted dridh-small">If the document changes after approval, the approval goes stale and the document is reviewed again.</p>

@@ -205,7 +205,7 @@ same time. Lookups made while files have changed say so (`index.code_changed`).
 features and time in stage; stories and repairs; which model each agent uses and why (Models by agent); model usage by stage, model and story (runs, failures, tokens, cost and
 time); reviews, deviations and delivery; the code index and the bridge. The rows come from `dridh ui metrics`, laid out
 by Python, so they are the same tables `dridh observe` prints in a terminal. The overview shows a one-line summary
-(stories done, repairs, agent runs, tokens and cost) and a `MODELS` line, for example `opencode/big-pickle (all 15 agents)`. The Coordinator's own conversation runs in OpenCode, not through
+(stories done, repairs, agent runs, tokens and cost) and a `MODELS` line, for example `opencode/big-pickle (all 16 agents)`. The Coordinator's own conversation runs in OpenCode, not through
 Dridh, so it is not counted; the table says so and points to `opencode stats --project .`.
 
 ## Coverage

@@ -15,3 +15,6 @@ htmlcov/
 .env.*
 !.env.example
 dridh/e2e-evidence/
+
+# Local Docker test evidence (scripts/test-local.sh)
+.local-evidence/

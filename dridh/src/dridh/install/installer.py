@@ -26,6 +26,7 @@ import platform
 import shutil
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,6 +46,7 @@ MANIFEST_VERSION = 1
 CONFIG_NAMES = ("opencode.json", "opencode.jsonc")
 PLUGIN_NAME = "dridh-bridge"
 EXECUTABLE_FILE = "dridh-bin"
+GLOW_FILE = "glow-bin"  # glow's absolute path, for the terminal panel's reader (install/glow.py)
 
 
 @dataclass(frozen=True)
@@ -133,12 +135,24 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def opencode_config_dir(env: Mapping[str, str] | None = None) -> Path:
+    """Where OpenCode reads its global configuration, by its own rule: OPENCODE_CONFIG_DIR, else
+    $XDG_CONFIG_HOME/opencode (an absolute XDG_CONFIG_HOME, as the XDG specification requires), else ~/.config/opencode.
+    Installing anywhere else would put Dridh where OpenCode never looks."""
+    env = os.environ if env is None else env
+    if configured := env.get("OPENCODE_CONFIG_DIR"):
+        return Path(configured).expanduser()
+    xdg = env.get("XDG_CONFIG_HOME", "")
+    if xdg and Path(xdg).is_absolute():
+        return Path(xdg) / "opencode"
+    return Path.home() / ".config" / "opencode"
+
+
 def resolve_layout(config_dir: str | Path | None = None, config_file: str | None = None) -> Layout:
     """Resolve the configuration directory and the file Dridh updates."""
 
     if config_dir is None:
-        configured = os.environ.get("OPENCODE_CONFIG_DIR")
-        base = Path(configured) if configured else Path.home() / ".config" / "opencode"
+        base = opencode_config_dir()
     else:
         base = Path(config_dir)
     base = base.expanduser()
@@ -213,19 +227,21 @@ def _dridh_executable() -> str:
     """Absolute path of the dridh command that is installing, so OpenCode does not need it on PATH."""
 
     running = Path(sys.argv[0]) if sys.argv and sys.argv[0] else None
-    if running is not None and running.name == "dridh" and running.is_absolute() and running.exists():
-        return str(running)
+    if running is not None and running.name == "dridh" and running.exists():
+        return str(running.absolute())  # also when run by a relative path, such as .venv/bin/dridh
     found = shutil.which("dridh")
     return str(Path(found).resolve()) if found else "dridh"
 
 
-def desired_files(layout: Layout, plugin_source: Path, agent_source: Path) -> dict[str, bytes]:
+def desired_files(layout: Layout, plugin_source: Path, agent_source: Path, glow: str | None = None) -> dict[str, bytes]:
     """Map every managed path, relative to the configuration directory, to its content."""
 
     desired: dict[str, bytes] = {}
     for relative, content in _plugin_files(plugin_source).items():
         desired[f"dridh/plugin/{PLUGIN_NAME}/{relative}"] = content
     desired[f"dridh/plugin/{PLUGIN_NAME}/{EXECUTABLE_FILE}"] = (_dridh_executable() + "\n").encode("utf-8")
+    if glow:
+        desired[f"dridh/plugin/{PLUGIN_NAME}/{GLOW_FILE}"] = (glow + "\n").encode("utf-8")
     for name, content in _agent_files(agent_source).items():
         desired[f"agents/dridh/{name}"] = content
     return desired
@@ -266,10 +282,11 @@ def plan_install(
     plugin_source: Path,
     agent_source: Path,
     strip_comments: bool = False,
+    glow: str | None = None,
 ) -> InstallPlan:
-    """Compute every change without writing anything."""
+    """Compute every change without writing anything. ``glow`` is glow's absolute path, recorded for the panel."""
 
-    desired = desired_files(layout, plugin_source, agent_source)
+    desired = desired_files(layout, plugin_source, agent_source, glow)
     manifest = _load_manifest(layout)
     managed: dict[str, str] = dict(manifest.get("files", {})) if manifest else {}
 

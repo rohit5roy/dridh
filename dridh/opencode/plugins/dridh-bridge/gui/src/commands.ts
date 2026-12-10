@@ -16,6 +16,7 @@ export const READ: readonly (readonly string[])[] = [
   ["ui", "journeys"],
   ["ui", "jev"],
   ["ui", "health"],
+  ["ui", "research-dossier"],
   ["jev", "models"],
   ["jev", "check"],
 ]
@@ -29,15 +30,36 @@ export const RECORD: readonly (readonly string[])[] = [
   ["repo", "move"],
   ["jev", "add"],
   ["jev", "use"],
+  ["jev", "first-run"], // the first health check: saves a provider that already works, or says what was found
+  ["searxng", "first-run"], // the first health check: starts the project's web search if needed and runs one real search
   ["feature", "create"],
   ["ideator", "start"],
   ["init", "--mode"],
+  ["research", "start"],
+  ["research", "stop"],
+  ["research", "resume"],
+  ["research", "close"],
+  // A feature's execution run and its automation, paused and resumed as research is (the run's resume drives it in a
+  // background process: permittedRecord insists on --background, so the panel never waits on a run).
+  ["execute", "pause"],
+  ["execute", "stop"],
+  ["execute", "resume"],
+  ["automation", "pause"],
+  ["automation", "resume"],
+  ["automation", "stop"],
 ]
+
+/** A record the panel may make: listed above, and a run is resumed only in the background. */
+export function permittedRecord(args: readonly string[]): boolean {
+  if (!permitted(RECORD, args)) return false
+  return !(args[0] === "execute" && args[1] === "resume") || args.includes("--background")
+}
 
 /** Records that may take long (a clone); every other command must answer within a minute. */
 export const SLOW: readonly (readonly string[])[] = [
   ["repo", "add"],
   ["repo", "clone"],
+  ["searxng", "first-run"], // the first web search can wait for the SearXNG image to download
 ]
 
 /** Decisions. Each one asks for the typed confirmation Dridh shows; the person types it in the app's dialog. */
@@ -46,6 +68,9 @@ export const CONFIRM: readonly (readonly string[])[] = [
   ["designer", "approve"],
   ["planner", "approve"],
   ["deliver", "merge"],
+  ["research", "approve"],
+  ["research", "reject"],
+  ["research", "request-changes"],
 ]
 
 /** Options the panel never passes itself: the project comes from the session, and the output format is fixed. */

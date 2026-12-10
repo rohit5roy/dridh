@@ -1,0 +1,99 @@
+# Reusable local test environment for Dridh. See scripts/test-local.sh and
+# docs/LOCAL-DOCKER-TESTING.md. Build context for every service is the
+# repository root; run compose from the root: `docker compose -f docker/compose.yml …`
+# or through scripts/test-local.sh, which passes -f for you.
+#
+# Caching: uv packages (uv-cache), npm packages (npm-cache) and the Python venv
+# (venv) live in named volumes, so repeated runs only pay for what changed.
+# `docker compose down` keeps the caches; they are removed only by
+# `scripts/test-local.sh clean --caches` or `docker volume rm`.
+
+name: dridh-local
+
+services:
+  test:
+    build:
+      context: ..
+      dockerfile: docker/dridh-test/Dockerfile
+    image: dridh-local-test:${DRIDH_TEST_ARCH:-native}
+    working_dir: /repo/dridh
+    volumes:
+      - type: bind
+        source: ..
+        target: /repo
+      - uv-cache:/opt/uv-cache
+      - npm-cache:/opt/npm-cache
+      - venv:/opt/venv
+    environment:
+      DRIDH_OPENCODE_BIN: /opt/opencode-cli/node_modules/.bin/opencode
+      # GitHub's runners set XDG_CONFIG_HOME, and OpenCode (so Dridh) follows it: a test that moves HOME must clear it.
+      # Set here too, so a test that forgets fails locally as it would in CI.
+      XDG_CONFIG_HOME: /root/.config-ci
+    # One-shot runs (`docker compose run --rm test …`); nothing listens here.
+    command: ["bash"]
+
+  desktop:
+    # The real OpenCode desktop app (its Linux AppImage) on a virtual screen, like
+    # CI's desktop-e2e job. Built for the host's own architecture: arm64 on Apple
+    # silicon (the arm64 AppImage, no emulation), amd64 elsewhere, as in CI.
+    build:
+      context: ..
+      dockerfile: docker/dridh-desktop/Dockerfile
+    image: dridh-local-desktop:${DRIDH_TEST_ARCH:-native}
+    working_dir: /repo
+    volumes:
+      - type: bind
+        source: ..
+        target: /repo
+      - appimage-cache:/opt/appimage
+    shm_size: "1gb"
+    command: ["bash"]
+
+  runner:
+    # The test image for tests that start containers themselves (the story-container tests, the full-system E2E):
+    # they run in here, never on the host, and reach the host's Docker through its socket. The repository is also
+    # mounted at its own absolute host path, and their temporary folders live there, so a path a test gives
+    # `docker run -v` means the same folder to Docker as to the test.
+    image: dridh-local-test:${DRIDH_TEST_ARCH:-native}
+    working_dir: /repo/dridh
+    volumes:
+      - type: bind
+        source: ..
+        target: /repo
+      - type: bind
+        source: ..
+        target: ${DRIDH_ROOT:-/repo}
+      - /var/run/docker.sock:/var/run/docker.sock
+      - uv-cache:/opt/uv-cache
+      - npm-cache:/opt/npm-cache
+      - venv:/opt/venv
+    environment:
+      DRIDH_OPENCODE_BIN: /opt/opencode-cli/node_modules/.bin/opencode
+      XDG_CONFIG_HOME: /root/.config-ci  # as GitHub's runners set one (see the test service)
+      # the images these tests build and run follow the architecture under test, as everything else here does
+      DOCKER_DEFAULT_PLATFORM: ${DOCKER_DEFAULT_PLATFORM:-}
+    command: ["bash"]
+
+  searxng:
+    # Pinned by digest (see docs/LOCAL-DOCKER-TESTING.md). JSON search is enabled
+    # by the mounted settings file; upstream engines still need the internet.
+    image: searxng/searxng@sha256:649ac027b32c7175cd21f7dfb52d2aac208a4366d8fdb5df9861320b8c377581
+    volumes:
+      - type: bind
+        source: ./searxng/settings.yml
+        target: /etc/searxng/settings.yml
+        read_only: true
+    ports:
+      - "127.0.0.1:8888:8080"
+    environment:
+      BASE_URL: http://127.0.0.1:8888/
+      # Generated per start by scripts/test-local.sh searxng-up; never committed.
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+
+volumes:
+  uv-cache:
+  npm-cache:
+  venv:
+    # compiled packages differ per architecture: one venv for each (scripts/test-local.sh sets DRIDH_TEST_ARCH)
+    name: dridh-local_venv-${DRIDH_TEST_ARCH:-native}
+  appimage-cache:

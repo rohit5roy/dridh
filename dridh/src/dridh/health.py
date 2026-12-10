@@ -68,7 +68,7 @@ def _jev(info: WorkspaceInfo, live: bool) -> dict[str, str]:
     first = state["providers"][0]
     name = f"{first['name']} · {first['model']}"
     if not state["configured"]:
-        return _check("jev", "Jev evaluator", INFO, "Not set up: reviews use the fixed fallback, without Jev's advice.", "Optional: dridh jev setup")
+        return _check("jev", "Jev evaluator", INFO, "Not set up: reviews use the fixed fallback, without Jev's advice.", "Choose an evaluator: /dridh-evaluator in OpenCode, Evaluator (Jev) → Change… in the desktop app, or dridh jev setup.")
     if first["key"] == "missing":
         return _check("jev", "Jev evaluator", WARN, f"{name}: the key is not set.", f"Export {first['key_env'] or 'OPENCODE_PROVIDER_CREDENTIAL'} before starting OpenCode, or run dridh jev setup.")
     if live:
@@ -81,6 +81,47 @@ def _jev(info: WorkspaceInfo, live: bool) -> dict[str, str]:
         return _check("jev", "Jev evaluator", WARN, state["reason"] or f"{name} has not been answering.", "Choose another: /dridh-evaluator or dridh jev setup.")
     last = first.get("last")
     return _check("jev", "Jev evaluator", OK, f"{name}" + (" · answered last time." if last == "HEALTHY" else " · not used yet."))
+
+
+def _research(info: WorkspaceInfo, live: bool) -> dict[str, str]:
+    """Which research this project can do: codebase research always; web research needs a search provider, which a live
+    check asks one tiny question (no project data)."""
+    from dridh.common.errors import DridhError
+    from dridh.research import search, searxng_local, sessions
+
+    providers, why = sessions.search_providers(info)
+    if not providers:  # information, not a fault: codebase research works; the fix says how to add web search
+        return _check("research", "Research", INFO, f"Codebase research only: {why}.",
+                      "Start Docker, or run `dridh searxng install --native`; or add a provider under research.search in "
+                      "dridh.yaml (SearXNG, Brave, Tavily or Exa).")
+    first = providers[0]
+    managed = searxng_local.is_managed(first)
+    names = "Dridh's own SearXNG" if managed else ", ".join(f"{p.name} ({p.kind})" for p in providers)
+    if live:
+        try:
+            ready = searxng_local.resolve(first)
+        except DridhError as exc:
+            return _check("research", "Research", WARN, f"Web research via {names}: {exc.message}", exc.recovery or "")
+        result = search.probe(ready, timeout=max(LIVE_PROBE_SECONDS, 15.0) if managed else LIVE_PROBE_SECONDS)
+        return _check("research", "Research", OK if result["ok"] else WARN,
+                      f"Web research via {names}: {result['detail']}", result["fix"])
+    if managed:
+        state = searxng_local.status()
+        when = "running" if state["running"] else "starts when a search needs it" if state["prepared"] else \
+            "the first web search fetches it; `dridh searxng install` prepares it now"
+        return _check("research", "Research", OK, f"Codebase and web research via Dridh's own SearXNG ({state['how']}; {when}).")
+    return _check("research", "Research", OK, f"Codebase and web research via {names}.")
+
+
+def _rendering() -> dict[str, str]:
+    """glow renders documents and dossiers in the terminal panel; without it they show as raw Markdown."""
+    from dridh.install import glow
+
+    found = glow.find()
+    if found:
+        return _check("rendering", "Document rendering", OK, f"glow: {found}")
+    return _check("rendering", "Document rendering", WARN, "glow was not found: the terminal panel shows documents as raw Markdown.",
+                  "Run dridh install again: it installs glow when it is missing.")
 
 
 def _code(info: WorkspaceInfo) -> dict[str, str]:
@@ -171,6 +212,8 @@ def health(info: WorkspaceInfo, *, full: bool = False, live: bool = False) -> di
         _guard("code", "Code index", lambda: _code(info)),
         _guard("models", "Agent models", lambda: _models(info)),
         _guard("jev", "Jev evaluator", lambda: _jev(info, live)),
+        _guard("research", "Research", lambda: _research(info, live)),
+        _guard("rendering", "Document rendering", _rendering),
         _guard("repositories", "Repositories", lambda: _repositories(info)),
         _guard("automation", "Automation", lambda: _automation(info)),
         _guard("updates", "Updates", _updates),

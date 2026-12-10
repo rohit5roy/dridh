@@ -92,7 +92,8 @@ RECOVERY_GUIDANCE.update(
             "Keep the damaged files for diagnosis. Restore them from a backup or reinitialise the workspace, then retry."
         ),
         ErrorCode.SCHEMA_UNSUPPORTED: (
-            "Re-create the workspace with this Dridh version (older workspace state is not migrated), then retry."
+            "Open the project with a Dridh that can upgrade or open it (`dridh update`), or re-create the workspace "
+            "with this Dridh version if its state is older than any version this Dridh upgrades, then retry."
         ),
         ErrorCode.INVALID_TRANSITION: (
             "Inspect the workflow status. The requested change is not allowed from its current state."

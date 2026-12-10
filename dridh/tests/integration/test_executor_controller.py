@@ -648,3 +648,92 @@ def test_a_plan_that_fails_its_consistency_check_is_refused_before_any_run_or_st
     with StateStore(info.state_db, info.workspace_id) as store:
         assert store.read().execute("SELECT COUNT(*) FROM execution_run").fetchone()[0] == 0
     assert planner.history == [] and planner.stories["ST-001"]["status"] == "NOT_STARTED"
+
+
+class SlowAgent:
+    """Writes part of its work into the worktree, then works on until it is interrupted (as OpenCodeRunner reports a
+    cancelled process: AgentRunError CANCELLED)."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+
+    async def run(self, **kwargs: Any) -> Any:
+        root = Path(kwargs["worktree_path"])
+        (root / "src").mkdir(exist_ok=True)
+        (root / "src" / "half-done.txt").write_text("work before the pause\n")
+        self.started.set()
+        try:
+            await asyncio.sleep(600)
+        except asyncio.CancelledError:
+            raise AgentRunError(AgentErrorCode.CANCELLED, "Agent invocation was cancelled.", retryable=False) from None
+        raise AssertionError("never finishes on its own")
+
+
+def test_a_person_pauses_a_running_run_and_resume_continues_where_it_stopped(env, monkeypatch):
+    """A person pauses a running run (`dridh execute pause`, or Pause in a panel) from anywhere: the driving process
+    interrupts the agents at work within seconds; their stories go back to not started, their worktrees and work are
+    kept; `resume` continues in the same worktrees. Unlike stop, nothing ends."""
+    import time
+
+    from dridh.executor import controller as controller_module
+
+    monkeypatch.setattr(controller_module, "STATUS_POLL_SECONDS", 0.2)
+    info, feature = env
+    planner = FakePlanner([_story("ST-001")])
+    slow = SlowAgent()
+    controller = _controller(info, planner, slow)
+    run = _run(info, feature)
+
+    async def drive_then_pause() -> tuple[dict, float]:
+        driving = asyncio.ensure_future(controller.drive(run["id"]))
+        await asyncio.wait_for(slow.started.wait(), 60)
+        assert planner.stories["ST-001"]["status"] == "IN_PROGRESS"
+        paused_at = time.monotonic()
+        assert controller.pause(run["id"], actor="human:h")["status"] == "PAUSED"
+        result = await asyncio.wait_for(driving, 30)
+        return result, time.monotonic() - paused_at
+
+    result, seconds = asyncio.run(drive_then_pause())
+    assert seconds < 10, f"the pause took {seconds:.1f} s to take effect"
+    assert result["run"]["status"] == "PAUSED" and result["run"]["pause_reason"].startswith("Paused by you")
+    assert planner.stories["ST-001"]["status"] == "NOT_STARTED"  # nothing half-done is left marked as in progress
+    with StateStore(info.state_db, info.workspace_id) as store:
+        attempt = store.read().execute("SELECT status, evidence_json FROM story_attempt").fetchone()
+    assert attempt[0] == "FAILED" and "paused or stopped" in attempt[1]  # the interrupted attempt says why
+    with pytest.raises(DridhError, match="not running"):
+        controller.pause(run["id"], actor="human:h")  # paused already: nothing to pause
+
+    worktrees = list((Path(info.root) / "worktrees").rglob("half-done.txt")) or list(Path(info.project_root).parent.rglob("half-done.txt"))
+    assert worktrees, "the interrupted story's worktree and its work are kept"
+    seen: list[bool] = []
+
+    def good_and_sees_earlier_work(story_id: str, call: int, root: Path, kwargs: dict) -> dict:
+        seen.append((root / "src" / "half-done.txt").is_file())
+        (root / "src" / "half-done.txt").unlink()
+        return _good(story_id, call, root, kwargs)
+
+    resumed = _controller(info, planner, ScriptedAgent(good_and_sees_earlier_work))
+    assert resumed.resume(run["id"], actor="human:h")["status"] == "RUNNING"
+    asyncio.run(resumed.drive(run["id"]))
+    assert seen == [True] and planner.stories["ST-001"]["status"] == "IN_REVIEW"  # same worktree, finished
+
+
+def test_a_stop_also_takes_effect_while_an_agent_is_working(env, monkeypatch):
+    from dridh.executor import controller as controller_module
+
+    monkeypatch.setattr(controller_module, "STATUS_POLL_SECONDS", 0.2)
+    info, feature = env
+    planner = FakePlanner([_story("ST-001")])
+    slow = SlowAgent()
+    controller = _controller(info, planner, slow)
+    run = _run(info, feature)
+
+    async def drive_then_stop() -> dict:
+        driving = asyncio.ensure_future(controller.drive(run["id"]))
+        await asyncio.wait_for(slow.started.wait(), 60)
+        controller.stop(run["id"], actor="human:h")
+        return await asyncio.wait_for(driving, 30)
+
+    assert asyncio.run(drive_then_stop())["run"]["status"] == "STOPPED"
+    with pytest.raises(DridhError):
+        controller.resume(run["id"], actor="human:h")  # stopped is final, as before

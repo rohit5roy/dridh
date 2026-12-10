@@ -1,5 +1,6 @@
-"""Dridh supports workspaces created by this version only: an older state database is refused before anything writes
-to it, with a recovery that re-creates the workspace (no migration)."""
+"""Dridh refuses a state database it cannot upgrade, before anything writes to it: one older than the oldest version it
+migrates (with a recovery that re-creates the workspace) or one written by a newer Dridh. Upgrades themselves are
+tested in test_migrations.py."""
 
 from __future__ import annotations
 
@@ -28,14 +29,14 @@ def _digest(path: Path) -> str:
 
 def test_a_fresh_workspace_is_created_at_the_current_version(tmp_path):
     info = _workspace(tmp_path)
-    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION == 20
+    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION == 21
     with StateStore(info.state_db, info.workspace_id) as store:
         tables = {row[0] for row in store.read().execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"ledger", "sessions", "feature", "human_decision", "system_decision"} <= tables
     assert not tables & {"workflows", "tasks", "worker_runs", "acceptance_results", "qa_results"}  # the generic engine is gone
 
 
-@pytest.mark.parametrize("version", ["1", "11", "19", "21"])
+@pytest.mark.parametrize("version", ["1", "11", "19"])
 def test_any_other_version_is_refused_and_left_byte_for_byte_unchanged(tmp_path, version):
     info = _workspace(tmp_path)
     with sqlite3.connect(info.state_db) as connection:
@@ -50,6 +51,19 @@ def test_any_other_version_is_refused_and_left_byte_for_byte_unchanged(tmp_path,
     assert f"found schema {version}" in refused.value.details[0]
     assert _digest(info.state_db) == before  # not even the journal mode was switched
     assert sorted(p.name for p in info.state_db.parent.iterdir()) == siblings  # no -wal / -shm files appeared
+
+
+def test_a_database_from_a_newer_dridh_is_refused_unchanged(tmp_path):
+    info = _workspace(tmp_path)
+    with sqlite3.connect(info.state_db) as connection:
+        connection.execute("PRAGMA journal_mode = DELETE")
+        connection.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(STATE_SCHEMA_VERSION + 1),))
+    before = _digest(info.state_db)
+    with pytest.raises(DridhError) as refused:
+        StateStore(info.state_db, info.workspace_id).open()
+    assert refused.value.code is ErrorCode.SCHEMA_UNSUPPORTED and "newer Dridh" in refused.value.message
+    assert "dridh update" in refused.value.recovery
+    assert _digest(info.state_db) == before
 
 
 def test_a_database_without_a_version_is_refused(tmp_path):

@@ -32,6 +32,7 @@ Usage: desktop_smoke.py --app DIR --dridh PATH --out DIR [--repo DIR] [--dark] [
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -51,6 +52,7 @@ FEATURE = "order-intake"
 SESSIONS = (67, 21)            # the sessions list button
 FIRST_SESSION = (518, 215)     # the first session in the list
 SIDE_PANEL = (1245, 67)        # toggles the side panel; the Dridh tab opens by itself
+MESSAGE_BOX = (230, 650)       # the session's message box, under the conversation
 REVIEW_BUTTON = (618, 303)     # "Review the technical design" on the overview
 OUTLINE_ARCHITECTURE = (568, 450)  # "System Context and Architecture" in the outline
 DIAGRAM = (975, 265)           # the flowchart under that heading; a click opens it large
@@ -68,6 +70,7 @@ VISUALISE = (1076, 378)        # "Visualise" on the Use Cases item, overview at 
 JOURNEY_BRANCH = (748, 398)    # EF-01.1, an exception branch hanging under SF-01.2 (the journey fitted to the panel)
 JOURNEY_IN_DOCUMENT = (601, 289)  # "In the document" in UC-01's stretch
 JOURNEY_FULL_SCREEN = (1170, 217)  # "Full screen" in the journey toolbar
+STUB_PORT = 18091             # the scripted model (tests/e2e/stub_provider.py)
 SEND_BUTTON = (429, 757)      # the send button of the message box (grey or dark); covered while the journey is full screen
 STEP_MARKER = (595, 317)       # the green "1" of SF-01.1, the first step of UC-01's stretch
 
@@ -91,7 +94,7 @@ def main() -> int:
     args = parser.parse_args()
     app, dridh, out, repo = Path(args.app).resolve(), Path(args.dridh).resolve(), Path(args.out).resolve(), Path(args.repo).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    for tool in ("Xvfb", "xdotool", "import"):
+    for tool in ("Xvfb", "xdotool", "import", "tesseract"):
         if shutil.which(tool) is None:
             print(f"{tool} is required", file=sys.stderr)
             return 2
@@ -100,14 +103,17 @@ def main() -> int:
     home = Path(tempfile.mkdtemp(prefix="dridh-desktop-"))
     env = {**{k: v for k, v in os.environ.items() if k not in ("OPENCODE_CONFIG_DIR", "NODE_OPTIONS")},
            "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local/share"),
-           "XDG_STATE_HOME": str(home / ".local/state"), "XDG_CACHE_HOME": str(home / ".cache"), "DISPLAY": DISPLAY}
-    xvfb = app_process = recorder = None
+           "XDG_STATE_HOME": str(home / ".local/state"), "XDG_CACHE_HOME": str(home / ".cache"), "DISPLAY": DISPLAY,
+           "DRIDH_SEARXNG": "off"}  # never a real web search from the smoke; Dridh's SearXNG has its own container test
+    xvfb = app_process = recorder = stub = None
+    recording: list[float] = []  # when --record started: each step's time in the video, to cut it by step
     code = 1
 
     def step(name: str, ok: bool = True, detail: object = "") -> None:
         shot = out / f"{name}.png"
         run(["import", "-window", "root", str(shot)], env=env)
-        steps.append({"step": name, "passed": ok, "detail": detail, "screenshot": shot.name})
+        steps.append({"step": name, "passed": ok, "detail": detail, "screenshot": shot.name,
+                      **({"at": round(time.time() - recording[0], 1)} if recording else {})})  # seconds into desktop.mp4
         print(f"{'PASS' if ok else 'FAIL'} {name} {detail}")
         if not ok:
             raise Failed(name)
@@ -159,14 +165,67 @@ def main() -> int:
         result = run([str(dridh), "ui", "state", "--json", "--project", str(home)], env=env)
         return json.loads(result.stdout)
 
+    def screen_words() -> list[tuple[str, int, int]]:
+        """What is on screen, read back with OCR (tesseract, the screen enlarged 2x for small text): each word and its
+        centre in screen coordinates. The research journey checks the text the person sees, not only stored state."""
+        shot = out / ".ocr.png"
+        run(["import", "-window", "root", "-resize", "200%", str(shot)], env=env)
+        tsv = run(["tesseract", str(shot), "-", "--psm", "11", "tsv"], env=env).stdout
+        shot.unlink(missing_ok=True)
+        words = []
+        for line in tsv.splitlines()[1:]:
+            cells = line.split("\t")
+            if len(cells) == 12 and cells[11].strip() and float(cells[10]) > 30:
+                left, top, width, height = (int(v) for v in cells[6:10])
+                words.append((cells[11].strip(), (left + width // 2) // 2, (top + height // 2) // 2))
+        return words
+
+    def screen_text() -> str:
+        """The screen's text in reading order (OCR's page layout mode), for checking whole phrases."""
+        shot = out / ".ocr.png"
+        run(["import", "-window", "root", "-resize", "200%", str(shot)], env=env)
+        text = run(["tesseract", str(shot), "-", "--psm", "3"], env=env).stdout
+        shot.unlink(missing_ok=True)
+        return " ".join(text.split())
+
+    def button(label: str, below: int, words: list[tuple[str, int, int]]) -> tuple[int, int] | None:
+        """A card's button: `label` on the same row as the card's first "Close…" button below `below` (the same word
+        in the card's sentences, such as "Resume when you want it…", is not on that row)."""
+        close = word_at("Close", below=below, words=words)
+        if close is None:
+            return None
+        same_row = sorted((x, y) for w, x, y in words if w.strip(".,:…") == label and abs(y - close[1]) <= 6)
+        if same_row:
+            return same_row[0]
+        if label == "Close":
+            return close
+        # OCR does not read white text on a dark (contrast) button: find the dark button just left of "Close…"
+        for x in range(close[0] - 40, close[0] - 240, -4):
+            if max(colour((x, close[1]))) < 90:
+                return (x - 20, close[1])
+        return None
+
+    def word_at(word: str, below: int = 0, words: list[tuple[str, int, int]] | None = None) -> tuple[int, int] | None:
+        """The first `word` on screen (top to bottom) whose centre lies below `below`."""
+        found = sorted((y, x) for w, x, y in (words or screen_words()) if w.strip(".,:…") == word and y > below)
+        return (found[0][1], found[0][0]) if found else None
+
     try:
         installed = run([str(dridh), "install"], env=env, timeout=300)
         if installed.returncode != 0 or not (home / ".config/opencode/dridh/plugin/dridh-bridge/gui/gui-experimental.cjs").is_file():
             raise Failed(f"dridh install did not place the desktop part: {installed.stdout[-400:]}{installed.stderr[-400:]}")
-        # No model provider at all: the test never talks to a model, even if a keystroke reached the message box.
+        # The only model is a local, scripted one (tests/e2e/stub_provider.py): the Coordinator's turns in the research
+        # journey are scripted in the message they answer; nothing reaches a hosted model.
         opencode_json = home / ".config" / "opencode" / "opencode.json"
         settings = json.loads(opencode_json.read_text()) if opencode_json.is_file() else {}
-        opencode_json.write_text(json.dumps({**settings, "enabled_providers": ["dridh-e2e-no-provider"]}, indent=2))
+        opencode_json.write_text(json.dumps({**settings, "enabled_providers": ["dridhtest"], "model": "dridhtest/scripted",
+                                             "small_model": "dridhtest/scripted", "providers": {"dridhtest": {
+                                                 "name": "E2E local stub", "package": "@opencode/ai/providers/openai-compatible",
+                                                 "settings": {"baseURL": f"http://127.0.0.1:{STUB_PORT}/v1", "apiKey": "e2e-placeholder-not-a-credential"},
+                                                 "models": {"scripted": {"name": "Scripted"}}}}}, indent=2))
+        stub = subprocess.Popen([sys.executable, str(repo / "tests" / "e2e" / "stub_provider.py"), str(STUB_PORT),  # noqa: S603
+                                 str(out / "stub-provider.log"), str(out / "stub-control.json")],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # The feature across two repositories (tests/e2e/multi_repo_fixture.py): the design waits for review with 8 of
         # its 10 checklist items ticked; `notifications` is listed but not on this computer; GitHub is a local stand-in.
         python = str(dridh.with_name("python"))
@@ -196,6 +255,7 @@ def main() -> int:
             recorder = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "x11grab", "-video_size", f"{WIDTH}x{HEIGHT}",  # noqa: S603
                                          "-framerate", "20", "-i", DISPLAY, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                                          "-crf", "23", str(out / "desktop.mp4")], stdin=subprocess.PIPE, env=env)
+            recording.append(time.time())
         flags = ["--no-sandbox", "--disable-gpu", "--force-device-scale-factor=1", *(["--force-dark-mode"] if args.dark else []),
                  *([f"--remote-debugging-port={os.environ['DRIDH_SMOKE_CDP']}"] if os.environ.get("DRIDH_SMOKE_CDP") else [])]
         app_process = subprocess.Popen([str(app / "ai.opencode"), *flags],  # noqa: S603
@@ -220,6 +280,20 @@ def main() -> int:
         click(SESSIONS, 3)
         click(FIRST_SESSION, 6)
         click(SIDE_PANEL, 8)
+        # 1b: the first health check sets Jev up. This machine has no evaluator (no SystemOne key, no local model server),
+        # so the evaluator picker opens once, saying so; nothing is saved, and "Not now" keeps the fixed fallback.
+        asked = False
+        for _ in range(15):
+            if re.search(r"Set\s+up\s+Jev", screen_text()):
+                asked = True
+                break
+            time.sleep(2)
+        record = home / ".opencode" / "dridh" / "state" / "jev-first-run.json"
+        recorded = json.loads(record.read_text()) if record.is_file() else {}
+        jev_listed = state().get("jev", {}).get("configured")
+        step("1b-jev-first-run-asks", asked and dialog_open() and bool(recorded) and not jev_listed,
+             f"picker shown {asked}; recorded {sorted(recorded)}; configured {jev_listed}")
+        keys("Escape", wait=2)  # Not now
         step("2-dridh-tab-overview")
 
         click(REVIEW_BUTTON, 5)
@@ -359,11 +433,549 @@ def main() -> int:
         before = colour(SEND_BUTTON)
         click(JOURNEY_FULL_SCREEN, 3)
         after = colour(SEND_BUTTON)
-        step("21-journey-full-screen", sum(before) < 600 and sum(after) > 720,  # the send button, then the full-screen page over it
+        # the send button, then the full-screen page over it: a marked change of colour (white in the light theme, near
+        # black in the dark one)
+        step("21-journey-full-screen", sum(abs(a - b) for a, b in zip(before, after, strict=True)) > 150,
              f"the journey covers the whole window: send button rgb {before} before, {after} while full screen")
         keys("Escape", wait=2)
+        # The step-4 note was the person's to send (its text also kept the send button dark for step 21); cleared now
+        # so the research screens do not carry it.
+        click(MESSAGE_BOX, 1)
+        keys("ctrl+a")
+        keys("BackSpace", wait=1)
         click(JOURNEY_IN_DOCUMENT, 5)
         step("22-journey-to-document")
+
+        # Research (RESEARCH.md §8.4, §14): the Research cards and the reading view, driven with the mouse and read back
+        # from the screen. Seeded: a dossier in review whose evidence has since changed, an open session, a stopped one.
+        seeded = run([str(dridh.with_name("python")), str(repo / "tests" / "e2e" / "research_fixture.py"), "seed", str(home)], env=env)
+        if seeded.returncode != 0:
+            raise Failed(f"research seeding failed: {seeded.stderr[-1200:]}")
+        ids = json.loads(seeded.stdout)
+        hold("research")
+        click(BACK, 5)  # from the use cases document back to the overview
+        time.sleep(6)  # the panel refreshes every 5 seconds
+
+        def ocr_ids(text: str) -> str:
+            """Session IDs as OCR read them, with the usual misreadings in their digits undone (RS-OOS is RS-005)."""
+            return re.sub(r"RS-[0-9OSDo]{3}", lambda m: "RS-" + m.group(0)[3:].upper().translate(str.maketrans("OSD", "050")), text)
+
+        def to_top() -> None:
+            run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+            for _ in range(60):
+                run(["xdotool", "click", "4"], env=env)
+            time.sleep(1)
+
+        def bring_into_view(*patterns: str, scrolls: int = 30) -> str:
+            """Scroll the panel from the top until every regular expression matches the screen being shown, and return
+            that screen's text: a step's screenshot then shows what the step checks."""
+            to_top()
+            for _ in range(scrolls):
+                text = ocr_ids(screen_text())
+                if all(re.search(p, text) for p in patterns):
+                    return text
+                for _ in range(2):
+                    run(["xdotool", "click", "5"], env=env)
+                time.sleep(1)
+            return ""
+
+        # 18b-18f: the feature's execution run paused, resumed and stopped from the Execution card, as research is, and
+        # automation paused and resumed. A run is seeded as running (another process drives it); the delivered plan has
+        # nothing left to do, so a resumed run completes without a model.
+        seed_run = ("import sys\nfrom pathlib import Path\nfrom dridh.state.runs import RunRepository\nfrom dridh.state.store import StateStore\n"
+                    "from dridh.workspace.layout import open_workspace\ninfo = open_workspace(Path(sys.argv[1]))\n"
+                    "with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:\n"
+                    "    feature, session, digest = connection.execute('SELECT feature_id, planner_session_id, plan_digest FROM execution_run ORDER BY created_at DESC LIMIT 1').fetchone()\n"
+                    "    run = RunRepository(connection, info.workspace_id).create_run(feature_id=feature, planner_session_id=session, plan_digest=digest, "
+                    "max_parallel=1, max_repairs=0, confirmed_by=sys.argv[2], actor='human:' + sys.argv[2])\nprint(run['id'])\n")
+
+        def seeded_run() -> str:
+            made = run([python, "-c", seed_run, str(home), REVIEWER], env=env, timeout=60)
+            if made.returncode != 0:
+                raise Failed(f"seeding a running run failed: {made.stderr[-800:]}")
+            time.sleep(7)  # the panel refreshes every 5 seconds
+            return made.stdout.strip().splitlines()[-1]
+
+        def latest_run() -> dict:
+            return (state().get("runs") or [{}])[-1]
+
+        def until_state(check, seconds: float = 60) -> bool:  # type: ignore[no-untyped-def]
+            deadline = time.time() + seconds
+            while time.time() < deadline:
+                if check():
+                    return True
+                time.sleep(2)
+            return bool(check())
+
+        def dark_left_of(anchor: tuple[int, int]) -> tuple[int, int] | None:
+            """A contrast button (white text OCR cannot read) just left of a readable one on the same row."""
+            for x in range(anchor[0] - 40, anchor[0] - 240, -4):
+                if max(colour((x, anchor[1]))) < 90:
+                    return (x - 20, anchor[1])
+            return None
+
+        def dark_right_of(anchor: tuple[int, int]) -> tuple[int, int] | None:
+            for x in range(anchor[0] + 30, anchor[0] + 260, 4):
+                if max(colour((x, anchor[1]))) < 90:
+                    return (x + 20, anchor[1])
+            return None
+
+        RUN_HEADING = r"Run\s+[0-9a-zA-Z]{8}\b"  # noqa: N806 - the card shows only the latest run, and OCR can misread a digit of its ID
+        first = seeded_run()
+        shown = bring_into_view(RUN_HEADING, r"Pause")
+        def on_button_row(label: str, below: int, words: list[tuple[str, int, int]]) -> tuple[int, int] | None:
+            """A card's button: `label` on the row of its "Stop…" button below `below` (the same word in the card's own
+            sentence, "Pause stops them…", is not on that row)."""
+            stop_at = word_at("Stop", below=below, words=words)
+            if stop_at is None:
+                return None
+            row = sorted((x, y) for w, x, y in words if w.strip(".,:…") == label and abs(y - stop_at[1]) <= 6)
+            return row[0] if row else None
+
+        words = screen_words()
+        heading = word_at(first[:8], words=words) or word_at("Run", words=words)
+        pause = on_button_row("Pause", heading[1] if heading else 0, words)
+        step("18b-run-running", bool(shown) and pause is not None and latest_run().get("controls") == ["pause", "stop"],
+             f"run {first[:8]}: {latest_run().get('badge')!r}, controls {latest_run().get('controls')}")
+        if pause is None:
+            raise Failed("no Pause button on the running run's card")
+        click(pause, 4)
+        paused = until_state(lambda: latest_run().get("status") == "PAUSED", 30)
+        time.sleep(6)
+        shown = bring_into_view(r"Paused by you")
+        step("18c-run-paused", paused and bool(shown) and str(latest_run().get("explanation", "")).startswith("Paused by you"),
+             f"stored {latest_run().get('status')}: {latest_run().get('explanation')!r}; on screen {bool(shown)}")
+        words = screen_words()
+        stop_word = word_at("Stop", below=(word_at("Paused", words=words) or (0, 0))[1], words=words)
+        resume = dark_left_of(stop_word) if stop_word else None
+        if resume is None:
+            raise Failed("no Resume button on the paused run's card")
+        click(resume, 4)
+        completed = until_state(lambda: latest_run().get("status") == "COMPLETED", 120)  # driven in the background
+        time.sleep(6)
+        bring_into_view(RUN_HEADING)
+        step("18d-run-resumed", completed, f"after Resume (driven in the background): {latest_run().get('status')}")
+
+        second = seeded_run()
+        bring_into_view(RUN_HEADING, r"Stop")
+        words = screen_words()
+        heading = word_at(second[:8], words=words) or word_at("Run", words=words)
+        stop_word = on_button_row("Stop", heading[1] if heading else 0, words)
+        if stop_word is None:
+            raise Failed("no Stop… button on the running run's card")
+        click(stop_word, 2)
+        asked = dialog_open() and "for good" in screen_text()
+        step("18e-run-stop-asks", asked, f"Stop asks first: {asked}")
+        keep = word_at("Keep")
+        confirm_button = dark_right_of(keep) if keep else None
+        if confirm_button is None:
+            raise Failed("no Stop it button in the dialog")
+        click(confirm_button, 4)
+        stopped = until_state(lambda: latest_run().get("status") == "STOPPED", 30)
+        step("18f-run-stopped", stopped and latest_run().get("controls") == [], f"stored {latest_run().get('status')}")
+
+        control = lambda: (state().get("automation_control") or {}).get("state")  # noqa: E731
+
+        def automation_button(label: str, scrolls: int = 12) -> tuple[int, int] | None:
+            """The Execution card's automation `label` button, scrolling one notch at a time while its heading shows
+            but its button row is still below the panel's edge. The heading is the topmost "Automation" on screen (the
+            notices further down use the word too). Each attempt is kept as .automation-N.png for a failure's report."""
+            for attempt in range(scrolls):
+                words = screen_words()
+                # its heading, or a word of its sentence ("…by itself…", "…no new automatic work…"): OCR can miss the
+                # bold heading beside the yellow badge
+                heading = sorted((y, x) for w, x, y in words if w.strip(".,;:") in {"Automation", "itself", "automatic"} and y > 120)
+                if heading:
+                    found = on_button_row(label, heading[0][0], words)
+                    if found is not None:
+                        return found
+                run(["import", "-window", "root", str(out / f".automation-{label}-{attempt}.png")], env=env)
+                run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+                run(["xdotool", "click", "5"], env=env)
+                time.sleep(1)
+            return None
+
+        bring_into_view(r"Automation on")
+        auto_pause = automation_button("Pause")
+        if auto_pause is None:
+            raise Failed("no Pause button for automation")
+        click(auto_pause, 4)
+        paused_auto = until_state(lambda: control() == "PAUSED", 30)
+        time.sleep(6)
+        bring_into_view(r"Stopped\s+by\s+you")  # the stopped run's sentence; the automation part follows it
+        stop_word = automation_button("Stop")
+        seen = ocr_ids(screen_text())
+        near = seen[max(0, seen.find("Automation") - 40):][:240].replace("\n", " ")
+        step("18g-automation-paused", paused_auto and stop_word is not None and bool(re.search(r"Paused\s+by\s+you", seen)),
+             f"automation {control()}; on screen: {near!r}")
+        auto_resume = dark_left_of(stop_word) if stop_word else None
+        if auto_resume is None:
+            raise Failed("no Resume button for automation")
+        click(auto_resume, 4)
+        resumed_auto = until_state(lambda: control() == "ACTIVE", 30)
+        time.sleep(6)
+        bring_into_view(r"Automation on")
+        step("18h-automation-resumed", resumed_auto, f"automation {control()}")
+
+        # 23a: the Dridh tab keeps one line about research and a button to the Research tab; no research cards here.
+        overview = bring_into_view(r"Open Dridh - Research")
+        summary = {"summary line": re.search(r"Research\W+\d+ sessions?", overview) is not None,
+                   "button": "Open Dridh - Research" in overview, "no cards on the overview": re.search(r"RS-\d{3}", overview) is None}  # every research card names its session; the line does not
+        step("23a-research-summary-on-overview", all(summary.values()), f"on screen {summary}")
+        # 23b: All documents on the Dridh tab still has the Research group, with the stale dossier marked (§8.3).
+        tree = bring_into_view(r"in review\W+stale", r"stale: its evidence changed")
+        group = {"research group": re.search(r"RS-\d{3} · in review · stale|RS-\d{3}\W+in review\W+stale", tree) is not None,
+                 "stale marker": "stale: its evidence changed" in tree}
+        step("23b-research-in-all-documents", all(group.values()), f"on screen {group}")
+
+        def research_tab() -> None:
+            """Click the side panel's Research tab, found by OCR in the tab strip above the tab's own heading."""
+            tab = sorted((x, y) for w, x, y in screen_words() if w.strip(".,:…") == "Research" and y < 95)
+            if not tab:
+                raise Failed("no Research tab in the side panel")
+            click(tab[0], 4)
+            to_top()
+
+        research_tab()
+
+        def research_state(session: str) -> tuple[str, list[str]]:
+            rows = {r["session_id"]: r for r in (state().get("research") or {}).get("sessions") or []}
+            return rows[session]["shown_as"], rows[session]["controls"]
+
+        def scroll_to(word: str, near: str) -> list[tuple[str, int, int]]:
+            """Scroll the panel down until `word` and `near` are both on screen."""
+            for _ in range(30):
+                words = screen_words()
+                if word_at(word, words=words) and any(w.startswith(near) for w, _, _ in words):
+                    return words
+                for _ in range(2):
+                    run(["xdotool", "click", "5"], env=env)
+                time.sleep(1)
+            raise Failed(f"'{word}' near '{near}' never came on screen")
+
+        def card_in_view(session: str) -> list[tuple[str, int, int]]:
+            """The session's card with its button row on screen, wherever the list put it (what needs the person comes
+            first, so a resumed or stopped session moves): from the top, down until both are shown."""
+            to_top()
+            for _ in range(30):
+                words = screen_words()
+                heading = word_at(session, words=words)
+                if heading and word_at("Close", below=heading[1], words=words) and heading[1] < HEIGHT - 120:
+                    return words
+                run(["xdotool", "click", "5"], env=env)
+                time.sleep(1)
+            raise Failed(f"the card of {session} never came on screen with its buttons")
+
+        words = card_in_view(ids["stopped"])
+        text = screen_text()
+        shown = {s: research_state(s) for s in (ids["in_review"], ids["open"], ids["stopped"])}
+        expected = {ids["in_review"]: ("Dossier in review", ["close"]), ids["open"]: ("Open", ["stop", "close"]),
+                    ids["stopped"]: ("Stopped by you", ["resume", "close"])}
+        on_screen = {"card": f"Research {ids['stopped']}" in text, "stopped by you": "Stopped by you" in text,
+                     "resume": word_at("Resume", words=words) is not None}
+        step("23-research-card", shown == expected and all(on_screen.values()), f"stored {shown}; on screen {on_screen}")
+
+        heading = word_at(ids["stopped"], words=words)
+        resume = button("Resume", heading[1] if heading else 0, words)
+        if resume is None:
+            raise Failed("no Resume button on the stopped session's card")
+        click(resume, 4)
+        resumed = research_state(ids["stopped"])
+        step("24-research-resumed", resumed == ("Open", ["stop", "close"]), f"{ids['stopped']} after Resume: {resumed}")
+
+        words = card_in_view(ids["stopped"])  # resumed, it moved from the paused sessions to the open ones
+        heading = word_at(ids["stopped"], words=words)
+        stop = button("Stop", heading[1] if heading else 0, words)
+        if stop is None:
+            raise Failed("no Stop button under the resumed session")
+        click(stop, 4)
+        stopped_again = research_state(ids["stopped"])
+        step("25-research-stopped", stopped_again == ("Stopped by you", ["resume", "close"]), f"after Stop: {stopped_again}")
+
+        words = card_in_view(ids["stopped"])  # stopped again, it moved back
+        heading = word_at(ids["stopped"], words=words)
+        close = button("Close", heading[1] if heading else 0, words)
+        if close is None:
+            raise Failed("no Close… button under the stopped session")
+        click(close, 2)
+        asked = dialog_open() and f"Close {ids['stopped']}?" in screen_text()
+        step("26-research-close-asks", asked, f"confirmation shown {asked}")
+        keep = word_at("Keep")  # "Keep it"; Escape cancels the same way when OCR misses it on the dimmed screen
+        if keep:
+            click(keep, 2)
+        else:
+            keys("Escape", wait=2)
+        kept = research_state(ids["stopped"])
+        step("26a-research-kept", not dialog_open() and kept == ("Stopped by you", ["resume", "close"]),
+             f"dialog closed {not dialog_open()}; {ids['stopped']} kept: {kept}")
+
+        seen = bring_into_view(r"Jev review.*advice", r"Request changes")  # the in-review card, all on one screen
+        card = {"dossier in review": re.search(r"[Dd]ossier in review", seen) is not None,
+                "request changes button": "Request changes" in seen, "reject button": "Reject" in seen,
+                "no terminal command": "dridh research approve" not in seen,
+                "quality line": re.search(r"\d+ finding.* verified", seen) is not None,
+                "stale warning": re.search(r"Evidence changed since capture|stale", seen) is not None,
+                "jev review on the card": re.search(r"Jev review.*advice", seen) is not None and "2 concerns" in seen}
+        step("26b-research-in-review-card", all(card.values()), f"on screen {card}")
+        def ocr_id(word: str) -> str:
+            """A session ID as OCR read it, with the usual misreadings in its digits undone (RS-OOS5 is RS-005)."""
+            found = re.match(r"RS-([0-9OSoD]{3})[0-9OSoD]?", word.upper())
+            if not found:
+                return ""
+            return "RS-" + found.group(1).translate(str.maketrans("OSD", "050"))
+
+        def card_heading(x: int, y: int, words: list[tuple[str, int, int]]) -> bool:
+            """A card's "Research RS-NNN"; on the tree row the word before the session is its folder."""
+            left = sorted((wx, w) for w, wx, wy in words if abs(wy - y) <= 6 and wx < x)
+            return bool(left) and left[-1][1] == "Research"
+
+        def open_reader(session: str) -> str:
+            """Open a session's dossier from the All documents tree; returns the reading view's text once loaded."""
+            run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+            for _ in range(80):  # from the top of the overview, down to the tree
+                run(["xdotool", "click", "4"], env=env)
+            folder = str(state_of(session)["folder"]).rstrip("/").split("/")[-1] + "/"
+            for _ in range(40):  # the tree's Research rows, below the cards: the session's folder name (long and
+                words = screen_words()  # unique, so a close OCR match is enough; session IDs alone are often misread)
+                best = max(((difflib.SequenceMatcher(None, w.upper().replace("O", "0"), folder.replace("O", "0")).ratio(), x, y)
+                            for w, x, y in words), default=(0.0, 0, 0))
+                if best[0] >= 0.8:
+                    click((best[1], best[2]), 3)
+                    break
+                ids_on_row = [(x, y) for w, x, y in words if ocr_id(w) == session and not card_heading(x, y, words)]
+                if ids_on_row:  # or the session ID on the tree row, OCR's O-for-0 and S-for-5 undone
+                    click(ids_on_row[-1], 3)
+                    break
+                for _ in range(3):
+                    run(["xdotool", "click", "5"], env=env)
+                time.sleep(1)
+            else:
+                raise Failed(f"the All documents row of {session} never came on screen")
+            text = ""
+            for _ in range(8):  # the reading view loads the dossier after it opens
+                text = screen_text()
+                if "Request changes" in text:
+                    break
+                time.sleep(2)
+            return text
+
+        def reader_button(verb: str) -> tuple[int, int]:
+            words = screen_words()
+            request = word_at("Request", words=words)
+            if request is None:
+                raise Failed("no Request changes… button in the reading view")
+            if verb == "request-changes":
+                return request
+            if verb == "reject":
+                found = sorted((x, y) for w, x, y in words if w.startswith("Reject") and abs(y - request[1]) <= 6)
+                if not found:
+                    raise Failed("no Reject… button in the reading view")
+                return found[0]
+            for x in range(request[0] - 60, request[0] - 260, -4):  # Approve… is the dark button left of it
+                if max(colour((x, request[1]))) < 90:
+                    return (x - 20, request[1])
+            raise Failed("no enabled Approve… button in the reading view")
+
+        def state_of(session: str) -> dict:
+            return json.loads(run([str(dridh), "research", "status", session, "--json", "--project", str(home)], env=env).stdout)
+
+        def phrase(session: str, verb: str) -> str:
+            d = state_of(session)["dossier"]
+            return f"{verb.replace('-', ' ')} {session} revision {d['revision']} {d['markdown_sha256'][:12]}"
+
+        def decision_flow(session: str, verb: str, reason: str, typed: str, label: str) -> bool:
+            """In the open reading view: the decision button, your name (and reason), then the typed confirmation, each
+            screen saved as a step of `label`. Returns whether Dridh's challenge was shown."""
+            click(reader_button(verb), 3)
+            keys("ctrl+a")
+            type_text(REVIEWER)
+            if reason:
+                keys("Tab")
+                type_text(reason)
+            step(f"{label}-dialog", dialog_open(), f"{verb}: reviewer {REVIEWER!r}{f' and reason {reason!r}' if reason else ''} typed")
+            keys("Return", wait=6)  # Continue: Dridh starts the command and shows what to type
+            asked = "type exactly" in screen_text()
+            step(f"{label}-challenge", asked, "Dridh's typed confirmation is asked, naming the session, revision and hash")
+            type_text(typed)
+            step(f"{label}-typed", dialog_open(), f"typed {typed!r}")
+            keys("Return", wait=6)
+            return asked
+
+        def decide_in_app(session: str, verb: str, label: str, reason: str = "", wrong_first: bool = False) -> tuple[bool, bool]:
+            refused = True
+            if wrong_first:  # a wrong confirmation: the dialog keeps it from Dridh and says so; nothing is recorded
+                wrong = f"{label.split('-')[0]}a-research-wrong-confirmation"
+                asked_wrong = decision_flow(session, verb, reason, f"{verb} something else", wrong)
+                refused = asked_wrong and state_of(session)["state"] == "IN_REVIEW" and re.search(
+                    r"Does not match|did not match|Nothing (?:was changed|is recorded)", screen_text()) is not None
+                step(wrong, refused, f"challenge shown {asked_wrong}; refused and nothing recorded {refused}")
+                keys("Escape", wait=2)
+                if "Request changes" not in screen_text():
+                    open_reader(session)
+            return decision_flow(session, verb, reason, phrase(session, verb), label), refused
+
+        def row_shows(session: str, status: str) -> bool:
+            """After a decision: the dossier's row on the Research tab, brought into view, shows its new status. The ID and
+            the status are matched apart: OCR can read a wide row's right-hand side after the rows below it, and each
+            decision here leaves a status no other dossier has."""
+            return bool(bring_into_view(session, rf"revision \d+\W+{status}"))
+
+        # 27: the stale dossier in the reading view: status, the stale warning, findings, and Approve disabled.
+        text = open_reader(ids["in_review"])
+        seen = text
+        run(["xdotool", "mousemove", "640", "450"], env=env)
+        for _ in range(30):  # the dossier is long and Jev's section is at its end
+            if re.search(r"(?i)\bverified\b", seen) and re.search(r"(?i)advisory\s+review", seen) and re.search(r"(?i)not\s+part\s+of", seen) and re.search(r"(?i)addressed", seen):  # the dossier's words, then Jev's section with the Researcher's response
+                break
+            for _ in range(3):
+                run(["xdotool", "click", "5"], env=env)
+            time.sleep(1)
+            seen += " " + screen_text()
+        # 27a: a picture of Jev's separate section with the Researcher's answer, as the person sees it (bottom of the
+        # reader), checked on the screen being saved, not on everything read while scrolling.
+        current = screen_text()
+        review_on_screen = {"researcher response": re.search(r"(?i)addressed", current) is not None,
+                            "jev's table": re.search(r"(?i)\bjev", current) is not None}
+        step("27a-research-jev-review-in-reader", all(review_on_screen.values()), f"on screen {review_on_screen}")
+        for _ in range(30):  # back to the top, where the decision buttons are
+            run(["xdotool", "click", "4"], env=env)
+            time.sleep(0.5)
+            if "Request changes" in screen_text():
+                break
+        time.sleep(1)
+        reader = {"dialog": dialog_open(), "status": re.search(r"in revie|revision \d+\W+SHA-?2", seen) is not None,
+                  "stale": re.search(r"Stale|changed since it was captured", seen) is not None,
+                  "approval disabled": "Approval is disabled while cited evidence is stale" in text,
+                  "decision buttons": "Request changes" in text and "Reject" in text,
+                  "no terminal command": "dridh research approve" not in text, "findings": re.search(r"(?i)\bverified\b", seen) is not None,
+                  "jev review separate": re.search(r"(?i)advisory\s+review", seen) is not None and re.search(r"(?i)not part of the", seen) is not None,
+                  "researcher response": re.search(r"(?i)addressed", seen) is not None}
+        step("27-research-dossier-reader", all(reader.values()), f"reading view {reader}")
+
+        # 28: request changes on the stale dossier, in the app.
+        asked, _ = decide_in_app(ids["in_review"], "request-changes", "28-research-changes-requested-in-app",
+                                 reason="Re-capture the changed refund code")
+        after = state_of(ids["in_review"])
+        keys("Escape", wait=2)
+        shown_row = row_shows(ids["in_review"], "changes requested")
+        step("28-research-changes-requested-in-app", asked and after["state"] == "OPEN" and shown_row,
+             f"challenge shown {asked}; {ids['in_review']} is {after['state']}; row shows it {shown_row}")
+        keys("Escape", wait=2)
+
+        # 29: approve a fresh dossier: a wrong confirmation records nothing, the right one approves.
+        open_reader(ids["to_approve"])
+        asked, refused = decide_in_app(ids["to_approve"], "approve", "29-research-approved-in-app", wrong_first=True)
+        after = state_of(ids["to_approve"])
+        keys("Escape", wait=2)
+        shown_row = row_shows(ids["to_approve"], "approved")
+        step("29-research-approved-in-app", asked and refused and after["state"] == "APPROVED" and shown_row,
+             f"challenge shown {asked}; wrong confirmation refused {refused}; {ids['to_approve']} is {after['state']}; row shows it {shown_row}")
+        keys("Escape", wait=2)
+
+        # 30: reject another, with its reason.
+        open_reader(ids["to_reject"])
+        asked, _ = decide_in_app(ids["to_reject"], "reject", "30-research-rejected-in-app", reason="The evidence does not cover refunds")
+        after = state_of(ids["to_reject"])
+        keys("Escape", wait=2)
+        shown_row = row_shows(ids["to_reject"], "rejected")
+        step("30-research-rejected-in-app", asked and after["state"] == "REJECTED" and shown_row,
+             f"challenge shown {asked}; {ids['to_reject']} is {after['state']}; row shows it {shown_row}")
+        keys("Escape", wait=2)
+
+        # 31: the decisions as stored: one RESEARCH_DECISION each, under the reviewer's name, bound to the revision.
+        ledger = json.loads(run([str(dridh), "ui", "state", "--json", "--project", str(home)], env=env).stdout)
+        shown = {r["session_id"]: r["shown_as"] for r in (ledger.get("research") or {}).get("sessions") or []}
+        listed = bring_into_view(rf"{ids['to_approve']}\W+revision \d+\W+approved", rf"{ids['to_reject']}\W+revision \d+\W+rejected")
+        import sqlite3  # what Dridh stored for each decision made in the app: the reviewer and reason typed, exactly
+        with sqlite3.connect(f"file:{home / '.opencode' / 'dridh' / 'state' / 'dridh.sqlite'}?mode=ro", uri=True) as db:
+            stored = db.execute("SELECT decision, actor_name, reason FROM human_decision WHERE decision_type='RESEARCH_DECISION' ORDER BY rowid").fetchall()
+        expected = [("CHANGES_REQUESTED", REVIEWER, "Re-capture the changed refund code"), ("APPROVED", REVIEWER, ""),
+                    ("REJECTED", REVIEWER, "The evidence does not cover refunds")]
+        step("31-research-decisions-shown", shown.get(ids["to_approve"]) == "Dossier approved"
+             and shown.get(ids["to_reject"]) == "Dossier rejected" and shown.get(ids["in_review"]) in ("Open", "Running") and bool(listed)
+             and stored == expected,
+             f"both panels' payload: {shown}; both on the Dossiers list {bool(listed)}; stored {stored}")
+
+        # 32–33: the Coordinator suggests research in the app's own conversation and the person answers (RESEARCH.md
+        # §3.1). The messages go to the app's server as its message box sends them; the model is the scripted one.
+        made = json.loads(created.stdout)
+        conversation = made.get("id") or (made.get("data") or {}).get("id") or (made.get("info") or {}).get("id")
+        if not conversation:
+            raise Failed(f"the session's ID is not in the server's answer: {created.stdout[:300]}")
+
+        def say(text: str, calls: list, reply: str) -> None:
+            body = f"{text} ROUTE:{json.dumps({'calls': calls, 'reply': reply})}"
+            sent = run([str(cli), "api", "POST", f"/api/session/{conversation}/prompt", "-d", json.dumps({"text": body})],
+                       env=env, cwd=home, timeout=60)
+            if sent.returncode != 0:
+                raise Failed(f"the message was not sent: {sent.stderr[-400:]}")
+
+        switched = run([str(cli), "api", "POST", f"/api/session/{conversation}/agent", "-d", json.dumps({"agent": "dridh/coordinator"})],
+                       env=env, cwd=home, timeout=60)
+        if switched.returncode != 0:
+            raise Failed(f"could not select the Dridh Coordinator: {switched.stderr[-400:]}")
+        before = {r["session_id"] for r in (state().get("research") or {}).get("sessions") or []}
+        say("Refunds sometimes post twice and I don't know why.", [],
+            "That sounds worth researching before changing anything. Shall I start research on why refunds post twice?")
+        suggested = False
+        for _ in range(20):
+            time.sleep(3)
+            if re.search(r"Shall \S{1,2} start research", screen_text()):  # OCR reads "I" as "|" or "l"
+                suggested = True
+                break
+        nothing_started = {r["session_id"] for r in (state().get("research") or {}).get("sessions") or []} == before
+        step("32-research-suggested-by-coordinator", suggested and nothing_started,
+             f"suggestion on screen {suggested}; nothing started before the answer {nothing_started}")
+        say("Yes, research it.", [{"tool": "research", "operation": "research.start",
+                                   "payload": {"question": "Why do refunds post twice?", "mode": "codebase", "new": True}}],
+            "Research is open. The Researcher starts with your next message.")
+        started: list[str] = []
+        for _ in range(20):
+            time.sleep(3)
+            started = sorted({r["session_id"] for r in (state().get("research") or {}).get("sessions") or []} - before)
+            if started:
+                break
+        if not started:
+            raise Failed("the person's yes did not start research")
+        new_session = state_of(started[0])
+        time.sleep(6)
+        seen = bring_into_view(rf"Research {started[0]}", r"goes to")
+        card = {"session open": new_session.get("state") == "OPEN", "card": started[0] in seen,
+                "disclosure before the Researcher runs": "goes to" in seen}
+        step("33-research-started-on-yes", all(card.values()), f"{started[0]}: {card}")
+
+        # 34: every way a Researcher's turn can end paused, seeded through the product's own code; the cards say each
+        # in plain words. The terminal panel's smoke checks the same payload on its screen (both panels, one state).
+        seeded = run([str(dridh.with_name("python")), str(repo / "tests" / "e2e" / "research_fixture.py"), "lifecycle", str(home)], env=env)
+        if seeded.returncode != 0:
+            raise Failed(f"lifecycle seeding failed: {seeded.stderr[-1200:]}")
+        reasons = {k: v for k, v in json.loads(seeded.stdout).items() if k != "project"}
+        payload = {r["session_id"]: r for r in (state().get("research") or {}).get("sessions") or []}
+        time.sleep(6)
+        def sentence(sid: str) -> str:  # the card's plain sentence (sessions.EXPLANATION), its first words for OCR
+            return " ".join(str(payload[sid]["explanation"]).split()[:5])
+
+        for letter, (reason, sid) in zip("abcdef", reasons.items(), strict=False):  # each paused card, on its own screen
+            shown_card = bring_into_view(rf"Research {sid}", re.escape(sentence(sid)))
+            step(f"34{letter}-research-paused-{reason.replace('_', '-')}", bool(shown_card),
+                 f"{sid}: badge {payload[sid]['badge']!r}, {payload[sid]['explanation']!r} on screen {bool(shown_card)}")
+        to_top()
+        seen = ""
+        for _ in range(20):
+            seen += " " + screen_text()
+            if "Dossiers" in seen:
+                break
+            for _ in range(2):
+                run(["xdotool", "click", "5"], env=env)
+            time.sleep(1)
+        # Each paused card says what happened in its own plain sentence; the technical detail stays behind Details.
+        compared = {reason: {"badge": payload[sid]["badge"], "explanation": payload[sid]["explanation"],
+                             "detail": payload[sid].get("detail"), "on screen": sentence(sid) in " ".join(seen.split())}
+                    for reason, sid in reasons.items()}
+        (out / "research-paused-cards.json").write_text(json.dumps(compared, indent=2))
+        step("34-research-paused-cards", all(c["on screen"] for c in compared.values())
+             and compared["failed"]["badge"] == "Needs attention",
+             json.dumps(compared))
 
         code = 0
     except Failed as failure:
@@ -375,7 +987,7 @@ def main() -> int:
         (out / "steps.json").write_text(json.dumps({"steps": steps, "passed": code == 0}, indent=2) + "\n")
         if recorder is not None:
             recorder.communicate(b"q", timeout=30)  # ffmpeg finishes the file on q
-        for process in (app_process, xvfb):
+        for process in (app_process, xvfb, stub):
             if process is not None:
                 process.terminate()
         run(["pkill", "-f", str(app / "resources" / "opencode-cli")])

@@ -36,8 +36,9 @@ _FRONT_MODEL = re.compile(r"(?m)^model:\s*['\"]?([^'\"\n#]+?)['\"]?\s*$")
 
 
 def _config_dir() -> Path:
-    configured = os.environ.get("OPENCODE_CONFIG_DIR")
-    return Path(configured).expanduser() if configured else Path.home() / ".config" / "opencode"
+    from dridh.install.installer import opencode_config_dir
+
+    return opencode_config_dir()
 
 
 def _jsonc_model(path: Path) -> str | None:

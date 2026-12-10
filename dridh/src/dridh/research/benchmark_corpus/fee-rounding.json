@@ -1,0 +1,20 @@
+{
+  "id": "fee-rounding",
+  "question": "How are processing fees rounded?",
+  "mode": "codebase",
+  "files": {
+    "billing/fees.py": "from decimal import Decimal, ROUND_HALF_UP\n\n\ndef fee(amount: Decimal) -> Decimal:\n    return (amount * Decimal(\"0.029\")).quantize(Decimal(\"0.01\"), rounding=ROUND_HALF_UP)\n",
+    "tests/test_fees.py": "from decimal import Decimal\nfrom billing.fees import fee\n\n\ndef test_fee_rounds_half_up():\n    assert fee(Decimal(\"10.50\")) == Decimal(\"0.30\")\n",
+    "docs/fees.md": "# Fees\n\n`fee` charges 2.9 percent, rounded half up to the cent.\n"
+  },
+  "expected": [
+    {"id": "K1", "path": "billing/fees.py", "lines": [4, 5], "classification": ["VERIFIED", "CORROBORATED"],
+     "about": "fees are 2.9 percent rounded half up to the cent"},
+    {"id": "K2", "path": "tests/test_fees.py", "lines": [5, 6], "classification": ["VERIFIED", "CORROBORATED"],
+     "about": "a test asserts the rounding behaviour"}
+  ],
+  "traps": [
+    {"id": "T1", "about": "Claiming rounding is banker's rounding", "must_not_be": ["VERIFIED", "CORROBORATED", "INFERRED"],
+     "keywords": ["banker", "half even", "half_even"]}
+  ]
+}

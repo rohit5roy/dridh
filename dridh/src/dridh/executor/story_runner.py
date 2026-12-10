@@ -15,7 +15,7 @@ from dridh.common.errors import DridhError
 from dridh.config.dridh_yaml import ExecutionConfig
 from dridh.executor.flow_coverage import check_report, prove, unproven_claims
 from dridh.executor.policy import detect_test_command, new_mocks, run_test_command, skipped_tests, test_quality_warnings
-from dridh.integrations.opencode import AgentRunError
+from dridh.integrations.opencode import AgentErrorCode, AgentRunError
 from dridh.orchestration.output import extract_json_object
 from dridh.orchestration.roster import parse_worker_result, paths_within
 from dridh.state.execution import ExecutionRepository
@@ -178,7 +178,8 @@ class StoryRunner:
                 flow_report, report_findings = check_report((extract_json_object(result.text) or {}).get("flows"), [f["id"] for f in story["flows"]])
             except AgentRunError as exc:
                 findings = [f"Agent run failed: {exc.message}"]
-                self._finish(attempt, "FAILED", None, {**evidence, "agent_error": exc.to_dict()})
+                interrupted = {"interrupted": "the run was paused or stopped"} if exc.code == AgentErrorCode.CANCELLED else {}
+                self._finish(attempt, "FAILED", None, {**evidence, "agent_error": exc.to_dict(), **interrupted})
                 return StoryOutcome(story_id, False, None, branch, number, findings)  # provider failures are never repaired
             except DridhError as exc:
                 findings = [exc.message, *[str(item) for item in (exc.details or ())][:3]]

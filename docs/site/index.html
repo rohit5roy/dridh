@@ -20,6 +20,7 @@
     <nav>
       <a class="hide-sm" href="#wins">wins</a>
       <a class="hide-sm" href="#board">how it works</a>
+      <a class="hide-sm" href="#action">in action</a>
       <a class="hide-sm" href="#bench">benchmarks</a>
       <a class="hide-sm" href="#desktop">desktop</a>
       <a class="hide-sm" href="#start">get started</a>
@@ -110,6 +111,83 @@
     </div>
   </section>
 
+  <section class="wrap boardwrap" id="action" data-stage="2">
+    <div class="board-title">
+      <h2>Watch it work.</h2>
+      <span>Recorded from the real OpenCode apps, not mock-ups. Click a recording to see it full size.</span>
+    </div>
+    <div class="demo" data-demo>
+      <div class="demo-tabs" role="tablist" aria-label="Dridh in action">
+        <button type="button" role="tab" id="demo-tab-1" aria-controls="demo-1" aria-selected="true"><small>01</small>Feature · terminal</button>
+        <button type="button" role="tab" id="demo-tab-2" aria-controls="demo-2" aria-selected="false" tabindex="-1"><small>02</small>Feature · desktop app</button>
+        <button type="button" role="tab" id="demo-tab-3" aria-controls="demo-3" aria-selected="false" tabindex="-1"><small>03</small>Research · terminal</button>
+        <button type="button" role="tab" id="demo-tab-4" aria-controls="demo-4" aria-selected="false" tabindex="-1"><small>04</small>Research · desktop app</button>
+      </div>
+
+      <div class="demo-stage">
+      <div class="demo-panel" role="tabpanel" id="demo-1" aria-labelledby="demo-tab-1">
+        <div class="demo-text">
+          <h3>A feature, in the terminal panel</h3>
+          <p>The Dridh panel, beside your OpenCode session.</p>
+          <ul>
+            <li>Documents, rendered, with an outline</li>
+            <li>Checklist, coverage, metrics and lots</li>
+            <li>Pause and resume a run</li>
+          </ul>
+        </div>
+        <a class="demo-media" href="assets/media/feature-terminal.gif" data-viewer="demo" data-caption="A feature in the terminal panel: documents, checklist, coverage, metrics, lots, and a run paused and resumed">
+          <img data-src="assets/media/feature-terminal.gif" alt="The Dridh panel in the OpenCode terminal: the feature overview, its use cases and design documents, the review checklist, coverage and metrics, a checkpoint lot, and an execution run paused and resumed" width="1000" height="624" loading="lazy">
+        </a>
+      </div>
+
+      <div class="demo-panel is-flipped" role="tabpanel" id="demo-2" aria-labelledby="demo-tab-2" hidden>
+        <div class="demo-text">
+          <h3>A feature, in the desktop app</h3>
+          <p>A <b>Dridh - Feature</b> tab beside every session.</p>
+          <ul>
+            <li>Documents with real diagrams</li>
+            <li>Approve by typed confirmation</li>
+            <li>Pause, resume or stop a run</li>
+          </ul>
+        </div>
+        <a class="demo-media" href="assets/media/feature-desktop.gif" data-viewer="demo" data-caption="A feature in the desktop app: reading the design, the checklist, approving, and pausing and resuming a run">
+          <img data-src="assets/media/feature-desktop.gif" alt="The Dridh - Feature tab in the OpenCode desktop app: the overview, a design with its diagram, the checklist, approval with a typed confirmation, and the Execution card pausing and resuming a run" width="1000" height="626" loading="lazy">
+        </a>
+      </div>
+
+      <div class="demo-panel" role="tabpanel" id="demo-3" aria-labelledby="demo-tab-3" hidden>
+        <div class="demo-text">
+          <h3>Research, in the terminal panel</h3>
+          <p>Evidence first, decisions second.</p>
+          <ul>
+            <li>Each session and its next step</li>
+            <li>Dossiers with their evidence</li>
+            <li>Approve, or ask for changes</li>
+          </ul>
+        </div>
+        <a class="demo-media" href="assets/media/research-terminal.gif" data-viewer="demo" data-caption="Research in the terminal panel: the Research tab, a dossier with its evidence, and a session stopped">
+          <img data-src="assets/media/research-terminal.gif" alt="The Research tab of the Dridh terminal panel: sessions with their state and next step, a research dossier opened with its evidence and Jev's separate review, and a session stopped by the person" width="1000" height="624" loading="lazy">
+        </a>
+      </div>
+
+      <div class="demo-panel is-flipped" role="tabpanel" id="demo-4" aria-labelledby="demo-tab-4" hidden>
+        <div class="demo-text">
+          <h3>Research, in the desktop app</h3>
+          <p>A <b>Dridh - Research</b> tab beside every session.</p>
+          <ul>
+            <li>Start research: a question, then its kind</li>
+            <li>A short answer, a scorecard, the evidence</li>
+            <li>Contents for every section</li>
+          </ul>
+        </div>
+        <a class="demo-media" href="assets/media/research-desktop.gif" data-viewer="demo" data-caption="A real research dossier in the desktop app: Start research, then the dossier and its evidence">
+          <img data-src="assets/media/research-desktop.gif" alt="The Dridh - Research tab in the OpenCode desktop app: the Start research dialog, then a real comparison dossier on agentic browsers, scrolled from its short answer through the scorecard and evidence" width="1000" height="626" loading="lazy">
+        </a>
+      </div>
+      </div>
+    </div>
+  </section>
+
   <section class="spec" data-stage="3">
     <div class="wrap cols">
       <h2 class="label">what you get</h2>
@@ -119,10 +197,11 @@
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><path d="M8 3h12l6 6v20H8z"/><path d="M20 3v6h6"/><path d="m12 19 3 3 6-7"/></svg><h3>Validated documents</h3><p>Checked against versioned standards, bound to the revision you read.</p></article>
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="11" height="9"/><rect x="18" y="5" width="11" height="9"/><rect x="3" y="18" width="11" height="9"/><rect x="18" y="18" width="11" height="9"/></svg><h3>A worktree per story</h3><p>One worktree, branch and test container per story.</p></article>
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><circle cx="14" cy="14" r="8"/><path d="m20 20 8 8"/><path d="M10 14h8M14 10v8"/></svg><h3>Code Reacher</h3><p>A local index: search by meaning, call graphs, endpoints.</p></article>
-          <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><path d="M26 16a10 10 0 1 1-3-7"/><path d="M26 4v6h-6"/></svg><h3>Recovery built in</h3><p>26 failure scenarios, each covered by a test.</p></article>
+          <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><path d="M26 16a10 10 0 1 1-3-7"/><path d="M26 4v6h-6"/></svg><h3>Recovery built in</h3><p>27 failure scenarios, each covered by a test.</p></article>
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="22"/><path d="M19 5v22"/><path d="M22 10h4M22 14h4M22 18h4"/></svg><h3>Inside OpenCode</h3><p>Terminal and desktop panels: documents, coverage, metrics, lots with diffs.</p></article>
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 16h5l3-8 6 16 3-8h5"/></svg><h3>Ready at a glance</h3><p>One health check with a fix for each problem; whether Dridh is working, and where discovery stands.</p></article>
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4 5 9v7c0 6 5 10 11 12 6-2 11-6 11-12V9z"/><path d="m11 16 4 4 7-8"/></svg><h3>Your choice of evaluator</h3><p>Jev's advice from OpenCode, OpenRouter, a LiteLLM proxy, Ollama or any OpenAI-compatible server. Keys stay in your environment.</p></article>
+          <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><path d="M6 5h14l6 6v16H6z"/><circle cx="15" cy="17" r="5"/><path d="m19 21 4 4"/></svg><h3>Research with evidence</h3><p>Code and the web captured by Dridh, every quote and number checked; you approve the dossier.</p></article>
           <article class="icard"><svg class="ico" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="11"/><path d="M13 12a3 3 0 1 1 4 3c-1 .5-1 1-1 2.5"/><path d="M16 21v1"/></svg><h3>Set up in one question</h3><p>New codebase or existing repository? The Coordinator asks once, and indexes existing code.</p></article>
         </div>
       </div>
@@ -163,12 +242,12 @@
     <div class="wrap cols">
       <h2 class="label">in opencode</h2>
       <div class="shots">
-        <figure class="wide"><a href="assets/img/panel-coverage.png"><img src="assets/img/panel-coverage.png" width="1400" height="507" loading="lazy" alt="The Dridh panel in OpenCode, Coverage tab: 8 of 8 flows proven, each with its story, the test that proves it and the code"></a><figcaption>Every flow proven: its story, its test and its code, in the Coverage tab.</figcaption></figure>
-        <figure><a href="assets/img/panel-design.png"><img src="assets/img/panel-design.png" width="1400" height="964" loading="lazy" alt="The Dridh document reviewer: a technical design with its outline, validation passing and its review approved"></a><figcaption>A technical design: outline, validation and review.</figcaption></figure>
-        <figure><a href="assets/img/panel-lot.png"><img src="assets/img/panel-lot.png" width="1400" height="712" loading="lazy" alt="A Dridh checkpoint lot: four stories passed, each with its attempt, its tests and its diff"></a><figcaption>A checkpoint lot: every story's tests and diff, for your verdict.</figcaption></figure>
-        <figure class="wide"><a href="assets/img/panel-checklist.png"><img src="assets/img/panel-checklist.png" width="1400" height="334" loading="lazy" alt="The Dridh review checklist for the use cases, ticked by a person before approval"></a><figcaption>The review checklist you tick before approving.</figcaption></figure>
-        <figure class="wide"><a href="assets/img/panel-automation.png"><img src="assets/img/panel-automation.png" width="1400" height="704" loading="lazy" alt="The Dridh panel in post_approval mode: automation is active, and the recent decisions show who made each one: Dridh for its own plan-ready, run-start and lot-release decisions, and the approver by name"></a><figcaption>Who decided what: you, by name, or Dridh's own checks, in post_approval mode.</figcaption></figure>
-        <figure class="wide"><a href="assets/img/opencode-metrics-models.png"><img src="assets/img/opencode-metrics-models.png" width="1400" height="1119" loading="lazy" alt="The Dridh Metrics view: stories, runs and checkpoint lots, and which model each agent uses and why"></a><figcaption>Which model each agent uses, and what it costs.</figcaption></figure>
+        <figure class="wide"><a href="assets/img/panel-coverage.png"><img src="assets/img/panel-coverage.png" width="1400" height="519" loading="lazy" alt="The Dridh panel in OpenCode, Coverage tab: 8 of 8 flows proven, each with its story, the test that proves it and the code"></a><figcaption>Every flow proven: its story, its test and its code, in the Coverage tab.</figcaption></figure>
+        <figure><a href="assets/img/panel-design.png"><img src="assets/img/panel-design.png" width="1400" height="952" loading="lazy" alt="The Dridh document reviewer: a technical design with its outline, validation passing and its review approved"></a><figcaption>A technical design: outline, validation and review.</figcaption></figure>
+        <figure><a href="assets/img/panel-lot.png"><img src="assets/img/panel-lot.png" width="1400" height="726" loading="lazy" alt="A Dridh checkpoint lot: five stories passed, each with its attempt, its tests and its diff"></a><figcaption>A checkpoint lot: every story's tests and diff, for your verdict.</figcaption></figure>
+        <figure class="wide"><a href="assets/img/panel-checklist.png"><img src="assets/img/panel-checklist.png" width="1400" height="369" loading="lazy" alt="The Dridh review checklist for the use cases, ticked by a person before approval"></a><figcaption>The review checklist you tick before approving.</figcaption></figure>
+        <figure class="wide"><a href="assets/img/panel-automation.png"><img src="assets/img/panel-automation.png" width="1400" height="933" loading="lazy" alt="The Dridh panel in post_approval mode: automation is active, and the recent decisions show who made each one: Dridh for its own plan-ready, run-start and lot-release decisions, and the approver by name"></a><figcaption>Who decided what: you, by name, or Dridh's own checks, in post_approval mode.</figcaption></figure>
+        <figure class="wide"><a href="assets/img/opencode-metrics-models.png"><img src="assets/img/opencode-metrics-models.png" width="1400" height="1140" loading="lazy" alt="The Dridh Metrics view: stories, runs and checkpoint lots, and which model each agent uses and why"></a><figcaption>Which model each agent uses, and what it costs.</figcaption></figure>
       </div>
     </div>
   </section>
@@ -177,14 +256,14 @@
     <div class="wrap cols">
       <h2 class="label">in the desktop app</h2>
       <div class="desk">
-        <p class="desk-lead">The same plugin adds a <b>Dridh</b> tab beside every session in the OpenCode desktop app (2.4 or later): your feature's stages, its documents with real diagrams, the review checklist, and Approve with the confirmation you type. It follows the app's light and dark themes. The terminal panel stays as it is; both work on the same OpenCode server.</p>
+        <p class="desk-lead">The same plugin adds two tabs beside every session in the OpenCode desktop app (2.4 or later). <b>Dridh - Feature</b>: your feature's stages, its documents with real diagrams, the review checklist, Approve with the confirmation you type, and Pause, Resume and Stop for a run. <b>Dridh - Research</b>: research sessions and their dossiers. They follow the app's light and dark themes. The terminal panel stays as it is; both work on the same OpenCode server.</p>
         <figure class="desk-video">
           <video src="assets/video/desktop-review.mp4" poster="assets/video/desktop-review.jpg" width="1120" height="800" controls muted playsinline preload="none" aria-label="Reviewing a technical design in the OpenCode desktop app: reading it with its diagrams, asking for changes, ticking the checklist and approving with the typed confirmation"></video>
           <figcaption>Recorded in the real desktop app by the same run that checks every pull request: read the design, open a diagram, ask for changes, tick the checklist, approve.</figcaption>
         </figure>
         <div class="shots three">
           <figure><a href="assets/img/desktop-design.png"><img src="assets/img/desktop-design.png" width="804" height="750" loading="lazy" alt="A technical design in the Dridh tab of the OpenCode desktop app: an outline on the left, and its architecture drawn as a real diagram"></a><figcaption>Documents read like documents: an outline, and Mermaid drawn as diagrams.</figcaption></figure>
-          <figure><a href="assets/img/desktop-approve.png"><img src="assets/img/desktop-approve.png" width="560" height="660" loading="lazy" alt="The Approve dialog: the document, its revision and checklist, and the exact phrase Dridh asks you to type"></a><figcaption>Approving still means typing Dridh's own confirmation. Agents cannot.</figcaption></figure>
+          <figure><a href="assets/img/desktop-approve.png"><img src="assets/img/desktop-approve.png" width="482" height="470" loading="lazy" alt="The Approve dialog: the document, its revision and checklist, and the exact phrase Dridh asks you to type"></a><figcaption>Approving still means typing Dridh's own confirmation. Agents cannot.</figcaption></figure>
           <figure><a href="assets/img/desktop-automation.png"><img src="assets/img/desktop-automation.png" width="752" height="397" loading="lazy" alt="The Automation card in the desktop app: post-approval automation is active; the recent decisions show a robot and Dridh for the plan-ready, run-start and lot-release decisions, and a person icon with the approver's name for the approvals"></a><figcaption>Who decided: a robot for Dridh's own checks, the name for a person.</figcaption></figure>
           <figure><a href="assets/img/desktop-overview.png"><img src="assets/img/desktop-overview.png" width="804" height="750" loading="lazy" alt="The Dridh tab: the feature in design review, whose turn it is, the documents with their status and checklist progress, and every document as a tree"></a><figcaption>Where the feature is, whose turn it is, and every document as a tree.</figcaption></figure>
           <figure><a href="assets/img/desktop-status.png"><img src="assets/img/desktop-status.png" width="480" height="290" loading="lazy" alt="The Dridh status dialog, opened from the corner badge: one thing needs attention, a repository not on this computer, with the command that fixes it"></a><figcaption>The corner badge says Ready or what needs attention, with the fix.</figcaption></figure>
@@ -229,9 +308,11 @@
         <details><summary>Can Dridh approve things itself?</summary><p>Only if you turn on <code>post_approval</code> mode, run the shipped qualification pilot with your models and sign its report off, and keep <code>dridh automation run</code> going. Then, after you approve the use cases and the design, Dridh may mark the plan ready, start the run and release lots, each recorded as a DRIDH-AUTO decision, and only when its checks pass. Anything it cannot prove waits for you. Merging and completing the feature stay yours.</p></details>
         <details><summary>What leaves my machine?</summary><p>Dridh's state and code index stay in your project, and its documents are Markdown files in <code>docs/dridh/</code> of your repository. Model calls go to whichever provider OpenCode uses. The embedding model for code search comes with the release and runs locally. Delivery to GitHub is off unless you turn it on. The daily update check asks GitHub only for Dridh's latest release.</p></details>
         <details><summary>Do I need Docker?</summary><p>In the default manual mode, no: each story's tests run in their own container when Docker is present, and on your machine otherwise (the evidence says so). <code>post_approval</code> mode requires it. Either way the container holds the story's tests; the agents themselves run as ordinary processes on your machine.</p></details>
-        <details><summary>What is Jev, and which model does it use?</summary><p>Jev is Dridh's evaluator: at each checkpoint it says how sure it is that a document or result is right. It only advises; people and Dridh's own checks decide. Choose where its advice comes from with <code>/dridh-evaluator</code>, <i>Evaluator (Jev) → Change…</i> in the desktop app, or <code>dridh jev setup</code>: OpenCode SystemOne, OpenRouter, a LiteLLM proxy, Ollama or any OpenAI-compatible server, in order of preference. Dridh stores only the name of the variable that holds a key, never the key.</p></details>
+        <details><summary>What is Jev, and which model does it use?</summary><p>Jev is Dridh's evaluator: at each checkpoint it says how sure it is that a document or result is right. It only advises; people and Dridh's own checks decide. The first time Dridh looks at a project it sets Jev up from what already works on your machine, and asks you only if nothing does. Change it any time with <code>/dridh-evaluator</code>, <i>Evaluator (Jev) → Change…</i> in the desktop app, or <code>dridh jev setup</code>: OpenCode SystemOne, OpenRouter, a LiteLLM proxy, Ollama or any OpenAI-compatible server, in order of preference. Dridh stores only the name of the variable that holds a key, never the key.</p></details>
         <details><summary>How do I know Dridh is ready?</summary><p>Run <code>dridh health</code> or <code>/dridh-health</code>, or look at the badge in the desktop app. It checks the workspace, model credentials, the evaluator, the code index, repositories and automation, and gives a fix for each problem. The panels also show whether Dridh is working or idle, and how far discovery has got. Nothing starts by itself: the Coordinator asks before it starts a feature.</p></details>
         <details><summary>How does Dridh update?</summary><p>By itself. Once a day, when OpenCode starts, Dridh checks for a newer stable release. One that opens the same projects installs on its own, while no Dridh work is running. One that could not open your current projects is not installed: Dridh tells you once, and you run <code>dridh update</code> when your work is done. <code>dridh update off</code> stops automatic updates, and <code>dridh update rollback</code> puts the previous version back.</p></details>
+        <details><summary>What does the Researcher do?</summary><p>It answers a question with evidence before you decide: why something in your code behaves as it does, which option to choose, whether something is feasible, or what the market offers. Dridh captures the evidence itself, from your code and its Git history, or from the web through its own SearXNG, which it runs on your machine with no setup (or Brave, Tavily or Exa if you prefer). The Researcher is a read-only agent that analyses what Dridh captured; Dridh checks every quote against its source and every number with its own calculator, and scores comparisons itself. Jev may advise on the dossier, apart from it. You approve, ask for changes or reject it, by typed confirmation, and the findings you accept can feed a feature's use cases and design. Start with <code>/dridh-research</code> or <i>Start research</i> in the desktop app.</p></details>
+        <details><summary>Can I pause work and pick it up later?</summary><p>Yes. Pause a feature's execution run with <code>/dridh-run-pause</code>, the Pause button on the Execution card, or <code>dridh execute pause</code>: no new story starts, the agents at work stop within seconds, and their worktrees and commits are kept. Resume carries on where it stopped. Stop ends a run for good. Automation and research sessions pause and resume the same way.</p></details>
         <details><summary>Which platforms are supported?</summary><p>Linux and macOS with OpenCode 2.2.5 or later; the desktop app panel needs OpenCode 2.4 or later (approving from it needs macOS or Linux). OpenCode's browser version does not load plugin panels yet. Every change is tested on the newest OpenCode release and on the oldest supported one. Windows is not supported. Dridh is pre-1.0.</p></details>
       </div>
     </div>

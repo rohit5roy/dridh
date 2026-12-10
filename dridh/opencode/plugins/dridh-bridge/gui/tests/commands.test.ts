@@ -1,7 +1,7 @@
 // Which commands the desktop panel may run, and how replies cross from the main process to the window.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { CONFIRM, failure, permitted, pythonFromShebang, READ, readReply, RECORD, SLOW, success } from "../src/commands.ts"
+import { CONFIRM, failure, permitted, permittedRecord, pythonFromShebang, READ, readReply, RECORD, SLOW, success } from "../src/commands.ts"
 
 test("views, records and decisions are each limited to their own commands", () => {
   assert.ok(permitted(READ, ["ui", "state"]))
@@ -85,4 +85,26 @@ test("the status card may run the full health check, and start a feature or disc
   for (const args of [["feature", "complete", "x"], ["ideator", "approve", "s"], ["ideator", "generate", "s"], ["health"], ["doctor"]]) {
     assert.ok(![READ, RECORD].some((list) => permitted(list, args)), args.join(" "))
   }
+})
+
+test("research stop, resume and close are records; decisions only with the person's typed confirmation", () => {
+  for (const action of ["stop", "resume", "close"]) assert.equal(permitted(RECORD, ["research", action, "RS-001"]), true)
+  for (const action of ["approve", "reject", "request-changes"]) {
+    assert.equal(permitted(RECORD, ["research", action, "RS-001"]), false)  // never as a plain record
+    assert.equal(permitted(CONFIRM, ["research", action, "RS-001", "--reviewer", "Ada"]), true)  // typed confirmation
+  }
+  for (const action of ["confirm", "accept", "owner", "prune"]) {  // the rest stays in the terminal
+    assert.equal(permitted(RECORD, ["research", action, "RS-001"]), false)
+    assert.equal(permitted(CONFIRM, ["research", action, "RS-001"]), false)
+  }
+})
+
+test("a feature's run and automation can be paused, resumed and stopped; a run resumes only in the background", () => {
+  for (const args of [["execute", "pause", "run-1"], ["execute", "stop", "run-1"], ["execute", "resume", "run-1", "--background"],
+    ["automation", "pause", "orders"], ["automation", "resume", "orders"], ["automation", "stop", "orders"]]) {
+    assert.ok(permittedRecord(args), args.join(" "))
+  }
+  assert.ok(!permittedRecord(["execute", "resume", "run-1"]), "a foreground resume would keep the panel waiting for hours")
+  assert.ok(!permittedRecord(["execute", "start", "orders"]), "starting a run needs its typed confirmation")
+  assert.ok(!permittedRecord(["execute", "pause", "run-1", "--project", "/elsewhere"]), "the project is the session's")
 })

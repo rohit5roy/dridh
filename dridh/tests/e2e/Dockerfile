@@ -75,6 +75,10 @@ COPY --from=build /dist/ /opt/dridh/wheels/
 RUN /opt/dridh/venv/bin/pip install --no-cache-dir /opt/dridh/wheels/*.whl \
  && /opt/dridh/venv/bin/pip install --no-cache-dir "pillow==13.0.0" \
  && /opt/dridh/venv/bin/dridh --version
+# glow renders Dridh's documents in the terminal panel (dridh install also installs it when missing); pinned and
+# checksum-verified by the same code as dridh install.
+COPY dridh/src/dridh/install/glow.py /tmp/glow.py
+RUN python3 /tmp/glow.py --into /usr/local/bin && glow --version && rm /tmp/glow.py
 COPY --from=opencode /opt/opencode-cli /opt/opencode-cli
 COPY dridh/tests/e2e /opt/e2e
 

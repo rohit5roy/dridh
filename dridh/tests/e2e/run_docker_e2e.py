@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import uuid
@@ -121,6 +122,7 @@ def run_e2e(evidence_root: Path, run_id: str) -> int:
                     "--network", "none", "--memory", "4g", "--pids-limit", "1024",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
                     "--env", f"E2E_RUN_ID={run_id}",
+                    *(["--env", "E2E_TUI_RECORD=1"] if os.environ.get("E2E_TUI_RECORD") else []),
                     image,
                 ],
                 timeout=SCENARIO_TIMEOUT_SECONDS,

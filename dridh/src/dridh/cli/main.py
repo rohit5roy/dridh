@@ -103,7 +103,7 @@ PROJECT_OPTION = typer.Option(
     help="Workspace root (the project that holds .opencode/dridh/). Default: the nearest directory at or above the current one "
          "that holds a Dridh workspace, else the nearest Git root, else the current directory.",
 )
-CONFIG_DIR_OPTION = typer.Option(None, "--config-dir", help="OpenCode configuration directory. Defaults to OPENCODE_CONFIG_DIR or ~/.config/opencode.")
+CONFIG_DIR_OPTION = typer.Option(None, "--config-dir", help="OpenCode configuration directory. Defaults to OpenCode's own: OPENCODE_CONFIG_DIR, $XDG_CONFIG_HOME/opencode or ~/.config/opencode.")
 CONFIG_FILE_OPTION = typer.Option(None, "--config-file", help="opencode.json or opencode.jsonc, when both exist.")
 DRY_RUN_OPTION = typer.Option(False, "--dry-run", help="Show the exact changes without writing anything.")
 FORCE_OPTION = typer.Option(False, "--force", help="Replace or remove files Dridh does not manage. Originals are backed up first.")
@@ -363,6 +363,25 @@ def _workspace_models(info: Any) -> dict[str, Any]:
         return {}
 
 
+def _glow(dry_run: bool) -> tuple[str | None, dict[str, Any]]:
+    """glow for the terminal panel's reader: found, or installed now (never on a dry run). Without it the reader shows
+    raw Markdown, so an install that cannot provide it stops here and says how to fix it."""
+    from dridh.install import glow
+
+    found = glow.find()
+    if found or dry_run:
+        return found, {"path": found, "installed": False} if found else {"path": None, "will_install": glow.GLOW_VERSION}
+    try:
+        path, installed = glow.ensure()
+    except glow.GlowUnavailable as exc:
+        typer.echo(json.dumps({"ok": False, "error": {
+            "code": "GLOW_UNAVAILABLE", "message": f"glow (document rendering in the terminal panel) is missing: {exc}",
+            "recovery": "Install glow (https://github.com/charmbracelet/glow), or set DRIDH_GLOW to its path, then run this again."}}),
+            err=True)
+        raise typer.Exit(EXIT_PREREQUISITE_MISSING) from exc
+    return path, {"path": path, "installed": installed}
+
+
 @app.command("install")
 def install_command(
     config_dir: str | None = CONFIG_DIR_OPTION,
@@ -374,17 +393,19 @@ def install_command(
     """Install the Dridh plugin, agent profiles and plugins entry into the OpenCode configuration."""
 
     layout = resolve_layout(config_dir, config_file)
+    glow_path, glow_info = _glow(dry_run)
     plan = plan_install(
         layout,
         plugin_source=default_plugin_source(),
         agent_source=default_agent_source(),
         strip_comments=strip_comments,
+        glow=glow_path,
     )
     if dry_run:
-        _emit({"mode": "dry-run", "changed": bool(plan.changes), "plan": plan.to_dict()})
+        _emit({"mode": "dry-run", "changed": bool(plan.changes), "plan": plan.to_dict(), "glow": glow_info})
         return
     result = apply_install(plan, force=force)
-    _emit({"mode": "apply", **result, "plan": plan.to_dict()})
+    _emit({"mode": "apply", **result, "plan": plan.to_dict(), "glow": glow_info})
 
 
 @app.command("upgrade")
@@ -412,18 +433,20 @@ def upgrade_command(
             err=True,
         )
         raise typer.Exit(EXIT_PREREQUISITE_MISSING)
+    glow_path, glow_info = _glow(dry_run)
     plan = plan_install(
         layout,
         plugin_source=default_plugin_source(),
         agent_source=default_agent_source(),
         strip_comments=strip_comments,
+        glow=glow_path,
     )
     versions = {"from_version": previous.get("dridh_version"), "to_version": dridh.__version__}
     if dry_run:
-        _emit({"mode": "dry-run", **versions, "changed": bool(plan.changes), "plan": plan.to_dict()})
+        _emit({"mode": "dry-run", **versions, "changed": bool(plan.changes), "plan": plan.to_dict(), "glow": glow_info})
         return
     result = apply_install(plan, force=force)
-    _emit({"mode": "apply", **versions, **result, "plan": plan.to_dict()})
+    _emit({"mode": "apply", **versions, **result, "plan": plan.to_dict(), "glow": glow_info})
 
 
 update_app = typer.Typer(
@@ -432,6 +455,32 @@ update_app = typer.Typer(
          "and install the newest release (asking first when it would not open your current projects).",
     invoke_without_command=True)
 app.add_typer(update_app, name="update")
+recovery_app = typer.Typer(help="Recover a project after an interrupted Dridh upgrade.", no_args_is_help=True)
+app.add_typer(recovery_app, name="recovery")
+
+
+@recovery_app.command("migration")
+def recovery_migration(
+    continue_: bool = typer.Option(False, "--continue", help="Accept the database as it is now as the upgrade's new "
+                                                             "starting point, after every check passes and a typed "
+                                                             "confirmation; the original backup is kept."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """After an interrupted upgrade whose database changed since: restore the backup (`dridh restore`) or continue."""
+    from dridh.state.migrations import continue_after_changed_hash, read_intent
+    from dridh.workspace.layout import open_workspace as _open
+    from dridh.workspace.lock import WorkspaceLock
+
+    _update_human_only()
+    info = _open(_project(project))
+    intent = read_intent(info.state_db)
+    if not continue_:
+        _emit({"interrupted_upgrade": intent is not None, "intent": intent,
+               "next": "dridh recovery migration --continue, or dridh restore <backup> <new folder>" if intent else None})
+        return
+    with WorkspaceLock(info.root, "exclusive"):
+        result = continue_after_changed_hash(info.state_db, info.workspace_id, info.workspace_id, _confirm, _operator())
+    _emit(result)
 
 
 def _update_human_only() -> None:
@@ -443,7 +492,7 @@ def _update_human_only() -> None:
 
 def _update_result(result: dict[str, Any]) -> None:
     _emit(result, "update")
-    if result.get("ok") is False and result.get("action") in ("failed", "busy", "offline"):
+    if result.get("ok") is False and result.get("action") in ("failed", "busy", "offline", "refused"):
         raise typer.Exit(EXIT_PREREQUISITE_MISSING)
 
 
@@ -500,17 +549,27 @@ def update_on() -> None:
 
 
 @update_app.command("rollback")
-def update_rollback(yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask first.")) -> None:
-    """Put back the version the last update replaced; the newer one is not installed again automatically."""
+def update_rollback(
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask first."),
+    discard_changes: bool = typer.Option(False, "--discard-changes",
+                                         help="Also roll back projects that changed since this version upgraded them. "
+                                              "Their newer state is moved aside (state-discarded-…), never deleted, after "
+                                              "a typed confirmation naming each project."),
+) -> None:
+    """Put back the version the last update replaced; the newer one is not installed again automatically.
+
+    Projects this version upgraded are restored from their pre-migration backups as one unit, only when every one is
+    unchanged since (or with --discard-changes) and every backup verifies. An interrupted rollback resumes here."""
     from dridh import updates
 
     _update_human_only()
     previous = updates.status().get("previous")
-    if previous and not yes:
+    resuming = updates.rollback_intent_path(updates.config_dir()).exists()
+    if previous and not yes and not resuming:
         if not sys.stdin.isatty() or not typer.confirm(f"Replace Dridh {dridh.__version__} with {previous}?", default=False):
             _emit({"ok": False, "action": "cancelled", "version": dridh.__version__, "reason": "nothing was changed"}, "update")
             return
-    _update_result(updates.rollback())
+    _update_result(updates.rollback(discard_changes=discard_changes, confirm=_confirm))
 
 
 @app.command("uninstall")
@@ -2316,10 +2375,15 @@ def restore_command(backup: Path = typer.Option(..., "--backup", help="Dridh bac
 
 @app.command("integrity")
 def integrity_command(project: str = PROJECT_OPTION) -> None:
-    """Check SQLite, foreign-key and event-ledger integrity for a workspace."""
+    """Check SQLite, foreign-key and event-ledger integrity for a workspace, and every research capture against its hash."""
+    from dridh.research.evidence import verify_store
     from dridh.state.backup import integrity_check
     info = _workspace(project)
     verdict = integrity_check(info.state_db)
+    if verdict["ok"]:
+        with StateStore(info.state_db, info.workspace_id) as store:
+            research = verify_store(store.read(), info)
+        verdict = {**verdict, "research": research, "ok": research["ok"]}
     _emit(verdict)
     if not verdict["ok"]:
         raise typer.Exit(code=1)
@@ -2419,12 +2483,41 @@ def execute_start(
 def execute_resume(
     run_id: str,
     model: str = typer.Option("", "--model"),
+    background: bool = typer.Option(False, "--background", help="Drive the run in a background process (its output goes to "
+                                    "a log file) and return at once, as the desktop app does."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Resume a paused run (for example after a review), or recover a run whose process died, and drive it again."""
+    """Resume a paused run (paused by you, or for a review), or recover a run whose process died, and drive it again."""
     controller = _controller(project, model or None)
     controller.resume(run_id, actor=_operator())
+    if background:
+        _emit(_drive_in_background(controller, run_id, model, project))
+        return
     _emit(asyncio.run(controller.drive(run_id)))
+
+
+def _drive_in_background(controller: Any, run_id: str, model: str, project: str | None) -> dict[str, Any]:
+    """A detached `dridh execute resume` drives the now running run; it recovers it as a run whose driver is gone. Its
+    driver lock keeps a second driver out; its output goes to the workspace's logs."""
+    import os
+    import subprocess
+
+    info = _workspace(project)
+    log = Path(info.root) / "logs" / f"run-{run_id}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    argv = [sys.executable, "-m", "dridh", "execute", "resume", run_id, "--project", str(info.project_root),
+            *(["--model", model] if model else [])]
+    with log.open("a", encoding="utf-8") as out:
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,  # noqa: S603
+                         cwd=info.project_root, start_new_session=True, env={**os.environ, "DRIDH_OUTPUT": "json"})
+    return {**controller.status(run_id), "driving": "background", "log": str(log)}
+
+
+@execute_app.command("pause")
+def execute_pause(run_id: str, project: str = PROJECT_OPTION) -> None:
+    """Pause a running run: no story starts, the agents at work are interrupted within seconds (their worktrees and
+    commits are kept), and `dridh execute resume` continues where it stopped. Unlike stop, nothing ends."""
+    _emit(_controller(project).pause(run_id, actor=_operator()))
 
 
 @execute_app.command("status")
@@ -2787,7 +2880,7 @@ def recovery_restore(
 
 @app.command("health")
 def health_command(
-    live: bool = typer.Option(False, "--live", help="Also send Jev's first provider one tiny sample question (no project data)."),
+    live: bool = typer.Option(False, "--live", help="Also send Jev's first provider and the web search provider one tiny sample question each (no project data)."),
     quick: bool = typer.Option(False, "--quick", help="Local checks only: skip git, Docker and OpenCode."),
     project: str = PROJECT_OPTION,
 ) -> None:
@@ -2802,6 +2895,62 @@ jev_app = typer.Typer(
          "people and Dridh's own checks decide.",
     no_args_is_help=True)
 app.add_typer(jev_app, name="jev")
+
+
+searxng_app = typer.Typer(help="Dridh's own SearXNG: web search without setup (127.0.0.1 only; Docker, or a native install).",
+                          no_args_is_help=True)
+app.add_typer(searxng_app, name="searxng")
+
+
+@searxng_app.command("install")
+def searxng_install(native: bool = typer.Option(False, "--native", help="Install it natively, without Docker.")) -> None:
+    """Prepare it ahead of the first web search: the pinned Docker image, or the pinned source natively."""
+    from dridh.research import searxng_local
+
+    _emit(searxng_local.install(native=native), "searxng")
+
+
+@searxng_app.command("start")
+def searxng_start() -> None:
+    """Start it now (a web search also starts it); it stops by itself after 30 idle minutes."""
+    from dridh.research import searxng_local
+
+    url = searxng_local.ensure_running()
+    _emit({**searxng_local.status(), "detail": f"Dridh's SearXNG is answering at {url}."}, "searxng")
+
+
+@searxng_app.command("stop")
+def searxng_stop() -> None:
+    """Stop it; the next web search starts it again."""
+    from dridh.research import searxng_local
+
+    _emit({**searxng_local.stop(), "detail": "Dridh's SearXNG is stopped; the next web search starts it again."}, "searxng")
+
+
+@searxng_app.command("status")
+def searxng_status() -> None:
+    """How it would run here (Docker or native), whether it is ready, and whether it is running."""
+    from dridh.research import searxng_local
+
+    _emit(searxng_local.status(), "searxng")
+
+
+@searxng_app.command("first-run")
+def searxng_first_run(again: bool = typer.Option(False, "--again", help="Check again even if it worked before."),
+                      project: str = PROJECT_OPTION) -> None:
+    """At the first health check: start the project's web search if needed and run one real search (nothing about the
+    project), so research can search the web from the start, or say what to do."""
+    from dridh.research import searxng_local
+
+    _emit(searxng_local.first_run(_workspace(project), again=again), "searxng-first-run")
+
+
+@searxng_app.command("watch", hidden=True)
+def searxng_watch() -> None:
+    """Run by Dridh beside its SearXNG: stops it once it has been idle, then exits."""
+    from dridh.research import searxng_local
+
+    searxng_local.watch()
 
 
 def _jev_human_only() -> None:
@@ -2831,6 +2980,16 @@ def jev_status(project: str = PROJECT_OPTION) -> None:
     from dridh.jev import providers
 
     _emit(providers.status(_workspace(project)), "jev-status")
+
+
+@jev_app.command("first-run")
+def jev_first_run(again: bool = typer.Option(False, "--again", help="Look again even if this project was set up or asked before."),
+                  project: str = PROJECT_OPTION) -> None:
+    """At the first health check: set Jev up from what already works here (a SystemOne key that answers is saved), or
+    say what was found so the panel can ask the person, once. Sends only sample text, never project data."""
+    from dridh.jev import providers
+
+    _emit(providers.first_run(_workspace(project), again=again), "jev-first-run")
 
 
 @jev_app.command("check")
@@ -3095,3 +3254,51 @@ def automation_pilot(
     from dridh.automation.pilot import run_pilot
 
     _emit(run_pilot(_workspace(project), corpus, output))
+
+
+from dridh.cli.research_cli import research_app  # noqa: E402
+
+app.add_typer(research_app, name="research")
+
+
+@ui_app.command("research")
+def ui_research(project: str = PROJECT_OPTION) -> None:
+    """Every research session's status and what this installation can research, for the panels (§8.4)."""
+    from dridh.research import sessions
+    from dridh.state.store import StateStore as _Store
+    from dridh.ui.state import dump
+
+    info = _workspace(project)
+    with _Store(info.state_db, info.workspace_id) as store:
+        typer.echo(dump({"sessions": sessions.list_sessions(store.read()), "capabilities": sessions.capabilities(info)}))
+
+
+@ui_app.command("research-dossier")
+def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJECT_OPTION) -> None:
+    """A session's latest dossier for the panels' reader: its text, status, staleness and the decision commands."""
+    from dridh.research import dossier as dossiers
+    from dridh.research import sessions
+    from dridh.state.store import StateStore as _Store
+    from dridh.ui.state import dump
+
+    info = _workspace(project)
+    with _Store(info.state_db, info.workspace_id) as store:
+        connection = store.read()
+        latest = dossiers.latest_dossier(connection, session)
+        status = sessions.status(connection, session, info)
+    text = (info.project_root / latest["path"]).read_text(encoding="utf-8") if latest and (info.project_root / latest["path"]).is_file() else ""
+    if text:  # Jev's advice follows the dossier as its own section; the decision still binds only the dossier file
+        from dridh.research import review as _review
+
+        text += _review.review_markdown(status.get("review"))
+    sections = [{"title": line.lstrip("#").strip(), "level": len(line) - len(line.lstrip("#")), "line": number}
+                for number, line in enumerate(text.splitlines(), start=1) if line.startswith("#")]
+    commands = ([f"dridh research approve {session} --reviewer <your name>",
+                 f"dridh research request-changes {session} --reviewer <your name> --reason \"...\"",
+                 f"dridh research reject {session} --reviewer <your name> --reason \"...\""]
+                if latest and latest["status"] == "IN_REVIEW" else [])
+    from dridh.ui.mermaid import render_markdown
+
+    display, drawn, kept = render_markdown(text)  # the terminal reader: Mermaid drawn as text, as for feature documents
+    typer.echo(dump({"session": status, "dossier": latest, "text": text, "display": display,
+                     "diagrams": {"drawn": drawn, "source_only": kept}, "sections": sections, "commands": commands}))

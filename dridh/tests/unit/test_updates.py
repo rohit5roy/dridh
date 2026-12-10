@@ -22,17 +22,20 @@ class Fake:
     """GitHub, the shell and the process list, recorded."""
 
     def __init__(self, files: dict[str, bytes | None] | None = None, *, installs: str | None = None, embeddings: bool = True,
-                 running: list[list[str]] | None = None, install_exit: int = 0) -> None:
+                 running: list[list[str]] | None = None, install_exit: int = 0, configures: bool = True) -> None:
         self.files = files or {}
         self.installs = installs  # the version `dridh --version` reports after install.sh ran
         self.embeddings = embeddings
         self.running = running or []
         self.install_exit = install_exit
+        self.configures = configures  # whether install.sh got as far as `dridh install` (OpenCode's configuration)
         self.calls: list[list[str]] = []
         self.fetched: list[str] = []
         self.slept = 0
         self.installed_version: str | None = None
         self.latest: str | None = None  # where GitHub's latest-release link leads (None: offline)
+        self.prepared: list[str] = []  # the dridh prefixes asked to prepare SearXNG after an update
+        self.searxng_set_up = False
 
     def fetch(self, url: str) -> bytes | None:
         self.fetched.append(url)
@@ -41,8 +44,16 @@ class Fake:
     def run(self, args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(args))
         if args[0] == "bash":
-            if self.install_exit == 0:
+            if self.install_exit == 0 or not self.configures:
                 self.installed_version = self.installs
+            if self.install_exit == 0 and self.configures and self.installs:
+                from dridh.install.installer import MANIFEST_SCHEMA, MANIFEST_VERSION, resolve_layout
+
+                manifest = resolve_layout(Path(args[args.index("--config-dir") + 1])).manifest
+                kept = json.loads(manifest.read_text()) if manifest.is_file() else {}
+                manifest.parent.mkdir(parents=True, exist_ok=True)
+                manifest.write_text(json.dumps({"files": {}, **kept, "schema": MANIFEST_SCHEMA, "schema_version": MANIFEST_VERSION,
+                                                "dridh_version": self.installs}))
             return subprocess.CompletedProcess(args, self.install_exit, "installed\n", "")
         if args[-1] == "--version":
             reported = self.installed_version or dridh.__version__
@@ -56,8 +67,12 @@ class Fake:
         def sleep(_seconds: float) -> None:
             self.slept += 1
 
+        def prepare(prefix: str) -> bool:
+            self.prepared.append(prefix)
+            return self.searxng_set_up
+
         return updates.Runtime(fetch=self.fetch, run=self.run, processes=self.processes, sleep=sleep, clock=lambda: clock,
-                               installed=lambda: release, latest=lambda: self.latest, prefix="/opt/dridh-tool")
+                               installed=lambda: release, latest=lambda: self.latest, prefix="/opt/dridh-tool", prepare=prepare)
 
     @property
     def install_runs(self) -> list[list[str]]:
@@ -98,8 +113,66 @@ def test_a_release_is_safe_only_when_it_opens_the_same_projects_and_speaks_the_s
 
 
 def test_this_release_describes_what_the_release_workflow_publishes() -> None:
+    from dridh.state.migrations import MIN_MIGRATABLE_SCHEMA
+
     assert updates.this_release() == {"version": dridh.__version__, "schema_version": STATE_SCHEMA_VERSION,
-                                      "bridge_protocol": dridh.BRIDGE_PROTOCOL_VERSION}
+                                      "bridge_protocol": dridh.BRIDGE_PROTOCOL_VERSION,
+                                      "min_migratable_schema": MIN_MIGRATABLE_SCHEMA, "migrations": "automatic"}
+
+
+HERE = STATE_SCHEMA_VERSION
+BRIDGE = dridh.BRIDGE_PROTOCOL_VERSION
+
+
+@pytest.mark.parametrize(("release", "verdict"), [
+    # no release.json at all, or one a release published before release.json existed
+    (None, updates.UNKNOWN),
+    ({"version": "0.14.0"}, updates.UNKNOWN),
+    # a required field missing or invalid
+    ({"version": "0.14.0", "bridge_protocol": BRIDGE}, updates.UNKNOWN),
+    ({"version": "0.14.0", "schema_version": HERE}, updates.UNKNOWN),
+    ({"version": "0.14.0", "schema_version": "21", "bridge_protocol": BRIDGE}, updates.UNKNOWN),
+    ({"version": "0.14.0", "schema_version": True, "bridge_protocol": BRIDGE}, updates.UNKNOWN),
+    ({"version": 14, "schema_version": HERE, "bridge_protocol": BRIDGE}, updates.UNKNOWN),
+    # never a downgrade, whatever else it says
+    ({"version": "0.14.0", "schema_version": HERE - 1, "bridge_protocol": BRIDGE}, updates.BREAKING),
+    ({"version": "0.14.0", "schema_version": HERE - 1, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE - 1,
+      "migrations": "automatic"}, updates.BREAKING),
+    # legacy releases (neither optional field): today's exact-match rule
+    ({"version": "0.14.0", "schema_version": HERE, "bridge_protocol": BRIDGE}, updates.SAFE),
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE}, updates.BREAKING),
+    ({"version": "0.14.0", "schema_version": HERE, "bridge_protocol": BRIDGE + 1}, updates.BREAKING),
+    # migration-aware releases
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE,
+      "migrations": "automatic"}, updates.SAFE),
+    ({"version": "0.14.0", "schema_version": HERE, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE,
+      "migrations": "automatic"}, updates.SAFE),
+    ({"version": "0.14.0", "schema_version": HERE + 2, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE + 1,
+      "migrations": "automatic"}, updates.BREAKING),  # cannot upgrade this install's projects
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE,
+      "migrations": "manual"}, updates.BREAKING),
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE + 1, "min_migratable_schema": HERE,
+      "migrations": "automatic"}, updates.BREAKING),
+    # incomplete or invalid migration metadata
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE}, updates.UNKNOWN),
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "migrations": "automatic"}, updates.UNKNOWN),
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "min_migratable_schema": "20",
+      "migrations": "automatic"}, updates.UNKNOWN),
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE + 2,
+      "migrations": "automatic"}, updates.UNKNOWN),  # a range the wrong way round
+    ({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE, "min_migratable_schema": HERE,
+      "migrations": "sometimes"}, updates.UNKNOWN),
+])
+def test_the_update_decision_matrix(release: dict | None, verdict: str) -> None:
+    assert updates.compatibility(release)[0] == verdict
+
+
+def test_a_migrating_release_installs_itself_automatically(base: Path) -> None:
+    files = {LATEST: json.dumps({"version": "0.14.0", "schema_version": HERE + 1, "bridge_protocol": BRIDGE,
+                                 "min_migratable_schema": HERE, "migrations": "automatic"}).encode(),
+             updates.release_url("v0.14.0", "install.sh"): b"#!/bin/bash\n"}
+    fake = Fake(files, installs="0.14.0")
+    assert updates.auto(base, fake.runtime(), environ=NO_ENV)["action"] == "updated"
 
 
 # ------------------------------------------------------------------------------------------------ automatic
@@ -108,12 +181,22 @@ def test_this_release_describes_what_the_release_workflow_publishes() -> None:
 def test_a_safe_newer_release_installs_itself_with_its_own_install_script(base: Path) -> None:
     fake = Fake(release_files("0.13.1"), installs="0.13.1")
     result = updates.auto(base, fake.runtime(), environ=NO_ENV)
-    assert result == {"action": "updated", "from": "0.13.0", "version": "0.13.1"}
+    assert result == {"action": "updated", "from": "0.13.0", "version": "0.13.1", "searxng_preparing": False}
+    assert fake.prepared == ["/opt/dridh-tool"]  # the new release's dridh, after it is installed
     (args,) = fake.install_runs
-    assert args[2:] == ["--release", "v0.13.1", "--no-glow", "--config-dir", str(base)]
+    assert args[2:] == ["--release", "v0.13.1", "--config-dir", str(base)]  # glow too, before Dridh is replaced
     state = updates.load_state(base)
     assert state["previous"] == "0.13.0" and state["updated_at"] and state["pending"] is None
     assert (base / "dridh" / "update.log").read_text().startswith("$ bash ")
+
+
+def test_an_update_that_replaced_the_command_but_not_opencodes_configuration_is_not_a_success(base: Path) -> None:
+    """install.sh can stop after replacing the dridh command and before `dridh install` updates the plugin and agents
+    (for example when glow cannot be installed). The command alone reporting the new version is half an update."""
+    fake = Fake(release_files("0.13.1"), installs="0.13.1", install_exit=3, configures=False)
+    result = updates.auto(base, fake.runtime(), environ=NO_ENV)
+    assert result["action"] != "updated"
+    assert "dridh upgrade" in json.dumps(result) and "configuration is still at" in json.dumps(result)
 
 
 def test_without_fastembed_the_update_keeps_it_that_way(base: Path) -> None:
@@ -289,3 +372,48 @@ def test_one_updater_at_a_time(tmp_path: Path) -> None:
 def test_health_reports_the_version_and_that_updates_are_automatic(base: Path) -> None:
     state, detail, _fix = updates.health_check(base, NO_ENV)
     assert state == "ok" and "Dridh 0.13.0" in detail and "automatically" in detail
+
+
+def test_a_successful_update_prepares_the_new_releases_searxng_in_the_background(base: Path) -> None:
+    fake = Fake(release_files("0.13.1"), installs="0.13.1")
+    fake.searxng_set_up = True
+    assert updates.auto(base, fake.runtime(), environ=NO_ENV)["searxng_preparing"] is True
+    fake.prepared.clear()
+    failed = Fake(release_files("0.13.1"), installs="0.13.1")
+    failed.install_exit = 1
+    assert updates.auto(base, failed.runtime(), environ=NO_ENV)["action"] == "failed" and failed.prepared == []
+
+
+def test_preparing_searxng_runs_the_new_dridh_only_where_searxng_was_set_up(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import time
+
+    monkeypatch.setenv("DRIDH_SEARXNG_HOME", str(tmp_path / "searxng"))
+    prefix = tmp_path / "tool"
+    (prefix / "bin").mkdir(parents=True)
+    seen = tmp_path / "seen.txt"
+    (prefix / "bin" / "dridh").write_text(f'#!/bin/sh\necho "$@" > {seen}\n')
+    (prefix / "bin" / "dridh").chmod(0o755)
+    assert updates.prepare_searxng(str(prefix)) is False and not seen.exists()  # never set up (install.sh --no-searxng)
+    from dridh.research import searxng_local
+
+    searxng_local.ensure_settings()
+    assert updates.prepare_searxng(str(prefix)) is True
+    for _ in range(50):
+        if seen.exists():
+            break
+        time.sleep(0.1)
+    assert seen.read_text().strip() == "searxng install"
+
+
+def test_a_script_that_knows_no_searxng_is_told_to_leave_it_to_the_background_and_an_older_one_is_not(base: Path) -> None:
+    """The release's install.sh would prepare SearXNG itself; the update does that after, in the background. A rollback
+    runs an older install.sh, which would refuse a flag it does not know."""
+    files = release_files("0.13.1")
+    files[updates.release_url("v0.13.1", "install.sh")] = b"#!/bin/bash\n# --no-searxng   do not prepare Dridh's SearXNG\n"
+    fake = Fake(files, installs="0.13.1")
+    assert updates.auto(base, fake.runtime(), environ=NO_ENV)["action"] == "updated"
+    assert fake.install_runs[0][-1] == "--no-searxng"
+    older = Fake(release_files("0.13.2"), installs="0.13.2")
+    assert updates.update_now(base, older.runtime())["action"] == "updated"
+    (run,) = older.install_runs
+    assert "--no-searxng" not in run

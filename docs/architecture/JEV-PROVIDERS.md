@@ -44,6 +44,16 @@ With no list at all, the built-in default is used: OpenCode SystemOne, configure
 - each evaluation records `confidence_basis: self_reported` (SystemOne records `model_probabilities`), and
 - the readiness thresholds, which were calibrated on SystemOne, may flag differently. Jev stays advisory either way.
 
+## Set up at the first health check
+
+The first time a panel opens a project, Dridh sets Jev up from what already works on this machine
+(`dridh jev first-run`). A SystemOne key in the environment (`OPENCODE_PROVIDER_CREDENTIAL` or `DRIDH_JEV_API_KEY`) is
+tested with sample text and, when it answers, saved as the first choice. A provider that needs a model chosen
+(`OPENROUTER_API_KEY`, or Ollama or LiteLLM running on this machine) is found and offered, never chosen for you. When
+nothing answers, the desktop app opens the evaluator picker once, listing what was found, and the terminal panel shows
+the same as a notice with `/dridh-evaluator`. "Not now" keeps the fixed fallback; the health check keeps the way to
+choose. `dridh jev first-run --again` looks again. Only sample text is ever sent while setting up.
+
 ## Changing it
 
 | Where | What |

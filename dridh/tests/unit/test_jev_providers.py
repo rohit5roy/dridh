@@ -338,3 +338,32 @@ def test_the_reason_names_the_provider_that_is_answering_instead(workspace, monk
     state = jev_providers.status(workspace)
     assert state["needs_choice"] is True and state["covered_by_fallback"] is True
     assert "gateway is answering instead" in state["reason"]
+
+
+def test_opencode_gateway_requests_carry_its_session_header_and_others_do_not() -> None:
+    """OpenCode's gateways (Zen, OpenCode Go) refuse a chat request without `x-opencode-session` (HTTP 400
+    MissingSessionID): a person's OpenCode Go subscription could not answer Jev. Only that host gets the header."""
+    sent: list[dict[str, str]] = []
+
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def read(self, _limit: int) -> bytes:
+            return json.dumps({"choices": [{"message": {"role": "assistant", "content": json.dumps(GOOD)}}]}).encode()
+
+    def opener(request, timeout):  # noqa: ARG001
+        sent.append({k.lower(): v for k, v in request.header_items()})
+        return Reply()
+
+    for base_url in ("https://opencode.ai/zen/go/v1", "https://openrouter.ai/api/v1"):
+        outcome = JevClient(base_url=base_url, model="beam-contributor", api_key="synthetic-jev-provider-key-4d2b81",
+                            kind="openai_compatible", name="judge", opener=opener, sleep=lambda _s: None).evaluate(
+            "Plan is complete.", QUESTIONS, fallback)
+        assert outcome.status is JevStatus.ANSWERED
+    gateway, other = sent
+    assert gateway["x-opencode-session"].startswith("dridh-jev-") and "x-opencode-session" not in other
+    assert gateway["authorization"] == other["authorization"] == "Bearer synthetic-jev-provider-key-4d2b81"

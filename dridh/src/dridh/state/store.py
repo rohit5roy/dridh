@@ -25,9 +25,9 @@ from typing import Any
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.common.redaction import redact
 
-# Dridh supports workspaces created by this version only: a database at any other version is refused before
-# anything writes to it (no migration from earlier releases).
-STATE_SCHEMA_VERSION = 20
+# The database version this Dridh writes. An older database from MIN_MIGRATABLE_SCHEMA onwards is upgraded the first
+# time it is opened (dridh.state.migrations); anything else is refused before anything writes to it.
+STATE_SCHEMA_VERSION = 21
 GENESIS_HASH = "0" * 64
 
 # execution/Git, Code Reacher and Jev canonical records.
@@ -769,11 +769,23 @@ def busy_error(waited_ms: int) -> DridhError:
     )
 
 
+class RecordedRefusal(DridhError):
+    """A refusal that recorded why before refusing (a research session paused at a budget limit, an execution settled
+    as outcome unknown). Raised only before the refused operation has written anything: the transaction commits the
+    recorded state, then the refusal propagates."""
+
+
 def unsupported_version(found: str | None) -> DridhError:
+    if found is not None and str(found).isdigit() and int(found) > STATE_SCHEMA_VERSION:
+        from dridh.state.migrations import too_new_error
+
+        return too_new_error(int(found))
+    from dridh.state.migrations import MIN_MIGRATABLE_SCHEMA
+
     return DridhError(
         ErrorCode.SCHEMA_UNSUPPORTED,
-        "This workspace was created by an unsupported Dridh version. Dridh supports workspaces created by this version "
-        "only; older workspace state is not migrated and cannot be resumed.",
+        "This workspace was created by an unsupported Dridh version. Dridh upgrades workspaces from schema "
+        f"{MIN_MIGRATABLE_SCHEMA} onwards; older workspace state is not migrated and cannot be resumed.",
         details=(f"found schema {found or 'none'}, supported {STATE_SCHEMA_VERSION}",),
         recovery="Back up the project, then re-create the workspace: move .opencode/dridh aside and run `dridh init`. "
                  "Your code and the feature documents under docs/dridh/ are not part of the workspace and are kept.",
@@ -812,6 +824,7 @@ class StateStore:
         self.path = path
         self.workspace_id = workspace_id
         self.connection: sqlite3.Connection | None = None
+        self._lock: Any = None
 
     def __enter__(self) -> StateStore:
         self.open()
@@ -820,11 +833,52 @@ class StateStore:
     def __exit__(self, *exc_info: object) -> None:
         self.close()
 
-    def open(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        is_new = not self.path.exists() or self.path.stat().st_size == 0
+    def _workspace_dir(self) -> Path | None:
+        """The workspace folder, when this database sits in a real workspace (tests may use a bare database file)."""
+        candidate = self.path.parent.parent
+        return candidate if self.path.parent.name == "state" and (candidate / "workspace.json").is_file() else None
+
+    def _prepare(self, workspace_dir: Path | None, is_new: bool) -> None:
+        """Before anything reads or writes: refuse during a rollback, finish an interrupted upgrade, and upgrade an
+        older database (RESEARCH.md §2). Then hold the workspace lock shared for as long as this store is open."""
+        from dridh.workspace.lock import WorkspaceLock, refuse_during_rollback
+
+        if workspace_dir is None:
+            if not is_new:
+                _refuse_other_versions(self.path)
+            return
+        refuse_during_rollback(workspace_dir)
+        from dridh import updates
+
+        updates.refuse_if_rollback_pending(workspace_dir)
         if not is_new:
+            from dridh.state import migrations
+
+            if migrations.read_intent(self.path) is not None or migrations.classify(schema_version(self.path)) == "migratable":
+                with WorkspaceLock(workspace_dir, "exclusive"):
+                    if migrations.read_intent(self.path) is not None:
+                        migrations.recover(self.path, self.workspace_id)
+                    if migrations.classify(schema_version(self.path)) == "migratable":
+                        migrations.migrate(self.path, self.workspace_id)
             _refuse_other_versions(self.path)
+        self._lock = WorkspaceLock(workspace_dir, "shared", timeout=busy_timeout_ms() / 1000)
+
+    def _release_lock(self) -> None:
+        if self._lock is not None:
+            self._lock.release()
+            self._lock = None
+
+    def open(self) -> None:
+        is_new = not self.path.exists() or self.path.stat().st_size == 0
+        self._prepare(self._workspace_dir(), is_new)  # refusals come first: nothing is created before them
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._open_connection(is_new)
+        except BaseException:
+            self._release_lock()
+            raise
+
+    def _open_connection(self, is_new: bool) -> None:
         wait_ms = busy_timeout_ms()
         connection: sqlite3.Connection | None = None
         try:
@@ -868,6 +922,7 @@ class StateStore:
         if self.connection is not None:
             self.connection.close()
             self.connection = None
+        self._release_lock()
 
     def _create(self, connection: sqlite3.Connection) -> None:
         # executescript() commits implicitly, so the statements run one by one inside
@@ -900,6 +955,9 @@ class StateStore:
             from dridh.state.usecases import JOURNEY_LINK_STATEMENTS
             for statement in (*RUN_STATEMENTS, *STORY_STATUS_STATEMENTS, *INVOCATION_STATEMENTS, *LEDGER_ENTRY_STATEMENTS,
                               *JOURNEY_LINK_STATEMENTS, *DECISION_STATEMENTS):
+                connection.execute(statement)
+            from dridh.state.migrations import created_schema_statements
+            for statement in created_schema_statements():
                 connection.execute(statement)
             connection.execute("INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(STATE_SCHEMA_VERSION),))
             connection.execute("INSERT INTO meta(key, value) VALUES ('workspace_id', ?)", (self.workspace_id,))
@@ -943,6 +1001,9 @@ class StateStore:
             raise
         try:
             yield self.connection
+        except RecordedRefusal:
+            self.connection.execute("COMMIT")  # the refusal's own record (a pause, a settled outcome) stays
+            raise
         except BaseException:
             self.connection.execute("ROLLBACK")
             raise
