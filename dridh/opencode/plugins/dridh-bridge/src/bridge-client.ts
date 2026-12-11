@@ -53,6 +53,7 @@ export const WORKSPACE_OPERATIONS = ["workspace.init", "workspace.status"] as co
 // Called by the plugin's own OpenCode hooks, never offered to agents through the dridh.bridge tool.
 /** The only operations the restricted dridh_research tool sends (RESEARCH.md §8.2); Dridh checks the caller again. */
 export const RESEARCH_OPERATIONS = ["research.capabilities", "research.start", "research.status", "research.pause", "research.plan",
+  "research.brief", "research.checkpoint",
   "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture", "research.evidence.get", "research.finding.record", "research.finding.withdraw",
   "research.contradiction.record", "research.calculate", "research.comparison.define", "research.comparison.map",
   "research.comparison.score", "research.evidence.view", "research.handoff.link", "research.handoff.context",

@@ -365,19 +365,32 @@ def research_summary(info: WorkspaceInfo) -> dict[str, Any]:
     every session that is not closed, plus the most recently closed one. What needs the person comes first: dossiers
     waiting for a decision, then paused sessions, then open ones, then decided ones; newest first within each. Never
     fails the whole state."""
-    from dridh.research import sessions
+    from dridh.research import sessions, view
     from dridh.state.store import StateStore
 
     try:
         with StateStore(info.state_db, info.workspace_id) as store:
-            every = sessions.list_sessions(store.read(), info)
+            connection = store.read()
+            every = sessions.list_sessions(connection, info)
+            for item in every:  # what waits for the person, with the one action that answers it (same in both panels)
+                waiting = False
+                try:
+                    from dridh.research import comparison
+
+                    waiting = "comparison" in (sessions.current_plan(connection, item["session_id"]) or {}) and \
+                        comparison.confirmation(connection, item["session_id"]) is None
+                except Exception:  # noqa: BLE001 - shown by validation instead
+                    waiting = False
+                item["needs_you"] = view._needs_you(item, waiting)
+                item["next_action"] = item["needs_you"][0]["action"] if item["needs_you"] else None
+            stamp = view.stamp(connection)
     except Exception:  # noqa: BLE001 - a research problem must not hide the rest of the panel
         return {"sessions": [], "closed": None, "error": "research status unavailable"}
     live = [s for s in every if s["state"] != "CLOSED"]
     closed = [s for s in every if s["state"] == "CLOSED"]
-    order = {"IN_REVIEW": 0, "PAUSED": 1, "OPEN": 2}
+    order = {"BRIEFING": 0, "IN_REVIEW": 0, "PAUSED": 1, "OPEN": 2}
     live = sorted(reversed(live), key=lambda s: order.get(s["state"], 3))  # stable: newest first within a group
-    return {"sessions": live, "closed": closed[-1] if closed else None}
+    return {"sessions": live, "closed": closed[-1] if closed else None, "stamp": stamp}
 
 
 def _automation_action(automation: dict[str, Any]) -> dict[str, Any] | None:

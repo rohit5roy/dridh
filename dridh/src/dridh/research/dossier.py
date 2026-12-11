@@ -199,6 +199,16 @@ def _item(item: Any) -> str:
     return "; ".join(f"{key}: {item[key]}" for key in sorted(item))
 
 
+def _short_title(question: str, limit: int = 80) -> str:
+    """A heading for a session without a brief: the question's first sentence, shortened at a word."""
+    first = question.strip().split("\n", 1)[0]
+    for mark in (". ", "? ", "! "):
+        if mark in first:
+            first = first.split(mark, 1)[0] + mark.strip()
+            break
+    return first if len(first) <= limit else first[:limit].rsplit(" ", 1)[0] + "…"
+
+
 def _block(value: Any) -> list[str]:
     if isinstance(value, dict) and value.get("engine_version", "").startswith("dridh-scorecard"):
         from dridh.research.comparison import scorecard_markdown
@@ -334,7 +344,8 @@ def render(dossier: dict[str, Any]) -> str:
     counts: dict[str, int] = {}
     for f in found:
         counts[f["classification"]] = counts.get(f["classification"], 0) + 1
-    lines = [f"# {session['question']} — Research Dossier", "",
+    title = str(plan.get("title") or "").strip() or _short_title(session["question"])
+    lines = [f"# {title} — Research Dossier", "",
              f"> **Research Standards:** {dossier['standards_version']}  ",
              f"> **Kind of research:** {MODE_NAMES.get(session['mode'], session['mode'])}  ",
              f"> **Research session:** {session['id']}  ",
@@ -347,7 +358,13 @@ def render(dossier: dict[str, Any]) -> str:
     # At a glance: the whole story in one table, for the reader with one minute.
     sure = ", ".join(f"{n} {SHORT_CONFIDENCE.get(k, k).lower()}" for k, n in sorted(counts.items(),
                      key=lambda kv: list(CONFIDENCE).index(kv[0]) if kv[0] in CONFIDENCE else 9)) or "no findings"
-    answered = sum(1 for q in questions if any(f.get("question") == q and f["classification"] in RESOLVING for f in found))
+    qids = list((dossier.get("plan") or {}).get("question_ids") or [])
+
+    def about(finding: dict[str, Any], index: int, text: str) -> bool:  # by the brief's ID (Q2) or, before briefs, the text
+        return finding.get("question") in (text, f"Q{index}", qids[index - 1] if index <= len(qids) else None)
+
+    answered = sum(1 for i, q in enumerate(questions, start=1)
+                   if any(about(f, i, q) and f["classification"] in RESOLVING for f in found))
     recommendations = sections.get("conclusions")
     first_step = recommendations[0] if isinstance(recommendations, list) and recommendations else _first_sentence(recommendations)
     section("At a glance", ["| | |", "|---|---|",
@@ -366,7 +383,7 @@ def render(dossier: dict[str, Any]) -> str:
     if questions:
         rows = ["| # | What we wanted to know | Answered? |", "|---|---|---|"]
         for i, q in enumerate(questions, start=1):
-            by = [f["finding_id"] for f in found if f.get("question") == q and f["classification"] in RESOLVING]
+            by = [f["finding_id"] for f in found if about(f, i, q) and f["classification"] in RESOLVING]
             rows.append(f"| Q{i} | {_cell(q)} | {'Yes, by ' + ', '.join(by) if by else 'Still open'} |")
         section("3. What we looked for", rows)
     else:
@@ -410,7 +427,7 @@ def render(dossier: dict[str, Any]) -> str:
         for f in found:
             node = f["finding_id"].replace("-", "")
             flow.append(f'  {node}["{f["finding_id"]}: {SHORT_CONFIDENCE.get(f["classification"], "")}"]')
-            q_index = next((i for i, q in enumerate(questions, start=1) if f.get("question") == q), None)
+            q_index = next((i for i, q in enumerate(questions, start=1) if about(f, i, q)), None)
             flow.append(f"  Q{q_index} --> {node}" if q_index else f"  P --> {node}")
             if f["classification"] in RESOLVING:
                 flow.append(f"  {node} --> A")

@@ -39,6 +39,8 @@ OPERATION_LABELS = {
     "research.validate": "Checking the research",
     "research.generate": "Writing the Research Dossier",
     "research.review.respond": "Answering Jev's review",
+    "research.brief": "Proposing the research brief",
+    "research.checkpoint": "Posting a progress note",
     "runtime.health": "Checking that Dridh is ready",
     "runtime.ping": "Checking that Dridh is reachable",
     "runtime.info": "Reading Dridh's version",

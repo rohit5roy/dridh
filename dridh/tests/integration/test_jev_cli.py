@@ -110,7 +110,7 @@ def test_add_refuses_to_save_a_provider_whose_test_fails(project: Path, server: 
     out = jev(project, "add", "--preset", "custom", "--name", "gateway", "--base-url", server.url, "--model", "acme/fast-small")
     assert out.returncode != 0 and "Not saved" in out.stdout + out.stderr
     assert listed(project) == []
-    forced = jev(project, "add", "--preset", "custom", "--name", "gateway", "--base-url", server.url, "--model", "acme/fast-small", "--no-test")
+    forced = jev(project, "add", "--preset", "custom", "--name", "gateway", "--base-url", server.url, "--model", "acme/fast-small", "--kind", "chat", "--no-test")
     assert forced.returncode == 0 and len(listed(project)) == 1
 
 
@@ -127,7 +127,7 @@ def test_changing_providers_is_refused_inside_an_agent_session(project: Path, se
 
 
 def test_check_and_models(project: Path, server: Server) -> None:
-    jev(project, "add", "--preset", "custom", "--name", "gateway", "--base-url", server.url, "--model", "acme/fast-small", "--no-test")
+    jev(project, "add", "--preset", "custom", "--name", "gateway", "--base-url", server.url, "--model", "acme/fast-small", "--kind", "chat", "--no-test")
     checked = json.loads(jev(project, "check").stdout)
     assert checked["ok"] is True and checked["passed"] is True and checked["results"][0]["name"] == "gateway"
     models = json.loads(jev(project, "models", "--contains", "acme").stdout)
@@ -158,7 +158,7 @@ def test_the_guided_setup_walks_provider_model_test_and_save(project: Path, serv
     saved = listed(project)[0]
     assert saved["model"] == "acme/slow-large" and saved["name"] == "custom" and saved["base_url"] == server.url
     text = "\n".join(said)
-    assert "3 models available" in text and "OK: answered" in text and "own confidence" in text
+    assert "3 models available" in text and "OK: answered" in text and "advice only" in text
     assert not any("api key" in p.lower() and "variable" not in p.lower() for p in asked)  # it asks for a variable NAME, never a key
 
 

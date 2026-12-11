@@ -212,7 +212,7 @@ def test_status_is_the_one_payload_both_panels_show(project) -> None:
     assert payload["warnings"] == [] and payload["budget_shown"] is None
     assert set(payload["budget"]) == {"total_tokens", "model_cost_usd", "duration_minutes", "captures", "captured_bytes",
                                       "operations"}
-    assert payload["controls"] == ["stop", "close"] and payload["plan_revision"] == 1
+    assert payload["controls"] == ["stop", "change", "close"] and payload["plan_revision"] == 1  # change: steer the brief
 
 
 # -------------------------------------------------------------------------------------------- budgets
@@ -594,7 +594,7 @@ def test_both_panels_read_the_same_research_status_from_ui_state(project) -> Non
     summary = workspace_state(project)["research"]
     assert summary == research_summary(project)
     shown = summary["sessions"][0]
-    assert (shown["session_id"], shown["shown_as"], shown["controls"]) == ("RS-001", "Stopped by you", ["resume", "close"])
+    assert (shown["session_id"], shown["shown_as"], shown["controls"]) == ("RS-001", "Stopped by you", ["resume", "change", "close"])
     assert shown["next"].startswith("Resume")
     with tx(project) as connection:
         sessions.close(connection, "RS-001", "cli:person")

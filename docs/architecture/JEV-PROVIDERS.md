@@ -27,22 +27,52 @@ jev:
 | Field | Meaning |
 |---|---|
 | `name` | 1-32 lowercase letters, digits, `-` or `_`. Unique in the list. |
-| `kind` | `systemone` (the native typed-answer API) or `openai_compatible` (any chat-completions endpoint: OpenRouter, a LiteLLM proxy, Ollama, ...). |
-| `base_url` | `https` only; plain `http` is accepted for `localhost`, `127.0.0.1`, `::1` and `host.docker.internal`. No credentials, query or fragment. For `openai_compatible` it ends where `/models` and `/chat/completions` begin. |
+| `kind` | `systemone`: a **decision model**, answering typed questions with real probabilities, at any address. `openai_compatible`: a **chat model** behind any chat-completions endpoint (OpenRouter, a LiteLLM proxy, Ollama, ...), whose answers are advice only. |
+| `base_url` | `https` only; plain `http` is accepted for `localhost`, `127.0.0.1`, `::1` and `host.docker.internal`. No credentials, query or fragment. For a chat model it ends where `/models` and `/chat/completions` begin (usually `…/v1`). A pasted endpoint path (`/chat/completions`, `/inference/systemone/v1/systemone`) is removed: Dridh adds it. |
 | `model` | The model name, 1-120 characters, no spaces. |
-| `key_env` | The **name** of the environment variable that holds the key. A key pasted here is refused. Dridh never stores or prints a key. |
+| `api_key` | The key, in the same forms OpenCode's config allows: `{env:NAME}` reads an environment variable, `{file:path}` reads a file, anything else is the key itself. A key itself is not used from a `dridh.yaml` that Git tracks, so it is never committed: keep it in your own file (below) or use `{env:…}`. |
+| `key_env` | The **name** of an environment variable that holds the key (the older form of `{env:NAME}`). |
 | `timeout_seconds` | Optional, up to 30. |
+
+### Your own file
+
+`~/.config/dridh/dridh.yaml` (or `$XDG_CONFIG_HOME/dridh/dridh.yaml`), readable only by you, holds settings for every
+project on this computer:
+
+```yaml
+jev:
+  keys:
+    openrouter: "sk-or-…"           # the key itself, {env:NAME} or {file:path}, by provider name
+  providers: []                     # used only when a project lists none
+```
+
+A project provider with no key takes the key saved under its name here. `dridh jev key <name>` saves one (it asks for
+the key without showing it, or reads it from standard input; `--env NAME` or `--file PATH` saves a reference instead;
+`--clear` forgets it). The panels' Set key action does the same. Dridh never prints a key, never writes one to the
+ledger, and leaves it out of every error message.
 
 With no list at all, the built-in default is used: OpenCode SystemOne, configured by the `DRIDH_JEV_URL`, `DRIDH_JEV_MODEL`, `DRIDH_JEV_API_KEY` and `OPENCODE_PROVIDER_CREDENTIAL` environment variables, as in earlier releases. Without a key it is off and the fixed fallback is used.
 
-## The two kinds
+## Decision models and chat models
 
-**`systemone`** returns typed answers with real probabilities. Jev's readiness thresholds were tuned on it. SystemOne publishes no model list, so the model is typed or the known one is offered.
+**A decision model** (`systemone`) returns typed answers with real probabilities. Jev's readiness thresholds were tuned
+on it, and only a decision model's readiness is compared with them. It can be at any address: choose "Another
+address" and let the test find out, or give `--kind decision`. SystemOne publishes no model list, so the model is typed
+or the known one is offered.
 
-**`openai_compatible`** gets the same questions as a chat completion with `response_format: json_object` and `temperature: 0`. The model answers with a value and a confidence for each question. Dridh turns that into the same strict typed answers and validates them with the same code as SystemOne's; anything that does not fit is reported as `MALFORMED` and the next provider is tried. These confidences are the model's own statement, not probabilities, so:
+**A chat model** (`openai_compatible`) gets the same questions as a chat completion with `response_format: json_object`
+and `temperature: 0`. It answers with a value and a confidence it states for each question. Dridh checks the shape
+strictly; anything that does not fit is `MALFORMED` and the next provider is tried. Its numbers are its own statement,
+not probabilities, so **its answers are advice only** (owner's decision):
 
-- each evaluation records `confidence_basis: self_reported` (SystemOne records `model_probabilities`), and
-- the readiness thresholds, which were calibrated on SystemOne, may flag differently. Jev stays advisory either way.
+- Dridh never turns its stated confidence into probabilities;
+- its readiness is recorded as `stated_readiness` with the decision `ADVICE_ONLY`: no threshold applies, it never passes
+  and never flags, and post-approval automation holds the work for a person;
+- each evaluation records `confidence_basis: self_reported` (a decision model records `model_probabilities`).
+
+**Testing another address** (`--kind auto`, the default for "Another address") tries the decision API first and the
+chat endpoint second, and saves the kind that answered. When a test fails, the message names the exact URL Dridh called
+and how to fix the address or the kind; a timeout says how long each attempt waited.
 
 ## Set up at the first health check
 
@@ -60,7 +90,8 @@ choose. `dridh jev first-run --again` looks again. Only sample text is ever sent
 |---|---|
 | `dridh jev status` | The list in priority order, whether each key is set, and how each last answered. |
 | `dridh jev setup` | Guided: choose a provider, pick a model from the provider's list, test it, choose first choice or fallback, save. |
-| `dridh jev add --preset openrouter --model <name>` | The same without prompts. `--test-only` tests and saves nothing; `--no-test` skips the test; `--fallback` adds it after the current first choice. |
+| `dridh jev add --preset openrouter --model <name>` | The same without prompts. `--kind decision\|chat\|auto` chooses the kind (needed with `--no-test` for another address). `--test-only` tests and saves nothing; `--no-test` skips the test; `--fallback` adds it after the current first choice. |
+| `dridh jev key <name>` | Save the provider's key in your own file (see above). |
 | `dridh jev models --preset openrouter` | The models a provider offers (`--contains` filters). |
 | `dridh jev check` | Sends each provider a tiny sample question. No project data is sent. |
 | `dridh jev use <name> [--model <m>]`, `dridh jev remove <name>` | Reorder or remove. |

@@ -104,6 +104,27 @@ def _corroboration(connection: sqlite3.Connection, cited: list[dict[str, Any]], 
             "qualified_by": qualifying[0] if qualifying else None}
 
 
+def _question_id(connection: sqlite3.Connection, session_id: str, question: str | None) -> str | None:
+    """A finding names the brief question it answers by its ID (Q1, Q2, ...). Its text is accepted and turned into the
+    ID; anything else is refused with the IDs, so every finding counts towards its question."""
+    if question is None or not str(question).strip():
+        return None
+    from dridh.research.sessions import current_plan
+
+    plan = current_plan(connection, session_id) or {}
+    ids, texts = plan.get("question_ids") or [], plan.get("questions") or []
+    if not ids:  # a plan recorded without a brief: questions are named by their text, as before
+        return str(question).strip()
+    value = str(question).strip()
+    if value in ids:
+        return value
+    for qid, text in zip(ids, texts, strict=False):
+        if value == text:
+            return qid
+    raise _invalid("A finding names the brief question it answers by its ID.", f"got {value!r}",
+                   "questions: " + "; ".join(f"{qid} {text}" for qid, text in zip(ids, texts, strict=False)))
+
+
 def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id: str, claim: str,
                    classification: str, evidence: list[str], claim_kind: str = "FACT", reasoning: str | None = None,
                    why_unverified: str | None = None, contradiction_id: str | None = None,
@@ -111,6 +132,7 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
                    numbers: list[dict[str, Any]] | None = None, question: str | None = None, support: str | None = None,
                    scope: str | None = None, actor: str) -> dict[str, Any]:
     """Record one finding, checked on write (§5.3). Numbers are checked by the calculator's rules (§5.5)."""
+    question = _question_id(connection, session_id, question)
     _require_writable(connection, session_id)
     classification, claim_kind = classification.upper(), claim_kind.upper()
     if classification not in CLASSIFICATIONS:

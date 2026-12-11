@@ -36,6 +36,8 @@ def jev_passes(result: dict[str, Any] | None) -> tuple[bool, str]:
         return False, "no Jev checkpoint result"
     if result.get("used_fallback") or result.get("decision") == "FALLBACK_DETERMINISTIC" or result.get("status") == "UNAVAILABLE":
         return False, f"Jev was unavailable ({result.get('detail') or result.get('status')})"
+    if result.get("decision") == "ADVICE_ONLY" or result.get("advice_only"):
+        return False, "Jev answered with a chat model, whose readiness is advice only: a person decides"
     if result.get("flagged"):
         return False, f"Jev flagged it ({result.get('decision')})"
     readiness, threshold = result.get("readiness"), result.get("threshold")

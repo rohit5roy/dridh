@@ -17,6 +17,8 @@ export const READ: readonly (readonly string[])[] = [
   ["ui", "jev"],
   ["ui", "health"],
   ["ui", "research-dossier"],
+  ["ui", "research-view"],
+  ["ui", "stamp"],
   ["jev", "models"],
   ["jev", "check"],
 ]
@@ -30,6 +32,7 @@ export const RECORD: readonly (readonly string[])[] = [
   ["repo", "move"],
   ["jev", "add"],
   ["jev", "use"],
+  ["jev", "remove"],
   ["jev", "first-run"], // the first health check: saves a provider that already works, or says what was found
   ["searxng", "first-run"], // the first health check: starts the project's web search if needed and runs one real search
   ["feature", "create"],
@@ -39,6 +42,11 @@ export const RECORD: readonly (readonly string[])[] = [
   ["research", "stop"],
   ["research", "resume"],
   ["research", "close"],
+  // The research brief: agree it, ask for changes, or cancel before anything is gathered (one action, not typed).
+  ["research", "agree"],
+  ["research", "change"],
+  ["research", "cancel"],
+  ["research", "owner"], // who owns a publisher's domain, as the person states it
   // A feature's execution run and its automation, paused and resumed as research is (the run's resume drives it in a
   // background process: permittedRecord insists on --background, so the panel never waits on a run).
   ["execute", "pause"],
@@ -71,6 +79,9 @@ export const CONFIRM: readonly (readonly string[])[] = [
   ["research", "approve"],
   ["research", "reject"],
   ["research", "request-changes"],
+  ["research", "confirm"], // the comparison: options, criteria, weights and assumptions together
+  ["research", "accept"], // findings of an approved dossier, for a feature (needs a terminal: run in the helper's)
+  ["jev", "key"], // a provider's key, typed into a password field and passed to Dridh through its terminal only
 ]
 
 /** Options the panel never passes itself: the project comes from the session, and the output format is fixed. */
@@ -116,8 +127,10 @@ export interface Challenge {
   readonly id: string
   /** What Dridh printed before asking: the document, its revision, the reviewer. */
   readonly summary: string
-  /** The exact text Dridh asks the person to type. */
+  /** The exact text Dridh asks the person to type (empty for a secret). */
   readonly expected: string
+  /** Dridh asks for a secret (a provider's key): shown as a password field, never compared or stored by the app. */
+  readonly secret?: boolean
 }
 
 /** The interpreter named on a script's first line (`#!/path/python3` or `#!/usr/bin/env python3`), if it is Python. */

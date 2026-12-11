@@ -26,6 +26,8 @@ ALLOWED: dict[str, frozenset[str]] = {
     "research.status": frozenset({RESEARCHER, COORDINATOR}),
     "research.pause": frozenset({RESEARCHER}),
     "research.plan": frozenset({RESEARCHER}),
+    "research.brief": frozenset({RESEARCHER}),
+    "research.checkpoint": frozenset({RESEARCHER}),
     "research.capture_code": frozenset({RESEARCHER}),
     "research.code.call_paths": frozenset({RESEARCHER}),
     "research.git.history": frozenset({RESEARCHER}),
@@ -48,7 +50,7 @@ ALLOWED: dict[str, frozenset[str]] = {
 }
 RESEARCH_OPERATIONS = frozenset(ALLOWED)
 # Operations that change a session and therefore pass the execution, open-session and budget checks first.
-SESSION_WRITES = frozenset({"research.plan", "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture",
+SESSION_WRITES = frozenset({"research.plan", "research.checkpoint", "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture",
                             "research.finding.record", "research.finding.withdraw", "research.contradiction.record",
                             "research.calculate", "research.comparison.define", "research.comparison.map", "research.comparison.score",
                             "research.generate", "research.pause"})
@@ -104,6 +106,24 @@ def _check_disclosure(connection: Any, workspace: WorkspaceInfo, session_id: str
                           recovery="Tell the person which model and provider will receive the research data now.")
 
 
+class _DryRun(Exception):  # noqa: N818 - control flow: everything was checked and computed; roll it all back
+    def __init__(self, result: dict[str, Any]) -> None:
+        super().__init__("dry run")
+        self.result = result
+
+
+def _record_refusal(workspace: WorkspaceInfo, operation: str, agent: str, error: DridhError) -> None:
+    """Count a refused payload in the ledger (operation and the fields named), so the next change is measured."""
+    from dridh.state.store import StateStore, append_ledger
+
+    try:
+        with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
+            append_ledger(connection, "RESEARCH_PAYLOAD_REFUSED", f"agent:{agent}",
+                          {"operation": operation, "problems": [d.split(":")[0] for d in error.details][:12]})
+    except Exception:  # noqa: BLE001,S110 - counting must never hide the refusal itself
+        pass
+
+
 def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
     """Run a research operation. A generated dossier is then reviewed by Jev when its advisory review applies, after the
     operation's transaction has closed (the Jev calls take time and must not hold the database), and the concerns come
@@ -119,7 +139,7 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
 
 
 def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
-    from dridh.research import calculator, disclosure, dossier, evidence, executions, findings, sessions
+    from dridh.research import calculator, disclosure, dossier, evidence, executions, findings, operations, sessions
     from dridh.state.store import StateStore, canonical_json
     from dridh.workspace import repositories
 
@@ -128,9 +148,17 @@ def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]
     observation = payload.pop("observation", None)
     caller_model = payload.pop("caller_model", None)  # set by the plugin from OpenCode's model.request, never by a model
     actor = f"agent:{agent}"
+    try:
+        operations.check(operation, payload)
+    except DridhError as refused:
+        _record_refusal(workspace, operation, agent, refused)
+        raise
+    dry = payload.pop("dry_run", None) is True and operation in operations.DRY_RUN_OPERATIONS
     if operation == "research.capabilities":
-        return {**sessions.capabilities(workspace), "disclosure": disclosure.disclosure(workspace)}
-    with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
+        return {**sessions.capabilities(workspace), "disclosure": disclosure.disclosure(workspace),
+                "operations": operations.reference()}
+
+    def _handle(connection: Any) -> dict[str, Any] | None:
         if operation == "research.start":
             shown = disclosure.disclosure(workspace, disclosure.started_model(agent, caller_model))
             result = sessions.start(connection, workspace, question=str(payload.get("question", "")),
@@ -180,6 +208,14 @@ def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]
             roots = {r.name: r.root for r in repositories.repositories(workspace)}
             evidence.check_freshness(connection, workspace, roots)
             return findings.validate(connection, workspace, session_id)
+        if operation == "research.brief":  # before and during the research; Dridh checks the state itself
+            from dridh.research import brief
+
+            if agent == RESEARCHER and opencode_session:
+                executions.on_operation(connection, session_id=session_id, opencode_session_id=opencode_session,
+                                        agent=agent, idle=observation if isinstance(observation, dict) else None)
+            _check_disclosure(connection, workspace, session_id, agent)
+            return brief.record(connection, workspace, session_id, dict(payload.get("brief") or {}), actor)
         if operation in SESSION_WRITES:
             if agent == RESEARCHER and opencode_session:
                 executions.on_operation(connection, session_id=session_id, opencode_session_id=opencode_session,
@@ -191,6 +227,10 @@ def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]
             sessions.require_open(connection, session_id, actor)
         if operation == "research.plan":
             return sessions.record_plan(connection, session_id, dict(payload.get("plan") or {}), actor)
+        if operation == "research.checkpoint":
+            from dridh.research import brief
+
+            return brief.checkpoint(connection, session_id, dict(payload), actor)
         if operation == "research.capture_code":
             repository = repositories.get(workspace, payload.get("repository"))
             lines = payload.get("lines")
@@ -240,4 +280,14 @@ def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]
             from dridh.research import web_ops
 
             return web_ops.dispatch(connection, workspace, operation, session_id, payload, actor)
-    raise DridhError(ErrorCode.VALIDATION_FAILED, "Unknown research operation.", details=(operation, canonical_json({})))
+    try:
+        with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
+            result = _handle(connection)
+            if result is not None and dry:
+                raise _DryRun(result)
+    except _DryRun as done:
+        return {"dry_run": True, "recorded": False, "would_record": done.result,
+                "next": "Nothing was recorded. Send the same payload without dry_run to record it."}
+    if result is None:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "Unknown research operation.", details=(operation, canonical_json({})))
+    return result

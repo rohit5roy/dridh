@@ -1,0 +1,244 @@
+"""The research brief (RESEARCH-GAPS.md item 18): what the Researcher will research, agreed by the person before any
+evidence is gathered.
+
+* A new session starts in ``BRIEFING`` (unless the project set ``research.brief: auto``). The Researcher records a
+  brief with ``research.brief``: the question as it understands it, a short title, the sub-questions (Dridh numbers
+  them Q1, Q2, ...), scope, sources, deliverables, method, assumptions and the budget it expects.
+* Nothing that gathers or records evidence runs until the person agrees: ``require_open`` refuses it while the session
+  is ``BRIEFING`` (sessions.py). The person agrees, asks for changes (with a note the Researcher reads) or cancels, in
+  either panel or with ``dridh research agree|change|cancel``. Agreeing is one action, recorded with who and when; it is
+  not a typed confirmation, because it decides nothing irreversible.
+* During the research the brief can change: the person asks (``change`` while open) or the Researcher proposes one at
+  a checkpoint. Each change is a new revision, shown in both panels; the research continues.
+* Each revision also becomes the plan revision the rest of research uses, so findings name a brief question by its ID.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+from typing import Any
+
+from dridh.common.errors import DridhError, ErrorCode
+from dridh.state.store import append_ledger, canonical_json, utc_now
+
+SOURCE_KINDS = ("code", "web", "mcp", "browser", "provided")
+MAX_QUESTIONS = 12
+ENV_OVERRIDE = "DRIDH_RESEARCH_BRIEF"  # wait | auto: overrides research.brief (automation and tests)
+
+
+def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED, recovery: str | None = None) -> DridhError:
+    return DridhError(code, message, details=details, recovery=recovery)
+
+
+def mode(workspace: Any) -> str:
+    """``wait`` (the person agrees before evidence is gathered; the default) or ``auto``."""
+    forced = os.environ.get(ENV_OVERRIDE, "").strip().lower()
+    if forced in ("wait", "auto"):
+        return forced
+    try:
+        from dridh.research.sessions import research_config
+
+        return research_config(workspace).brief
+    except Exception:  # noqa: BLE001 - an unreadable config keeps the safe default
+        return "wait"
+
+
+def _strings(value: Any, field: str, *, required: bool = False, limit: int = 20) -> list[str]:
+    if value is None:
+        if required:
+            raise _error(f"The brief needs {field}.")
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise _error(f"The brief's {field} is a list of sentences.")
+    cleaned = [v.strip() for v in value if v.strip()]
+    if required and not cleaned:
+        raise _error(f"The brief needs {field}.")
+    return cleaned[:limit]
+
+
+def check(brief: dict[str, Any]) -> dict[str, Any]:
+    """The brief in its stored form: every part present and in shape, questions numbered by Dridh."""
+    restated = str(brief.get("restated") or "").strip()
+    title = str(brief.get("title") or "").strip()
+    if not restated:
+        raise _error("The brief restates the question in one or two sentences (restated).")
+    if not title or len(title) > 80:
+        raise _error("The brief has a short title of at most 80 characters (title).")
+    raw_questions = brief.get("questions")
+    if not isinstance(raw_questions, list) or not raw_questions:
+        raise _error("The brief lists the sub-questions it will answer (questions).")
+    questions = []
+    for item in raw_questions[:MAX_QUESTIONS]:
+        text = item.get("text") if isinstance(item, dict) else item
+        if not isinstance(text, str) or not text.strip():
+            raise _error("Each sub-question is a sentence.")
+        questions.append({"id": f"Q{len(questions) + 1}", "text": text.strip()})
+    if len(raw_questions) > MAX_QUESTIONS:
+        raise _error(f"A brief has at most {MAX_QUESTIONS} sub-questions; split the research or merge some.")
+    sources = []
+    for item in brief.get("sources") or []:
+        if not isinstance(item, dict) or item.get("kind") not in SOURCE_KINDS or not str(item.get("why") or "").strip():
+            raise _error("Each source names its kind and why it is used.", f"kinds: {', '.join(SOURCE_KINDS)}",
+                         'for example {"kind": "web", "why": "vendor documentation for pricing"}')
+        entry = {"kind": item["kind"], "why": str(item["why"]).strip()}
+        if item.get("name"):
+            entry["name"] = str(item["name"]).strip()
+        sources.append(entry)
+    if not sources:
+        raise _error("The brief says where the evidence will come from (sources).")
+    scope = brief.get("scope") or {}
+    if not isinstance(scope, dict):
+        raise _error('The brief\'s scope is {"in": [...], "out": [...]}.')
+    budget = brief.get("budget") or {}
+    if not isinstance(budget, dict) or not all(isinstance(v, int | float) and v > 0 for v in budget.values()):
+        raise _error("The brief's expected budget gives positive numbers (for example {\"max_duration_minutes\": 30}).")
+    return {
+        "title": title, "restated": restated, "questions": questions,
+        "scope": {"in": _strings(scope.get("in"), "scope.in"), "out": _strings(scope.get("out"), "scope.out")},
+        "sources": sources,
+        "deliverables": _strings(brief.get("deliverables"), "the deliverables it will produce (deliverables)", required=True),
+        "method": str(brief.get("method") or "").strip() or _missing("how it will research (method)"),
+        "assumptions": _strings(brief.get("assumptions"), "assumptions"),
+        "budget": {str(k): v for k, v in budget.items()},
+        "clarifications": [c for c in (brief.get("clarifications") or []) if isinstance(c, dict)][:3],
+    }
+
+
+def _missing(what: str) -> str:
+    raise _error(f"The brief needs {what}.")
+
+
+def current(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    """The latest brief with its revision, hash and the person's latest decision on it (None before the first)."""
+    row = connection.execute("SELECT * FROM research_brief WHERE session_id=? ORDER BY revision DESC LIMIT 1",
+                             (session_id,)).fetchone()
+    if row is None:
+        return None
+    decision = connection.execute("SELECT * FROM research_brief_decision WHERE session_id=? ORDER BY id DESC LIMIT 1",
+                                  (session_id,)).fetchone()
+    return {"revision": row["revision"], "sha256": row["brief_sha256"], "recorded_at": row["recorded_at"],
+            **json.loads(row["brief_json"]),
+            "decision": None if decision is None else {
+                "decision": decision["decision"], "revision": decision["revision"], "note": decision["note"],
+                "decided_by": decision["decided_by"], "source": decision["source"], "decided_at": decision["decided_at"]}}
+
+
+def question_ids(connection: sqlite3.Connection, session_id: str) -> dict[str, str]:
+    """ID → text of the current brief's questions (empty before a brief)."""
+    brief = current(connection, session_id)
+    return {q["id"]: q["text"] for q in (brief or {}).get("questions", [])}
+
+
+def record(connection: sqlite3.Connection, workspace: Any, session_id: str, brief: dict[str, Any], actor: str) -> dict[str, Any]:
+    """``research.brief``: a new brief revision. While BRIEFING it waits for the person (or is agreed at once under
+    ``research.brief: auto``); while OPEN it is a change of course, shown to the person, and the research continues."""
+    from dridh.research import sessions
+
+    row = sessions.get(connection, session_id)
+    if row["state"] not in ("BRIEFING", "OPEN"):
+        raise _error("The brief can change only before or during the research.", f"{session_id} is {row['state']}",
+                     code=ErrorCode.INVALID_TRANSITION)
+    stored = check(brief)
+    revision = connection.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM research_brief WHERE session_id=?",
+                                  (session_id,)).fetchone()[0]
+    body = canonical_json(stored)
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    connection.execute("INSERT INTO research_brief (session_id, revision, brief_json, brief_sha256, recorded_by, recorded_at) "
+                       "VALUES (?, ?, ?, ?, ?, ?)", (session_id, revision, body, digest, actor, utc_now()))
+    plan = sessions.current_plan(connection, session_id) or {}
+    carried = {k: v for k, v in plan.items() if k not in ("revision", "plan_sha256", "questions", "method", "question_ids")}
+    sessions.record_plan(connection, session_id, {
+        **carried, "questions": [q["text"] for q in stored["questions"]], "question_ids": [q["id"] for q in stored["questions"]],
+        "method": stored["method"], "scope": stored["scope"], "sources": stored["sources"],
+        "deliverables": stored["deliverables"], "title": stored["title"], "brief_revision": revision}, actor)
+    sessions._event(connection, session_id, "brief", actor, detail={"revision": revision, "sha256": digest})
+    append_ledger(connection, "RESEARCH_BRIEF_RECORDED", actor, {"session_id": session_id, "revision": revision, "sha256": digest})
+    result = {"session_id": session_id, "revision": revision, "sha256": digest, "questions": stored["questions"],
+              "state": row["state"]}
+    never_agreed = connection.execute("SELECT 1 FROM research_brief_decision WHERE session_id=? AND decision='AGREED'",
+                                      (session_id,)).fetchone() is None
+    if mode(workspace) == "auto" and never_agreed:
+        decide(connection, session_id, "AGREED", actor="dridh:auto", source="AUTO", expected_revision=revision,
+               note="research.brief: auto")
+        result["state"] = "OPEN"
+        result["next"] = "The project agrees briefs automatically (research.brief: auto): research can start."
+    elif row["state"] == "BRIEFING":
+        result["next"] = ("Show the person this brief in the conversation, ask any clarifying questions with the question "
+                          "tool, and stop. Research starts when they choose Start research.")
+    else:
+        result["next"] = ("The brief changed during the research. Say so in one line, with what changed, and continue; "
+                          "the person sees the new revision in the panel and can step in.")
+    return result
+
+
+def decide(connection: sqlite3.Connection, session_id: str, decision: str, *, actor: str, source: str,
+           expected_revision: int | None = None, note: str | None = None) -> dict[str, Any]:
+    """The person's decision on the latest brief: AGREED (BRIEFING → OPEN), CHANGES_ASKED (the Researcher revises it;
+    the session keeps its state) or CANCELLED (the session closes). Bound to the revision the person saw."""
+    from dridh.research import sessions
+
+    if decision not in ("AGREED", "CHANGES_ASKED", "CANCELLED"):
+        raise _error("Unknown brief decision.", decision)
+    row = sessions.get(connection, session_id)
+    brief = current(connection, session_id)
+    if decision == "CANCELLED" and brief is None:
+        sessions.close(connection, session_id, actor)
+        return sessions.status(connection, session_id)
+    if brief is None:
+        raise _error("There is no brief yet: the Researcher has not proposed one.", session_id, code=ErrorCode.INVALID_TRANSITION,
+                     recovery="Ask the Researcher in the conversation to propose the research brief.")
+    if expected_revision is not None and expected_revision != brief["revision"]:
+        raise _error("The brief changed since it was shown: read the new revision first.",
+                     f"shown revision {expected_revision}, current revision {brief['revision']}", code=ErrorCode.INVALID_TRANSITION)
+    if decision == "AGREED" and row["state"] != "BRIEFING" and not (source == "AUTO" and row["state"] == "OPEN"):
+        raise _error("Only a brief waiting for agreement can be agreed.", f"{session_id} is {row['state']}",
+                     code=ErrorCode.INVALID_TRANSITION)
+    if decision == "CHANGES_ASKED" and not (note or "").strip():
+        raise _error("Say what to change in the brief.")
+    if decision == "CHANGES_ASKED" and row["state"] not in ("BRIEFING", "OPEN", "PAUSED"):
+        raise _error("The brief can change only before or during the research.", f"{session_id} is {row['state']}",
+                     code=ErrorCode.INVALID_TRANSITION)
+    connection.execute("INSERT INTO research_brief_decision (session_id, revision, brief_sha256, decision, note, decided_by, "
+                       "source, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (session_id, brief["revision"], brief["sha256"], decision, (note or "").strip() or None, actor,
+                        source, utc_now()))
+    append_ledger(connection, "RESEARCH_BRIEF_" + decision, actor,
+                  {"session_id": session_id, "revision": brief["revision"], "sha256": brief["sha256"], "source": source})
+    if decision == "AGREED" and row["state"] == "BRIEFING":
+        connection.execute("UPDATE research_session SET state='OPEN', updated_at=? WHERE id=?", (utc_now(), session_id))
+        sessions._event(connection, session_id, "brief_agreed", actor, from_state="BRIEFING", to_state="OPEN",
+                        detail={"revision": brief["revision"]})
+    elif decision == "CANCELLED":
+        sessions.close(connection, session_id, actor)
+    else:
+        sessions._event(connection, session_id, "brief_changes_asked", actor, detail={"revision": brief["revision"], "note": note})
+    return sessions.status(connection, session_id)
+
+
+def checkpoint(connection: sqlite3.Connection, session_id: str, note: dict[str, Any], actor: str) -> dict[str, Any]:
+    """``research.checkpoint``: the Researcher's progress note (found so far, what is left, any proposed change of
+    course), recorded so both panels show it; the research continues."""
+    found = str(note.get("found") or "").strip()
+    left = str(note.get("left") or "").strip()
+    if not found or not left:
+        raise _error("A checkpoint says what was found so far (found) and what is left (left).")
+    detail = {"found": found[:1500], "left": left[:1000], "proposal": str(note.get("proposal") or "").strip()[:1000] or None,
+              "question": str(note.get("question") or "").strip() or None}
+    from dridh.research import sessions
+
+    sessions._event(connection, session_id, "checkpoint", actor, detail=detail)
+    append_ledger(connection, "RESEARCH_CHECKPOINT", actor, {"session_id": session_id, "question": detail["question"]})
+    return {"session_id": session_id, "recorded": True,
+            "next": "Post the same note in the conversation in two or three lines and continue, unless you proposed a "
+                    "change of course: then record it with research.brief and say so."}
+
+
+def latest_checkpoint(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    row = connection.execute("SELECT detail_json, created_at FROM research_session_event WHERE session_id=? AND event='checkpoint' "
+                             "ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+    return None if row is None else {**json.loads(row[0]), "at": row[1]}

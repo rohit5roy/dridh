@@ -139,10 +139,25 @@ JEV_PROVIDER_KINDS = ("systemone", "openai_compatible")
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "host.docker.internal"}
 
 
+SECRET_REFERENCE = re.compile(r"^\{(env|file):([^{}]+)\}$")
+
+
+def secret_kind(value: str | None) -> str | None:
+    """How a configured key is given: ``env`` ({env:NAME}), ``file`` ({file:path}), ``literal`` (the key itself) or None."""
+    if not value:
+        return None
+    match = SECRET_REFERENCE.match(value.strip())
+    return match.group(1) if match else "literal"
+
+
 class JevProviderConfig(BaseModel):
-    """One place Jev's evaluation can come from. The API key is never stored: ``key_env`` names the environment
-    variable that holds it. ``systemone`` is the native typed-answer API; ``openai_compatible`` is any chat-completions
-    endpoint (OpenRouter, a LiteLLM proxy, Ollama, ...), whose scores are the model's own reported confidence."""
+    """One place Jev's evaluation can come from.
+
+    ``systemone`` is a decision model: it answers typed questions with real probabilities. ``openai_compatible`` is a
+    chat model (OpenRouter, a LiteLLM proxy, Ollama, ...): its answers are its own statement, so they are advice only.
+
+    The key is given as OpenCode's config allows: ``api_key`` holds the key itself, ``{env:NAME}`` or ``{file:path}``;
+    ``key_env`` (the name of an environment variable) still works. A key itself is never accepted in a file Git tracks."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -151,7 +166,21 @@ class JevProviderConfig(BaseModel):
     base_url: str
     model: str
     key_env: str | None = None
+    api_key: str | None = Field(default=None, repr=False)
     timeout_seconds: float | None = Field(default=None, gt=0, le=30)
+
+    @field_validator("api_key")
+    @classmethod
+    def _api_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        kind = secret_kind(value)
+        if kind == "env" and not re.fullmatch(r"\{env:[A-Z_][A-Z0-9_]{0,63}\}", value):
+            raise ValueError("api_key {env:NAME} needs an environment variable name such as {env:OPENROUTER_API_KEY}")
+        if kind == "literal" and (len(value) < 8 or len(value) > 512 or any(ch.isspace() for ch in value)):
+            raise ValueError("api_key is the key itself (8-512 characters, no spaces), {env:NAME} or {file:path}")
+        return value
 
     @field_validator("name")
     @classmethod
@@ -363,6 +392,9 @@ class ResearchConfig(BaseModel):
     web: ResearchWebConfig = Field(default_factory=ResearchWebConfig)
     review: ResearchReviewConfig = Field(default_factory=ResearchReviewConfig)
     models: dict[str, ResearchModelDeclaration] = Field(default_factory=dict)
+    # wait: a new session starts with a brief the person agrees before any evidence is gathered (the default).
+    # auto: the brief is still recorded and shown, but agreed at once.
+    brief: Literal["wait", "auto"] = "wait"
 
 
 class DridhConfig(BaseModel):
@@ -401,6 +433,62 @@ class ConfigurationInvalid(DridhError, ValueError):
     """dridh.yaml is not valid: a Dridh error (readable, with the fix), and still a ValueError for older callers."""
 
 
+class UserJevConfig(BaseModel):
+    """Jev settings in the person's own file (``~/.config/dridh/dridh.yaml``), shared by every project on this computer:
+    keys by provider name, and providers used when a project lists none."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    keys: dict[str, str] = Field(default_factory=dict)
+    providers: list[JevProviderConfig] = Field(default_factory=list)
+
+    @field_validator("keys")
+    @classmethod
+    def _keys(cls, value: dict[str, str]) -> dict[str, str]:
+        for name, key in value.items():
+            JevProviderConfig.model_validate({"name": name, "kind": "systemone", "base_url": "https://example.invalid",
+                                              "model": "m", "api_key": key})
+        return value
+
+
+class UserConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    jev: UserJevConfig = Field(default_factory=UserJevConfig)
+
+
+def user_config_path() -> Path:
+    import os
+
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "dridh" / CONFIG_FILENAME
+
+
+def load_user_config() -> UserConfig:
+    """The person's own settings; an absent or unreadable file means none. Never raises."""
+    path = user_config_path()
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        return UserConfig.model_validate(raw or {})
+    except (OSError, yaml.YAMLError, ValidationError):
+        return UserConfig()
+
+
+def save_user_config(config: UserConfig) -> Path:
+    """Write the person's own settings, readable only by them (it may hold keys)."""
+    import os
+
+    path = user_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {"jev": config.jev.model_dump(exclude_defaults=True)}
+    descriptor = os.open(path.with_suffix(".tmp"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(yaml.safe_dump(data, sort_keys=False, default_flow_style=False))
+    os.replace(path.with_suffix(".tmp"), path)
+    os.chmod(path, 0o600)
+    return path
+
+
 def load_config(path: Path) -> DridhConfig:
     """Load and validate dridh.yaml from path."""
     if not path.exists():
@@ -415,8 +503,9 @@ def load_config(path: Path) -> DridhConfig:
     try:
         return DridhConfig.model_validate(raw)
     except ValidationError as exc:
-        problems = tuple(f"{'.'.join(str(p) for p in error['loc'])}: {error['msg']} (found {error.get('input')!r})"[:300]
-                         for error in exc.errors()[:10])
+        problems = tuple(f"{'.'.join(str(p) for p in error['loc'])}: {error['msg']}"
+                         + ("" if "api_key" in error["loc"] else f" (found {error.get('input')!r})")[:300]
+                         for error in exc.errors()[:10])  # a key is never echoed back
         raise ConfigurationInvalid(ErrorCode.CONFIGURATION_ERROR, f"{path.name} has invalid settings.", details=problems,
                                    recovery=f"Fix them in {path}.") from None
 

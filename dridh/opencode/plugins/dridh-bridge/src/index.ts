@@ -24,6 +24,7 @@ import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { ResearchEvents, subscriptionLoop } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
+import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
 const DEFAULT_RUNTIME_TIMEOUT_MS = 30_000
@@ -205,17 +206,11 @@ export default Plugin.define({
         description:
           "Dridh research: the only way to research. Dridh captures the evidence and checks every finding; you plan, " +
           "capture code lines you will cite, record findings citing the excerpt IDs Dridh returns, calculate, validate " +
-          "and generate the dossier. Operations: " + RESEARCH_OPERATIONS.join(", ") + ". Payload fields go in `payload`. " +
+          "and generate the dossier. Each operation's fields go in `payload` (required | optional):\n" + RESEARCH_REFERENCE +
+          "\nA payload that does not fit is refused with the fields to change and a valid example. research.calculate, " +
+          "research.finding.record and research.comparison.define/map take dry_run: true to check without recording. " +
           "Stop, resume, close and every decision belong to the person, not to this tool.",
-        input: {
-          type: "object",
-          properties: {
-            operation: { type: "string", enum: RESEARCH_OPERATIONS, description: "One research operation" },
-            payload: { type: "object", description: "The operation's fields, e.g. {session_id, path, lines, excerpts}" },
-          },
-          required: ["operation"],
-          additionalProperties: false,
-        },
+        input: RESEARCH_INPUT_SCHEMA as unknown as Record<string, unknown>,
         options: { namespace: "dridh" },
         execute: async (input, context: ToolContext) => {
           const { operation, payload = {} } = input as { operation: string; payload?: Record<string, unknown> }

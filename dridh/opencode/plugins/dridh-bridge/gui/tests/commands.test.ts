@@ -60,14 +60,16 @@ test("a clone is proposed next to the anchor, and URLs are told apart from folde
   for (const folder of ["/work/payments", "../payments", "C:\\work\\payments", "payments"]) assert.ok(!isRepositoryUrl(folder), folder)
 })
 
-test("the evaluator picker may read the provider list, test and save, but never remove or run anything else", () => {
+test("the evaluator settings may read the provider list, test, save, remove and set a key, but run nothing else", () => {
   assert.ok(permitted(READ, ["ui", "jev"]))
   assert.ok(permitted(READ, ["jev", "models", "--preset", "openrouter", "--base-url", "https://openrouter.ai/api/v1", "--key-env", "OPENROUTER_API_KEY"]))
   assert.ok(permitted(READ, ["jev", "check"]))
   assert.ok(permitted(RECORD, ["jev", "add", "--preset", "openrouter", "--model", "vendor/model", "--test-only"]))
   assert.ok(permitted(RECORD, ["jev", "add", "--preset", "openrouter", "--model", "vendor/model", "--no-test", "--fallback"]))
   assert.ok(permitted(RECORD, ["jev", "use", "openrouter"]))
-  for (const args of [["jev", "remove", "openrouter"], ["jev", "setup"], ["jev", "status"]]) {
+  assert.ok(permitted(RECORD, ["jev", "remove", "openrouter"]))  // the person's settings, in the panel (owner's decision)
+  assert.ok(permitted(CONFIRM, ["jev", "key", "openrouter"]) && !permitted(RECORD, ["jev", "key", "openrouter"]))  // the key only through the helper's terminal
+  for (const args of [["jev", "setup"], ["jev", "status"]]) {
     assert.ok(![READ, RECORD, CONFIRM].some((list) => permitted(list, args)), args.join(" "))
   }
   assert.ok(!permitted(RECORD, ["jev", "add", "--project", "/elsewhere", "--preset", "custom", "--model", "m"]))
@@ -87,16 +89,16 @@ test("the status card may run the full health check, and start a feature or disc
   }
 })
 
-test("research stop, resume and close are records; decisions only with the person's typed confirmation", () => {
-  for (const action of ["stop", "resume", "close"]) assert.equal(permitted(RECORD, ["research", action, "RS-001"]), true)
-  for (const action of ["approve", "reject", "request-changes"]) {
+test("every research decision is made in the panel: records for the brief and the lifecycle, typed confirmations for the rest", () => {
+  for (const action of ["stop", "resume", "close", "agree", "change", "cancel", "owner"]) assert.equal(permitted(RECORD, ["research", action, "RS-001"]), true)
+  for (const action of ["approve", "reject", "request-changes", "confirm", "accept"]) {
     assert.equal(permitted(RECORD, ["research", action, "RS-001"]), false)  // never as a plain record
-    assert.equal(permitted(CONFIRM, ["research", action, "RS-001", "--reviewer", "Ada"]), true)  // typed confirmation
+    assert.equal(permitted(CONFIRM, ["research", action, "RS-001", "--reviewer", "Ada"]), true)  // through the helper's terminal
   }
-  for (const action of ["confirm", "accept", "owner", "prune"]) {  // the rest stays in the terminal
-    assert.equal(permitted(RECORD, ["research", action, "RS-001"]), false)
-    assert.equal(permitted(CONFIRM, ["research", action, "RS-001"]), false)
+  for (const args of [["research", "prune"], ["research", "generate"], ["research", "start-anything"]]) {
+    assert.ok(![RECORD, CONFIRM].some((list) => permitted(list, args)), args.join(" "))
   }
+  assert.ok(permitted(READ, ["ui", "research-view", "RS-001"]) && permitted(READ, ["ui", "stamp"]))
 })
 
 test("a feature's run and automation can be paused, resumed and stopped; a run resumes only in the background", () => {

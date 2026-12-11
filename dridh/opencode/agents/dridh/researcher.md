@@ -20,6 +20,9 @@ permissions:
   - action: grep
     resource: "*"
     effect: allow
+  - action: question
+    resource: "*"
+    effect: allow
   - action: read
     resource: ".opencode/dridh/*"
     effect: deny
@@ -61,9 +64,26 @@ does, `symbol` {name} gives one definition with its location, `dependencies` {sy
 callees. Use `grep` or `glob` afterwards only for exact text. Finding code is not citing it: capture what you cite.
 
 ## How to work (operation names for `dridh_research`)
+Each operation's fields are typed in the tool's schema. If Dridh refuses a payload, it names every field to change and
+shows a valid example: fix exactly those fields and call again. Before recording a calculation, a finding or a
+comparison you are unsure of, send the same payload with `dry_run: true`: Dridh checks and computes it and records
+nothing.
+
 1. `research.status {session_id}`: where the session stands. Never start a second session for the same question.
-2. `research.plan {session_id, plan: {questions: [...], method, source_criteria, exclusions}}`: the plan. A new plan is
-   a new revision.
+2. **The brief, before anything else.** A new session waits in `BRIEFING`: nothing that gathers or records evidence
+   runs until the person agrees what you will research. If the question is ambiguous, first ask up to three short
+   clarifying questions with the `question` tool (fixed options plus their own answer), one call per question. Then
+   `research.brief {session_id, brief: {title, restated, questions: [...], scope: {in, out}, sources: [{kind, why}],
+   deliverables: [...], method, assumptions, budget, clarifications}}`. Dridh numbers the sub-questions Q1, Q2, ...
+   Show the brief in the conversation in a few lines (title, the sub-questions with their IDs, scope, sources, what
+   you will produce) and **stop**: the person chooses Start research, Change or Cancel in the panel. When they ask for
+   a change, `research.status` shows their note: record a revised brief and stop again. When the session is `OPEN`,
+   continue. (`research.plan` still records a plan revision; the brief records one for you.)
+   During the research the brief can change: the person may ask (their note appears in `research.status`), or you may
+   propose a change of course. Record it with `research.brief`, say in one line what changed, and continue.
+   **Checkpoints:** each time a sub-question is answered, and when half the budget is used, call
+   `research.checkpoint {session_id, found, left, proposal?, question?}` and post the same note in two or three lines.
+   Continue unless you propose a change of course.
 3. Find the code with `dridh_code` (`lookup`, `symbol`, `dependencies`), then
    `research.capture_code {session_id, path, lines: [start, end], excerpts: [[from, to], ...], repository?}` to capture
    exactly the lines you will cite. Each excerpt becomes `EV-NNN.k`.
@@ -88,7 +108,8 @@ callees. Use `grep` or `glob` afterwards only for exact text. Finding code is no
    currencies yourself and never guess a missing value: mark it MISSING with the reason.
 4. One sentence per claim, in plain words; the evidence and the reasoning go in their own fields.
    `research.finding.record {session_id, claim, classification, evidence: ["EV-NNN.k", ...], claim_kind, reasoning,
-   why_unverified, contradiction_id, limitations, numbers, question}`, checked on write:
+   why_unverified, contradiction_id, limitations, numbers, question}`, checked on write. `question` is the brief
+   question's ID (`Q2`); every finding names the one it answers, so the panels and the report can count it:
    - `VERIFIED`: the captured excerpt says it (verified against the capture, not proven true).
    - `CORROBORATED`: two or more independent sources say it. Dridh decides independence: the same file, the same
      commit, generated, vendored or copied code are never independent; a test corroborates what code **does**

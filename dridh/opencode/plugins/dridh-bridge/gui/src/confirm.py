@@ -24,6 +24,9 @@ import sys
 import time
 
 PROMPT = re.compile(r"Type exactly: (.+?)\r?\n")
+# `dridh jev key NAME` asks for a key without echoing it; the app shows a password field and the key reaches Dridh
+# through this terminal only, never on a command line or in the app's records.
+SECRET = re.compile(r"Key for ([a-z][a-z0-9_-]*) \(not shown\): ")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 LIMIT = 600  # seconds: a confirmation left open longer is abandoned
 
@@ -69,6 +72,17 @@ def main():
             tty += chunk
             text = ANSI.sub("", tty.decode(errors="replace")).replace("\r", "")
             match = PROMPT.search(text + "\n") if not prompted else None
+            secret = SECRET.search(text) if not prompted and not match else None
+            if secret:
+                prompted = True
+                emit({"event": "prompt", "summary": text[: secret.start()].strip(), "expected": "", "secret": True,
+                      "provider": secret.group(1)})
+                typed = sys.stdin.readline()
+                if not typed:
+                    os.kill(pid, signal.SIGTERM)
+                else:
+                    os.write(terminal, typed.rstrip("\n").encode() + b"\n")
+                continue
             if match:
                 prompted = True
                 emit({"event": "prompt", "summary": text[: match.start()].strip(), "expected": match.group(1).strip()})
