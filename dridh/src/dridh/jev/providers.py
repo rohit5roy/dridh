@@ -195,11 +195,13 @@ def preset_list() -> list[dict[str, Any]]:
     """The choices a picker shows, each with whether its key variable is set here (never the key)."""
     out = []
     for preset_id, preset in PRESETS.items():
-        key = "not_needed" if not preset["key_env"] else ("found" if os.environ.get(preset["key_env"]) else "missing")
-        if preset_id == "opencode":
-            key = "found" if any(os.environ.get(name) for name in BUILTIN_KEY_ENVS) else "missing"
+        key_env = preset["key_env"]
+        key = "not_needed" if not key_env else ("found" if os.environ.get(key_env) else "missing")
+        if preset_id == "opencode":  # the name that holds a key here, so the picker proposes the one that works
+            key_env = next((name for name in BUILTIN_KEY_ENVS if os.environ.get(name)), key_env)
+            key = "found" if os.environ.get(key_env) else "missing"
         out.append({"id": preset_id, "label": preset["label"], "kind": preset["kind"], "base_url": preset["base_url"], "model": preset["model"],
-                    "key_env": preset["key_env"], "key": key, "about": preset["about"]})
+                    "key_env": key_env, "key": key, "about": preset["about"]})
     return out
 
 
@@ -320,9 +322,14 @@ def _get_json(url: str, key: str | None, opener: Callable[..., Any] | None) -> d
         with (opener or urllib.request.urlopen)(request, timeout=MODELS_TIMEOUT_SECONDS) as response:
             parsed = json.loads(response.read(5_000_000).decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        raise DridhError(ErrorCode.JEV_UNAVAILABLE, f"The provider answered HTTP {exc.code} to the model list.") from None
+        raise DridhError(ErrorCode.JEV_UNAVAILABLE, f"{url} answered HTTP {exc.code} to the model list.",
+                         recovery="Check the address and the key; you can also type the model name.") from None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-        raise DridhError(ErrorCode.JEV_UNAVAILABLE, str(redact(f"The provider could not be reached: {type(exc).__name__}"))) from None
+        reason = getattr(exc, "reason", None)
+        why = type(reason).__name__ if reason is not None and not isinstance(reason, str) else str(reason or type(exc).__name__)
+        raise DridhError(ErrorCode.JEV_UNAVAILABLE, str(redact(f"Nothing answered at {url} ({why})."))[:300],
+                         recovery="Check the address, and that the server is running and reachable from here; you can also "
+                                  "type the model name.") from None
     if not isinstance(parsed, dict):
         raise DridhError(ErrorCode.JEV_UNAVAILABLE, "The provider's model list is not in the expected format.")
     return parsed
