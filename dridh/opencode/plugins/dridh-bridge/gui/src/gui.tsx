@@ -44,6 +44,7 @@ export default Plugin.define({
     // alerts cannot reach a person who has not opened it. Dridh's stamp is read first; its state only when it changed.
     // Only what comes up while the person works opens the tab: what already waited when the app first looked at the
     // project is shown by the Research tab's list, and opening it then would pull the panel away from the Feature tab.
+    const BLOCKING = new Set(["brief", "comparison"])
     const opened = new Set<string>()
     const seeded = new Set<string>()
     const stamps: Record<string, string> = {}
@@ -69,7 +70,10 @@ export default Plugin.define({
           if (first) { opened.add(key); continue }
           if (opened.has(key)) continue
           opened.add(key)
-          ctx.layout.open(`${ctx.id}:${RESEARCH_TAB}`, session)
+          if (need.kind === "paused" && /by you/i.test(need.title)) continue  // the person did this themselves
+          // Only what holds the research up until the person answers (the brief, the comparison) brings the tab forward;
+          // the rest is a toast, so the panel is never pulled away from what the person is doing for something that waits.
+          if (BLOCKING.has(need.kind)) ctx.layout.open(`${ctx.id}:${RESEARCH_TAB}`, session)
           ctx.toast.show({ title: `Research ${row.session_id}: ${need.title}`, description: need.detail ?? "Open the Research tab to answer.", variant: "default" })
           break
         }

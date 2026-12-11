@@ -144,7 +144,10 @@ Opening a session shows one page, built by Dridh (`dridh ui research-view RS-001
   and every search with its result count), **Budget and activity**, and **Files** (the dossier and the report).
 
 The page reloads when Dridh's state changes (the panels poll a small stamp, `dridh ui stamp`, every 1.5 seconds), and a
-panel tells you when a brief, a comparison or a dossier is waiting for you. Keys on the terminal page: `a` agree, `g`
+panel tells you when a brief, a comparison or a dossier is waiting for you. In the desktop app, a brief to agree or a
+comparison to confirm (the research cannot go on without them) brings the Research tab forward even when the side panel
+is closed. A dossier to decide, or research paused by its budget, shows a notice instead, so the panel is not pulled
+away from what you are doing. Research you stopped yourself shows neither. Keys on the terminal page: `a` agree, `g`
 change, `x` cancel, `f` confirm a comparison, `u` resume, `p` stop, `r` read, `b` back.
 
 The Dridh overview keeps one line about research (how many sessions, how many dossiers wait for you) that names, or
@@ -289,7 +292,9 @@ Researcher cannot treat it as evidence.
   **advice only**: Dridh shows the confidence it stated, never turns it into probabilities, and never lets it pass a
   threshold. `dridh jev add NAME --kind auto --test` finds out which kind an address is. A reasoning model that spends
   its whole answer budget thinking is reported as such; choose one that answers directly.
-- **OpenCode SystemOne, the default:** a decision model at `/inference/systemone/v1/systemone`. Its key is read from
+- **OpenCode SystemOne, the default:** a decision model at `/inference/systemone/v1/systemone`. Another decision
+  model may answer at its own path: set it as **Decision path** in the desktop dialog, the terminal's
+  `/dridh-evaluator`, `dridh jev setup`, or `dridh jev add --kind decision --path /v2/decide`. Its key is read from
   `DRIDH_JEV_API_KEY`, `OPENCODE_PROVIDER_CREDENTIAL` or `OPENCODE_API_KEY` (OpenCode's own name for it).
 - **Changing the address, LiteLLM:** every provider's address can be changed, in the terminal panel (`/dridh-evaluator`)
   and in the desktop app (Evaluator (Jev) → Change…), which shows the exact URL Dridh will call. A LiteLLM
