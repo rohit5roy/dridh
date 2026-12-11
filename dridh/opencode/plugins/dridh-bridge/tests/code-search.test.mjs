@@ -110,8 +110,12 @@ test("every Dridh agent profile grants dridh_code and says to search with it fir
   const { readdirSync, readFileSync } = await import("node:fs")
   const agents = resolve(pluginRoot, "..", "..", "agents", "dridh")
   const files = [...readdirSync(agents).filter((f) => f.endsWith(".md")), ...readdirSync(join(agents, "workers")).map((f) => `workers/${f}`)]
-  assert.equal(files.length, 16)  // 6 stage agents (with the Researcher) and 10 workers
+  assert.equal(files.length, 17)  // 7 stage agents (with the Researcher and the Report Writer) and 10 workers
   for (const file of files) {
+    if (file === "reporter.md") {  // the Report Writer sees only the dossier: no code, no files
+      assert.doesNotMatch(readFileSync(join(agents, file), "utf8"), /- action: (?:dridh_code|read|grep|glob)\n/)
+      continue
+    }
     const text = readFileSync(join(agents, file), "utf8")
     assert.match(text, /- action: dridh_code\n {4}resource: "\*"\n {4}effect: allow/, `${file} grants dridh_code`)
     assert.match(text, /## Finding code/, `${file} explains how to find code`)
@@ -124,7 +128,9 @@ test("agent shells cannot run Dridh decision commands", async () => {
   for (const command of ["dridh ideator approve s1", "cd x && dridh designer approve", "dridh execute start order",
                          "dridh deliver merge order", "dridh automation dependency r S-01 --reviewer me", "dridh feature complete order",
                          "dridh research approve RS-001 --reviewer me", "dridh research stop RS-001", "dridh research resume RS-001",
-                         "dridh research close RS-001", "dridh research request-changes RS-001", "dridh research confirm RS-001"]) {
+                         "dridh research close RS-001", "dridh research request-changes RS-001", "dridh research confirm RS-001",
+                         "dridh research agree RS-001", "dridh research change RS-001 --note x", "dridh research cancel RS-001",
+                         "dridh jev key openrouter", "dridh jev add --preset custom --model m"]) {
     assert.equal(isDecisionCommand("bash", { command }), true, command)
   }
   for (const command of ["dridh status", "dridh automation status", "dridh execute status r1", "echo approve"]) {
