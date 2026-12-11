@@ -709,7 +709,8 @@ def main() -> int:
         step("26a-research-kept", not dialog_open() and kept == ("Stopped by you", ["resume", "change", "close"]),
              f"dialog closed {not dialog_open()}; {ids['stopped']} kept: {kept}")
 
-        seen = bring_into_view(r"Jev review.*advice", r"Request changes")  # the in-review card, all on one screen
+        # the in-review card, all on one screen: from its badge down to its decision buttons (the Jev line is between)
+        seen = bring_into_view(r"[Dd]ossier in review", r"Request changes")
         card = {"dossier in review": re.search(r"[Dd]ossier in review", seen) is not None,
                 "request changes button": "Request changes" in seen, "reject button": "Reject" in seen,
                 "no terminal command": "dridh research approve" not in seen,

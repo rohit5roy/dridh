@@ -1065,20 +1065,18 @@ def _live_stop(smoke: Smoke, database: Path, project: Path, dridh: Path) -> None
              "questions": ["Which events repeat?"], "scope": {"in": ["the payment code"], "out": []},
              "sources": [{"kind": "code", "why": "the events are handled in this repository"}],
              "deliverables": ["the events that repeat, with the code"], "method": "Read the payment event handlers."}
-    # As in a real session: the Researcher proposes the brief and waits; the person agrees it (below); then it plans.
-    proposes = {"calls": [{"tool": "research", "operation": "research.brief", "payload": {"session_id": live, "brief": brief}}],
-                "reply": "Brief proposed; waiting for the person."}
-    researcher = {"calls": [{"tool": "research", "operation": "research.plan",
+    # As in a real session: the Researcher proposes the brief; the person agrees it (below) while the Researcher's turn
+    # waits; then it plans and keeps working, and that running turn is the one stopped.
+    researcher = {"calls": [{"tool": "research", "operation": "research.brief", "payload": {"session_id": live, "brief": brief}},
+                            {"tool": "wait", "seconds": 30},
+                            {"tool": "research", "operation": "research.plan",
                              "payload": {"session_id": live, "plan": {"questions": ["Which events repeat?"], "method": "read the code"}}},
                             {"tool": "hold", "seconds": 240}], "reply": "Plan recorded."}
     coordinator = {"calls": [{"tool": "research", "operation": "research.start",
                               "payload": {"question": "Which payment events repeat?", "mode": "codebase", "new": True}},
-                             {"tool": "subagent", "arguments": {"agent": "dridh/researcher", "description": "Propose the brief",
-                                                                "prompt": f"Propose the brief for {live}. ROUTE:{json.dumps(proposes)}"}}],
-                   "reply": f"{live} waits for you to agree its brief."}
-    continues = {"calls": [{"tool": "subagent", "arguments": {"agent": "dridh/researcher", "description": "Research repeats",
-                                                              "prompt": f"Investigate research session {live}. ROUTE:{json.dumps(researcher)}"}}],
-                 "reply": f"{live} is with the Researcher."}
+                             {"tool": "subagent", "arguments": {"agent": "dridh/researcher", "description": "Research repeats",
+                                                                "prompt": f"Investigate research session {live}. ROUTE:{json.dumps(researcher)}"}}],
+                   "reply": f"{live} is with the Researcher."}
     keys("Escape")
     def agent() -> str:  # the agent line under the message box: "<agent> · <model>"
         lines = [line for line in screen().splitlines() if "· Scripted" in line]
@@ -1099,10 +1097,6 @@ def _live_stop(smoke: Smoke, database: Path, project: Path, dridh: Path) -> None
                             capture_output=True, text=True, timeout=60, check=False)
     if agreed.returncode != 0 or research_state(database, live)[0] != "OPEN":
         raise StepFailed(f"30-research-live-turn: agreeing the brief failed: {agreed.stdout[-300:]} {agreed.stderr[-300:]}")
-    if not until(lambda: "waits for you to agree its brief" in screen(), 60):  # the Coordinator's turn has ended
-        raise StepFailed("30-research-live-turn: the Coordinator did not finish its turn after the brief was proposed")
-    tmux("send-keys", "-t", SESSION, "-l", f"I agreed the brief; go on. ROUTE:{json.dumps(continues)}")
-    keys("Enter")
     if not until(lambda: query(database, f"SELECT count(*) FROM research_plan WHERE session_id='{live}'") == [(1,)], 120):
         raise StepFailed(f"30-research-live-turn: the Researcher did not record its plan; states {query(database, 'SELECT id, state FROM research_session')}")
     conversation = query(database, f"SELECT opencode_session_id FROM research_binding WHERE session_id='{live}'")

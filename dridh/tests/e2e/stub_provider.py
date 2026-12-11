@@ -258,9 +258,17 @@ def decide(request: dict) -> dict:
         route = re.match(r"(.*)", base64.b64decode(packed.group(1)).decode(), re.S)
     if route and role in ("dridh/coordinator", "dridh/ideator", "dridh/researcher"):  # a scenario: the agent's scripted choices
         script = json.loads(route.group(1), strict=False)
-        calls = script.get("calls", [])
+        calls, waiting = [], 0.0
+        for item in script.get("calls", []):  # a wait is no call of its own: it delays the next call within the turn
+            if item.get("tool") == "wait":
+                waiting += float(item.get("seconds", 10))
+            else:
+                calls.append({**item, "_wait": waiting})
+                waiting = 0.0
         if step < len(calls):
             call = calls[step]
+            if call.get("_wait"):
+                time.sleep(call["_wait"])
             if call["tool"] == "subagent":  # OpenCode's own tool: the Coordinator hands work to the Researcher
                 return _tool_call("subagent", call["arguments"], f"call_route_{step + 1}")
             if call["tool"] == "hold":  # keep the turn running until it is interrupted (or the time runs out)
