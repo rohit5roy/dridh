@@ -2051,10 +2051,16 @@ export default Plugin.define({
       const load = () => dridhJson(["ui", "research-dossier", props.session], root()).then((v) => { setView(v); setProblem(undefined) })
         .catch((e) => setProblem((e as Error).message))
       void load()
+      // The readable report first, when it was written; t shows the dossier (the record) instead, and back.
+      const [showDossier, setShowDossier] = createSignal(false)
+      const reading = () => (view()?.report_text && !showDossier() ? "report" : "dossier")
+      const shownText = () => (reading() === "report" ? view()?.report_text : view()?.text)
       createEffect(() => {
         const v = view()
         if (!v?.text) return
-        runGlow(v.display ?? v.text, Math.max(40, props.width() - 6), ctx.themeMode).then((out) => { setGlowFailed(false); setRendered(parseAnsi(out)) })
+        const source = reading() === "report" ? (v.report_display || v.report_text) : (v.display ?? v.text)
+        setRendered(undefined)
+        runGlow(source, Math.max(40, props.width() - 6), ctx.themeMode).then((out) => { setGlowFailed(false); setRendered(parseAnsi(out)) })
           .catch(() => { setRendered(undefined); setGlowFailed(true) })
       })
       const inReview = () => view()?.dossier?.status === "IN_REVIEW"
@@ -2097,22 +2103,23 @@ export default Plugin.define({
         if (key.name === "x") return void decide("reject")
         if (key.name === "c") return void decide("request-changes")
         if (key.name === "r") return void load()
+        if (key.name === "t" && view()?.report_text) { setShowDossier(!showDossier()); return scroll?.scrollTo?.(0) }
         if (key.name === "b") return show({ name: "research", data: { session: props.session } })
       })
       return (
         <Show when={view()} fallback={<text fg={problem() ? c.bad : c.muted}>{problem() ?? "Loading…"}</text>}>
           <Show when={view().dossier} fallback={<text fg={c.muted}>{`${props.session} has no dossier yet. ${view().session?.shown_as ?? ""} · ${view().session?.step ?? ""}`}</text>}>
             <box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0}>
-              <text flexShrink={0}><span style={{ fg: c.heading }}><b>{`Research ${props.session} · revision ${view().dossier.revision}`}</b></span>
+              <text flexShrink={0}><span style={{ fg: c.heading }}><b>{`Research ${props.session} · ${reading() === "report" ? `report, from dossier revision ${view().dossier.revision}` : `dossier revision ${view().dossier.revision}`}`}</b></span>
                 <span style={{ fg: view().dossier.status === "APPROVED" ? c.ok : view().dossier.status === "REJECTED" ? c.bad : c.warn }}>{`  ${String(view().dossier.status).replace("_", " ").toLowerCase()}`}</span>
                 <span style={{ fg: c.warn }}>{view().dossier.stale ? "  · stale: its evidence changed" : ""}</span></text>
-              <text fg={c.muted} flexShrink={0}>{`j/k scroll · r refresh · b back to the session${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""} · ${mode()}`}</text>
+              <text fg={c.muted} flexShrink={0}>{`j/k scroll · ${view().report_text ? (reading() === "report" ? "t the dossier · " : "t the report · ") : ""}r refresh · b back to the session${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""} · ${mode()}`}</text>
               <Show when={inReview() && view().dossier.stale}><text fg={c.warn} flexShrink={0}>Approval is blocked while cited evidence is stale; request changes or reject.</text></Show>
               {/* fills the space left and scrolls inside it; without shrinking it grows to the dossier's height and cannot scroll */}
               <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} flexShrink={1} minHeight={0} border borderColor={c.border} paddingLeft={1}>
                 <box flexDirection="column">
                   <Show when={rendered()} fallback={<Show when={glowFailed()} fallback={<text fg={c.muted}>Rendering the dossier…</text>}>
-                    <For each={String(view().text).split("\n")}>{(line: string) => <text fg={/^#{1,3}\s/.test(line) ? c.heading : c.text}>{line || " "}</text>}</For></Show>}>
+                    <For each={String(shownText() ?? "").split("\n")}>{(line: string) => <text fg={/^#{1,3}\s/.test(line) ? c.heading : c.text}>{line || " "}</text>}</For></Show>}>
                     <For each={rendered()}>
                       {(line: Seg[]) => (
                         <text>

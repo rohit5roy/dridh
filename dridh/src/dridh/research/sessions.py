@@ -358,6 +358,7 @@ def record_plan(connection: sqlite3.Connection, session_id: str, plan: dict[str,
         raise _error("A plan states its method.")
     revision = connection.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM research_plan WHERE session_id=?",
                                   (session_id,)).fetchone()[0]
+    plan = {**plan, "questions": [re.sub(r"^\s*(?:Q\d+\s*[:.)\-]\s*)+", "", q).strip() for q in questions]}  # no "Q1: Q2:"
     body = canonical_json(plan)
     digest = hashlib.sha256(body.encode()).hexdigest()
     connection.execute("INSERT INTO research_plan (session_id, revision, plan_json, plan_sha256, recorded_by, recorded_at) "

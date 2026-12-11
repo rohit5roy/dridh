@@ -22,10 +22,13 @@ from urllib.parse import urlparse
 from dridh.workspace.layout import WorkspaceInfo
 
 RESEARCHER = "dridh/researcher"
+REPORTER = "dridh/reporter"
 PURPOSE = {RESEARCHER: "plans the research, reads captured evidence and writes findings",
+           REPORTER: "writes the readable report from the generated dossier (it adds no facts)",
            "jev": "advisory review of each dossier: whether the cited excerpts support the claims, and whether the "
                   "conclusions follow (advice only; it never approves, rejects or blocks)"}
 SCOPE = {RESEARCHER: "the question, the plan, captured code and (from R8) captured web text, findings and calculations",
+         REPORTER: "the generated dossier: its findings, cited excerpts, calculations and sources; nothing else from the workspace",
          "jev": "the claims, their classifications, the excerpts cited for them and the dossier's conclusions, in bounded "
                 "requests; nothing else from the workspace"}
 FULLY_LOCAL = "Declared fully local — not independently verified"
@@ -81,6 +84,16 @@ def label(endpoint: str, upstream: str, proxy: bool | None) -> str:
     return "Unknown endpoint: treat as remote"
 
 
+def _names_model(workspace: WorkspaceInfo, agent: str) -> bool:
+    """Whether the project's configuration names a model for this agent (otherwise it inherits the session's)."""
+    try:
+        from dridh.observability.models import resolve
+
+        return resolve(workspace.project_root, agent)[1] == "agent"
+    except Exception:  # noqa: BLE001 - unreadable configuration: assume it inherits
+        return False
+
+
 def describe(workspace: WorkspaceInfo, agent: str, model: str | None = None) -> dict[str, Any]:
     from dridh.observability.models import resolve
     from dridh.research.sessions import research_config
@@ -104,6 +117,10 @@ def disclosure(workspace: WorkspaceInfo, researcher_model: str | None = None) ->
     from dridh.research.sessions import capabilities
 
     recipients = [describe(workspace, RESEARCHER, researcher_model)]
+    # The Report Writer runs on the model its profile names, or (like the Researcher) the session's, and receives the
+    # dossier once it is generated.
+    reporter = describe(workspace, REPORTER, None if _names_model(workspace, REPORTER) else researcher_model)
+    recipients.append(reporter)
     try:
         from dridh.jev import providers
         from dridh.research import review

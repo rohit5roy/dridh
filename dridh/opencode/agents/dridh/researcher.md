@@ -132,6 +132,17 @@ nothing.
    `research.calculate {session_id, record: {metric, formula, unit, inputs: [{name, value, unit, evidence_ref | assumption + rationale}]}}`.
    Never supply the result: Dridh computes it. Formulas allow only + - * / ( ), min, max, sum, round(x, n).
 6. `research.validate {session_id}`: mechanical validation. Fix every problem it reports.
+   **Arrange it for the report.** A readable report is written from your dossier by the Report Writer, arranged by
+   what you record here, so record it as you go:
+   - `research.finding.tag {session_id, finding_id, tags: [{kind, value}]}`: what a finding is about: the `option` or
+     `criterion` it concerns (comparisons), the `component` (code), the `step` (a cause chain or a flow), or a `theme`.
+   - `research.finding.link {session_id, from, to, relation}`: `causes` (draws the cause chain of a problem),
+     `contradicts`, `supports`, `supersedes`.
+   - `research.estimate {session_id, estimate: {metric, unit, scenarios: {low, mid, high}}}`: one estimate whose
+     scenarios are calculations in the same unit. Never leave two estimates of the same thing current: a new one
+     `supersedes` the old one with a `reason`.
+   - `research.source.tier {session_id, evidence_id, tier}`: whether a capture is the `owner`'s own documentation, a
+     `standard` or regulator, `third_party` data, a `community` source, `code`, or from a `person`.
 7. `research.generate {session_id, sections: {brief, method, analysis, conclusions, limitations, ...mode sections}}`.
    Codebase mode also needs `code_locations`; problem investigation needs `symptoms`, `hypotheses`, `observations` and
    `verified_cause`; technology needs `compatibility`, `limitations`, `maintenance`; feasibility needs `effort`,

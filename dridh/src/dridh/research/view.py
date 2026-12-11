@@ -102,6 +102,7 @@ def _activity(connection: sqlite3.Connection, session_id: str) -> list[dict[str,
     events: list[tuple[str, str]] = []
     words = {"opened": "Research opened", "brief": "Brief proposed", "brief_agreed": "Brief agreed: research started",
              "brief_changes_asked": "Changes to the brief asked", "checkpoint": "Progress note", "paused": "Paused",
+             "dossier_generated": "Dossier written", "report_written": "Report written",
              "resumed": "Resumed", "closed": "Closed", "disclosed": "Recipients shown"}
     for row in connection.execute("SELECT event, detail_json, created_at FROM research_session_event WHERE session_id=? "
                                   "ORDER BY id DESC LIMIT 40", (session_id,)):

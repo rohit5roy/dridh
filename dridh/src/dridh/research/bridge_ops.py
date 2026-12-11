@@ -20,6 +20,7 @@ from dridh.workspace.layout import WorkspaceInfo
 
 RESEARCHER = "dridh/researcher"
 COORDINATOR = "dridh/coordinator"
+REPORTER = "dridh/reporter"
 ALLOWED: dict[str, frozenset[str]] = {
     "research.capabilities": frozenset({RESEARCHER, COORDINATOR}),
     "research.start": frozenset({RESEARCHER, COORDINATOR}),
@@ -28,6 +29,12 @@ ALLOWED: dict[str, frozenset[str]] = {
     "research.plan": frozenset({RESEARCHER}),
     "research.brief": frozenset({RESEARCHER}),
     "research.checkpoint": frozenset({RESEARCHER}),
+    "research.finding.tag": frozenset({RESEARCHER}),
+    "research.finding.link": frozenset({RESEARCHER}),
+    "research.estimate": frozenset({RESEARCHER}),
+    "research.source.tier": frozenset({RESEARCHER}),
+    "research.report.context": frozenset({REPORTER}),
+    "research.report.write": frozenset({REPORTER}),
     "research.capture_code": frozenset({RESEARCHER}),
     "research.code.call_paths": frozenset({RESEARCHER}),
     "research.git.history": frozenset({RESEARCHER}),
@@ -50,7 +57,8 @@ ALLOWED: dict[str, frozenset[str]] = {
 }
 RESEARCH_OPERATIONS = frozenset(ALLOWED)
 # Operations that change a session and therefore pass the execution, open-session and budget checks first.
-SESSION_WRITES = frozenset({"research.plan", "research.checkpoint", "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture",
+SESSION_WRITES = frozenset({"research.plan", "research.checkpoint", "research.finding.tag", "research.finding.link",
+                            "research.estimate", "research.source.tier", "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture",
                             "research.finding.record", "research.finding.withdraw", "research.contradiction.record",
                             "research.calculate", "research.comparison.define", "research.comparison.map", "research.comparison.score",
                             "research.generate", "research.pause"})
@@ -227,6 +235,23 @@ def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]
             sessions.require_open(connection, session_id, actor)
         if operation == "research.plan":
             return sessions.record_plan(connection, session_id, dict(payload.get("plan") or {}), actor)
+        if operation in ("research.report.context", "research.report.write"):
+            from dridh.research import report
+
+            if operation == "research.report.context":
+                return report.context(connection, session_id)
+            return report.write(connection, workspace, session_id, dict(payload.get("synthesis") or {}), actor)
+        if operation in ("research.finding.tag", "research.finding.link", "research.estimate", "research.source.tier"):
+            from dridh.research import structure
+
+            if operation == "research.finding.tag":
+                return structure.tag(connection, session_id, str(payload.get("finding_id", "")), list(payload.get("tags") or []), actor)
+            if operation == "research.finding.link":
+                return structure.link(connection, session_id, str(payload.get("from", "")), str(payload.get("to", "")),
+                                      str(payload.get("relation", "")), actor)
+            if operation == "research.estimate":
+                return structure.estimate(connection, session_id, dict(payload.get("estimate") or {}), actor)
+            return structure.tier(connection, session_id, str(payload.get("evidence_id", "")), str(payload.get("tier", "")), actor)
         if operation == "research.checkpoint":
             from dridh.research import brief
 

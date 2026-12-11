@@ -1764,9 +1764,12 @@ function ResearchReader(props: { env: Env; project: string; session: string; clo
   const [view, setView] = createSignal<Json>()
   const [error, setError] = createSignal<Failure>()
   const [tocOpen, setTocOpen] = createSignal(false)
+  // The readable report first, when it was written; the dossier (the record) is one click away.
+  const [showDossier, setShowDossier] = createSignal(false)
+  const reading = () => (view()?.report_text && !showDossier() ? "report" : "dossier")
   let body: HTMLElement | undefined
   // A dossier runs to dozens of screens: its sections, as the feature documents list theirs, jump to each part.
-  const sections = createMemo((): Json[] => (view()?.sections ?? []).filter((s: Json) => s.level >= 2 && s.level <= 3))
+  const sections = createMemo((): Json[] => ((reading() === "report" ? view()?.report_sections : view()?.sections) ?? []).filter((s: Json) => s.level >= 2 && s.level <= 3))
   const jump = (title: string) => {
     const headings = body?.querySelectorAll("h1, h2, h3, h4") ?? []
     const target = [...headings].find((h) => h.textContent?.trim() === title) ?? [...headings].find((h) => h.textContent?.includes(title))
@@ -1800,6 +1803,13 @@ function ResearchReader(props: { env: Env; project: string; session: string; clo
             <Show when={view().dossier.stale}>
               <div class="dridh-callout dridh-callout--attention" role="alert">Stale: {(view().dossier.stale_reasons ?? []).join("; ")}</div>
             </Show>
+            <Show when={view().report_text} fallback={<p class="dridh-muted dridh-small">No readable report yet: the Report Writer writes it from this dossier. The dossier below is the record.</p>}>
+              <div class="dridh-actions" role="tablist" aria-label="Report or dossier">
+                <ui.Button variant={reading() === "report" ? "contrast" : "ghost"} size="small" onClick={() => setShowDossier(false)}>Report</ui.Button>
+                <ui.Button variant={reading() === "dossier" ? "contrast" : "ghost"} size="small" onClick={() => setShowDossier(true)}>Dossier (the record)</ui.Button>
+                <span class="dridh-muted dridh-small">{reading() === "report" ? `Report revision ${view().report.revision}, from dossier revision ${view().report.dossier_revision}. Your decision binds both.` : "Every finding, excerpt, calculation and source."}</span>
+              </div>
+            </Show>
             <Show when={view().dossier.status === "IN_REVIEW"}>
               <p class="dridh-small"><strong>Your decision.</strong>{view().dossier.stale
                 ? " Approval is disabled while cited evidence is stale; you can request changes or reject."
@@ -1825,7 +1835,7 @@ function ResearchReader(props: { env: Env; project: string; session: string; clo
                   </ul>
                 </nav>
               </Show>
-              <article class="dridh-prose" ref={body}><ui.Markdown text={view().text} /></article>
+              <article class="dridh-prose" ref={body}><ui.Markdown text={reading() === "report" ? view().report_text : view().text} /></article>
             </div>
           </Show>
         </Show>

@@ -104,7 +104,11 @@ def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
     plan = sessions.current_plan(connection, session_id)
     found = findings.list_findings(connection, session_id)
     contradictions = findings.list_contradictions(connection, session_id)
-    calc_ids = sorted({n["calculation"] for f in found for n in f["numbers"] if n.get("calculation")})
+    from dridh.research import structure as _structure
+
+    shape = _structure.snapshot(connection, session_id)
+    calc_ids = sorted({n["calculation"] for f in found for n in f["numbers"] if n.get("calculation")}
+                      | {s["calculation"] for e in shape["estimates"] for s in e["scenarios"].values()})
     calculations = [calculator.get_calculation(connection, session_id, c) for c in calc_ids]
     cited = {(e["evidence_id"], e["revision"]) for f in found for e in f["evidence"]}
     register = _evidence_register(connection, workspace, cited, session_id)
@@ -143,6 +147,7 @@ def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
         "plan": plan,
         "sections": {key: sections.get(key) for key in sorted(set(sections) - {"limitations"})},
         "findings": found,
+        "structure": shape,
         "withdrawn_findings": [{"finding_id": f["finding_id"], "claim": f["claim"], **f["withdrawn"]}
                                for f in findings.list_findings(connection, session_id, withdrawn=True)],
         "contradictions": contradictions,
@@ -196,7 +201,7 @@ def _item(item: Any) -> str:
         lines = item.get("lines")
         span = f" lines {lines[0]}-{lines[1]}" if isinstance(lines, list) and len(lines) == 2 else ""
         return f"`{item['path']}`{span}" + (f": {item['description']}" if item.get("description") else "")
-    return "; ".join(f"{key}: {item[key]}" for key in sorted(item))
+    return "; ".join(f"{_label(key)}: {_words(item[key])}" for key in item)
 
 
 def _short_title(question: str, limit: int = 80) -> str:
@@ -209,6 +214,20 @@ def _short_title(question: str, limit: int = 80) -> str:
     return first if len(first) <= limit else first[:limit].rsplit(" ", 1)[0] + "…"
 
 
+def _label(key: Any) -> str:
+    text = str(key).replace("_", " ").strip()
+    return text[:1].upper() + text[1:]
+
+
+def _words(value: Any) -> str:
+    """A value in words: a list joined, a nested record as label: value pairs; never a Python or JSON dump."""
+    if isinstance(value, list):
+        return "; ".join(_words(v) for v in value)
+    if isinstance(value, dict):
+        return "; ".join(f"{_label(k)}: {_words(v)}" for k, v in value.items())
+    return str(value)
+
+
 def _block(value: Any) -> list[str]:
     if isinstance(value, dict) and value.get("engine_version", "").startswith("dridh-scorecard"):
         from dridh.research.comparison import scorecard_markdown
@@ -216,8 +235,8 @@ def _block(value: Any) -> list[str]:
         return scorecard_markdown(value)
     if isinstance(value, list):
         return [f"- {_item(item)}" for item in value] or ["- (none)"]
-    if isinstance(value, dict):
-        return [f"- **{key}:** {value[key]}" for key in sorted(value)]
+    if isinstance(value, dict):  # in the order written, with readable labels (not alphabetical keys)
+        return [f"- **{_label(key)}:** {_words(value[key])}" for key in value]
     return [str(value)]
 
 
@@ -478,7 +497,10 @@ def render(dossier: dict[str, Any]) -> str:
         sure_body += ["**Where sources disagree:**", *[f"- {c['description']}" for c in dossier["contradictions"]], ""]
     if attention:
         sure_body += ["**Needs your attention:**", *attention, ""]
-    sure_body += ["**What we do not know:**", *(_block(dossier["limitations"]) if dossier["limitations"] else ["- Nothing recorded."])]
+    # Each unverified or contested finding is listed once, above; the limitations do not repeat it.
+    shown = {f["finding_id"] for f in found if f["classification"] in ("CONTESTED", "UNVERIFIED")}
+    unknown = [x for x in dossier["limitations"] if not any(str(x).startswith(f"{fid} is unverified") for fid in shown)]
+    sure_body += ["**What we do not know:**", *(_block(unknown) if unknown else ["- Nothing recorded."])]
     section("9. How sure we are, and what we do not know", sure_body)
     section("10. How the research was done", [*_block(sections.get("method", "")), "",
                                               f"_What the checks prove:_ {dossier['validation']['note']}"])
@@ -670,9 +692,11 @@ def refuse_stale_approval(connection: sqlite3.Connection, workspace: WorkspaceIn
                               recovery="Request changes or reject the dossier; approve the regenerated revision.")
 
 
-def confirmation_text(session_id: str, dossier: dict[str, Any], decision: str) -> str:
+def confirmation_text(session_id: str, dossier: dict[str, Any], decision: str, report: dict[str, Any] | None = None) -> str:
+    """The text the person types: it names the dossier revision and its hash, and the report they read, when there is one."""
     verb = {"APPROVED": "approve", "REJECTED": "reject", "CHANGES_REQUESTED": "request changes"}[decision]
-    return f"{verb} {session_id} revision {dossier['revision']} {dossier['markdown_sha256'][:12]}"
+    tail = f" report {report['markdown_sha256'][:12]}" if report else ""
+    return f"{verb} {session_id} revision {dossier['revision']} {dossier['markdown_sha256'][:12]}{tail}"
 
 
 def decide(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id: str, decision: str, reviewer: str,
@@ -703,10 +727,19 @@ def decide(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_
         raise _error("Rejecting or requesting changes needs a reason.")
     if decision == "APPROVED":
         refuse_stale_approval(connection, workspace, session_id)
+    from dridh.research import report as _report
+
+    written = _report.latest(connection, session_id, dossier["revision"])  # the decision binds the report read, too
+    if written is not None and not _report.verify_file(workspace, written):
+        raise _error("The report file was changed outside Dridh, so the dossier cannot be decided on.", written["path"],
+                     code=ErrorCode.APPROVAL_REQUIRED)
     decision_id = record_human_decision(
         connection, workspace.workspace_id, decision_type="RESEARCH_DECISION", reviewer=reviewer, decision=decision,
         subject_kind="RESEARCH_DOSSIER", subject_id=session_id, revision_id=dossier["document_revision_id"],
         content_sha256=dossier["markdown_sha256"], reason=reason.strip(), source=source)
+    if written is not None:
+        connection.execute("INSERT INTO research_decision_report (decision_id, session_id, report_revision, report_sha256) "
+                           "VALUES (?, ?, ?, ?)", (decision_id, session_id, written["revision"], written["markdown_sha256"]))
     to = {"APPROVED": "APPROVED", "REJECTED": "REJECTED", "CHANGES_REQUESTED": "OPEN"}[decision]
     connection.execute("UPDATE research_session SET state=?, updated_at=? WHERE id=?", (to, utc_now(), session_id))
     sessions._event(connection, session_id, decision.lower(), f"human:{reviewer}", from_state="IN_REVIEW", to_state=to,

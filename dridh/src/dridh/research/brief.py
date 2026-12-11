@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 from typing import Any
 
@@ -77,7 +78,8 @@ def check(brief: dict[str, Any]) -> dict[str, Any]:
         text = item.get("text") if isinstance(item, dict) else item
         if not isinstance(text, str) or not text.strip():
             raise _error("Each sub-question is a sentence.")
-        questions.append({"id": f"Q{len(questions) + 1}", "text": text.strip()})
+        text = re.sub(r"^\s*(?:Q\d+\s*[:.)\-]\s*)+", "", text).strip()  # Dridh numbers them; a number written in is dropped
+        questions.append({"id": f"Q{len(questions) + 1}", "text": text})
     if len(raw_questions) > MAX_QUESTIONS:
         raise _error(f"A brief has at most {MAX_QUESTIONS} sub-questions; split the research or merge some.")
     sources = []

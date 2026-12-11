@@ -116,6 +116,65 @@ OPERATIONS: dict[str, dict[str, Any]] = {
         ["session_id", "found", "left"],
         {"session_id": "RS-001", "found": "Refunds are retried by the queue worker without a key (F-002).",
          "left": "How to stop duplicates (Q3).", "question": "Q2"}),
+    "research.finding.tag": _op(
+        "Say what a finding is about, so the report can group it: an option, a criterion, a component, a step, a theme.",
+        {"session_id": SESSION, "finding_id": {"type": "string", "pattern": "^F-[0-9]{3,}$"},
+         "tags": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["kind", "value"], "properties": {
+             "kind": {"enum": ["option", "criterion", "component", "step", "theme"]}, "value": TEXT}}}},
+        ["session_id", "finding_id", "tags"],
+        {"session_id": "RS-001", "finding_id": "F-002", "tags": [{"kind": "component", "value": "refund worker"}]}),
+    "research.finding.link": _op(
+        "Relate two findings: one causes, contradicts, supports or supersedes the other (draws the cause chain).",
+        {"session_id": SESSION, "from": {"type": "string", "pattern": "^F-[0-9]{3,}$"}, "to": {"type": "string", "pattern": "^F-[0-9]{3,}$"},
+         "relation": {"enum": ["causes", "contradicts", "supports", "supersedes"]}},
+        ["session_id", "from", "to", "relation"], {"session_id": "RS-001", "from": "F-002", "to": "F-003", "relation": "causes"}),
+    "research.estimate": _op(
+        "One estimate with named scenarios (low, mid, high), each a calculation in the same unit; supersede an older one.",
+        {"session_id": SESSION, "estimate": {"type": "object", "required": ["metric", "unit", "scenarios"], "properties": {
+            "metric": TEXT, "unit": TEXT, "scenarios": {"type": "object", "properties": {
+                "low": {"type": "string", "pattern": "^CAL-[0-9]{3,}$"}, "mid": {"type": "string", "pattern": "^CAL-[0-9]{3,}$"},
+                "high": {"type": "string", "pattern": "^CAL-[0-9]{3,}$"}}},
+            "supersedes": {"type": "string", "pattern": "^EST-[0-9]{3,}$"}, "reason": {"type": "string"}}}},
+        ["session_id", "estimate"],
+        {"session_id": "RS-001", "estimate": {"metric": "Three-year cost, build", "unit": "USD",
+                                              "scenarios": {"low": "CAL-004", "mid": "CAL-005", "high": "CAL-006"}}}),
+    "research.source.tier": _op(
+        "Say what kind of source a capture is, so the report groups sources: the owner's own documentation, a standard, "
+        "third-party data, a community forum, code, or a person.",
+        {"session_id": SESSION, "evidence_id": EXCERPT_REF,
+         "tier": {"enum": ["owner", "standard", "third_party", "community", "code", "person"]}},
+        ["session_id", "evidence_id", "tier"], {"session_id": "RS-001", "evidence_id": "EV-012", "tier": "owner"}),
+    "research.report.context": _op(
+        "The report agent's input: the dossier at its latest revision, the parts its kind needs, and the rules.",
+        {"session_id": SESSION}, ["session_id"], {"session_id": "RS-001"}),
+    "research.report.write": _op(
+        "The report agent's synthesis; Dridh checks it against the dossier revision and composes the report.",
+        {"session_id": SESSION, "synthesis": {"type": "object",
+                                              "required": ["dossier_revision", "title", "answer", "actions"], "properties": {
+            "dossier_revision": {"type": "integer", "minimum": 1}, "title": TEXT,
+            "answer": {"type": "object", "required": ["text", "sure", "why_sure"], "properties": {
+                "text": TEXT, "sure": {"enum": ["high", "medium", "low"]}, "why_sure": TEXT, "would_change": {"type": "string"}}},
+            "actions": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["text"], "properties": {
+                "text": TEXT, "who": {"type": "string"}, "when": {"type": "string"}}}},
+            "key_numbers": {"type": "array", "items": {"type": "object", "required": ["label", "value", "ref"], "properties": {
+                "label": TEXT, "value": {"type": ["string", "number"]}, "unit": {"type": "string"},
+                "ref": {"type": "string", "pattern": "^(F|CAL|EST)-[0-9]{3,}$"}}}},
+            "parts": {"type": "object", "description": "By part id: {paragraphs: [...]}, for the parts written_by agent."},
+            "options": {"type": "array", "items": {"type": "object", "required": ["id", "verdict", "facts"], "properties": {
+                "id": {"type": "string"}, "verdict": {"enum": ["fits", "fits_with_conditions", "does_not_fit", "unknown"]},
+                "facts": {"type": "string"}}}},
+            "risks": {"type": "array", "items": {"type": "object", "required": ["text"], "properties": {
+                "text": TEXT, "likelihood": {"enum": ["low", "medium", "high"]}, "reduce": {"type": "string"}}}},
+            "deliverables": {"type": "array", "items": {"type": "object", "required": ["for", "title", "body"], "properties": {
+                "for": TEXT, "title": TEXT, "body": TEXT, "proposal": {"type": "boolean"}}}},
+            "open_points": {"type": "array", "items": {"type": "object", "required": ["text"], "properties": {
+                "text": TEXT, "why": {"type": "string"}, "who": {"type": "string"}}}}}}},
+        ["session_id", "synthesis"],
+        {"session_id": "RS-001", "synthesis": {
+            "dossier_revision": 1, "title": "Why refunds post twice",
+            "answer": {"text": "Refunds post twice because the queue worker retries them without an idempotency key [F-002].",
+                       "sure": "high", "why_sure": "The code shows it directly [F-002].", "would_change": "A key added upstream."},
+            "actions": [{"text": "Send an idempotency key with every refund call.", "who": "payments team"}]}}),
     "research.capture_code": _op(
         "Capture code lines you will cite; each excerpt becomes EV-NNN.k.",
         {"session_id": SESSION, "path": TEXT, "lines": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2,

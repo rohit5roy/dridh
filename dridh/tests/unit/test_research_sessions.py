@@ -163,13 +163,13 @@ def test_the_disclosure_lists_jev_only_when_its_advisory_review_applies(project,
     configured = {"configured": True, "providers": [{"name": "remote-judge", "model": "judge-1", "base_url": "https://judge.example/v1"}]}
     monkeypatch.setattr(providers, "status", lambda workspace: configured)
     shown = disclosure.disclosure(project)
-    assert [r["role"] for r in shown["recipients"]] == ["dridh/researcher", "jev"]
-    assert shown["recipients"][1]["model"] == "judge-1" and "advice" in shown["recipients"][1]["purpose"]
+    assert [r["role"] for r in shown["recipients"]] == ["dridh/researcher", "dridh/reporter", "jev"]  # the Report Writer reads the dossier
+    assert shown["recipients"][2]["model"] == "judge-1" and "advice" in shown["recipients"][2]["purpose"]
     monkeypatch.setattr(sessions, "research_config", lambda workspace: ResearchConfig(review=ResearchReviewConfig(enabled=False)))
-    assert [r["role"] for r in disclosure.disclosure(project)["recipients"]] == ["dridh/researcher"]
+    assert [r["role"] for r in disclosure.disclosure(project)["recipients"]] == ["dridh/researcher", "dridh/reporter"]
     monkeypatch.undo()
     monkeypatch.setattr(providers, "status", lambda workspace: {"configured": False, "providers": []})
-    assert [r["role"] for r in disclosure.disclosure(project)["recipients"]] == ["dridh/researcher"]
+    assert [r["role"] for r in disclosure.disclosure(project)["recipients"]] == ["dridh/researcher", "dridh/reporter"]
 
 
 def test_an_unavailable_mode_is_refused(project) -> None:

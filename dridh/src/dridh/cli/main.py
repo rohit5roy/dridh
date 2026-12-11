@@ -3371,6 +3371,9 @@ def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJE
         connection = store.read()
         latest = dossiers.latest_dossier(connection, session)
         status = sessions.status(connection, session, info)
+        from dridh.research import report as _reports
+
+        written = _reports.latest(connection, session, latest["revision"]) if latest else None
     text = (info.project_root / latest["path"]).read_text(encoding="utf-8") if latest and (info.project_root / latest["path"]).is_file() else ""
     if text:  # Jev's advice follows the dossier as its own section; the decision still binds only the dossier file
         from dridh.research import review as _review
@@ -3385,5 +3388,13 @@ def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJE
     from dridh.ui.mermaid import render_markdown
 
     display, drawn, kept = render_markdown(text)  # the terminal reader: Mermaid drawn as text, as for feature documents
+    report_text = ""
+    if written is not None and (info.project_root / written["path"]).is_file():
+        report_text = (info.project_root / written["path"]).read_text(encoding="utf-8")
+    report_display, _, _ = render_markdown(report_text) if report_text else ("", 0, 0)
+    report_sections = [{"title": line.lstrip("#").strip(), "level": len(line) - len(line.lstrip("#")), "line": number}
+                       for number, line in enumerate(report_text.splitlines(), start=1) if line.startswith("#")]
     typer.echo(dump({"session": status, "dossier": latest, "text": text, "display": display,
-                     "diagrams": {"drawn": drawn, "source_only": kept}, "sections": sections, "commands": commands}))
+                     "diagrams": {"drawn": drawn, "source_only": kept}, "sections": sections, "commands": commands,
+                     "report": written, "report_text": report_text, "report_display": report_display,
+                     "report_sections": report_sections}))

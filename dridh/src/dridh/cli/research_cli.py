@@ -275,17 +275,22 @@ def _decide(decision: str, session: str, reviewer: str, reason: str, project: st
     if decision == "APPROVED":  # refused before anything is typed when the cited evidence is stale
         with store, store.transaction() as connection:
             dossiers.refuse_stale_approval(connection, info, session)
+    from dridh.research import report as reports
+
     with store:
         current = dossiers.latest_dossier(store.read(), session)
+        written = reports.latest(store.read(), session, current["revision"]) if current else None
     if current is None or current["status"] != "IN_REVIEW":
         from dridh.common.errors import DridhError, ErrorCode
 
         raise DridhError(ErrorCode.INVALID_TRANSITION, "There is no dossier revision in review for this session.",
                          details=(session,))
-    expected = dossiers.confirmation_text(session, current, decision)
+    expected = dossiers.confirmation_text(session, current, decision, written)
     stale = f"\nStale: {'; '.join(current['stale_reasons'])}" if current["stale"] else ""
+    read = (f"\nReport revision {written['revision']}\n  {written['path']}\n  SHA-256 {written['markdown_sha256']}" if written
+            else "\nNo report was written for this revision; the decision binds the dossier only.")
     _cli()._confirm(expected, f"{session} dossier revision {current['revision']}\n  {current['path']}\n  SHA-256 "
-                              f"{current['markdown_sha256']}{stale}")
+                              f"{current['markdown_sha256']}{stale}{read}")
     with store, store.transaction() as connection:
         result = dossiers.decide(connection, info, session_id=session, decision=decision, reviewer=reviewer,
                                  reason=reason, expected_revision=current["revision"],

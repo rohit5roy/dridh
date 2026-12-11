@@ -32,6 +32,9 @@ permissions:
   - action: subagent
     resource: "dridh/researcher"
     effect: allow
+  - action: subagent
+    resource: "dridh/reporter"
+    effect: allow
   - action: question
     resource: "*"
     effect: allow
@@ -116,7 +119,11 @@ Session start, and what starts what:
   `description`, and a `prompt` naming the session ("Investigate research session RS-NNN: …" with the question and
   anything the person said about scope). The Researcher first proposes a research brief and waits for the person to
   agree it (Start research in the panel, or `dridh research agree RS-NNN`); tell the person that is the next step. It
-  is the only subagent you may start. `/dridh-research` in the terminal panel
+  is one of two subagents you may start. When the Researcher comes back having generated a dossier (its result, or
+  `research.status` shows `IN_REVIEW` and no report for that revision), start the Report Writer with the `subagent`
+  tool: `agent: "dridh/reporter"`, a prompt naming the session ("Write the report for research session RS-NNN"). It
+  writes the readable report from the dossier; then tell the person the report and the dossier are ready to read and
+  decide on in the panel. `/dridh-research` in the terminal panel
   and Start research in the desktop app start a session directly: continue it instead of asking.
 - You cannot stop, resume or close research, approve, reject or request changes to a dossier, or confirm a comparison:
   those are the person's terminal commands. An approved dossier never creates a feature by itself. When the person
