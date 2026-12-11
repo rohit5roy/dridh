@@ -213,14 +213,52 @@ even less than the TUI.
 The data is all there. `dridh research evidence`, `findings`, `evidence-view` and `status` print the plan, captures and
 findings, but only in a terminal.
 
-**Fix:** a live research view in both panels, available from the moment a session starts:
+**Fix: show the research as it happens, the same in the TUI and the desktop app.** Both draw the same view, built by
+Dridh (item 13) and updated when something changes, not every 5 seconds.
 
-- **Plan:** the questions being answered, and which are answered.
-- **Findings so far:** each finding's claim, class (verified, corroborated, inferred, unverified) and the excerpt it
-  cites, readable in place.
-- **Evidence:** each capture with its source, title and the quoted excerpt; open the source.
-- **Activity:** what the Researcher did last (searched, captured, recorded a finding), from the existing ledger.
-- **Draft report:** once the report step below exists, a preview regenerated on demand, marked as a draft.
+#### Where it appears
+
+| Where | TUI | Desktop app |
+|---|---|---|
+| Always visible | The sidebar's one-line summary: session, stage, progress ("RS-004 · answering Q2 of 5 · 14 sources") | The Dridh side panel's summary line, the same text |
+| The session page | Research tab (key `e`), then the session: a full page with sections you move between with Tab | Research tab in the side panel, then the session: the same sections, scrolling |
+| The conversation | The Researcher's progress notes at each checkpoint | The same |
+| Alerts | A toast when something needs you, at each checkpoint, and when the dossier is ready | A desktop notification for the same three |
+
+#### What the session page shows
+
+From top to bottom, in both apps:
+
+1. **Header:** the title, the kind of research, the stage in words, and time running.
+2. **Needs you** (only when something does), first and highlighted: the brief to agree, a clarifying question, a
+   comparison to confirm, a source owner to record, a dossier to decide on. Each with its button.
+3. **Now:** one line saying what the Researcher is doing ("Reading the payment retry code", "Searching the web: …",
+   "Capturing a page from …", "Recording a finding for Q3", "Writing the dossier"), from the latest tool call.
+4. **Progress by sub-question:** each sub-question from the brief with its state (not started, in progress,
+   answered, could not be answered) and the number of findings for it. Select one to see its findings.
+5. **Findings so far**, grouped by sub-question: each claim as a sentence, how sure it is in words ("the source says
+   this", "our conclusion", "not confirmed"), and its excerpt and source, opened in place.
+6. **Sources:** each capture with its title, site, owner and when it was captured; open the source or the captured
+   text. Searches are listed with how many results each gave.
+7. **Budget:** bars for time, captures and tokens (and cost when known), turning amber at 75% and red at 90%.
+8. **Activity:** the last 20 events in plain words, with times: searched, captured, recorded a finding, revised the
+   brief, Jev reviewed.
+9. **Files:** what the session has produced so far (captures, the draft report, the dossier), each with Open.
+10. **Controls:** Pause, Change the brief (add, drop or reorder sub-questions), Stop, and Open the draft report.
+
+#### What changes with the stage
+
+| Stage | What the person sees |
+|---|---|
+| Briefing | The brief in full (question restated, sub-questions, scope, sources, deliverables, budget), any clarifying questions, and Start research / Change / Cancel. Nothing else is happening yet. |
+| Researching | The page above, updating as the Researcher works. |
+| Checkpoint | A progress note in the conversation and on the page (found so far, what is left, any proposed change of course); the research continues unless the person steps in. |
+| Paused | Why it paused (by the person, a budget limit, an error), what was done, and Resume. |
+| Writing | "Writing the report", with the findings fixed and the draft not yet ready. |
+| In review | The report opens by itself; the session page shows the decision buttons. |
+
+The TUI shows the same content in text: sub-question states as `○ ◐ ● ✕`, budget bars drawn in characters, and the
+draft report in its reader.
 
 ### 7. The OpenCode browser extension cannot be used
 
