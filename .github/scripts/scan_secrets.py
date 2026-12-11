@@ -81,7 +81,7 @@ def scan(path: Path) -> tuple[list[tuple[int, str, str]], int]:
                 candidates.append((name, match.group(0)))
         for match in ASSIGNMENT.finditer(line):
             value = match.group(1)
-            if "REDACTED" in value or value.startswith(("[", "$")):
+            if "REDACTED" in value or value.startswith(("[", "$", "{env:", "{file:")):  # references name a secret, never hold one
                 continue
             candidates.append(("credential_assignment", value))
         for name, value in candidates:
