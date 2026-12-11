@@ -129,12 +129,25 @@ def context(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
     """``research.report.context``: everything the report agent may use, and nothing else: the dossier JSON of the latest
     revision, the parts its kind of research needs, and the rules Dridh checks. The short parts come first and the
     dossier last: a client that shortens a long tool answer keeps what the writer must follow."""
+    from dridh.research import coverage
+    from dridh.research import structure as structures
+
     row = _dossier_row(connection, session_id)
     dossier = json.loads(row["dossier_json"])
     mode = dossier["session"]["mode"]
+    snapshot = dossier.get("structure") or structures.snapshot(connection, session_id)
+    optional = OPTIONAL_PARTS.get(mode, set())
+    parts = []
+    for pid, title, who in FORMATS.get(mode, []):
+        part = {"id": pid, "title": title, "written_by": who, "required": pid not in optional}
+        if who == "auto":
+            part["has_data"] = any(str(line).strip() for line in _auto(pid, dossier, snapshot))
+        parts.append(part)
     return {
         "session_id": session_id, "dossier_revision": row["revision"], "kind": mode,
-        "parts": [{"id": pid, "title": title, "written_by": who} for pid, title, who in FORMATS.get(mode, [])],
+        "parts": parts,
+        "coverage": [{k: v for k, v in r.items() if k in ("id", "text", "state", "findings", "why")}
+                     for r in coverage.of_records(dossier, snapshot)],
         "deliverables_promised": promised_deliverables(dossier),
         "rules": [
             "Use only what this dossier records. Add no facts.",
@@ -142,7 +155,20 @@ def context(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
             "Words carry the confidence: what a verified or corroborated finding says is stated as what the source says; a sentence "
             "resting only on inferred findings is worded as a conclusion (\"this suggests\", \"we conclude\", \"likely\").",
             "Unverified and contested findings appear only in open_points, never as statements elsewhere.",
-            "Every number in a sentence must match a number in what that sentence cites.",
+            "Every number in a sentence must match a number recorded for what that sentence cites (a finding's numbers, a "
+            "calculation's result, an estimate's scenarios), in the same currency or % and the same period: \"2000 USD a month "
+            "[CAL-001]\" only if CAL-001's result is 2000 USD/month. A calculation's inputs are not its result: cite the finding "
+            "they came from.",
+            "Key numbers name a recorded number by ref (and metric when it has one); Dridh shows the record's value and unit.",
+            "Every part with required: true appears. Write each agent part; when one cannot be written, or an auto part has no "
+            "data (has_data: false), give it state not_applicable or not_available and why. A part only partly covered: "
+            "state partial, why, and its paragraphs.",
+            "coverage is how well Dridh reads each question as answered from the records. You may report a question as less "
+            "answered (partial with missing; unanswered or blocked with why) in synthesis.coverage, never better. Every "
+            "question not answered needs a coverage entry or an open point with its question id. While one is not answered, "
+            "answer.sure is medium or low.",
+            "Labels (the title, who, when, a key number's label) cite nothing; a number in the title repeats one the report "
+            "supports. Fields not in the shape are refused.",
             "Write one deliverable for each promised deliverable: its `for` is the deliverable's id (D1, D2, ...). One that the dossier "
             "cannot support goes in open_points instead, with `deliverable` set to its id and `why` saying what is missing. Mark your "
             "own design proposals as proposals.",
@@ -152,12 +178,16 @@ def context(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
             "title": "short title", "answer": {"text": "2-3 sentences", "sure": "high|medium|low", "why_sure": "one reason",
                                                "would_change": "what would change the answer"},
             "actions": [{"text": "what to do", "who": "optional", "when": "optional"}],
-            "key_numbers": [{"label": "...", "value": "...", "unit": "...", "ref": "F-001 | CAL-001 | EST-001"}],
-            "parts": {pid: {"paragraphs": ["... [F-001]"]} for pid, _, who in FORMATS.get(mode, []) if who == "agent"},
+            "key_numbers": [{"label": "...", "value": "...", "unit": "...", "ref": "F-001 | CAL-001 | EST-001", "metric": "optional"}],
+            "parts": {**{pid: {"paragraphs": ["... [F-001]"]} for pid, _, who in FORMATS.get(mode, []) if who == "agent"},
+                      "<any part with nothing to show>": {"state": "not_applicable | not_available", "why": "..."}},
             "options": [{"id": "option id", "verdict": "fits|fits_with_conditions|does_not_fit|unknown", "facts": "... [F-002]"}],
             "risks": [{"text": "... [F-004]", "likelihood": "low|medium|high", "reduce": "..."}],
             "deliverables": [{"for": "D1", "title": "...", "body": "markdown ... [F-001]", "proposal": False}],
-            "open_points": [{"text": "... [F-009]", "why": "...", "who": "who could settle it", "deliverable": "D3, only when it could not be produced"}],
+            "open_points": [{"text": "... [F-009]", "why": "...", "who": "who could settle it", "deliverable": "D3, only when it could not be produced",
+                             "question": "Q2, when it is about a question not fully answered"}],
+            "coverage": [{"question": "Q2", "state": "partial | unanswered | blocked", "missing": "for partial: what is not answered",
+                          "why": "for unanswered or blocked: why"}],
         },
         "dossier": dossier,
     }
@@ -175,32 +205,65 @@ def latest(connection: sqlite3.Connection, session_id: str, dossier_revision: in
 
 
 # ------------------------------------------------------------------------------------------------- checking
+#
+# One policy covers every field of the synthesis: each string is a fact, a judgement (a recommendation or proposal), an
+# open point or a label, and is checked as such. A field the policy does not know is refused, so nothing reaches the
+# report unchecked. Numbers are typed: a number in prose must match a number *recorded* for what the sentence cites
+# (a finding's numbers, a calculation's result, an estimate's scenarios), in a compatible unit and period; key numbers
+# are shown from the record itself.
 
-
-def _texts(synthesis: dict[str, Any]) -> list[tuple[str, str]]:
-    """(where, text) for every piece of prose the synthesis holds, except open points (checked separately)."""
-    out = [("answer", str((synthesis.get("answer") or {}).get("text", "")))]
-    for pid, part in (synthesis.get("parts") or {}).items():
-        for index, paragraph in enumerate((part or {}).get("paragraphs") or []):
-            out.append((f"parts.{pid}[{index}]", str(paragraph)))
-    for index, option in enumerate(synthesis.get("options") or []):
-        out.append((f"options[{index}]", str(option.get("facts", ""))))
-    for index, risk in enumerate(synthesis.get("risks") or []):
-        out.append((f"risks[{index}]", str(risk.get("text", ""))))
-        if str(risk.get("reduce", "")).strip():
-            out.append((f"risks[{index}].reduce", str(risk["reduce"])))
-    for index, item in enumerate(synthesis.get("deliverables") or []):
-        out.append((f"deliverables[{index}]", str(item.get("body", ""))))
-    return out
+FACT, JUDGEMENT, OPEN, LABEL, FREE = "fact", "judgement", "open point", "label", "free"
+PART_STATES = ("partial", "not_applicable", "not_available")
+PART_STATE_WORDS = {"partial": "Partly covered", "not_applicable": "Not applicable", "not_available": "Not available"}
+# Extra views: drawn when their records exist, left out otherwise. Every other part always appears, with its state.
+OPTIONAL_PARTS = {"build_vs_buy": {"sensitivity", "positions", "phases", "timeline"},
+                  "comparison": {"sensitivity", "cost", "positions", "timeline", "phases"},
+                  "codebase": {"sequence"}, "problem": {"timeline", "sequence"},
+                  "technology": {"phases", "timeline", "positions"}, "feasibility": {"positions", "phases"},
+                  "market": {"timeline", "positions"}, "competitive": {"timeline"}}
+AUTO_NEEDS = {"compare": "a confirmed comparison", "matrix": "a confirmed comparison", "scores": "a scored comparison",
+              "sensitivity": "a scored comparison", "cost": "a current estimate (research.estimate)",
+              "architecture": "two or more components tagged on findings", "cause_chain": "findings linked by causes",
+              "timeline": "dated events (research.events)", "phases": "phases (research.phases)",
+              "positions": "positions (research.positions)", "sequence": "a walk-through (research.walkthrough)"}
+SHAPE = {
+    "answer": {"text": FACT, "sure": "enum", "why_sure": FACT, "would_change": JUDGEMENT},
+    "actions": {"text": JUDGEMENT, "who": FREE, "when": FREE},
+    "key_numbers": {"label": LABEL, "value": "number", "unit": "number", "ref": "number", "metric": "number"},
+    "options": {"id": LABEL, "verdict": "enum", "facts": FACT},
+    "risks": {"text": FACT, "likelihood": "enum", "reduce": JUDGEMENT},
+    "deliverables": {"for": "id", "title": LABEL, "body": FACT, "proposal": "flag"},
+    "open_points": {"text": OPEN, "why": OPEN, "who": FREE, "deliverable": "id", "question": "id"},
+    "coverage": {"question": "id", "state": "enum", "missing": OPEN, "why": OPEN},
+}
+TOP = {"dossier_revision", "title", "answer", "actions", "key_numbers", "parts", "options", "risks", "deliverables",
+       "open_points", "coverage"}
+CURRENCY_SIGNS = {"$": "USD", "€": "EUR", "£": "GBP"}
+PERIODS = {"month": "month", "months": "month", "monthly": "month", "mo": "month", "year": "year", "years": "year",
+           "yearly": "year", "annual": "year", "annually": "year", "yr": "year", "week": "week", "weekly": "week",
+           "day": "day", "daily": "day", "hour": "hour", "hourly": "hour", "hr": "hour"}
+PERIOD_AFTER = re.compile(r"^[^\d]{0,30}?\b(?:(?:a|an|per|each|every|/)\s*(month|year|week|day|hour|yr|mo|hr)\b|"
+                          r"(monthly|yearly|annually|annual|weekly|daily|hourly))", re.IGNORECASE)
 
 
 def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z\[])|\n+", text) if s.strip()]
 
 
+def _blank(text: str) -> str:
+    """References and question ids blanked out, keeping every other character where it was."""
+    blank = lambda m: " " * len(m.group(0))  # noqa: E731
+    return REF_TOKEN.sub(blank, re.sub(r"\bQ\d+\b", blank, text))
+
+
 def _numbers(text: str) -> list[tuple[Decimal, Decimal]]:
     """(value, tolerance) for every number written in ``text``: 1.8M is 1,800,000 within 50,000 (half its last digit)."""
-    clean = REF_TOKEN.sub(" ", re.sub(r"\bQ\d+\b", " ", text))
+    return [(n["value"], n["tolerance"]) for n in _written(text)]
+
+
+def _written(text: str) -> list[dict[str, Any]]:
+    """Every number written in ``text`` with what is said around it: its unit (a currency or %) and its period."""
+    clean = _blank(text)
     out = []
     for match in NUMBER.finditer(clean):
         whole, fraction, suffix = match.group(1).replace(",", ""), match.group(2) or "", match.group(3) or ""
@@ -210,47 +273,263 @@ def _numbers(text: str) -> list[tuple[Decimal, Decimal]]:
             continue
         scale = {"k": 1000, "K": 1000, "M": 1_000_000, "bn": 1_000_000_000, "B": 1_000_000_000}.get(suffix, 1)
         decimals = len(fraction) - 1 if fraction else 0
-        out.append((value * scale, Decimal("0.5") * Decimal(10) ** (-decimals) * scale))
+        after = clean[match.end():]
+        unit = CURRENCY_SIGNS.get(match.group(0)[:1])
+        code = re.match(r"\s*([A-Z]{3})\b", after)
+        if suffix == "%" or re.match(r"\s*(?:percent|per cent)\b", after, re.IGNORECASE):
+            unit = "%"
+        elif code and not unit:
+            unit = code.group(1)
+        period = PERIOD_AFTER.match(after)
+        out.append({"value": value * scale, "tolerance": Decimal("0.5") * Decimal(10) ** (-decimals) * scale,
+                    "unit": unit, "period": PERIODS.get((period.group(1) or period.group(2)).lower()) if period else None,
+                    "text": match.group(0).strip()})
     return out
 
 
-def _source_numbers(dossier: dict[str, Any], structure: dict[str, Any], refs: list[str]) -> list[Decimal]:
+def _unit_parts(unit: str | None) -> tuple[str | None, str | None]:
+    """A recorded unit's currency (or %) and period: USD/month is (USD, month); refund/month is (None, month)."""
+    if not unit:
+        return None, None
+    split = re.split(r"\s*(?:/|\bper\b)\s*", str(unit).strip(), maxsplit=1)
+    head, tail = split[0].strip(), (split[1].strip().lower() if len(split) > 1 else "")
+    currency = "%" if head.lower() in ("%", "percent") else head.upper() if re.fullmatch(r"[A-Z]{3}", head) else None
+    return currency, PERIODS.get(tail) or PERIODS.get(tail.rstrip("s"))
+
+
+def _values(text: Any) -> list[Decimal]:
+    """The number or the two ends of a range ("10..20") a record holds."""
+    out = []
+    for piece in str(text).split(".."):
+        found = _numbers(piece)
+        if found:
+            out.append(found[0][0])
+    return out
+
+
+def _recorded(dossier: dict[str, Any], structure: dict[str, Any], refs: list[str], *, typed_only: bool = False) -> list[dict[str, Any]]:
+    """The numbers recorded for these references: a finding's numbers (and the calculations they name), a calculation's
+    result, an estimate's scenarios, each with its unit and metric. A calculation's inputs are not its result, so they
+    are not among them. Unless ``typed_only``, the plain numbers a finding's claim states (years, versions, counts)
+    count too, without a unit."""
     findings = {f["finding_id"]: f for f in dossier["findings"]}
     calculations = {c["calculation_id"]: c for c in dossier.get("calculations") or []}
     estimates = {e["estimate_id"]: e for e in structure.get("estimates") or []}
-    texts: list[str] = []
+    out: list[dict[str, Any]] = []
+
+    def add(ref: str, value: Any, unit: str | None, metric: str | None, label: str | None = None) -> None:
+        for number in _values(value):
+            out.append({"ref": ref, "value": number, "shown": str(value), "unit": unit, "metric": metric, "label": label})
+
     for ref in refs:
         if ref in findings:
             finding = findings[ref]
-            texts.append(finding["claim"])
-            texts += [str(n.get("value")) for n in finding.get("numbers") or []]
             for number in finding.get("numbers") or []:
+                add(ref, number.get("value"), number.get("unit"), None)
                 if number.get("calculation") in calculations:
-                    texts.append(str(calculations[number["calculation"]]["output"]["value"]))
+                    calc = calculations[number["calculation"]]
+                    add(ref, calc["output"]["value"], calc["output"].get("unit"), calc.get("metric"))
+            if not typed_only:
+                for value, _ in _numbers(finding["claim"]):
+                    out.append({"ref": ref, "value": value, "shown": f"{value.normalize():f}", "unit": None, "metric": None,
+                                "label": None, "plain": True})
         elif ref in calculations:
             calc = calculations[ref]
-            texts.append(str(calc["output"]["value"]))
-            texts += [str(i.get("value")) for i in calc.get("inputs") or []]
+            add(ref, calc["output"]["value"], calc["output"].get("unit"), calc.get("metric"))
         elif ref in estimates:
-            texts += [str(s["output"]["value"]) for s in estimates[ref]["scenarios"].values()]
-    values = []
-    for text in texts:
-        for value, _ in _numbers(text):
-            values.append(value)
-        try:
-            values.append(Decimal(str(text).split("..")[0]))
-            if ".." in str(text):
-                values.append(Decimal(str(text).split("..")[1]))
-        except (InvalidOperation, IndexError):
-            pass
-    return values
+            estimate = estimates[ref]
+            for name, scenario in estimate["scenarios"].items():
+                add(ref, scenario["output"]["value"], estimate.get("unit") or scenario["output"].get("unit"), estimate.get("metric"), name)
+    return out
+
+
+def _close(value: Decimal, tolerance: Decimal, recorded: Decimal) -> bool:
+    return abs(value - recorded) <= max(tolerance, abs(recorded) * Decimal("0.005"))
+
+
+def _fits(said: dict[str, Any], record: dict[str, Any]) -> bool:
+    """The unit and period said beside a number agree with the record's."""
+    if record.get("plain"):
+        return said["unit"] is None  # a claim's own words carry no unit Dridh can check: only a bare number matches them
+    currency, period = _unit_parts(record.get("unit"))
+    if said["unit"] and said["unit"] != currency:
+        return False
+    return not (said["period"] and period and said["period"] != period)
+
+
+def _check_numbers(where: str, sentence: str, refs: list[str], dossier: dict[str, Any], structure: dict[str, Any],
+                   supported: list[Decimal]) -> list[str]:
+    problems = []
+    written = _written(sentence)
+    if written and not refs:
+        return [f"{where}: \"{sentence[:80]}\" states a number without citing where it comes from"]
+    records = _recorded(dossier, structure, refs) if written else []
+    for said in written:
+        same = [r for r in records if _close(said["value"], said["tolerance"], r["value"])]
+        if not same:
+            problems.append(f"{where}: {said['value'].normalize():f} is not a number in {', '.join(refs)}")
+        elif not any(_fits(said, r) for r in same):
+            first = next((r for r in same if not r.get("plain")), same[0])
+            recorded = f"{first['shown']} {first['unit']}" if first.get("unit") else f"{first['shown']}, with no unit"
+            problems.append(f"{where}: \"{said['text']}\"{' per ' + said['period'] if said['period'] else ''} does not match "
+                            f"{first['ref']}, which records {recorded}")
+        else:
+            supported.append(said["value"])
+    return problems
+
+
+def _check_prose(where: str, kind: str, text: str, dossier: dict[str, Any], structure: dict[str, Any], known: set[str],
+                 supported: list[Decimal]) -> list[str]:
+    """A fact must cite what it rests on, never an unconfirmed finding, and words an inference as one; a judgement may
+    cite (never an unconfirmed finding); an open point may cite anything known. Every number must match its record."""
+    problems: list[str] = []
+    findings = {f["finding_id"]: f for f in dossier["findings"]}
+    if kind == FACT and text.strip() and not REF_TOKEN.search(text):
+        problems.append(f"{where}: cite what it rests on, such as [F-001]; a statement without a source belongs in open_points")
+    for sentence in _sentences(text):
+        refs = REF_TOKEN.findall(sentence)
+        for ref in refs:
+            if ref not in known:
+                problems.append(f"{where}: {ref} is not in dossier revision {dossier.get('_revision', '')}".rstrip())
+        cited = [findings[r] for r in refs if r in findings]
+        if kind in (FACT, JUDGEMENT):
+            weak = [f["finding_id"] for f in cited if f["classification"] in ("UNVERIFIED", "CONTESTED")]
+            if weak:
+                problems.append(f"{where}: {', '.join(weak)} is {findings[weak[0]]['classification'].lower()}: "
+                                "cite it only under open_points")
+        if kind == FACT and cited and all(f["classification"] == "INFERRED" for f in cited) and \
+                not any(h in sentence.lower() for h in HEDGES):
+            problems.append(f"{where}: \"{sentence[:80]}\" rests only on inferred findings: word it as a conclusion "
+                            "(this suggests, we conclude, likely)")
+        problems += _check_numbers(where, sentence, [r for r in refs if r in known], dossier, structure, supported)
+    return problems
+
+
+def _walk(synthesis: dict[str, Any]) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """(where, kind, text) for every string in the synthesis, by the policy in SHAPE, and every field it does not know."""
+    problems = [f"{key}: not a field of the synthesis (see the shape in research.report.context)"
+                for key in synthesis if key not in TOP and not str(key).startswith("_")]
+    fields: list[tuple[str, str, str]] = [("title", LABEL, str(synthesis.get("title", "")))]
+
+    def item(where: str, value: Any, policy: dict[str, str]) -> None:
+        if not isinstance(value, dict):
+            problems.append(f"{where}: an object with {', '.join(policy)}")
+            return
+        for key, text in value.items():
+            kind = policy.get(key)
+            if kind is None:
+                problems.append(f"{where}.{key}: not a field here ({', '.join(policy)})")
+            elif kind in (FACT, JUDGEMENT, OPEN, LABEL, FREE):
+                if text is not None and not isinstance(text, str):
+                    problems.append(f"{where}.{key}: text")
+                else:
+                    fields.append((f"{where}.{key}", kind, text or ""))
+
+    item("answer", synthesis.get("answer") or {}, SHAPE["answer"])
+    for name in ("actions", "key_numbers", "options", "risks", "deliverables", "open_points", "coverage"):
+        value = synthesis.get(name)
+        if value is None:
+            continue
+        if not isinstance(value, list):
+            problems.append(f"{name}: a list")
+            continue
+        for index, entry in enumerate(value):
+            policy = SHAPE[name]
+            if name == "deliverables" and isinstance(entry, dict) and entry.get("proposal"):
+                policy = {**policy, "body": JUDGEMENT}  # a proposal is the research's own design, its facts still cited
+            item(f"{name}[{index}]", entry, policy)
+    parts = synthesis.get("parts") or {}
+    if not isinstance(parts, dict):
+        problems.append("parts: an object by part id")
+        parts = {}
+    for pid, part in parts.items():
+        if not isinstance(part, dict):
+            problems.append(f"parts.{pid}: an object with paragraphs, or state and why")
+            continue
+        for key in part:
+            if key not in ("paragraphs", "state", "why"):
+                problems.append(f"parts.{pid}.{key}: not a field here (paragraphs, state, why)")
+        paragraphs = part.get("paragraphs") or []
+        if not isinstance(paragraphs, list):
+            problems.append(f"parts.{pid}.paragraphs: a list of paragraphs")
+            paragraphs = []
+        for index, paragraph in enumerate(paragraphs):
+            fields.append((f"parts.{pid}.paragraphs[{index}]", FACT, str(paragraph)))
+        if part.get("why") is not None:
+            fields.append((f"parts.{pid}.why", OPEN, str(part["why"])))
+    return fields, problems
+
+
+def _check_parts(mode: str, dossier: dict[str, Any], structure: dict[str, Any], parts: dict[str, Any]) -> list[str]:
+    """Every part of the report's kind appears: written, drawn from records, or said why it is empty. Only the extra views
+    in OPTIONAL_PARTS may be left out when there is nothing to draw."""
+    problems = []
+    formats = {pid: (title, who) for pid, title, who in FORMATS.get(mode, [])}
+    for pid in parts:
+        if pid not in formats:
+            problems.append(f"parts.{pid}: not a part of this kind of report ({', '.join(formats)})")
+    for pid, (title, who) in formats.items():
+        part = parts.get(pid) if isinstance(parts.get(pid), dict) else {}
+        state, why = part.get("state"), str(part.get("why") or "").strip()
+        paragraphs = [p for p in part.get("paragraphs") or [] if str(p).strip()] if isinstance(part.get("paragraphs"), list) else []
+        if state is not None and state not in PART_STATES:
+            problems.append(f"parts.{pid}.state: one of {', '.join(PART_STATES)}")
+            continue
+        if state and not why:
+            problems.append(f"parts.{pid}.why: say why {title!r} is {PART_STATE_WORDS[state].lower()}")
+            continue
+        if who == "agent":
+            if state in ("not_applicable", "not_available") and paragraphs:
+                problems.append(f"parts.{pid}: {PART_STATE_WORDS[state].lower()}, so no paragraphs")
+            elif not paragraphs and state not in ("not_applicable", "not_available"):
+                problems.append(f"parts.{pid}: write {title!r} (paragraphs), or say why it is empty "
+                                "(state: not_applicable or not_available, and why)")
+            elif state == "partial" and not paragraphs:
+                problems.append(f"parts.{pid}: partly covered, so write what is covered (paragraphs)")
+            continue
+        if paragraphs:
+            problems.append(f"parts.{pid}: Dridh draws {title!r} from the records; give only state and why when there is nothing to draw")
+            continue
+        drawn = any(str(line).strip() for line in _auto(pid, dossier, structure))
+        if drawn and state in ("not_applicable", "not_available"):
+            problems.append(f"parts.{pid}: {title!r} has recorded data, so it cannot be {PART_STATE_WORDS[state].lower()}")
+        elif not drawn and state == "partial":
+            problems.append(f"parts.{pid}: there is nothing recorded to draw, so not_applicable or not_available")
+        elif not drawn and not state and pid not in OPTIONAL_PARTS.get(mode, set()):
+            problems.append(f"parts.{pid}: {title!r} needs {AUTO_NEEDS.get(pid, 'records')} and there are none; record them, "
+                            "or say why the part is empty (state: not_applicable or not_available, and why)")
+    return problems
+
+
+def key_record(dossier: dict[str, Any], structure: dict[str, Any], number: dict[str, Any]) -> dict[str, Any] | None:
+    """The record a key number shows: the typed number of its reference with that value, unit and metric."""
+    ref = str(number.get("ref", ""))
+    said = {"unit": None, "period": None}
+    if str(number.get("unit") or "").strip():
+        said["unit"], said["period"] = _unit_parts(str(number["unit"]))
+    values = _numbers(str(number.get("value", "")))
+    metric = " ".join(str(number.get("metric") or "").split()).casefold()
+    for record in _recorded(dossier, structure, [ref], typed_only=True):
+        if not any(_close(v, t, record["value"]) for v, t in values):
+            continue
+        currency, period = _unit_parts(record.get("unit"))
+        if said["unit"] and said["unit"] != currency and str(number.get("unit")).strip() != str(record.get("unit")).strip():
+            continue
+        if said["period"] and period and said["period"] != period:
+            continue
+        if metric and metric != " ".join(str(record.get("metric") or "").split()).casefold():  # a named metric must be the record's
+            continue
+        return record
+    return None
 
 
 def check(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[str, Any]) -> list[str]:
     """Every way the synthesis breaks the rules, each naming where."""
+    from dridh.research import coverage
+
     problems: list[str] = []
-    findings = {f["finding_id"]: f for f in dossier["findings"]}
-    known = set(findings) | {c["calculation_id"] for c in dossier.get("calculations") or []} | \
+    mode = dossier["session"]["mode"]
+    known = {f["finding_id"] for f in dossier["findings"]} | {c["calculation_id"] for c in dossier.get("calculations") or []} | \
         {e["estimate_id"] for e in structure.get("estimates") or [] if e.get("current")}
     answer = synthesis.get("answer") or {}
     if not str(answer.get("text", "")).strip():
@@ -263,49 +542,52 @@ def check(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[st
         problems.append("actions: at least one thing to do")
     if not str(synthesis.get("title", "")).strip() or len(str(synthesis.get("title"))) > 80:
         problems.append("title: a short title of at most 80 characters")
-    for where, text in _texts(synthesis):
-        for sentence in _sentences(text):
-            refs = REF_TOKEN.findall(sentence)
-            for ref in refs:
-                if ref not in known:
-                    problems.append(f"{where}: {ref} is not in dossier revision {dossier.get('_revision', '')}".rstrip())
-            cited = [findings[r] for r in refs if r in findings]
-            weak = [f["finding_id"] for f in cited if f["classification"] in ("UNVERIFIED", "CONTESTED")]
-            if weak:
-                problems.append(f"{where}: {', '.join(weak)} is {findings[weak[0]]['classification'].lower()}: "
-                                "cite it only under open_points")
-            if cited and all(f["classification"] == "INFERRED" for f in cited) and \
-                    not any(h in sentence.lower() for h in HEDGES):
-                problems.append(f"{where}: \"{sentence[:80]}\" rests only on inferred findings: word it as a conclusion "
-                                "(this suggests, we conclude, likely)")
-            written = _numbers(sentence)
-            if written and not refs:
-                problems.append(f"{where}: \"{sentence[:80]}\" states a number without citing where it comes from")
-            elif written:
-                sources = _source_numbers(dossier, structure, refs)
-                for value, tolerance in written:
-                    if not any(abs(value - s) <= max(tolerance, abs(s) * Decimal("0.005")) for s in sources):
-                        problems.append(f"{where}: {value.normalize():f} is not a number in {', '.join(refs)}")
-    for index, point in enumerate(synthesis.get("open_points") or []):
-        for ref in REF_TOKEN.findall(f"{point.get('text', '')} {point.get('why', '')}"):
-            if ref not in known:
-                problems.append(f"open_points[{index}]: {ref} is not in this dossier revision")
+    fields, shape_problems = _walk(synthesis)
+    problems += shape_problems
+    supported: list[Decimal] = []
+    labels = []
+    for where, kind, text in fields:
+        if kind in (LABEL, FREE):
+            if REF_TOKEN.search(text):
+                problems.append(f"{where}: a label cites nothing; put references in the sentences")
+            if kind == LABEL:
+                labels.append((where, text))
+            continue
+        problems += _check_prose(where, kind, text, dossier, structure, known, supported)
     for index, number in enumerate(synthesis.get("key_numbers") or []):
+        if not isinstance(number, dict):
+            continue
         ref = str(number.get("ref", ""))
         if ref not in known:
             problems.append(f"key_numbers[{index}].ref: {ref or 'missing'} is not in this dossier revision")
-        elif _numbers(str(number.get("value", ""))) and not any(
-                abs(v - s) <= max(t, abs(s) * Decimal("0.005")) for v, t in _numbers(str(number.get("value", "")))
-                for s in _source_numbers(dossier, structure, [ref])):
-            problems.append(f"key_numbers[{index}]: {number.get('value')} is not a number in {ref}")
+            continue
+        record = key_record(dossier, structure, number)
+        if record is None:
+            typed = _recorded(dossier, structure, [ref], typed_only=True)
+            listing = "; ".join(f"{r['shown']} {r['unit'] or ''}".strip() + (f" ({r['metric']})" if r.get("metric") else "")
+                                for r in typed[:6])
+            problems.append(f"key_numbers[{index}]: {number.get('value')} {number.get('unit') or ''}".rstrip()
+                            + (f" ({number.get('metric')})" if number.get("metric") else "")
+                            + f" is not a number {ref} records" + (f": it records {listing}" if listing else
+                                                                    ": it records no typed number (cite a calculation or a finding's numbers)"))
+        else:
+            supported.append(record["value"])
+    for where, text in labels:  # a number in the title or a key number's label repeats one the report supports
+        if where == "title" or where.startswith("key_numbers"):
+            for value, tolerance in _numbers(text):
+                if not any(_close(value, tolerance, s) for s in supported):
+                    problems.append(f"{where}: {value.normalize():f} is not a number the report supports; state it in a "
+                                    "cited sentence, or leave it out")
+    problems += _check_parts(mode, dossier, structure, synthesis.get("parts") if isinstance(synthesis.get("parts"), dict) else {})
     promised = promised_deliverables(dossier)
     for index, item in enumerate(synthesis.get("deliverables") or []):
-        if deliverable_id(dossier, item.get("for")) is None:
-            known = ", ".join(d["id"] for d in promised) or "none"
-            problems.append(f"deliverables[{index}].for: {str(item.get('for', ''))[:80]!r} is not a promised deliverable; use its id ({known})")
-    written = {deliverable_id(dossier, d.get("for")) for d in synthesis.get("deliverables") or []}
-    explained = {str(p.get("deliverable")) for p in synthesis.get("open_points") or [] if p.get("deliverable") and str(p.get("why", "")).strip()}
-    for index, point in enumerate(synthesis.get("open_points") or []):
+        if isinstance(item, dict) and deliverable_id(dossier, item.get("for")) is None:
+            ids = ", ".join(d["id"] for d in promised) or "none"
+            problems.append(f"deliverables[{index}].for: {str(item.get('for', ''))[:80]!r} is not a promised deliverable; use its id ({ids})")
+    points = [p for p in synthesis.get("open_points") or [] if isinstance(p, dict)]
+    written = {deliverable_id(dossier, d.get("for")) for d in synthesis.get("deliverables") or [] if isinstance(d, dict)}
+    explained = {str(p.get("deliverable")) for p in points if p.get("deliverable") and str(p.get("why", "")).strip()}
+    for index, point in enumerate(points):
         if point.get("deliverable") and point["deliverable"] not in {d["id"] for d in promised}:
             problems.append(f"open_points[{index}].deliverable: {point['deliverable']} is not a promised deliverable")
     for item in promised:
@@ -313,8 +595,31 @@ def check(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[st
             problems.append(f"deliverables: the brief promised {item['id']}, \"{item['text']}\": write it (for: \"{item['id']}\"), or add an "
                             f"open point with deliverable: \"{item['id']}\" and why it could not be produced")
     for index, option in enumerate(synthesis.get("options") or []):
-        if option.get("verdict") not in VERDICTS:
+        if isinstance(option, dict) and option.get("verdict") not in VERDICTS:
             problems.append(f"options[{index}].verdict: one of {', '.join(VERDICTS)}")
+    for index, risk in enumerate(synthesis.get("risks") or []):
+        if isinstance(risk, dict) and risk.get("likelihood") is not None and risk.get("likelihood") not in ("low", "medium", "high"):
+            problems.append(f"risks[{index}].likelihood: low, medium or high")
+    # Coverage: Dridh's reading of the records, lowered (never raised) by the writer; every question not answered is
+    # addressed, and the answer is not "high" while one is not.
+    said = [c for c in synthesis.get("coverage") or [] if isinstance(c, dict)]
+    final, coverage_problems = coverage.declared(coverage.of_records(dossier, structure), said)
+    problems += coverage_problems
+    ids = {row["id"] for row in final}
+    for index, point in enumerate(points):
+        if point.get("question") and point["question"] not in ids:
+            problems.append(f"open_points[{index}].question: {point['question']} is not an agreed question ({', '.join(sorted(ids)) or 'none'})")
+    addressed = {str(c.get("question")) for c in said} | {str(p.get("question")) for p in points if p.get("question")}
+    for row in final:
+        if row["state"] != "ANSWERED" and row["id"] not in addressed:
+            problems.append(f"coverage: {row['id']} is {coverage.WORDS[row['state']].lower()} in the records"
+                            + (f" ({row['why']})" if row["why"] else "") + f"; add an open point with question: \"{row['id']}\" "
+                            "saying what is unresolved" + ("" if row["state"] == "CONTRADICTED" else
+                                                           f", or a coverage entry for {row['id']} (partial with missing, or unanswered/blocked with why)"))
+    open_questions = [row["id"] for row in final if row["state"] != "ANSWERED"]
+    if answer.get("sure") == "high" and open_questions:
+        problems.append(f"answer.sure: high, but {', '.join(open_questions)} {'is' if len(open_questions) == 1 else 'are'} not "
+                        "fully answered; say medium or low")
     return problems
 
 
@@ -602,12 +907,20 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
         extra = ", ".join(x for x in (action.get("who"), action.get("when")) if x)
         lines.append(f"{index}. {_cites(str(action['text']))}" + (f" *({extra})*" if extra else ""))
     if synthesis.get("key_numbers"):
+        # Shown from the record, not as the writer typed it: the value and unit a calculation, estimate or finding holds.
         lines += ["", "## Key numbers", "", "| | |", "|---|---|"]
         for number in synthesis["key_numbers"]:
-            lines.append(f"| {_cell(number.get('label'))} | {_cell(number.get('value'))} {_cell(number.get('unit', ''))} [^{number['ref']}] |")
+            record = key_record(dossier, structure, number) or {"shown": number.get("value"), "unit": number.get("unit")}
+            shown = f"{_whole(record['shown'])} {record.get('unit') or ''}".strip()
+            lines.append(f"| {_cell(number.get('label'))} | {_cell(shown)} [^{number['ref']}] |")
     parts = synthesis.get("parts") or {}
     for pid, title, who in FORMATS.get(mode, []):
         body: list[str] = []
+        part = parts.get(pid) or {}
+        state, why = part.get("state"), _cites(str(part.get("why") or "").strip())
+        if state in ("not_applicable", "not_available"):  # an empty part says why, so it is never silently missing
+            lines += ["", f"## {title}", "", f"*{PART_STATE_WORDS[state]}: {why}*"]
+            continue
         if who == "auto":
             body = _auto(pid, dossier, structure)
         else:
@@ -620,6 +933,8 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
                 body += ["", "| Risk | Likelihood | What reduces it |", "|---|---|---|"] + [
                     f"| {_cites(_cell(r.get('text')))} | {_cell(r.get('likelihood', ''))} | {_cites(_cell(r.get('reduce', '')))} |"
                     for r in synthesis["risks"]]
+        if state == "partial" and any(line.strip() for line in body):
+            body = [f"*{PART_STATE_WORDS[state]}: {why}*", "", *body]
         if any(line.strip() for line in body):
             # Lines as written: a table's rows and a chart's lines stay together; a blank line only where the body has one.
             lines += ["", f"## {title}", ""]
@@ -642,14 +957,20 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
             who = f" Who could settle it: {point['who']}." if point.get("who") else ""
             missing = {d["id"]: d["text"] for d in promised_deliverables(dossier)}.get(str(point.get("deliverable") or ""))
             lead = f"Not produced: {missing}. " if missing else ""
-            lines.append(f"- {lead}{_cites(str(point.get('text', '')))} {_cites(str(point.get('why', '')).strip())}{who}".rstrip())
-    brief = dossier.get("plan") or {}
-    lines += ["", "## What we were asked", "", f"> {session['question']}", ""]
-    ids = brief.get("question_ids") or [f"Q{i}" for i in range(1, len(brief.get("questions") or []) + 1)]
-    for qid, text in zip(ids, brief.get("questions") or [], strict=False):
-        answered = [f["finding_id"] for f in dossier["findings"] if f.get("question") in (qid, text)
-                    and f["classification"] in ("VERIFIED", "CORROBORATED", "INFERRED")]
-        lines.append(f"- **{qid}** {text}: " + (f"answered ({', '.join(answered)})" if answered else "not answered"))
+            about = f"{point['question']}: " if point.get("question") else ""
+            lines.append(f"- {about}{lead}{_cites(str(point.get('text', '')))} {_cites(str(point.get('why', '')).strip())}{who}".rstrip())
+    # What we were asked, and how well each question is answered: Dridh's reading of the records, lowered (never raised)
+    # by what the writer said was missing or out of reach.
+    from dridh.research import coverage
+
+    rows, _ = coverage.declared(coverage.of_records(dossier, structure), [c for c in synthesis.get("coverage") or [] if isinstance(c, dict)])
+    lines += ["", "## What we were asked", "", f"> {session['question']}"]
+    if rows:
+        lines += ["", "| | Question | How well it is answered | Findings | What is missing |", "|---|---|---|---|---|"]
+        for row in rows:
+            missing = "; ".join(x for x in (row.get("missing"), row.get("said_why"), row["why"]) if x)
+            lines.append(f"| **{row['id']}** | {_cell(row['text'])} | {coverage.WORDS[row['state']]} | "
+                         f"{_cites(_cell('[' + ', '.join(row['findings']) + ']')) if row['findings'] else '–'} | {_cites(_cell(missing)) or '–'} |")
     tiers = structure.get("tiers") or {}
     cited = sorted({(e["evidence_id"], e["revision"]) for f in dossier["findings"] for e in f["evidence"]})
     if cited:

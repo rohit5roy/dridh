@@ -216,8 +216,11 @@ OPERATIONS: dict[str, dict[str, Any]] = {
                 "text": TEXT, "who": {"type": "string"}, "when": {"type": "string"}}}},
             "key_numbers": {"type": "array", "items": {"type": "object", "required": ["label", "value", "ref"], "properties": {
                 "label": TEXT, "value": {"type": ["string", "number"]}, "unit": {"type": "string"},
-                "ref": {"type": "string", "pattern": "^(F|CAL|EST)-[0-9]{3,}$"}}}},
-            "parts": {"type": "object", "description": "By part id: {paragraphs: [...]}, for the parts written_by agent."},
+                "ref": {"type": "string", "pattern": "^(F|CAL|EST)-[0-9]{3,}$"},
+                "metric": {"type": "string", "description": "The recorded metric, when the record has one."}}}},
+            "parts": {"type": "object", "description": "By part id: {paragraphs: [...]} for the parts written_by agent; for any "
+                                                       "part with nothing to show, {state: not_applicable|not_available, why}; a "
+                                                       "part only partly covered adds state: partial and why."},
             "options": {"type": "array", "items": {"type": "object", "required": ["id", "verdict", "facts"], "properties": {
                 "id": {"type": "string"}, "verdict": {"enum": ["fits", "fits_with_conditions", "does_not_fit", "unknown"]},
                 "facts": {"type": "string"}}}},
@@ -229,7 +232,15 @@ OPERATIONS: dict[str, dict[str, Any]] = {
             "open_points": {"type": "array", "items": {"type": "object", "required": ["text"], "properties": {
                 "text": TEXT, "why": {"type": "string"}, "who": {"type": "string"},
                 "deliverable": {"type": "string", "pattern": "^D[0-9]+$",
-                                "description": "A promised deliverable this open point says could not be produced, and why."}}}}}}},
+                                "description": "A promised deliverable this open point says could not be produced, and why."},
+                "question": {"type": "string", "pattern": "^Q[0-9]+$",
+                             "description": "An agreed question this open point is about, when it is not fully answered."}}}},
+            "coverage": {"type": "array", "description": "Questions answered less well than the records show: never better.",
+                         "items": {"type": "object", "required": ["question", "state"], "properties": {
+                             "question": {"type": "string", "pattern": "^Q[0-9]+$"},
+                             "state": {"enum": ["partial", "unanswered", "blocked"]},
+                             "missing": {"type": "string", "description": "For partial: what is not answered."},
+                             "why": {"type": "string", "description": "For unanswered or blocked: why."}}}}}}},
         ["session_id", "synthesis"],
         {"session_id": "RS-001", "synthesis": {
             "dossier_revision": 1, "title": "Why refunds post twice",

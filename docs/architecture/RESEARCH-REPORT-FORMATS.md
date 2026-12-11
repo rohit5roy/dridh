@@ -79,9 +79,42 @@ Appendix (collapsed)         findings in full · sources by tier · calculations
 
 Rules the generator enforces:
 
-- Every sentence stating a fact carries a footnote to a finding. Dridh checks each footnote exists and that the
-  sentence's wording matches the finding's class (principle 5).
-- A number in the text must equal a number in a cited finding or calculation.
+- **One policy for every field.** Each string in the synthesis is checked by what it is:
+  - **Facts** (the answer, why it is that sure, part paragraphs, option facts, risks, deliverables) must cite what
+    they rest on, never an unverified or contested finding, and word an inference as a conclusion (principle 5).
+  - **Judgements** (what would change the answer, actions, what reduces a risk, a deliverable marked as a proposal)
+    may cite, never an unverified or contested finding.
+  - **Open points** (and the reasons a part or a question is incomplete) may cite any recorded finding.
+  - **Labels** (the title, who, when, a key number's label) cite nothing.
+
+  A field not in the shape is refused, so nothing reaches the report unchecked.
+- **Numbers are typed.** A number in any sentence must match a number *recorded* for what that sentence cites: a
+  finding's `numbers`, a calculation's result or an estimate's scenarios. Each has a value and a unit. The currency
+  (or %) and the period written beside the number must agree with the record, so "6000 USD a year [EST-001]" is
+  refused when EST-001 records 6000 USD/month. A calculation's inputs are not its result. A bare number (a year, a
+  version) may match what a finding's claim says.
+
+  Key numbers name the record by `ref` (and `metric` when it has one), and the report shows the record's own value
+  and unit. A number in the title must repeat one the report supports. The regular-expression reading of prose is a
+  safeguard, not proof: what a number *means* is carried by the record it must match.
+- **Question coverage is Dridh's reading of the records**, not a count of findings:
+
+  | State | When |
+  |---|---|
+  | Answered | Verified or corroborated findings, and nothing below |
+  | Partly answered | It rests only on inferred findings, or some of its findings are unconfirmed |
+  | Contradicted | A contested finding, a `contradicts` link, or a recorded contradiction its findings cite |
+  | Not answered | No verified, corroborated or inferred finding |
+  | Blocked | Said by the writer, with why: a source was out of reach |
+
+  The writer may report a question as answered less well (partial with what is missing; unanswered or blocked with
+  why), never better. Every question not answered needs a coverage entry or an open point naming it. While one is not
+  answered, the answer cannot be "high". "What we were asked" is a table of each question's state, findings and what
+  is missing. The dossier's "Questions answered" uses the same reading.
+- **Every required part appears.** The extra views (sensitivity, positioning, timeline, phases, a step-by-step
+  sequence, and cost for a comparison) are left out when nothing is recorded for them. Every other part of the kind
+  appears: written, drawn from records, or marked *Not applicable* or *Not available* with why. A part that is only
+  partly covered says so above its content. A part with recorded data cannot be called empty.
 - Unverified findings appear only under "What we could not confirm".
 - A chart is drawn only from recorded data (see [Charts](#charts)).
 
@@ -236,6 +269,7 @@ As proposed in [Research gaps](RESEARCH-GAPS.md):
 ## Testing
 
 Each format is tested with small synthetic dossiers written for the tests, one per kind, covering the rules above:
-footnotes resolve, numbers match their findings, unverified findings appear only in "What we could not confirm",
-charts are drawn only from recorded data. No dossier from real use, including the one reviewed above, is used as a
+footnotes resolve, numbers match their records in unit and period, every field is checked by what it is, question
+coverage cannot be raised, required parts always appear, unverified findings appear only in "What we could not
+confirm", and charts are drawn only from recorded data. No dossier from real use, including the one reviewed above, is used as a
 fixture or benchmark.

@@ -1542,6 +1542,38 @@ export const RESEARCH_INPUT_SCHEMA = {
                   ],
                   "type": "object"
                 },
+                "coverage": {
+                  "description": "Questions answered less well than the records show: never better.",
+                  "items": {
+                    "properties": {
+                      "missing": {
+                        "description": "For partial: what is not answered.",
+                        "type": "string"
+                      },
+                      "question": {
+                        "pattern": "^Q[0-9]+$",
+                        "type": "string"
+                      },
+                      "state": {
+                        "enum": [
+                          "partial",
+                          "unanswered",
+                          "blocked"
+                        ]
+                      },
+                      "why": {
+                        "description": "For unanswered or blocked: why.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "question",
+                      "state"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "deliverables": {
                   "items": {
                     "properties": {
@@ -1582,6 +1614,10 @@ export const RESEARCH_INPUT_SCHEMA = {
                         "minLength": 1,
                         "type": "string"
                       },
+                      "metric": {
+                        "description": "The recorded metric, when the record has one.",
+                        "type": "string"
+                      },
                       "ref": {
                         "pattern": "^(F|CAL|EST)-[0-9]{3,}$",
                         "type": "string"
@@ -1611,6 +1647,11 @@ export const RESEARCH_INPUT_SCHEMA = {
                       "deliverable": {
                         "description": "A promised deliverable this open point says could not be produced, and why.",
                         "pattern": "^D[0-9]+$",
+                        "type": "string"
+                      },
+                      "question": {
+                        "description": "An agreed question this open point is about, when it is not fully answered.",
+                        "pattern": "^Q[0-9]+$",
                         "type": "string"
                       },
                       "text": {
@@ -1659,7 +1700,7 @@ export const RESEARCH_INPUT_SCHEMA = {
                   "type": "array"
                 },
                 "parts": {
-                  "description": "By part id: {paragraphs: [...]}, for the parts written_by agent.",
+                  "description": "By part id: {paragraphs: [...]} for the parts written_by agent; for any part with nothing to show, {state: not_applicable|not_available, why}; a part only partly covered adds state: partial and why.",
                   "type": "object"
                 },
                 "risks": {

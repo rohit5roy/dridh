@@ -382,8 +382,10 @@ def render(dossier: dict[str, Any]) -> str:
     def about(finding: dict[str, Any], index: int, text: str) -> bool:  # by the brief's ID (Q2) or, before briefs, the text
         return finding.get("question") in (text, f"Q{index}", qids[index - 1] if index <= len(qids) else None)
 
-    answered = sum(1 for i, q in enumerate(questions, start=1)
-                   if any(about(f, i, q) and f["classification"] in RESOLVING for f in found))
+    from dridh.research import coverage
+
+    covered = coverage.of_records(dossier, dossier.get("structure") or {})  # one reading of "answered", shared with the report
+    answered = sum(1 for row in covered if row["state"] == "ANSWERED")
     recommendations = sections.get("conclusions")
     first_step = recommendations[0] if isinstance(recommendations, list) and recommendations else _first_sentence(recommendations)
     section("At a glance", ["| | |", "|---|---|",
@@ -401,9 +403,10 @@ def render(dossier: dict[str, Any]) -> str:
     # 3. What we looked for.
     if questions:
         rows = ["| # | What we wanted to know | Answered? |", "|---|---|---|"]
-        for i, q in enumerate(questions, start=1):
-            by = [f["finding_id"] for f in found if about(f, i, q) and f["classification"] in RESOLVING]
-            rows.append(f"| Q{i} | {_cell(q)} | {'Yes, by ' + ', '.join(by) if by else 'Still open'} |")
+        for i, (q, row) in enumerate(zip(questions, covered, strict=False), start=1):
+            by = f" by {', '.join(row['findings'])}" if row["findings"] else ""
+            why = f" ({row['why']})" if row["why"] else ""
+            rows.append(f"| Q{i} | {_cell(q)} | {_cell(coverage.WORDS[row['state']] + by + why)} |")
         section("3. What we looked for", rows)
     else:
         section("3. What we looked for", ["No research plan was recorded."])

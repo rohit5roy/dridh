@@ -31,7 +31,7 @@ F = {  # short names for test files
     "CR": "tests/integration/test_research_code_relationships.py", "RV": "tests/unit/test_research_review.py",
     "BF": "tests/integration/test_research_brief.py", "OP": "tests/integration/test_research_operations.py",
     "VW": "tests/integration/test_research_view.py", "RP": "tests/integration/test_research_report.py",
-    "RPP": "tests/unit/test_research_report_parts.py", "MCP": "tests/integration/test_research_mcp.py",
+    "RPP": "tests/unit/test_research_report_parts.py", "RCV": "tests/unit/test_research_coverage.py", "MCP": "tests/integration/test_research_mcp.py",
     "M22": "tests/unit/test_migration_22.py", "JK": "tests/unit/test_jev_kinds_and_keys.py",
 }
 PLUGIN = "opencode/plugins/dridh-bridge/tests/research-events.test.mjs"
@@ -241,7 +241,9 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
              "only_the_report_writer_may_write_a_report", "the_decision_binds_the_report_read", "estimates_never_leave_two_current_versions")
      + t("RPP", "scores_are_drawn_as_ranges_with_the_leader_and_sensitivity", "the_matrix_marks_supported_assumed_and_missing_cells",
          "the_weights_are_charted_from_the_confirmed_comparison", "a_cause_chain_is_drawn_only_from_recorded_causes",
-         "cost_shows_current_estimates_and_names_superseded_ones", "architecture_needs_at_least_two_components", "numbers_are_read_with_their_shown_precision"),
+         "cost_shows_current_estimates_and_names_superseded_ones", "architecture_needs_at_least_two_components", "numbers_are_read_with_their_shown_precision")
+     + t("RCV", "one_finding_is_not_always_an_answer", "a_question_is_contradicted_by_a_contested_finding_a_link_or_a_recorded_contradiction",
+         "the_writer_may_lower_coverage_but_never_raise_it"),
      [], [], "research/report.py, agents/dridh/reporter.md"),
     (None, t("MCP", "capabilities_list_opencodes_mcp_servers_and_the_browser", "nothing_runs_before_the_brief_is_agreed", "only_named_servers_and_only_tools_that_read",
              "a_result_becomes_evidence_the_researcher_quotes_and_cites", "a_refused_tool_is_never_captured"), [], [], "research/mcp.py, the plugin's execute hooks"),
