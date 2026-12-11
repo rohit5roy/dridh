@@ -172,7 +172,8 @@ def record_map(connection: sqlite3.Connection, session_id: str, cells: list[dict
     for cell in cells:
         key = (cell.get("option"), cell.get("criterion"))
         if key[0] not in options or key[1] not in criteria:
-            raise _error("A cell names an unknown option or criterion.", json.dumps(key))
+            raise _error("A cell names an unknown option or criterion.", json.dumps(key),
+                         f"options: {', '.join(sorted(options))}", f"criteria: {', '.join(criteria)}")
         if key in seen:
             raise _error("A cell appears twice.", json.dumps(key))
         state = cell.get("state")
@@ -209,7 +210,8 @@ def record_map(connection: sqlite3.Connection, session_id: str, cells: list[dict
 def _check_value(connection: sqlite3.Connection, session_id: str, criterion: dict[str, Any], cell: dict[str, Any]) -> None:
     if criterion["kind"] == "categorical":
         if str(cell.get("value")) not in criterion["mapping"]:
-            raise _error("A categorical value must be one of the criterion's answers.", str(cell.get("value")))
+            raise _error("A categorical value must be one of the criterion's answers.", str(cell.get("value")),
+                         f"{criterion['id']}: {', '.join(criterion['mapping'])}")
         return
     if cell.get("calculation"):
         from dridh.research.calculator import get_calculation

@@ -554,8 +554,29 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "dossier": dossier, "review": _review(connection, session_id, workspace), "controls": controls,
         "brief": current_brief, "checkpoint": _brief.latest_checkpoint(connection, session_id),
         "title": (current_brief or {}).get("title"),
+        "comparison": _comparison(connection, session_id),
         "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
     }
+
+
+def _comparison(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    """The recorded comparison with its option and criterion ids, so the Researcher maps evidence to exactly these, and
+    whether the person confirmed this revision (a new comparison needs confirming again). None when there is none."""
+    from dridh.research import comparison
+
+    plan = current_plan(connection, session_id)
+    if not plan or "comparison" not in plan:
+        return None
+    defined = plan["comparison"]
+    confirmed = comparison.confirmation(connection, session_id)
+    return {"plan_revision": plan["revision"], "confirmed": confirmed is not None,
+            "confirmed_by": (confirmed or {}).get("confirmed_by"),
+            "options": [{"id": o.get("id"), "name": o.get("name")} for o in defined.get("options") or []],
+            "criteria": [{"id": c.get("id"), "kind": c.get("kind"), "direction": c.get("direction"),
+                          **({"answers": sorted(c.get("mapping") or {})} if c.get("kind") == "categorical" else {"unit": c.get("unit")})}
+                         for c in defined.get("criteria") or []],
+            "weights": defined.get("weights") or {},
+            "next": None if confirmed else "Waiting for the person to confirm this comparison (dridh research confirm); do not record it again."}
 
 
 def _review(connection: sqlite3.Connection, session_id: str, workspace: WorkspaceInfo | None) -> dict[str, Any] | None:

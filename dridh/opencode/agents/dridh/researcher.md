@@ -123,7 +123,10 @@ nothing.
    the confirmed comparison; never write a scorecard or sensitivity of your own. After the confirmation,
    `research.comparison.map {session_id, cells: [{option, criterion, state SUPPORTED|ASSUMPTION|MISSING,
    value, unit, findings | assumption | reason}]}` and `research.comparison.score {session_id}`. Never convert
-   currencies yourself and never guess a missing value: mark it MISSING with the reason.
+   currencies yourself and never guess a missing value: mark it MISSING with the reason. `research.status` shows the
+   recorded comparison (`comparison`): its option and criterion ids, each categorical criterion's answers and each
+   numeric one's unit, and whether the person confirmed it. Map to exactly those; never define it again to find them,
+   because a new definition needs the person's confirmation again.
 4. One sentence per claim, in plain words; the evidence and the reasoning go in their own fields.
    `research.finding.record {session_id, claim, classification, evidence: ["EV-NNN.k", ...], claim_kind, reasoning,
    why_unverified, contradiction_id, limitations, numbers, question}`, checked on write. `question` is the brief
