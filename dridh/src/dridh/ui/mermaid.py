@@ -1,7 +1,8 @@
 """Draw Mermaid diagrams as box-drawing text for terminal viewers.
 
 Covers the diagram types Dridh's document templates use: ``flowchart``/``graph`` (TD, TB, LR), ``sequenceDiagram`` and
-``erDiagram``. Anything else, or anything this parser does not understand, is returned as ``None`` so the caller keeps
+``erDiagram``, and the research report's charts (mermaid_charts.py: ``xychart-beta``, ``pie``, ``timeline``, ``gantt``,
+``quadrantChart``). Anything else, or anything this parser does not understand, is returned as ``None`` so the caller keeps
 the original source block. The drawing is a reading aid; the Mermaid source in the document stays canonical.
 """
 
@@ -411,6 +412,10 @@ def render(source: str) -> str | None:
             return _draw_sequence(lines)
         if kind == "erDiagram":
             return _draw_er(lines)
+        from dridh.ui.mermaid_charts import DRAWERS
+
+        if kind in DRAWERS:
+            return DRAWERS[kind](lines)
     except (KeyError, ValueError, IndexError):
         return None
     return None

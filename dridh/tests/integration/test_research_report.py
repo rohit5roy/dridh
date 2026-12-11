@@ -195,3 +195,42 @@ def test_estimates_never_leave_two_current_versions(generated) -> None:
     with StateStore(project.state_db, project.workspace_id) as store:
         assert [e["current"] for e in __import__("dridh.research.structure", fromlist=["x"]).estimates_of(store.read(), session)] == [True]
     del first
+
+
+def test_further_charts_are_recorded_checked_and_drawn(project) -> None:
+    session = ok(call(project, "research.start", {"question": "What does refund subtract, and what does it cost?", "mode": "codebase"}))["session_id"]
+    ok(call(project, "research.brief", {"session_id": session, "brief": BRIEF}))
+    captured = ok(call(project, "research.capture_code", {"session_id": session, "path": "orders/payments.py", "lines": [1, 3],
+                                                          "excerpts": [[2, 2]]}))
+    ref = f"{captured['evidence_id']}.1"
+    ok(call(project, "research.finding.record", {"session_id": session, "claim": "refund subtracts a fee of 2 from every refund.",
+                                                 "classification": "VERIFIED", "evidence": [ref], "question": "Q1", "claim_kind": "BEHAVIOUR"}))
+    # A date is drawn only from what a finding says; phases follow phases recorded before them; positions stay on 0..1.
+    refused = call(project, "research.events", {"session_id": session, "events": {"events": [
+        {"date": "2023-05", "text": "Fee added", "findings": ["F-001"]}, {"date": "2024", "text": "Fee kept", "findings": ["F-001"]}]}})
+    assert not refused["ok"] and "states the year 2023" in json.dumps(refused["error"])
+    refused = call(project, "research.phases", {"session_id": session, "phases": {"proposal": True, "phases": [
+        {"id": "P1", "name": "Fix", "days": 3, "after": ["P9"]}]}})
+    assert not refused["ok"] and "P9" in json.dumps(refused["error"])
+    refused = call(project, "research.positions", {"session_id": session, "positions": {
+        "x": {"name": "Effort", "low": "little", "high": "a lot"}, "y": {"name": "Risk", "low": "low", "high": "high"},
+        "items": [{"name": "A", "x": 1.5, "y": 0.2, "findings": ["F-001"]}, {"name": "B", "x": 0.1, "y": 0.2, "findings": ["F-001"]}]}})
+    assert not refused["ok"] and "items[0].x" in json.dumps(refused["error"])
+    ok(call(project, "research.walkthrough", {"session_id": session, "walkthrough": {"title": "A refund", "steps": [
+        {"from": "Webhook", "to": "refund()", "text": "asks for the refund", "findings": ["F-001"]},
+        {"from": "refund()", "to": "Ledger", "text": "posts the amount less the fee", "findings": ["F-001"]}]}}))
+    ok(call(project, "research.phases", {"session_id": session, "phases": {"proposal": True, "phases": [
+        {"id": "P1", "name": "Document the fee", "days": 2}, {"id": "P2", "name": "Tell support", "days": 1, "after": ["P1"]}]}}))
+    ok(call(project, "research.validate", {"session_id": session}, agent="dridh/coordinator"))
+    ok(call(project, "research.generate", {"session_id": session, "sections": {
+        "brief": "Refund subtracts a fixed fee of 2.", "method": "Read the code.", "analysis": "The fee is fixed.",
+        "conclusions": ["Keep the fee documented."], "code_locations": [{"path": "orders/payments.py", "lines": [2, 2], "description": "the fee"}]}}))
+    context = ok(call(project, "research.report.context", {"session_id": session}, agent="dridh/reporter"))
+    assert context["dossier"]["structure"]["charts"]["walkthrough"]["steps"][1]["to"] == "Ledger"
+    written = ok(call(project, "research.report.write", {"session_id": session, "synthesis": {
+        "dossier_revision": context["dossier_revision"], "title": "Refunds lose a fixed fee",
+        "answer": {"text": "Every refund is reduced by a fixed fee of 2 [F-001].", "sure": "high", "why_sure": "The code shows it [F-001]."},
+        "actions": [{"text": "Document the fee."}], "deliverables": [{"for": "D1", "title": "The answer", "body": "`fee = 2` [F-001]."}],
+        "open_points": [{"text": "No monthly figure.", "why": "No volumes recorded.", "deliverable": "D2"}]}}, agent="dridh/reporter"))
+    text = (project.project_root / written["path"]).read_text()
+    assert "## Step by step" in text and "sequenceDiagram" in text and "Webhook" in text

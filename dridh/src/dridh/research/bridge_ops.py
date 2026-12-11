@@ -34,6 +34,10 @@ ALLOWED: dict[str, frozenset[str]] = {
     "research.finding.link": frozenset({RESEARCHER}),
     "research.estimate": frozenset({RESEARCHER}),
     "research.source.tier": frozenset({RESEARCHER}),
+    "research.phases": frozenset({RESEARCHER}),
+    "research.events": frozenset({RESEARCHER}),
+    "research.positions": frozenset({RESEARCHER}),
+    "research.walkthrough": frozenset({RESEARCHER}),
     "research.report.context": frozenset({REPORTER}),
     "research.report.write": frozenset({REPORTER}),
     "research.capture_code": frozenset({RESEARCHER}),
@@ -59,7 +63,8 @@ ALLOWED: dict[str, frozenset[str]] = {
 RESEARCH_OPERATIONS = frozenset(ALLOWED)
 # Operations that change a session and therefore pass the execution, open-session and budget checks first.
 SESSION_WRITES = frozenset({"research.plan", "research.checkpoint", "research.excerpt", "research.finding.tag", "research.finding.link",
-                            "research.estimate", "research.source.tier", "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture",
+                            "research.estimate", "research.source.tier", "research.phases", "research.events", "research.positions",
+                            "research.walkthrough", "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture",
                             "research.finding.record", "research.finding.withdraw", "research.contradiction.record",
                             "research.calculate", "research.comparison.define", "research.comparison.map", "research.comparison.score",
                             "research.generate", "research.pause"})
@@ -244,6 +249,11 @@ def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]
             if operation == "research.report.context":
                 return report.context(connection, session_id)
             return report.write(connection, workspace, session_id, dict(payload.get("synthesis") or {}), actor)
+        if operation in ("research.phases", "research.events", "research.positions", "research.walkthrough"):
+            from dridh.research import structure
+
+            kind = operation.split(".", 1)[1]
+            return getattr(structure, kind)(connection, session_id, dict(payload.get(kind) or {}), actor)
         if operation in ("research.finding.tag", "research.finding.link", "research.estimate", "research.source.tier"):
             from dridh.research import structure
 

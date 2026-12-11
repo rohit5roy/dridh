@@ -16,7 +16,8 @@ from dridh.state.store import StateStore, schema_version
 from dridh.workspace.layout import init_workspace
 
 NEW_TABLES = ("research_brief", "research_brief_decision", "research_finding_tag", "research_finding_link",
-              "research_estimate", "research_source_tier", "research_report", "research_decision_report")
+              "research_estimate", "research_source_tier", "research_report", "research_decision_report",
+              "research_chart_record")
 
 
 @pytest.fixture(autouse=True)

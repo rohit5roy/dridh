@@ -18,6 +18,7 @@ export const RESEARCH_INPUT_SCHEMA = {
         "research.comparison.score",
         "research.contradiction.record",
         "research.estimate",
+        "research.events",
         "research.evidence.get",
         "research.evidence.view",
         "research.excerpt",
@@ -30,7 +31,9 @@ export const RESEARCH_INPUT_SCHEMA = {
         "research.handoff.context",
         "research.handoff.link",
         "research.pause",
+        "research.phases",
         "research.plan",
+        "research.positions",
         "research.report.context",
         "research.report.write",
         "research.review.respond",
@@ -38,7 +41,8 @@ export const RESEARCH_INPUT_SCHEMA = {
         "research.source.tier",
         "research.start",
         "research.status",
-        "research.validate"
+        "research.validate",
+        "research.walkthrough"
       ],
       "type": "string"
     },
@@ -669,6 +673,14 @@ export const RESEARCH_INPUT_SCHEMA = {
                   "minLength": 1,
                   "type": "string"
                 },
+                "parts": {
+                  "additionalProperties": {
+                    "pattern": "^CAL-[0-9]{3,}$",
+                    "type": "string"
+                  },
+                  "description": "What the mid value is made of: part name \u2192 CAL-NNN in the same unit (stacked cost).",
+                  "type": "object"
+                },
                 "reason": {
                   "type": "string"
                 },
@@ -696,6 +708,27 @@ export const RESEARCH_INPUT_SCHEMA = {
                 "unit": {
                   "minLength": 1,
                   "type": "string"
+                },
+                "years": {
+                  "description": "The value per year (cumulative cost line).",
+                  "items": {
+                    "properties": {
+                      "calculation": {
+                        "pattern": "^CAL-[0-9]{3,}$",
+                        "type": "string"
+                      },
+                      "label": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "label",
+                      "calculation"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
                 }
               },
               "required": [
@@ -716,6 +749,63 @@ export const RESEARCH_INPUT_SCHEMA = {
             "estimate"
           ],
           "title": "research.estimate",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Dated events for a timeline; each cites a finding whose claim states the year.",
+          "properties": {
+            "events": {
+              "properties": {
+                "events": {
+                  "items": {
+                    "properties": {
+                      "date": {
+                        "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$",
+                        "type": "string"
+                      },
+                      "findings": {
+                        "items": {
+                          "pattern": "^F-[0-9]{3,}$",
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "text": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "date",
+                      "text",
+                      "findings"
+                    ],
+                    "type": "object"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "events"
+              ],
+              "type": "object"
+            },
+            "session_id": {
+              "description": "The research session, RS-NNN.",
+              "pattern": "^RS-[0-9]{3,}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "session_id",
+            "events"
+          ],
+          "title": "research.events",
           "type": "object"
         },
         {
@@ -1137,6 +1227,81 @@ export const RESEARCH_INPUT_SCHEMA = {
         },
         {
           "additionalProperties": false,
+          "description": "The phases of a plan or roadmap, with dates or days and what each follows: a Gantt chart and a dependency diagram. Phases a source states cite their findings; phases the research proposes set proposal: true.",
+          "properties": {
+            "phases": {
+              "properties": {
+                "phases": {
+                  "items": {
+                    "properties": {
+                      "after": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "days": {
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "end": {
+                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                        "type": "string"
+                      },
+                      "findings": {
+                        "items": {
+                          "pattern": "^F-[0-9]{3,}$",
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "start": {
+                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "proposal": {
+                  "type": "boolean"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "phases"
+              ],
+              "type": "object"
+            },
+            "session_id": {
+              "description": "The research session, RS-NNN.",
+              "pattern": "^RS-[0-9]{3,}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "session_id",
+            "phases"
+          ],
+          "title": "research.phases",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Record the plan (a new revision).",
           "properties": {
             "plan": {
@@ -1180,6 +1345,124 @@ export const RESEARCH_INPUT_SCHEMA = {
             "plan"
           ],
           "title": "research.plan",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Place items on two named axes (0 to 1), each placement citing its findings: a quadrant chart.",
+          "properties": {
+            "positions": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "properties": {
+                      "findings": {
+                        "items": {
+                          "pattern": "^F-[0-9]{3,}$",
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "x": {
+                        "maximum": 1,
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      "y": {
+                        "maximum": 1,
+                        "minimum": 0,
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "x",
+                      "y",
+                      "findings"
+                    ],
+                    "type": "object"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "quadrants": {
+                  "description": "Labels for the top right, top left, bottom left and bottom right quadrants.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "x": {
+                  "properties": {
+                    "high": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "low": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "low",
+                    "high"
+                  ],
+                  "type": "object"
+                },
+                "y": {
+                  "properties": {
+                    "high": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "low": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "low",
+                    "high"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "x",
+                "y",
+                "items"
+              ],
+              "type": "object"
+            },
+            "session_id": {
+              "description": "The research session, RS-NNN.",
+              "pattern": "^RS-[0-9]{3,}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "session_id",
+            "positions"
+          ],
+          "title": "research.positions",
           "type": "object"
         },
         {
@@ -1635,6 +1918,68 @@ export const RESEARCH_INPUT_SCHEMA = {
           ],
           "title": "research.validate",
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Who calls whom, step by step, each step citing its findings: a sequence diagram.",
+          "properties": {
+            "session_id": {
+              "description": "The research session, RS-NNN.",
+              "pattern": "^RS-[0-9]{3,}$",
+              "type": "string"
+            },
+            "walkthrough": {
+              "properties": {
+                "steps": {
+                  "items": {
+                    "properties": {
+                      "findings": {
+                        "items": {
+                          "pattern": "^F-[0-9]{3,}$",
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "from": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "text": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "to": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "from",
+                      "to",
+                      "text",
+                      "findings"
+                    ],
+                    "type": "object"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "steps"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "session_id",
+            "walkthrough"
+          ],
+          "title": "research.walkthrough",
+          "type": "object"
         }
       ],
       "description": "The operation's fields. Use the branch titled with your operation."
@@ -1647,4 +1992,4 @@ export const RESEARCH_INPUT_SCHEMA = {
 } as const
 
 /** One line per operation: its required | optional fields and what it does. */
-export const RESEARCH_REFERENCE: string = "research.brief {session_id, brief}: Propose the research brief (and later a change of course). The person agrees before any evidence is gathered.\nresearch.calculate {session_id, record | dry_run}: Dridh computes a number from inputs and a formula; never supply the result.\nresearch.capabilities {}: What research is possible here: kinds, sources, budgets, templates.\nresearch.capture {session_id | url, excerpts, discovery_id, github}: Capture a web page (excerpts must appear word for word) or a repository's metadata (github).\nresearch.capture_code {session_id, path, excerpts | lines, repository}: Capture code lines you will cite; each excerpt becomes EV-NNN.k.\nresearch.checkpoint {session_id, found, left | proposal, question}: A progress note at a checkpoint (each sub-question answered, half the budget): found so far, what is left.\nresearch.code.call_paths {session_id, symbol | direction, depth, repository}: Capture a symbol and its callers or callees as evidence.\nresearch.comparison.define {session_id, comparison | dry_run}: Propose a comparison (options, criteria, weights summing to 100, assumptions); the person confirms it.\nresearch.comparison.map {session_id, cells | dry_run}: Fill the evidence map: one cell per option and criterion.\nresearch.comparison.score {session_id}: Score the confirmed comparison (Dridh computes it).\nresearch.contradiction.record {session_id, description, sides}: Record a contradiction: two or more sides, each citing excerpts.\nresearch.estimate {session_id, estimate}: One estimate with named scenarios (low, mid, high), each a calculation in the same unit; supersede an older one.\nresearch.evidence.get {evidence_id | revision}: Read one captured excerpt back.\nresearch.evidence.view {session_id}: Evidence of a session, for review.\nresearch.excerpt {session_id, evidence_id, excerpts}: Quote sentences, word for word, from an MCP or browser capture Dridh made of a tool's result, so findings can cite them.\nresearch.finding.link {session_id, from, to, relation}: Relate two findings: one causes, contradicts, supports or supersedes the other (draws the cause chain).\nresearch.finding.record {session_id, claim, classification | evidence, claim_kind, support, question, reasoning, why_unverified, contradiction_id, limitations, assumptions, numbers, scope, dry_run}: Record one finding, checked on write.\nresearch.finding.tag {session_id, finding_id, tags}: Say what a finding is about, so the report can group it: an option, a criterion, a component, a step, a theme.\nresearch.finding.withdraw {session_id, finding_id, reason}: Withdraw a finding, with the reason.\nresearch.generate {session_id, sections}: Generate the dossier from the recorded work and these written sections.\nresearch.git.history {session_id | path, text, change, limit, repository}: Find commits by file, message text or a changed string, and capture them.\nresearch.handoff.context {feature}: Accepted findings for a feature.\nresearch.handoff.link {session_id, feature}: Link an approved session to a feature.\nresearch.pause {session_id | unanswered}: Pause the session because what is left cannot be answered.\nresearch.plan {session_id, plan}: Record the plan (a new revision).\nresearch.report.context {session_id}: The report agent's input: the dossier at its latest revision, the parts its kind needs, and the rules.\nresearch.report.write {session_id, synthesis}: The report agent's synthesis; Dridh checks it against the dossier revision and composes the report.\nresearch.review.respond {session_id, responses | review_id}: Answer Jev's advisory concerns: ADDRESSED or DISAGREE, with a note.\nresearch.search {session_id, query | limit, filters}: Ask the configured search provider; returns a discovery record D-NNN (never citable).\nresearch.source.tier {session_id, evidence_id, tier}: Say what kind of source a capture is, so the report groups sources: the owner's own documentation, a standard, third-party data, a community forum, code, or a person.\nresearch.start {question, mode | sources, new}: Open a session for a question. Only on the person's explicit request.\nresearch.status { | session_id}: Where a session stands; without session_id, every session of this project.\nresearch.validate {session_id}: Check the session mechanically before generating."
+export const RESEARCH_REFERENCE: string = "research.brief {session_id, brief}: Propose the research brief (and later a change of course). The person agrees before any evidence is gathered.\nresearch.calculate {session_id, record | dry_run}: Dridh computes a number from inputs and a formula; never supply the result.\nresearch.capabilities {}: What research is possible here: kinds, sources, budgets, templates.\nresearch.capture {session_id | url, excerpts, discovery_id, github}: Capture a web page (excerpts must appear word for word) or a repository's metadata (github).\nresearch.capture_code {session_id, path, excerpts | lines, repository}: Capture code lines you will cite; each excerpt becomes EV-NNN.k.\nresearch.checkpoint {session_id, found, left | proposal, question}: A progress note at a checkpoint (each sub-question answered, half the budget): found so far, what is left.\nresearch.code.call_paths {session_id, symbol | direction, depth, repository}: Capture a symbol and its callers or callees as evidence.\nresearch.comparison.define {session_id, comparison | dry_run}: Propose a comparison (options, criteria, weights summing to 100, assumptions); the person confirms it.\nresearch.comparison.map {session_id, cells | dry_run}: Fill the evidence map: one cell per option and criterion.\nresearch.comparison.score {session_id}: Score the confirmed comparison (Dridh computes it).\nresearch.contradiction.record {session_id, description, sides}: Record a contradiction: two or more sides, each citing excerpts.\nresearch.estimate {session_id, estimate}: One estimate with named scenarios (low, mid, high), each a calculation in the same unit; supersede an older one.\nresearch.events {session_id, events}: Dated events for a timeline; each cites a finding whose claim states the year.\nresearch.evidence.get {evidence_id | revision}: Read one captured excerpt back.\nresearch.evidence.view {session_id}: Evidence of a session, for review.\nresearch.excerpt {session_id, evidence_id, excerpts}: Quote sentences, word for word, from an MCP or browser capture Dridh made of a tool's result, so findings can cite them.\nresearch.finding.link {session_id, from, to, relation}: Relate two findings: one causes, contradicts, supports or supersedes the other (draws the cause chain).\nresearch.finding.record {session_id, claim, classification | evidence, claim_kind, support, question, reasoning, why_unverified, contradiction_id, limitations, assumptions, numbers, scope, dry_run}: Record one finding, checked on write.\nresearch.finding.tag {session_id, finding_id, tags}: Say what a finding is about, so the report can group it: an option, a criterion, a component, a step, a theme.\nresearch.finding.withdraw {session_id, finding_id, reason}: Withdraw a finding, with the reason.\nresearch.generate {session_id, sections}: Generate the dossier from the recorded work and these written sections.\nresearch.git.history {session_id | path, text, change, limit, repository}: Find commits by file, message text or a changed string, and capture them.\nresearch.handoff.context {feature}: Accepted findings for a feature.\nresearch.handoff.link {session_id, feature}: Link an approved session to a feature.\nresearch.pause {session_id | unanswered}: Pause the session because what is left cannot be answered.\nresearch.phases {session_id, phases}: The phases of a plan or roadmap, with dates or days and what each follows: a Gantt chart and a dependency diagram. Phases a source states cite their findings; phases the research proposes set proposal: true.\nresearch.plan {session_id, plan}: Record the plan (a new revision).\nresearch.positions {session_id, positions}: Place items on two named axes (0 to 1), each placement citing its findings: a quadrant chart.\nresearch.report.context {session_id}: The report agent's input: the dossier at its latest revision, the parts its kind needs, and the rules.\nresearch.report.write {session_id, synthesis}: The report agent's synthesis; Dridh checks it against the dossier revision and composes the report.\nresearch.review.respond {session_id, responses | review_id}: Answer Jev's advisory concerns: ADDRESSED or DISAGREE, with a note.\nresearch.search {session_id, query | limit, filters}: Ask the configured search provider; returns a discovery record D-NNN (never citable).\nresearch.source.tier {session_id, evidence_id, tier}: Say what kind of source a capture is, so the report groups sources: the owner's own documentation, a standard, third-party data, a community forum, code, or a person.\nresearch.start {question, mode | sources, new}: Open a session for a question. Only on the person's explicit request.\nresearch.status { | session_id}: Where a session stands; without session_id, every session of this project.\nresearch.validate {session_id}: Check the session mechanically before generating.\nresearch.walkthrough {session_id, walkthrough}: Who calls whom, step by step, each step citing its findings: a sequence diagram."

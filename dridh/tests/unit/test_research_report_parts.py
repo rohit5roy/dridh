@@ -84,3 +84,77 @@ def test_readers_without_footnotes_get_brackets_and_a_notes_list() -> None:
     shown = for_readers(text)
     assert "[^" not in shown and "It rounds [F-001, F-002]. Fees apply [EST-001]." in shown
     assert shown.endswith("## Notes\n\n- **F-001**: the source says this: a.\n- **F-002**: b.\n- **EST-001**: an estimate.\n")
+
+
+# ---------------------------------------------------------------------------------------------- the further charts
+
+def test_score_ranges_are_charted_as_two_bars_per_option() -> None:
+    text = "\n".join(report._auto("scores", DOSSIER, {}))
+    assert 'x-axis ["build", "vendor_a"]' in text and "bar [70, 80]" in text and "bar [70, 20]" in text
+
+
+def test_sensitivity_is_drawn_from_the_leaders_lead_and_only_when_recorded() -> None:
+    assert report._auto("sensitivity", DOSSIER, {}) == []  # an older scorecard without the lead: nothing drawn
+    card = {**CARD, "sensitivity": [{"criterion": "cost", "weight_change": "-10", "leader": "build", "leader_changes": False, "lead": "12.5"},
+                                    {"criterion": "cost", "weight_change": "10", "leader": "vendor_a", "leader_changes": True, "lead": "-3"}]}
+    text = "\n".join(report._auto("sensitivity", {**DOSSIER, "sections": {"scorecard": card}}, {}))
+    assert "xychart-beta horizontal" in text and "bar [12.5]" in text and "bar [-3]" in text and 'y-axis "Lead" -3 --> 12.5' in text
+    assert "| cost | 12.5 | -3 |" in text
+
+
+def test_an_estimates_parts_are_a_pie_and_its_years_a_running_total() -> None:
+    def cal(cid: str, value: str) -> dict:
+        return {"calculation": cid, "output": {"value": value, "unit": "USD"}}
+    structure = {"estimates": [{"estimate_id": "EST-001", "metric": "Three-year cost", "unit": "USD", "current": True,
+                                "scenarios": {"mid": cal("CAL-001", "300")}}],
+                 "charts": {"estimate_detail": {"EST-001": {"parts": {"Licences": cal("CAL-002", "200"), "Support": cal("CAL-003", "100")},
+                                                            "years": [{"label": "Year 1", **cal("CAL-004", "120")},
+                                                                      {"label": "Year 2", **cal("CAL-005", "90")},
+                                                                      {"label": "Year 3", **cal("CAL-006", "90")}]}}}}
+    text = "\n".join(report._auto("cost", DOSSIER, structure))
+    assert "pie title Three-year cost in USD" in text and '"Licences" : 200' in text and "[^CAL-002]" in text
+    assert "bar [120, 90, 90]" in text and "line [120, 210, 300]" in text and "[^CAL-005]" in text
+
+
+def test_a_timeline_lists_its_events_in_date_order_with_their_findings() -> None:
+    charts = {"events": {"title": "Releases", "events": [{"date": "2023-05", "text": "First release: beta", "findings": ["F-001"]},
+                                                         {"date": "2024-02-10", "text": "Version 2", "findings": ["F-002"]}]}}
+    text = "\n".join(report._auto("timeline", DOSSIER, {"charts": charts}))
+    assert "timeline" in text and "    2023-05 : First release  beta" in text and "- 2024-02-10: Version 2 [^F-002]" in text
+
+
+def test_phases_are_a_gantt_with_what_each_waits_for() -> None:
+    charts = {"phases": {"title": "Rollout", "proposal": True, "phases": [
+        {"id": "P1", "name": "Pilot", "days": 20, "after": [], "findings": []},
+        {"id": "P2", "name": "Rollout", "days": 40, "after": ["P1"], "findings": ["F-003"]}]}}
+    text = "\n".join(report._auto("phases", DOSSIER, {"charts": charts}))
+    assert "gantt" in text and "Pilot :P1, 2000-01-01, 20d" in text and "Rollout :P2, after P1, 40d" in text
+    assert "No dates were recorded" in text and "P1 --> P2" in text and "Proposed by the research" in text
+    dated = {"phases": {"title": "Plan", "proposal": False, "phases": [
+        {"id": "P1", "name": "Build", "start": "2026-01-05", "end": "2026-03-01", "days": None, "after": [], "findings": ["F-001"]}]}}
+    text = "\n".join(report._auto("phases", DOSSIER, {"charts": dated}))
+    assert "Build :P1, 2026-01-05, 2026-03-01" in text and "axisFormat %Y-%m" in text and "No dates" not in text
+
+
+def test_positions_are_a_quadrant_chart_and_say_they_are_a_judgement() -> None:
+    charts = {"positions": {"title": "Effort and impact", "x": {"name": "Effort", "low": "Little effort", "high": "Much effort"},
+                            "y": {"name": "Impact", "low": "Small impact", "high": "Large impact"}, "quadrants": ["Big bets", "Quick wins"],
+                            "items": [{"name": "Option A", "x": 0.2, "y": 0.8, "findings": ["F-001"]},
+                                      {"name": "Option B", "x": 0.7, "y": 0.35, "findings": ["F-002", "F-003"]}]}}
+    text = "\n".join(report._auto("positions", DOSSIER, {"charts": charts}))
+    assert "quadrantChart" in text and "x-axis Little effort --> Much effort" in text and "Option A: [0.20, 0.80]" in text
+    assert "quadrant-1 Big bets" in text and "the research's judgement" in text and "| Option B | 0.70 | 0.35 | [^F-002][^F-003] |" in text
+
+
+def test_a_walkthrough_is_a_sequence_diagram() -> None:
+    charts = {"walkthrough": {"title": "A refund", "steps": [
+        {"from": "Webhook", "to": "refund()", "text": "posts the refund", "findings": ["F-002"]},
+        {"from": "Queue worker", "to": "refund()", "text": "retries: on timeout", "findings": ["F-001"]}]}}
+    text = "\n".join(report._auto("sequence", DOSSIER, {"charts": charts}))
+    assert "sequenceDiagram" in text and "participant A2 as refund" in text and "A3->>A2: retries  on timeout" in text
+    assert "2. Queue worker → refund(): retries: on timeout [^F-001]" in text
+
+
+def test_nothing_is_drawn_without_records() -> None:
+    for part in ("timeline", "phases", "positions", "sequence"):
+        assert report._auto(part, DOSSIER, {"charts": {}}) == []

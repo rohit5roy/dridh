@@ -181,18 +181,27 @@ HTML report (desktop reader and export) renders the same data as SVG, which also
 
 | Chart | Data it is built from | Mermaid | Used by |
 |---|---|---|---|
-| Range chart (low–high per option) | Scorecard | — (SVG; table fallback) | Comparison |
-| Tornado (sensitivity) | Scorecard sensitivity | — (SVG; sentence fallback) | Comparison |
-| Weights bar | Confirmed comparison | `xychart-beta` | Comparison |
-| Stacked cost bars | Calculations grouped as one estimate | `xychart-beta` (one series per part) | Comparison, technology, feasibility |
-| Cumulative cost line | Calculations per year | `xychart-beta` line | Comparison |
-| Evidence matrix | Comparison cells | Table | Comparison, technology, competitive |
-| Timeline, Gantt | Phases recorded as a deliverable; dated evidence | `timeline`, `gantt` | Comparison, problem |
-| Component diagram | Code Reacher graph | `flowchart` | Codebase |
-| Sequence | Recorded code walk-through steps | `sequenceDiagram` | Codebase |
+| Weights bar | Confirmed comparison | `xychart-beta` | Comparison, build versus buy |
+| Evidence matrix | Comparison cells | Table | Comparison, build versus buy |
+| Score ranges (low–high per option) | Scorecard | `xychart-beta`, two bars per option, and a text range bar in the table | Comparison, build versus buy |
+| Sensitivity (tornado) | Scorecard sensitivity: the leader's lead when each weight moves 10 points | `xychart-beta horizontal` | Comparison, build versus buy |
+| Mid estimates | Current estimates | `xychart-beta` | Every kind with estimates |
+| What an estimate is made of | An estimate's `parts` | `pie` | Every kind with estimates |
+| Cost year by year and in total | An estimate's `years` | `xychart-beta`, bars and a line | Every kind with estimates |
+| Timeline | `research.events`: dated events, each citing a finding that states the year | `timeline` | Problem, technology, market, competitive, comparison |
+| Gantt and what each phase waits for | `research.phases` | `gantt` and `flowchart` | Feasibility, technology, comparison, build versus buy |
+| Positioning, risk matrix | `research.positions`: items on two named axes, each citing findings | `quadrantChart` | Comparison, technology, feasibility, market, competitive |
+| Component diagram | Findings tagged with a component, and links between them | `flowchart` | Codebase |
+| Sequence | `research.walkthrough`: who calls whom, step by step | `sequenceDiagram` | Codebase, problem |
 | Cause chain | Findings linked as cause and effect | `flowchart` | Problem |
-| Risk matrix, positioning | Two confirmed axes per item | `quadrantChart` | Feasibility, competitive |
-| Dependency diagram | Dependencies recorded in the plan | `flowchart` | Feasibility |
+
+A chart appears only when its records exist; nothing is drawn from the model's text. Under each chart the report lists
+the findings or calculations it rests on, as footnotes, so every point is checkable.
+
+**Where they are drawn.** The desktop app draws every Mermaid chart with its own Markdown renderer. The terminal panel
+draws them as text (`dridh/ui/mermaid.py` and `mermaid_charts.py`): flowcharts, sequence and data-model diagrams, bar
+and line charts (with negative values for the sensitivity chart), pies, timelines, Gantt charts and quadrant charts.
+Anything else stays as its Mermaid source. The report file keeps the Mermaid source, which GitHub also draws.
 
 ## What Dridh needs to record for this
 

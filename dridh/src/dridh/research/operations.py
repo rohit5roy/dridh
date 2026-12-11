@@ -24,6 +24,10 @@ SESSION = {"type": "string", "pattern": "^RS-[0-9]{3,}$", "description": "The re
 EXCERPT_REF = {"type": "string", "pattern": "^EV-[0-9]{3,}(@[0-9]+)?(\\.[0-9]+)?$",
                "description": "Evidence Dridh issued: an excerpt EV-NNN.k (optionally EV-NNN@revision.k)."}
 TEXT = {"type": "string", "minLength": 1}
+CAL = {"type": "string", "pattern": "^CAL-[0-9]{3,}$"}
+DATE = {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+FINDINGS = {"type": "array", "items": {"type": "string", "pattern": "^F-[0-9]{3,}$"}}
+AXIS = {"type": "object", "required": ["name", "low", "high"], "properties": {"name": TEXT, "low": TEXT, "high": TEXT}}
 STRINGS = {"type": "array", "items": {"type": "string"}}
 
 NUMBER = {"type": "object", "required": ["value", "unit"], "additionalProperties": False, "properties": {
@@ -140,10 +144,58 @@ OPERATIONS: dict[str, dict[str, Any]] = {
             "metric": TEXT, "unit": TEXT, "scenarios": {"type": "object", "properties": {
                 "low": {"type": "string", "pattern": "^CAL-[0-9]{3,}$"}, "mid": {"type": "string", "pattern": "^CAL-[0-9]{3,}$"},
                 "high": {"type": "string", "pattern": "^CAL-[0-9]{3,}$"}}},
-            "supersedes": {"type": "string", "pattern": "^EST-[0-9]{3,}$"}, "reason": {"type": "string"}}}},
+            "supersedes": {"type": "string", "pattern": "^EST-[0-9]{3,}$"}, "reason": {"type": "string"},
+            "parts": {"type": "object", "description": "What the mid value is made of: part name → CAL-NNN in the same unit (stacked cost).",
+                      "additionalProperties": CAL},
+            "years": {"type": "array", "description": "The value per year (cumulative cost line).",
+                      "items": {"type": "object", "required": ["label", "calculation"], "properties": {"label": TEXT, "calculation": CAL}}}}}},
         ["session_id", "estimate"],
         {"session_id": "RS-001", "estimate": {"metric": "Three-year cost, build", "unit": "USD",
                                               "scenarios": {"low": "CAL-004", "mid": "CAL-005", "high": "CAL-006"}}}),
+    "research.phases": _op(
+        "The phases of a plan or roadmap, with dates or days and what each follows: a Gantt chart and a dependency diagram. "
+        "Phases a source states cite their findings; phases the research proposes set proposal: true.",
+        {"session_id": SESSION, "phases": {"type": "object", "required": ["phases"], "properties": {
+            "title": {"type": "string"}, "proposal": {"type": "boolean"},
+            "phases": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["name"], "properties": {
+                "id": {"type": "string"}, "name": TEXT, "start": DATE, "end": DATE, "days": {"type": "integer", "minimum": 1},
+                "after": {"type": "array", "items": {"type": "string"}}, "findings": FINDINGS}}}}}},
+        ["session_id", "phases"],
+        {"session_id": "RS-001", "phases": {"title": "Rollout", "proposal": True, "phases": [
+            {"id": "P1", "name": "Pilot", "days": 20}, {"id": "P2", "name": "Rollout", "days": 40, "after": ["P1"]}]}}),
+    "research.events": _op(
+        "Dated events for a timeline; each cites a finding whose claim states the year.",
+        {"session_id": SESSION, "events": {"type": "object", "required": ["events"], "properties": {
+            "title": {"type": "string"},
+            "events": {"type": "array", "minItems": 2, "items": {"type": "object", "required": ["date", "text", "findings"], "properties": {
+                "date": {"type": "string", "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$"}, "text": TEXT, "findings": FINDINGS}}}}}},
+        ["session_id", "events"],
+        {"session_id": "RS-001", "events": {"events": [{"date": "2024-03", "text": "Version 2 released", "findings": ["F-002"]},
+                                                       {"date": "2025-01", "text": "Version 1 retired", "findings": ["F-005"]}]}}),
+    "research.positions": _op(
+        "Place items on two named axes (0 to 1), each placement citing its findings: a quadrant chart.",
+        {"session_id": SESSION, "positions": {"type": "object", "required": ["x", "y", "items"], "properties": {
+            "title": {"type": "string"}, "x": AXIS, "y": AXIS,
+            "quadrants": {"type": "array", "maxItems": 4, "items": {"type": "string"},
+                          "description": "Labels for the top right, top left, bottom left and bottom right quadrants."},
+            "items": {"type": "array", "minItems": 2, "items": {"type": "object", "required": ["name", "x", "y", "findings"], "properties": {
+                "name": TEXT, "x": {"type": "number", "minimum": 0, "maximum": 1}, "y": {"type": "number", "minimum": 0, "maximum": 1},
+                "findings": FINDINGS}}}}}},
+        ["session_id", "positions"],
+        {"session_id": "RS-001", "positions": {"x": {"name": "Effort", "low": "little", "high": "a lot"},
+                                               "y": {"name": "Impact", "low": "small", "high": "large"},
+                                               "items": [{"name": "Option A", "x": 0.2, "y": 0.8, "findings": ["F-001"]},
+                                                         {"name": "Option B", "x": 0.7, "y": 0.4, "findings": ["F-003"]}]}}),
+    "research.walkthrough": _op(
+        "Who calls whom, step by step, each step citing its findings: a sequence diagram.",
+        {"session_id": SESSION, "walkthrough": {"type": "object", "required": ["steps"], "properties": {
+            "title": {"type": "string"},
+            "steps": {"type": "array", "minItems": 2, "items": {"type": "object", "required": ["from", "to", "text", "findings"], "properties": {
+                "from": TEXT, "to": TEXT, "text": TEXT, "findings": FINDINGS}}}}}},
+        ["session_id", "walkthrough"],
+        {"session_id": "RS-001", "walkthrough": {"steps": [
+            {"from": "Webhook", "to": "refund()", "text": "posts the refund", "findings": ["F-002"]},
+            {"from": "Queue worker", "to": "refund()", "text": "retries on timeout", "findings": ["F-004"]}]}}),
     "research.source.tier": _op(
         "Say what kind of source a capture is, so the report groups sources: the owner's own documentation, a standard, "
         "third-party data, a community forum, code, or a person.",

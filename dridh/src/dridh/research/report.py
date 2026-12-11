@@ -28,6 +28,7 @@ from dridh.state.store import append_ledger, canonical_json, utc_now
 from dridh.workspace.layout import WorkspaceInfo
 
 REPORT_NAME = "002-RESEARCH-REPORT"
+SENSITIVITY = 10  # points a weight moves in the sensitivity check (comparison.SENSITIVITY_POINTS)
 REF = re.compile(r"\[((?:F|CAL|EST)-\d{3,})(?:\s*,\s*((?:F|CAL|EST)-\d{3,}))*\]")
 REF_TOKEN = re.compile(r"(?:F|CAL|EST)-\d{3,}")
 NUMBER = re.compile(r"(?<![\w.])[$€£]?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*(%|k|K|M|bn|B)?(?![\w])")
@@ -44,22 +45,30 @@ TIER_NAMES = {"owner": "The owner's own documentation", "standard": "Standards a
 # agent writes; "auto" parts are drawn by Dridh from recorded data and appear only when there is data for them.
 FORMATS: dict[str, list[tuple[str, str, str]]] = {
     "build_vs_buy": [("options", "The options", "agent"), ("compare", "How we compared", "auto"), ("matrix", "Option against criteria", "auto"),
-                     ("scores", "Scores", "auto"), ("cost", "Cost", "auto"), ("conditions", "Blockers and conditions", "agent"),
-                     ("risks", "Risks", "agent"), ("phasing", "Phasing", "agent")],
+                     ("scores", "Scores", "auto"), ("sensitivity", "How sensitive the lead is", "auto"), ("cost", "Cost", "auto"),
+                     ("positions", "Positioning", "auto"), ("conditions", "Blockers and conditions", "agent"),
+                     ("risks", "Risks", "agent"), ("phasing", "Phasing", "agent"), ("phases", "Phases", "auto"), ("timeline", "Timeline", "auto")],
     "comparison": [("options", "The options", "agent"), ("compare", "How we compared", "auto"), ("matrix", "Option against criteria", "auto"),
-                   ("scores", "Scores", "auto"), ("cost", "Cost", "auto"), ("conditions", "Blockers and conditions", "agent"),
-                   ("risks", "Risks", "agent")],
+                   ("scores", "Scores", "auto"), ("sensitivity", "How sensitive the lead is", "auto"), ("cost", "Cost", "auto"),
+                   ("positions", "Positioning", "auto"), ("conditions", "Blockers and conditions", "agent"),
+                   ("risks", "Risks", "agent"), ("timeline", "Timeline", "auto"), ("phases", "Phases", "auto")],
     "codebase": [("overview", "Overview", "agent"), ("architecture", "Architecture", "auto"), ("flow", "How it flows", "agent"),
+                 ("sequence", "Step by step", "auto"),
                  ("change_points", "Where to change things", "agent"), ("surprises", "Surprises", "agent")],
-    "problem": [("what_happens", "What happens", "agent"), ("cause_chain", "Why it happens", "auto"), ("why", "The cause", "agent"),
+    "problem": [("what_happens", "What happens", "agent"), ("timeline", "When it happened", "auto"), ("sequence", "Step by step", "auto"),
+                ("cause_chain", "Why it happens", "auto"), ("why", "The cause", "agent"),
                 ("where", "Where", "agent"), ("hypotheses", "Hypotheses tested", "agent"), ("fix", "How to fix it", "agent"),
                 ("confirm_fix", "How to confirm the fix", "agent")],
     "technology": [("what_it_is", "What it is", "agent"), ("fit", "Fit", "agent"), ("limitations", "Limitations", "agent"),
-                   ("cost", "Cost of adoption", "auto"), ("adoption", "What adopting it takes", "agent"), ("alternatives", "Alternatives", "agent")],
+                   ("cost", "Cost of adoption", "auto"), ("adoption", "What adopting it takes", "agent"), ("phases", "Adoption phases", "auto"),
+                   ("timeline", "History", "auto"), ("alternatives", "Alternatives", "agent"), ("positions", "Positioning", "auto")],
     "feasibility": [("verdict", "Verdict", "agent"), ("what_it_takes", "What it takes", "agent"), ("cost", "Effort and cost", "auto"),
-                    ("risks", "Risks and unknowns", "agent"), ("assumptions", "Cost assumptions", "agent"), ("next_step", "The smallest next step", "agent")],
-    "market": [("segments", "Segments", "agent"), ("size", "Size and growth", "agent"), ("cost", "Estimates", "auto"), ("demand", "Demand signals", "agent")],
-    "competitive": [("landscape", "Landscape", "agent"), ("capabilities", "Who does what", "agent"), ("gaps", "Gaps", "agent")],
+                    ("risks", "Risks and unknowns", "agent"), ("positions", "Risk matrix", "auto"), ("phases", "Phases", "auto"),
+                    ("assumptions", "Cost assumptions", "agent"), ("next_step", "The smallest next step", "agent")],
+    "market": [("segments", "Segments", "agent"), ("size", "Size and growth", "agent"), ("cost", "Estimates", "auto"), ("demand", "Demand signals", "agent"),
+               ("timeline", "Timeline", "auto"), ("positions", "Positioning", "auto")],
+    "competitive": [("landscape", "Landscape", "agent"), ("positions", "Positioning", "auto"), ("capabilities", "Who does what", "agent"),
+                    ("timeline", "Timeline", "auto"), ("gaps", "Gaps", "agent")],
 }
 KIND_NAMES = {"codebase": "Codebase investigation", "problem": "Problem investigation", "comparison": "Comparison",
               "technology": "Technology assessment", "feasibility": "Feasibility study", "build_vs_buy": "Build versus buy",
@@ -380,6 +389,33 @@ def _auto(part: str, dossier: dict[str, Any], structure: dict[str, Any]) -> list
                   else "The leader holds when any single weight moves by 10 points."]
         if card.get("lead_depends_on_assumptions"):
             lines.append("The lead depends on assumptions.")
+        ranked = sorted(results, key=lambda x: -float(x["total"][0]))
+        if len(ranked) > 1:
+            lines += ["", "```mermaid", "xychart-beta", f'    title "Score ranges (out of {card.get("scored_weight")})"',
+                      "    x-axis [" + ", ".join(f'"{_mermaid_label(str(r["option"]), 20)}"' for r in ranked) + "]",
+                      f'    y-axis "Score" 0 --> {_num(scale)}',
+                      "    bar [" + ", ".join(_num(float(r["total"][1])) for r in ranked) + "]",
+                      "    bar [" + ", ".join(_num(float(r["total"][0])) for r in ranked) + "]", "```", "",
+                      "Each option has two bars: the taller is the highest its score could reach if every missing cell went "
+                      "its way, the shorter is the score that is certain."]
+        return lines
+    if part == "sensitivity" and card and card.get("sensitivity"):
+        rows = card["sensitivity"]
+        if not all("lead" in r for r in rows):
+            return []
+        criteria = list(dict.fromkeys(r["criterion"] for r in rows))
+        lead = {(r["criterion"], r["weight_change"]): float(r["lead"]) for r in rows}
+        down = [lead.get((c, f"-{SENSITIVITY}"), 0.0) for c in criteria]
+        up = [lead.get((c, str(SENSITIVITY)), 0.0) for c in criteria]
+        low, high = min([0.0, *down, *up]), max([0.0, *down, *up])
+        lines = [f"How far {card.get('leader')} stays ahead of the next option when one weight moves {SENSITIVITY} points down "
+                 "or up, the others absorbing the difference. Below zero, another option would lead.", "",
+                 "```mermaid", "xychart-beta horizontal", f'    title "Lead of {_mermaid_label(str(card.get("leader")), 20)} (points)"',
+                 "    x-axis [" + ", ".join(f'"{_mermaid_label(c, 20)}"' for c in criteria) + "]",
+                 f'    y-axis "Lead" {_num(low)} --> {_num(high)}',
+                 "    bar [" + ", ".join(_num(v) for v in down) + "]", "    bar [" + ", ".join(_num(v) for v in up) + "]", "```", "",
+                 "| Criterion | Weight −10 | Weight +10 |", "|---|---|---|"]
+        lines += [f"| {_cell(c)} | {_num(d)} | {_num(u)} |" for c, d, u in zip(criteria, down, up, strict=True)]
         return lines
     if part == "cost":
         current = [e for e in structure.get("estimates") or [] if e.get("current")]
@@ -399,6 +435,29 @@ def _auto(part: str, dossier: dict[str, Any], structure: dict[str, Any]) -> list
                           "    bar [" + ", ".join(f"{v:g}" for v in values) + "]", "```"]
         except (ValueError, KeyError):
             pass
+        details = (structure.get("charts") or {}).get("estimate_detail") or {}
+        for e in current:
+            detail = details.get(e["estimate_id"])
+            if not detail:
+                continue
+            if detail.get("parts"):
+                lines += ["", f"What {_cell(e['metric'])} [^{e['estimate_id']}] is made of:", "", "```mermaid",
+                          f"pie title {_safe(e['metric'])} in {_safe(e['unit'])}"]
+                lines += [f'    "{_mermaid_label(name, 30)}" : {_num(_first(part["output"]["value"]))}' for name, part in detail["parts"].items()]
+                lines += ["```", "", " ".join(f"{_cell(name)} [^{part['calculation']}]." for name, part in detail["parts"].items())]
+            if detail.get("years"):
+                running, cumulative = 0.0, []
+                for year in detail["years"]:
+                    running += _first(year["output"]["value"])
+                    cumulative.append(running)
+                yearly = [_first(y["output"]["value"]) for y in detail["years"]]
+                lines += ["", f"{_cell(e['metric'])} [^{e['estimate_id']}] year by year, and in total so far:", "", "```mermaid", "xychart-beta",
+                          f'    title "{_mermaid_label(e["metric"], 40)} ({_mermaid_label(e["unit"], 16)})"',
+                          "    x-axis [" + ", ".join(f'"{_mermaid_label(y["label"], 12)}"' for y in detail["years"]) + "]",
+                          f'    y-axis "{_mermaid_label(e["unit"], 16)}" 0 --> {_num(max(cumulative) * 1.1 or 1)}',
+                          "    bar [" + ", ".join(_num(v) for v in yearly) + "]", "    line [" + ", ".join(_num(v) for v in cumulative) + "]",
+                          "```", "", "Bars: each year; line: the total so far. " + " ".join(
+                              f"{_cell(y['label'])} [^{y['calculation']}]." for y in detail["years"])]
         superseded = [e for e in structure.get("estimates") or [] if not e.get("current")]
         if superseded:
             lines += ["", "Superseded estimates (kept in the dossier): " + "; ".join(
@@ -436,7 +495,80 @@ def _auto(part: str, dossier: dict[str, Any], structure: dict[str, Any]) -> list
         lines += [f"    {names[a]} -- {rel} --> {names[b]}" for a, b, rel in sorted(edges)]
         lines += ["```", "", "Components as the findings name them; arrows are recorded relations between their findings."]
         return lines
+    charts = structure.get("charts") or {}
+    if part == "timeline" and charts.get("events"):
+        data = charts["events"]
+        lines = ["```mermaid", "timeline", f"    title {_safe(data.get('title') or 'Timeline')}"]
+        lines += [f"    {e['date']} : {_safe(e['text'])}" for e in data["events"]]
+        lines += ["```", "", *[f"- {e['date']}: {_cell(e['text'])} {_marks(e['findings'])}" for e in data["events"]]]
+        return lines
+    if part == "phases" and charts.get("phases"):
+        data = charts["phases"]
+        dated = any(p.get("start") for p in data["phases"])
+        lines = ["*Proposed by the research, not a finding: the facts it rests on are cited.*", ""] if data.get("proposal") else []
+        lines += ["```mermaid", "gantt", f"    title {_safe(data.get('title') or 'Phases')}", "    dateFormat YYYY-MM-DD",
+                  f"    axisFormat {'%Y-%m' if dated else 'day %j'}", "    section Phases"]
+        for index, phase in enumerate(data["phases"]):
+            start = phase.get("start") or (f"after {' '.join(phase['after'])}" if phase.get("after") else "2000-01-01" if index == 0 or not dated else None)
+            if start is None:
+                start = f"after {data['phases'][index - 1]['id']}"
+            length = phase["end"] if phase.get("start") and phase.get("end") else f"{phase.get('days') or 1}d"
+            lines.append(f"    {_safe(phase['name'])} :{phase['id']}, {start}, {length}")
+        lines += ["```"]
+        if not dated:
+            lines += ["", "No dates were recorded: the chart shows each phase's length in days from the start."]
+        follows = [(p["id"], a) for p in data["phases"] for a in p.get("after") or []]
+        if follows:
+            names = {p["id"]: p["name"] for p in data["phases"]}
+            lines += ["", "What each phase waits for:", "", "```mermaid", "flowchart LR"]
+            lines += [f'    {p["id"]}["{_mermaid_label(p["name"], 40)}"]' for p in data["phases"]]
+            lines += [f"    {a} --> {pid}" for pid, a in follows]
+            lines += ["```", "", *[f"- {_cell(names[pid])} follows {_cell(names[a])}." for pid, a in follows]]
+        cited = [p for p in data["phases"] if p.get("findings")]
+        if cited:
+            lines += ["", *[f"- {_cell(p['name'])}: {_marks(p['findings'])}" for p in cited]]
+        return lines
+    if part == "positions" and charts.get("positions"):
+        data = charts["positions"]
+        x, y = data["x"], data["y"]
+        lines = [f"Where each option sits on {x['name']} (left to right: {x['low']} to {x['high']}) and {y['name']} (bottom to "
+                 f"top: {y['low']} to {y['high']}). The placement is the research's judgement from the findings cited.", "",
+                 "```mermaid", "quadrantChart", f"    title {_safe(data.get('title') or 'Positions')}",
+                 f"    x-axis {_safe(x['low'])} --> {_safe(x['high'])}", f"    y-axis {_safe(y['low'])} --> {_safe(y['high'])}"]
+        lines += [f"    quadrant-{i} {_safe(q)}" for i, q in enumerate(data.get("quadrants") or [], start=1)]
+        lines += [f"    {_safe(item['name'])}: [{item['x']:.2f}, {item['y']:.2f}]" for item in data["items"]]
+        lines += ["```", "", f"| Option | {_cell(x['name'])} | {_cell(y['name'])} | Because |", "|---|---|---|---|"]
+        lines += [f"| {_cell(i['name'])} | {i['x']:.2f} | {i['y']:.2f} | {_marks(i['findings'])} |" for i in data["items"]]
+        return lines
+    if part == "sequence" and charts.get("walkthrough"):
+        data = charts["walkthrough"]
+        actors = list(dict.fromkeys(name for step in data["steps"] for name in (step["from"], step["to"])))
+        ids = {name: f"A{i}" for i, name in enumerate(actors, start=1)}
+        lines = ["```mermaid", "sequenceDiagram"]
+        lines += [f"    participant {ids[a]} as {_safe(a)}" for a in actors]
+        lines += [f"    {ids[st['from']]}->>{ids[st['to']]}: {_safe(st['text'])}" for st in data["steps"]]
+        lines += ["```", "", *[f"{n}. {_cell(st['from'])} → {_cell(st['to'])}: {_cell(st['text'])} {_marks(st['findings'])}"
+                               for n, st in enumerate(data["steps"], start=1)]]
+        return lines
     return []
+
+
+def _num(value: float) -> str:
+    return f"{value:.2f}".rstrip("0").rstrip(".") if value != int(value) else str(int(value))
+
+
+def _first(value: Any) -> float:
+    """A calculation's value as one number: the low end of a range."""
+    return float(value[0] if isinstance(value, list) else value)
+
+
+def _safe(text: str) -> str:
+    """Text for a Mermaid line that has no quoting: no colons, brackets or semicolons, which end or break the line."""
+    return _mermaid_label(re.sub(r"[:;#]", " ", str(text)), 60)
+
+
+def _marks(refs: list[str]) -> str:
+    return "".join(f"[^{r}]" for r in refs)
 
 
 def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[str, Any], *, revision: int,

@@ -336,7 +336,10 @@ def _sensitivity(comparison: dict[str, Any], per_criterion: list[dict[str, Any]]
             adjusted = {k: (moved if k == target else (w * remaining / rest if rest else Decimal(0))) for k, w in weights.items()}
             totals = {o: sum(adjusted[k] * mid[k][o] for k in weights) for o in options}
             top = max(options, key=lambda o: totals[o])
-            out.append({"criterion": target, "weight_change": str(delta), "leader": top, "leader_changes": top != leader})
+            runner_up = max((totals[o] for o in options if o != leader), default=totals[leader])
+            out.append({"criterion": target, "weight_change": str(delta), "leader": top, "leader_changes": top != leader,
+                        # how far the leader is ahead of the next option after the change, in points (negative: behind)
+                        "lead": str((totals[leader] - runner_up).quantize(Decimal("0.01")))})
     return out
 
 

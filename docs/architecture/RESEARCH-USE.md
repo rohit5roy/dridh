@@ -29,6 +29,17 @@ use and why, and what you will get. Nothing that searches, captures or records e
 | Agree: research starts | `a` on the session page | **Start research** | `dridh research agree RS-001` |
 | Ask for a change | `g`, then your note | **Change…** | `dridh research change RS-001 --note "Add Q6 on cost"` |
 | Cancel: nothing is gathered | `x` | **Cancel** | `dridh research cancel RS-001` |
+| Any of these, in the conversation | the Coordinator asks with three buttons | the same | |
+
+**In the conversation.** When the Researcher has proposed the brief, the Coordinator asks you with buttons in the chat:
+**Start research**, **Change the brief**, **Cancel research**, or you type what to change. Your answer is recorded as
+your decision (source CHAT), and the Coordinator hands the agreed brief to the Researcher in the same turn. The agent
+cannot answer for you: Dridh records only the answer you give to its own question, worded exactly as Dridh worded it.
+
+**In a panel.** Agreeing in the desktop app puts "The brief for RS-001 is agreed…" in the message box: press Enter and
+the research starts. In the terminal panel, tell the Coordinator "go on". The desktop app also opens the **Dridh -
+Research** tab by itself, with a notice, whenever research needs you (a brief, a comparison to confirm, a dossier to
+decide on), even when the side panel is closed.
 
 You can ask for a change during the research too: the Researcher sees your note, records a revised brief, says in one
 line what changed and continues. `research.brief: auto` in `dridh.yaml` agrees each brief at once (opt-in; the default
@@ -278,6 +289,12 @@ Researcher cannot treat it as evidence.
   **advice only**: Dridh shows the confidence it stated, never turns it into probabilities, and never lets it pass a
   threshold. `dridh jev add NAME --kind auto --test` finds out which kind an address is. A reasoning model that spends
   its whole answer budget thinking is reported as such; choose one that answers directly.
+- **OpenCode SystemOne, the default:** a decision model at `/inference/systemone/v1/systemone`. Its key is read from
+  `DRIDH_JEV_API_KEY`, `OPENCODE_PROVIDER_CREDENTIAL` or `OPENCODE_API_KEY` (OpenCode's own name for it).
+- **Changing the address, LiteLLM:** every provider's address can be changed, in the terminal panel (`/dridh-evaluator`)
+  and in the desktop app (Evaluator (Jev) → Change…), which shows the exact URL Dridh will call. LiteLLM, OpenRouter and
+  Ollama are chat models (advice only). A gateway that serves the SystemOne decision API can be added as "Another
+  address", and testing finds out which kind it is.
 - **Keys:** in `dridh.yaml` as `api_key: "{env:NAME}"` or `"{file:~/path}"`, or saved in your own settings file
   (`~/.config/dridh/dridh.yaml`, readable only by you) with `dridh jev key NAME`, which reads the key without showing it.
   A key written as itself in a file git tracks is refused. The panels have **Set key** beside each provider.

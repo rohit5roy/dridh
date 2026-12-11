@@ -15,6 +15,7 @@ SESSION_STATES = ("BRIEFING", "OPEN", "PAUSED", "IN_REVIEW", "APPROVED", "REJECT
 EVIDENCE_TYPES = ("CODE", "WEB", "MCP", "BROWSER")  # MCP and BROWSER: schema 22
 BRIEF_DECISIONS = ("AGREED", "CHANGES_ASKED", "CANCELLED")
 DECISION_SOURCES = ("CLI", "TUI", "DESKTOP", "CHAT", "AUTO", "TEST")
+CHART_RECORDS = ("phases", "events", "positions", "walkthrough", "estimate_detail")
 FINDING_TAG_KINDS = ("option", "criterion", "component", "step", "theme")
 FINDING_RELATIONS = ("causes", "contradicts", "supports", "supersedes")
 SOURCE_TIERS = ("owner", "standard", "third_party", "community", "code", "person")
@@ -478,6 +479,20 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
       PRIMARY KEY (session_id, id)
     )""",
     *_immutable("research_estimate", "estimates"),
+    # What the report's further charts are drawn from (RESEARCH-REPORT-FORMATS.md, Charts): phases (Gantt and dependency
+    # diagram), dated events (timeline), positions on two named axes (quadrant), a walk-through (sequence), and an
+    # estimate's parts and years (stacked and cumulative cost). Each record is a revision; the latest one is current.
+    f"""CREATE TABLE IF NOT EXISTS research_chart_record (
+      session_id TEXT NOT NULL REFERENCES research_session(id),
+      kind TEXT NOT NULL CHECK (kind IN {_in(CHART_RECORDS)}),
+      subject TEXT NOT NULL DEFAULT '',
+      revision INTEGER NOT NULL CHECK (revision >= 1),
+      data_json TEXT NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, kind, subject, revision)
+    )""",
+    *_immutable("research_chart_record", "chart records"),
     # What kind of source a capture is, as the Researcher judged it; the latest record wins.
     f"""CREATE TABLE IF NOT EXISTS research_source_tier (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

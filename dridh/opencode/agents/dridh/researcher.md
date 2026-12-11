@@ -161,7 +161,19 @@ nothing.
      `contradicts`, `supports`, `supersedes`.
    - `research.estimate {session_id, estimate: {metric, unit, scenarios: {low, mid, high}}}`: one estimate whose
      scenarios are calculations in the same unit. Never leave two estimates of the same thing current: a new one
-     `supersedes` the old one with a `reason`.
+     `supersedes` the old one with a `reason`. Add `parts` (what the mid value is made of: name → CAL-NNN, drawn as a
+     pie) and `years` (`[{label, calculation}]`, drawn as yearly bars and a running total) when you calculated them.
+   - `research.events {session_id, events: {title, events: [{date, text, findings}]}}`: dated events for a timeline.
+     Each cites a finding whose claim states the year; a date you cannot cite is not drawn.
+   - `research.phases {session_id, phases: {title, proposal, phases: [{id, name, start, end | days, after, findings}]}}`:
+     the phases of a plan or roadmap (a Gantt chart, and what each phase waits for). `proposal: true` when the phases
+     are your proposal rather than what a source says.
+   - `research.positions {session_id, positions: {title, x: {name, low, high}, y: {...}, quadrants, items: [{name, x,
+     y, findings}]}}`: options placed on two named axes from 0 to 1 (a quadrant chart), each placement citing its
+     findings. The report says the placement is your judgement from those findings.
+   - `research.walkthrough {session_id, walkthrough: {title, steps: [{from, to, text, findings}]}}`: who calls whom, step
+     by step (a sequence diagram), for a flow through the code or between systems.
+   Record only what the research found; Dridh draws every chart from these records and nothing else.
    - `research.source.tier {session_id, evidence_id, tier}`: whether a capture is the `owner`'s own documentation, a
      `standard` or regulator, `third_party` data, a `community` source, `code`, or from a `person`.
 7. `research.generate {session_id, sections: {brief, method, analysis, conclusions, limitations, ...mode sections}}`.
