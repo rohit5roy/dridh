@@ -1925,6 +1925,7 @@ export default Plugin.define({
           const name = await reviewer()
           if (!name) return
           await onTerminal(`Confirm the comparison of research ${props.session}`, ["Dridh shows the options, criteria, weights and assumptions, then asks you to type the confirmation.", "Nothing is scored until you confirm: the weights are yours, not the model's."], ["research", "confirm", props.session, "--reviewer", name])
+          ctx.ui.toast.show({ message: `When the comparison is confirmed, tell the Dridh Coordinator "go on": the Researcher maps and scores it.`, variant: "info" })
           return void load()
         }
         if (verb === "owner") {

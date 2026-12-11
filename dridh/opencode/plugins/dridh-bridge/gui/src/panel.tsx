@@ -543,7 +543,7 @@ function ResearchSessionView(props: { env: Env; project: string; session: string
       return ctx.dialogs.open((dialog) => <BriefDecisionDialog env={props.env} project={props.project} session={props.session} action={action} view={view()} close={() => dialog.close()} done={after} screen={props.screen} />)
     }
     if (["approve", "request-changes", "reject", "confirm"].includes(action.verb)) {
-      return ctx.dialogs.open((dialog) => <ResearchDecisionDialog env={props.env} project={props.project} session={{ session_id: props.session, dossier: view()?.dossier }} verb={action.verb} close={() => dialog.close()} done={after} />)
+      return ctx.dialogs.open((dialog) => <ResearchDecisionDialog env={props.env} project={props.project} session={{ session_id: props.session, dossier: view()?.dossier }} verb={action.verb} close={() => dialog.close()} done={after} screen={props.screen} />)
     }
     setBusy(action.verb)
     const reply = readReply<Json>(await desk.record({ project: props.project, args: action.args }).catch((e: unknown) => failure(e)))
@@ -2082,7 +2082,7 @@ function DocumentView(props: {
 /** A research decision in the app: the person's name (and reason), then Dridh's own typed confirmation naming the
  *  session, the dossier revision and its hash. Dridh runs the same command as in a terminal (`dridh research approve`,
  *  `reject`, `request-changes`) in a private pseudo-terminal; agents cannot reach it (RESEARCH.md §9). */
-function ResearchDecisionDialog(props: { env: Env; project: string; session: Json; verb: "approve" | "request-changes" | "reject" | "confirm"; close: () => void; done: () => Promise<void> }) {
+function ResearchDecisionDialog(props: { env: Env; project: string; session: Json; verb: "approve" | "request-changes" | "reject" | "confirm"; close: () => void; done: () => Promise<void>; screen?: SessionScreen }) {
   const { ctx, desk, reviewer } = props.env
   const ui = ctx.ui
   const WORDS = { approve: ["Approve", "approved"], "request-changes": ["Request changes to", "sent back for changes"], reject: ["Reject", "rejected"],
@@ -2122,7 +2122,14 @@ function ResearchDecisionDialog(props: { env: Env; project: string; session: Jso
       setError(reply.error.code === "APPROVAL_REQUIRED" ? { ...reply.error, recovery: "Press Continue and type the confirmation exactly as shown." } : reply.error)
       return setStep("who")
     }
-    ctx.toast.show({ title: `Research ${props.session.session_id} ${WORDS[props.verb][1]}`, description: `Recorded by Dridh under ${name().trim()}.`, variant: "success" })
+    // A confirmed comparison is what the Researcher waits for to map and score it: as for the brief, the message that
+    // goes on is put in the message box for the person to send.
+    const handover = props.verb === "confirm" && props.screen
+    if (handover) {
+      props.screen!.composer.setText(`I confirmed the comparison of ${props.session.session_id}. Go on with the research.`)
+      props.screen!.composer.focus()
+    }
+    ctx.toast.show({ title: `Research ${props.session.session_id} ${WORDS[props.verb][1]}`, description: `Recorded by Dridh under ${name().trim()}.${handover ? " Press Enter to send the message in the box: the Researcher goes on." : ""}`, variant: "success" })
     await props.done()
     props.close()
   }
