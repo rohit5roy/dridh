@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The research acceptance report: every §14 item of the research design (docs/architecture/RESEARCH.md, revision 34)
+"""The research acceptance report: every §14 item of the research design (docs/architecture/RESEARCH.md, revision 35)
 mapped to the code and the tests that prove it, with the result of actually running those tests.
 
     python3 tests/acceptance/research_acceptance.py --out RESEARCH-ACCEPTANCE.md [--desktop steps.json] [--tui dir]
@@ -29,6 +29,10 @@ F = {  # short names for test files
     "WE": "tests/integration/test_research_web.py", "SEC": "tests/security/test_research_web_capture.py",
     "BE": "tests/integration/test_research_benchmark.py", "RO": "tests/integration/test_research_routing.py",
     "CR": "tests/integration/test_research_code_relationships.py", "RV": "tests/unit/test_research_review.py",
+    "BF": "tests/integration/test_research_brief.py", "OP": "tests/integration/test_research_operations.py",
+    "VW": "tests/integration/test_research_view.py", "RP": "tests/integration/test_research_report.py",
+    "RPP": "tests/unit/test_research_report_parts.py", "MCP": "tests/integration/test_research_mcp.py",
+    "M22": "tests/unit/test_migration_22.py", "JK": "tests/unit/test_jev_kinds_and_keys.py",
 }
 PLUGIN = "opencode/plugins/dridh-bridge/tests/research-events.test.mjs"
 
@@ -222,6 +226,30 @@ ITEMS: list[tuple[str | None, list[str], list[str], list[str], str]] = [
     (None, t("WE", "a_comparison_dossier_is_refused_until_the_person_confirmed_it_and_dridh_scored_it",
              "a_scorecard_from_an_older_evidence_map_or_comparison_does_not_count",
              "the_scorecard_and_sensitivity_are_dridhs_even_when_the_model_writes_its_own"), [], [], "research/dossier.py, research/comparison.py: current_scorecard"),
+    # --- added by revision 35 (RESEARCH-GAPS.md)
+    (None, t("BF", "a_new_session_waits_for_a_brief_and_gathers_nothing_before_it_is_agreed", "the_person_can_ask_for_changes_and_the_agreement_binds_the_revision_they_read",
+             "cancelling_closes_the_session_and_nothing_is_gathered", "an_incomplete_brief_is_refused_with_what_is_missing", "with_auto_the_brief_is_agreed_at_once",
+             "findings_name_brief_questions_by_id_so_every_answer_counts", "steering_during_the_research_records_a_new_revision_and_continues",
+             "the_commands_refuse_an_agent_and_work_for_a_person"), [], [], "research/brief.py"),
+    (None, t("OP", "every_research_operation_has_a_schema_and_a_valid_example", "the_tool_schema_offers_one_typed_branch_per_operation",
+             "a_guessed_field_name_is_refused_with_its_path_and_a_valid_example", "a_nested_problem_names_its_full_path", "a_refused_payload_is_counted_in_the_ledger",
+             "a_dry_run_checks_and_computes_but_records_nothing", "dry_run_is_not_a_field_of_operations_that_do_not_offer_it",
+             "the_plugins_schema_file_matches_the_python_schemas"), [], [], "research/operations.py, plugin src/research-schema.ts"),
+    (None, t("VW", "the_view_asks_for_the_brief_then_shows_progress_and_findings", "the_stamp_changes_when_research_changes",
+             "both_panels_get_the_same_view_from_the_command") + t("BF", "a_checkpoint_is_recorded_for_the_panels"), [], [], "research/view.py; the live run's terminal screens (tests/e2e/live_research.py)"),
+    (None, t("RP", "the_report_agent_sees_the_dossier_and_writes_a_report_dridh_composes", "a_synthesis_that_breaks_a_rule_is_refused_naming_where",
+             "only_the_report_writer_may_write_a_report", "the_decision_binds_the_report_read", "estimates_never_leave_two_current_versions")
+     + t("RPP", "scores_are_drawn_as_ranges_with_the_leader_and_sensitivity", "the_matrix_marks_supported_assumed_and_missing_cells",
+         "the_weights_are_charted_from_the_confirmed_comparison", "a_cause_chain_is_drawn_only_from_recorded_causes",
+         "cost_shows_current_estimates_and_names_superseded_ones", "architecture_needs_at_least_two_components", "numbers_are_read_with_their_shown_precision"),
+     [], [], "research/report.py, agents/dridh/reporter.md"),
+    (None, t("MCP", "capabilities_list_opencodes_mcp_servers_and_the_browser", "nothing_runs_before_the_brief_is_agreed", "only_named_servers_and_only_tools_that_read",
+             "a_result_becomes_evidence_the_researcher_quotes_and_cites", "a_refused_tool_is_never_captured"), [], [], "research/mcp.py, the plugin's execute hooks"),
+    (None, t("JK", "a_chat_model_is_advice_only_and_never_passes_a_threshold", "testing_another_address_finds_out_which_kind_it_is",
+             "an_http_error_names_the_url_called_and_how_to_fix_it", "a_chat_model_that_does_not_answer_in_json_is_told_apart",
+             "a_key_itself_is_refused_in_a_file_git_tracks", "a_key_saved_in_your_own_file_is_used_by_name_and_kept_private",
+             "an_invalid_key_is_never_echoed_in_the_error"), [], [], "jev/client.py, jev/providers.py, config/dridh_yaml.py"),
+    (None, t("M22", "a_0_13_database_upgrades_keeping_every_research_row"), [], [], "state/migrations.py _rebuild_research_22"),
 ]
 
 
@@ -358,7 +386,7 @@ def main() -> int:
     summary = " · ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
     Path(args.out).write_text("\n".join([
         "# Research acceptance report", "",
-        "Every item of the research design's §14 (revision 34), the proof for it, and the result of running that proof.",
+        "Every item of the research design's §14 (revision 35), the proof for it, and the result of running that proof.",
         "PASS means every referenced test passed in this run; DESIGN items are agreements, shown with the code that "
         "follows them and tests that hold it; PARTIAL and NOT BUILT say what is missing.", "",
         f"**{summary}**", "", *AS_BUILT, "",

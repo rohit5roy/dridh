@@ -928,7 +928,7 @@ def main() -> int:
              f"suggestion on screen {suggested}; nothing started before the answer {nothing_started}")
         say("Yes, research it.", [{"tool": "research", "operation": "research.start",
                                    "payload": {"question": "Why do refunds post twice?", "mode": "codebase", "new": True}}],
-            "Research is open. The Researcher starts with your next message.")
+            "Research is open. The Researcher proposes a brief first; nothing is gathered until you agree it.")
         started: list[str] = []
         for _ in range(20):
             time.sleep(3)
@@ -940,7 +940,7 @@ def main() -> int:
         new_session = state_of(started[0])
         time.sleep(6)
         seen = bring_into_view(rf"Research {started[0]}", r"goes to")
-        card = {"session open": new_session.get("state") == "OPEN", "card": started[0] in seen,
+        card = {"session waits for its brief": new_session.get("state") == "BRIEFING", "card": started[0] in seen,
                 "disclosure before the Researcher runs": "goes to" in seen}
         step("33-research-started-on-yes", all(card.values()), f"{started[0]}: {card}")
 

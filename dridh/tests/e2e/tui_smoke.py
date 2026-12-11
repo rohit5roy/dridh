@@ -844,7 +844,7 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
         keys("j")
     keys("Enter")
     reader_rendered("25-research-dossier")
-    smoke.wait("25-research-dossier", "Research RS-001 · revision 1", forbid=raw_json)
+    smoke.wait("25-research-dossier", "Research RS-001 · dossier revision 1", forbid=raw_json)
     status = subprocess.run([str(dridh), "research", "status", "RS-001", "--json", "--project", str(project)],  # noqa: S603
                             capture_output=True, text=True, timeout=60, check=False)
     stored = json.loads(status.stdout or "{}")
@@ -915,7 +915,7 @@ def fixture(dridh: Path, kind: str, project: Path, step: str) -> dict:
 
 def reader_rendered(step: str) -> None:
     """A research dossier in the reader, rendered by glow: its hint line says "· glow" once glow has rendered it."""
-    if not until(lambda: re.search(r"b research list.*· glow\b", screen()) is not None, 60):
+    if not until(lambda: re.search(r"b back to the session.*· glow\b", screen()) is not None, 60):
         raise StepFailed(f"{step}: the dossier is not rendered by glow; the reader says {re.findall(r'(rendering…|raw source[^·]*)', screen())}")
 
 
@@ -1003,8 +1003,8 @@ def capture_research_start(smoke: Smoke, database: Path) -> None:
     for needle in ("Researcher:", "receives", "Say anything to the Dridh Coordinator"):
         if needle not in shown:
             raise StepFailed(f"28-research-start-disclosure: {needle!r} is not shown")
-    if query(database, "SELECT state FROM research_session WHERE id='RS-003'") != [("OPEN",)]:
-        raise StepFailed("28-research-start-disclosure: RS-003 is not stored as open")
+    if query(database, "SELECT state FROM research_session WHERE id='RS-003'") != [("BRIEFING",)]:  # waits for its brief
+        raise StepFailed("28-research-start-disclosure: RS-003 is not stored as waiting for its brief")
     keys("Enter")
     keys("/dridh")
     time.sleep(1)
@@ -1131,7 +1131,7 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         keys(f"/dridh-research-read {session}")
         time.sleep(1)
         keys("Enter")
-        smoke.wait(f"{step}-reader", f"Research {session} · revision 1", forbid=raw_json, capture=False)
+        smoke.wait(f"{step}-reader", f"Research {session} · dossier revision 1", forbid=raw_json, capture=False)
         reader_rendered(f"{step}-reader")
         smoke.save_plain(f"{step}-reader")  # the dossier with its decision keys
         keys(key)

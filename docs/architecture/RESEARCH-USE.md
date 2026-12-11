@@ -18,6 +18,23 @@ records findings that Dridh checks mechanically, and you decide on the Research 
 Nothing starts by itself, nothing starts in a kind of research you did not choose, and an approved dossier never starts
 a feature.
 
+## The brief: what will be researched, agreed first
+
+A new session waits in **BRIEFING**. Before it gathers anything, the Researcher proposes a brief: the question in its
+own words, numbered sub-questions (Q1, Q2, ..., numbered by Dridh), what is in and out of scope, the sources it means to
+use and why, and what you will get. Nothing that searches, captures or records evidence runs until you answer:
+
+| Answer | Terminal panel | Desktop app | Command |
+|---|---|---|---|
+| Agree: research starts | `a` on the session page | **Start research** | `dridh research agree RS-001` |
+| Ask for a change | `g`, then your note | **Change…** | `dridh research change RS-001 --note "Add Q6 on cost"` |
+| Cancel: nothing is gathered | `x` | **Cancel** | `dridh research cancel RS-001` |
+
+You can ask for a change during the research too: the Researcher sees your note, records a revised brief, says in one
+line what changed and continues. `research.brief: auto` in `dridh.yaml` agrees each brief at once (opt-in; the default
+is `wait`). Findings, the dossier and the report are organised by the brief's question IDs.
+
+
 **Kinds of research (`--mode`):** `codebase` (how this code behaves) and `problem` (why something goes wrong here) use
 this code; `comparison`, `technology` and `feasibility` use the sources you name; `build_vs_buy`, `market` and
 `competitive` use public web pages and need web search, which Dridh provides itself (its own SearXNG, below).
@@ -98,11 +115,26 @@ Research has its own **Research** tab in both panels, beside the feature's tabs,
 stage of a feature. It works with or without a feature:
 
 - **Terminal panel:** press `e` (or pick **Research** in the tab row). Every session is listed with its state, step and
-  next action; press `1`–`9` to open that session's dossier, and `b` in the reader to come back to the list.
+  next action; press `1`–`9` to open that session's page (below), and `b` to come back to the list.
 - In both panels what needs you comes first: dossiers waiting for your decision, then paused sessions, then open ones,
   then decided ones (newest first within each).
 - **Desktop app:** the **Dridh - Research** tab beside the **Dridh - Feature** tab in the side panel (or the palette command
   *Dridh: Open research*): **Start research**, a card per session, and the **Dossiers** list.
+
+### The session page, as the research happens
+
+Opening a session shows one page, built by Dridh (`dridh ui research-view RS-001`) and identical in both panels:
+
+- **What needs you**, first, with the one action that answers it: a brief to agree, a comparison to confirm, a paused
+  session to resume, a dossier to decide on.
+- **Now:** what the Researcher is doing, and its latest progress note (what it found, what is left).
+- One section at a time (`Tab` in the terminal): **Progress** by sub-question (not started, in progress, answered, with
+  the number of findings), **Findings** with the excerpts they cite, **Sources** (each capture, its owner, its quotes,
+  and every search with its result count), **Budget and activity**, and **Files** (the dossier and the report).
+
+The page reloads when Dridh's state changes (the panels poll a small stamp, `dridh ui stamp`, every 1.5 seconds), and a
+panel tells you when a brief, a comparison or a dossier is waiting for you. Keys on the terminal page: `a` agree, `g`
+change, `x` cancel, `f` confirm a comparison, `u` resume, `p` stop, `r` read, `b` back.
 
 The Dridh overview keeps one line about research (how many sessions, how many dossiers wait for you) that names, or
 in the app opens, the Research tab.
@@ -124,8 +156,9 @@ dridh research request-changes RS-001 --reviewer "Your Name" --reason "Check the
 dridh research reject RS-001 --reviewer "Your Name" --reason "The evidence does not support the conclusion"
 ```
 
-Each asks you to type a confirmation naming the revision and its hash. The terminal panel runs the same commands on
-the real terminal (keys `a`, `c`, `x` in the reader). The desktop app has **Approve…**, **Request changes…** and
+Each asks you to type a confirmation naming the revision and its hash, and the report's hash when there is a report:
+your decision covers both. The terminal panel runs the same commands on the real terminal (keys `a`, `c`, `x` in the
+reader). The desktop app has **Approve…**, **Request changes…** and
 **Reject…** on the research card and in the reading view: it runs the same command in a private terminal of its own and
 shows Dridh's confirmation in a dialog, where you type it. Agents cannot use any of these. A dossier whose evidence
 changed is marked stale.
@@ -170,6 +203,48 @@ from a page's text, branding or WHOIS data. When ownership is not recorded it st
 an unknown owner are never counted as independent, so they cannot make a finding CORROBORATED. Record an owner when you
 know it and it matters; the dossier lists the independence analysis that was used for every corroborated finding.
 
+## The report
+
+The dossier is the record; the report is what you read. Once the dossier is waiting for your decision, the Coordinator
+asks the **Report Writer** (`dridh/reporter`) to write `002-RESEARCH-REPORT.md` beside it. The Report Writer has one
+tool, Dridh's research tool, and sees only the dossier at one revision (`research.report.context`): no web, no code, no
+conversation. It writes structured text per section and cites finding and evidence IDs; Dridh then checks it and refuses
+it, with the reasons, when:
+
+- a reference names a finding or evidence that is not in that dossier revision;
+- an unverified finding is stated anywhere but the open points, or an inferred one without hedging;
+- a number is not one recorded in the dossier (within the precision shown);
+- a deliverable the brief promised is missing, or a verdict contradicts Dridh's own scorecard.
+
+Dridh composes the accepted text itself, in the format for the kind of research (see `RESEARCH-REPORT-FORMATS.md`):
+the answer first, then the evidence by sub-question with numbered footnotes to the captures, and charts drawn only from
+recorded data (a comparison matrix, scores, cost estimates with low, mid and high scenarios, a cause chain). In the
+reader, `t` switches between the report and the dossier; the desktop app has the same two tabs.
+
+The Researcher can record structure the report uses: tags on findings (`research.finding.tag`), links between them
+(`research.finding.link`, such as causes or contradicts), estimates with their calculation (`research.estimate`), and how
+much a source can be trusted (`research.source.tier`).
+
+## MCP servers and the browser as sources
+
+Dridh reuses the MCP servers already set up in OpenCode (`mcp` in `opencode.json`); it adds none of its own.
+`research.capabilities` lists them. The Researcher may use one only when the agreed brief names it as a source
+(`{kind: "mcp", name: "<server>"}`, or `{kind: "browser"}` for OpenCode's browser), and only its tools that read. Dridh
+checks every call before it runs (the plugin asks Dridh first) and refuses anything that writes, sends, clicks, types or
+deletes, saying why. Each answer is captured as evidence (MCP or BROWSER), and the Researcher quotes from it with
+`research.excerpt` like any page. A browser signed in as you may show private pages: the brief says so, and the
+evidence is marked private.
+
+In `dridh.yaml`:
+
+```yaml
+research:
+  mcp:
+    enabled: true          # false: no MCP server is ever a research source
+    read_only: []          # extra tool names you know only read (server_tool)
+    deny: []               # tools never to use, even when they read
+```
+
 ## Jev's advisory review
 
 When a Jev provider is configured (`dridh jev setup`), Jev reviews each dossier revision after Dridh's own checks have
@@ -198,6 +273,14 @@ Researcher cannot treat it as evidence.
   `research.review.max_findings` findings per review (default 16, the most consequential first). Set
   `research.review.enabled: false` to switch it off. A paused or over-budget session is not reviewed.
   `dridh research review RS-001` asks for one more yourself; asking is your consent to what receives the dossier.
+- **Decision models and chat models:** a decision model (`kind: systemone`) answers with probabilities and can be used
+  where Dridh has a threshold. A chat model (`kind: openai_compatible`: OpenRouter, a gateway, a local server) is
+  **advice only**: Dridh shows the confidence it stated, never turns it into probabilities, and never lets it pass a
+  threshold. `dridh jev add NAME --kind auto --test` finds out which kind an address is. A reasoning model that spends
+  its whole answer budget thinking is reported as such; choose one that answers directly.
+- **Keys:** in `dridh.yaml` as `api_key: "{env:NAME}"` or `"{file:~/path}"`, or saved in your own settings file
+  (`~/.config/dridh/dridh.yaml`, readable only by you) with `dridh jev key NAME`, which reads the key without showing it.
+  A key written as itself in a file git tracks is refused. The panels have **Set key** beside each provider.
 
 ```yaml
 research:

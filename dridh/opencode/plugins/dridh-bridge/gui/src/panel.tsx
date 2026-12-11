@@ -954,7 +954,7 @@ function ResearchStartDialog(props: { env: Env; project: string; close: () => vo
           <div class="dridh-callout">Research is already open: <For each={started().open_sessions}>{(s: Json) => <div class="dridh-small">{s.session_id}: {s.question}</div>}</For></div>
         </Show>
         <Show when={started()?.created}>
-          <p><strong>Research {started().session_id} is open.</strong> Say anything to the Dridh Coordinator and the Researcher starts.</p>
+          <p><strong>Research {started().session_id} is open.</strong> Say anything to the Dridh Coordinator: the Researcher first proposes a brief, and nothing is gathered until you agree it.</p>
           <div class="dridh-callout" role="note">
             <strong class="dridh-small">What receives the research</strong>
             <For each={started().disclosure?.recipients ?? []}>

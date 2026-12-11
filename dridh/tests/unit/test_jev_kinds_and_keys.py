@@ -38,6 +38,7 @@ class Provider:
 
     def __init__(self, serves: str) -> None:
         self.serves, self.delay = serves, 0.0
+        self.chat_reply: dict | None = None  # a chat reply other than the well-formed answer
         self.requests: list[tuple[str, str | None]] = []
         outer = self
 
@@ -60,7 +61,7 @@ class Provider:
                 if outer.serves == "decision" and self.path == ENDPOINT_PATH:
                     self._send(200, DECISION_ANSWER)
                 elif outer.serves == "chat" and self.path.endswith(CHAT_PATH):
-                    self._send(200, {"choices": [{"message": {"role": "assistant", "content": json.dumps(CHAT_ANSWER)}}]})
+                    self._send(200, outer.chat_reply or {"choices": [{"message": {"role": "assistant", "content": json.dumps(CHAT_ANSWER)}}]})
                 else:
                     self._send(404, {"error": "no such route"})
 
@@ -142,6 +143,21 @@ def test_a_timeout_says_how_long_each_attempt_waited(chat: Provider) -> None:
 
 
 # --- decision model or chat model -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("reply", "says"), [
+    ({"choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": None, "reasoning": "thinking..."}}]},
+     "used its whole answer budget thinking"),
+    ({"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": ""}}]}, "returned an empty answer"),
+    ({"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "I think it is ready."}}]},
+     "not with the JSON answers asked for"),
+])
+def test_a_chat_model_that_does_not_answer_in_json_is_told_apart(chat: Provider, reply: dict, says: str) -> None:
+    chat.chat_reply = reply
+    client = JevClient(base_url=f"{chat.url}/v1", model="m", api_key=KEY, kind="openai_compatible", sleep=lambda _s: None)
+    outcome = client.evaluate("state", QUESTION, fallback)
+    assert outcome.status is JevStatus.MALFORMED and outcome.used_fallback
+    assert says in outcome.detail
+
 
 def test_a_decision_model_can_live_at_any_address(decision: Provider, workspace) -> None:
     spec = providers.draft_spec("custom", base_url=decision.url, model="decision-1", kind="systemone")

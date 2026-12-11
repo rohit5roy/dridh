@@ -254,7 +254,7 @@ class JevClient:
                 parsed = self._parse(outcome, questions)
                 if parsed is not None:
                     return self._labelled(JevOutcome(JevStatus.ANSWERED, parsed, False, attempts, "Jev answered."))
-                status, detail = JevStatus.MALFORMED, "Jev returned a response that does not match the contract."
+                status, detail = JevStatus.MALFORMED, _malformed_detail(outcome, self.kind)
                 break
             status, detail, retry_after, retryable = outcome
             if not retryable:
@@ -278,7 +278,7 @@ class JevClient:
             body = {"model": self.model, "state": state, "questions": {question.key: question.to_wire() for question in questions}}
             return f"{self.base_url}{ENDPOINT_PATH}", json.dumps(body).encode("utf-8")
         body = {
-            "model": self.model, "temperature": 0, "max_tokens": 1200, "response_format": {"type": "json_object"},
+            "model": self.model, "temperature": 0, "max_tokens": 4096, "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": _EVALUATOR_SYSTEM_PROMPT},
                          {"role": "user", "content": _evaluator_user_prompt(state, questions)}],
         }
@@ -390,6 +390,24 @@ def _evaluator_user_prompt(state: str, questions: list[JevQuestion]) -> str:
             shape = f'{{"type": "score", "score": <whole number: {labels}>, "confidence": <number from 0 to 1>}}'
         lines.append(f'- "{question.key}": {question.instructions} Answer shape: {shape}')
     return "\n".join(lines)
+
+
+def _malformed_detail(document: dict[str, Any], kind: str) -> str:
+    """Why an answer was refused, in words a person can act on. A reasoning model can spend its whole answer budget
+    thinking and return no text (finish_reason "length"): that is a model choice to change, not a broken contract."""
+    if kind == "openai_compatible":
+        try:
+            choice = document["choices"][0]
+            content = choice["message"].get("content")
+        except (KeyError, IndexError, TypeError, AttributeError):
+            return "Jev's chat model returned a reply without a message."
+        if not content and choice.get("finish_reason") == "length":
+            return ("Jev's chat model used its whole answer budget thinking and returned no answer. Choose a model "
+                    "that answers directly, or one without long reasoning.")
+        if not content:
+            return "Jev's chat model returned an empty answer."
+        return "Jev's chat model answered, but not with the JSON answers asked for."
+    return "Jev returned a response that does not match the contract."
 
 
 def _strip_fences(text: str) -> str:

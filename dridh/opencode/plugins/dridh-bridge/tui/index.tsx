@@ -630,7 +630,7 @@ export default Plugin.define({
         }
         const lines = (started.disclosure?.recipients ?? []).map((r: Json) => `Researcher: ${r.model} via ${r.provider} · ${r.label}\n  receives ${r.evidence_scope}`)
         await dialogs.confirm({ title: `Research ${started.session_id} is open`, message: [...lines, "", started.disclosure?.leaves_the_machine ?? "", "",
-          "Say anything to the Dridh Coordinator (Shift+Tab selects it) and the Researcher starts."].join("\n"), label: { confirm: "OK", cancel: "Close" } })
+          "Say anything to the Dridh Coordinator (Shift+Tab selects it): the Researcher first proposes a brief, and nothing is gathered until you agree it on the session page."].join("\n"), label: { confirm: "OK", cancel: "Close" } })
         await refresh()
       } catch (e) {
         const recovery = (e as { recovery?: string }).recovery
@@ -981,7 +981,7 @@ export default Plugin.define({
     }
 
     /** The Research tab (RESEARCH.md §8.4, revision 33): every research session with its state and next step, and every
-     *  dossier with its document status, with or without a feature. 1-9 open a session's dossier in the reader. */
+     *  dossier with its document status, with or without a feature. 1-9 open a session's page (its dossier and report are behind r there). */
     function ResearchListBody(props: { active: () => boolean }) {
       const sessions = (): Json[] => state()?.research?.sessions ?? []
       useKeyboard((key) => {
@@ -1035,7 +1035,7 @@ export default Plugin.define({
       const sessions: Json[] = state()?.research?.sessions ?? []
       const target = wanted ? sessions.find((s) => s.session_id === wanted) : sessions.find((s) => s.state === "IN_REVIEW")
       if (!target) return ctx.ui.toast.show({ message: wanted ? `No research session ${wanted}.` : "No dossier is waiting for a decision.", variant: "info" })
-      show({ name: "research", data: { session: target.session_id } })
+      show({ name: "research", data: { session: target.session_id, reader: true } })
     }
 
     /** Stop, resume or close a research session. Stop is stored first, then OpenCode is asked to interrupt the turn. */
