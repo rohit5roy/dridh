@@ -96,9 +96,9 @@ threshold a real 0.9 probability would.
   when a chat base has no `/v1`, and show the exact URL that will be called before testing. Name that URL in every
   HTTP error.
 - Stop presenting chat answers as decisions: do not synthesise `probabilities` for a chat model (record only the stated
-  choice and confidence), and do not apply SystemOne-tuned thresholds to self-reported numbers. Either give chat models
-  their own thresholds, calibrated on the known-answer corpus, or record their readiness as advice without a pass or
-  flag.
+  choice and confidence), and do not apply SystemOne-tuned thresholds to self-reported numbers. **Decision (owner):
+  a chat model's answers are advice only, with no thresholds:** its readiness is shown as the model's own statement and
+  never produces a pass or a flag. Only a decision model's probabilities are compared with thresholds.
 - Report the timeout that actually applied (a slow model timed out after two 10-second attempts, but the message said
   "within 10 seconds"), and allow a longer one for slow models.
 
@@ -229,10 +229,28 @@ Web evidence is captured by Dridh itself, with a plain HTTP fetch through Python
 need JavaScript, a login, or a consent click come back empty or wrong, and the Researcher cannot use the browser tool
 even when the person has it installed (the profile denies it, item 2).
 
-**Fix:** when the person allows it, capture through the browser: Dridh asks the browser tool for the rendered page
-text and its final URL, then stores, hashes and records it exactly as a web capture, marked "captured through the
-browser" with the browser's identity. A page behind the person's own login is disclosed as such before it is captured,
-because its content may be private.
+**Decision (owner): allowed per session, and used whenever required.** The browser is OpenCode Browse
+(opencode.ai/product/browse): an MCP server plus a browser extension that works in the person's own browser, with its
+tabs, logins and extensions. Because it is an MCP server, it follows the MCP rules in item 2.
+
+**Fix:**
+
+- **Allowed per session, in the brief.** If Browse is installed in OpenCode, the brief (item 18) says the Researcher may
+  use the person's browser, and what that means: pages are opened in their real browser, signed in as them. Agreeing to
+  the brief allows it for that session; the person can untick it there. Nothing is set per project.
+- **Used whenever required.** Once allowed, the Researcher uses the browser when a plain capture is not enough (a page
+  needs JavaScript, a login or a consent click), without asking again. Plain pages are still captured by Dridh's own
+  fetch.
+- **Read-only.** Only tools that read are allowed: opening a page in a new background tab, the page outline, scrolling,
+  waiting, screenshots, and listing tabs. Clicking, typing, filling, uploading, running scripts, dialogs and handing a
+  tab back are blocked by Dridh's hook (item 2). The Researcher never uses a tab the person lent; it opens its own.
+  Browse's own read-only and allowed-sites settings are used where they help.
+- **Evidence.** The page text and the URL Browse reports are stored, hashed and recorded as a web capture marked
+  "captured through the person's browser". A page behind the person's login is labelled as such in the dossier and the
+  disclosure, because its content may be private.
+- **To verify before building:** which Browse tool returns a page's rendered text (the outline tool may return
+  structure rather than full text), and whether the final URL after redirects is reported. If neither is available, the
+  capture records what Browse returns and says so.
 
 ### 8. The dossier is a fact registry
 
@@ -462,16 +480,20 @@ reading.
 | 4. The report | 8, 5, 17 | The report step, templates per kind, diagrams from data, and the comparison confirmation as a readable page. |
 | 5. More sources | 2, 7, 3 | MCP and browser captures through Dridh; Jev settings in the panels. |
 
-Each phase can ship on its own. Phase 4 is the largest and the one that most changes what research feels like.
+Each phase is its own pull request (owner's decision). Phase 4 is the largest and the one that most changes what
+research feels like.
 
 ## Open questions for the owner
 
 1. **Report authorship:** written by the Researcher in the same session, or by a separate report agent that sees only
    the dossier JSON? The separate agent is stricter (it cannot know anything not recorded) and costs one more call.
 2. **Approval binding:** should approval bind the report too, or only the dossier, with the report shown as derived?
-3. **Browser scope:** allowed per project only, or per session with the person's consent at start?
-
 Decided:
+
+- **Chat models in Jev** give advice only, with no thresholds (item 1).
+- **The brief** waits for the person by default; `research.brief: auto` is opt-in (item 18).
+- **The browser** (OpenCode Browse) is allowed per session in the brief and used whenever required, read-only (item 7).
+- **Delivery:** one pull request per phase.
 
 - **Jev keys** may be kept in `dridh.yaml` (or a user-level `~/.config/dridh/dridh.yaml`), in the same forms
   OpenCode's config allows: the key itself, `{env:…}` or `{file:…}` (item 3).
