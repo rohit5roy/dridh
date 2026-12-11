@@ -1210,6 +1210,8 @@ function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close
   const [preset, setPreset] = createSignal<Json>()
   const [address, setAddress] = createSignal("")
   const [keyEnv, setKeyEnv] = createSignal("")
+  const [path, setPath] = createSignal("")
+  const [kind, setKind] = createSignal<"auto" | "decision" | "chat">("auto")
   const [name, setName] = createSignal("")
   const [models, setModels] = createSignal<Json>()
   const [model, setModel] = createSignal("")
@@ -1225,8 +1227,22 @@ function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close
   const keyNote = (p: Json) => p.key === "found" ? "key found" : p.key === "missing" ? `key missing (${p.key_env})` : "no key needed"
   const first = () => (view()?.providers ?? []).find((p: Json) => p.base_url)
   const flags = () => ["--preset", preset()!.id, "--base-url", address().trim(), ...(keyEnv().trim() ? ["--key-env", keyEnv().trim()] : []), ...(preset()!.id === "custom" && name().trim() ? ["--name", name().trim()] : [])]
+  // A decision model (Jev, or another one) answers at a path under the address: SystemOne's unless the person changes it.
+  const SYSTEMONE_PATH = "/inference/systemone/v1/systemone"
+  const decides = () => preset()!.kind === "systemone" || (preset()!.kind === "auto" && kind() !== "chat")
+  const shownPath = () => "/" + (path().trim() || SYSTEMONE_PATH).replace(/^\/+|\/+$/g, "")
+  const kindFlags = (tested?: Json) => {
+    if (preset()!.kind !== "auto") return []
+    const said = tested?.detected_kind ? (tested.detected_kind === "systemone" ? "decision" : "chat") : kind()
+    return ["--kind", said]
+  }
+  const addFlags = (tested?: Json) => {
+    const k = kindFlags(tested)
+    const decision = preset()!.kind === "systemone" || (k.length ? k[1] !== "chat" : true)
+    return [...flags(), ...k, ...(decision && shownPath() !== SYSTEMONE_PATH ? ["--path", shownPath()] : [])]
+  }
   const choose = async (p: Json) => {
-    setPreset(p); setAddress(p.base_url ?? ""); setKeyEnv(p.key_env ?? ""); setName(p.id === "custom" ? "custom" : ""); setModel(p.model ?? ""); setModels(undefined); setTest(undefined); setError(undefined)
+    setPreset(p); setPath(p.path ?? ""); setKind("auto"); setAddress(p.base_url ?? ""); setKeyEnv(p.key_env ?? ""); setName(p.id === "custom" ? "custom" : ""); setModel(p.model ?? ""); setModels(undefined); setTest(undefined); setError(undefined)
     if (p.base_url) await loadModels()
   }
   const loadModels = async () => {
@@ -1239,14 +1255,17 @@ function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close
   const run = async () => {
     if (!model().trim() || busy()) return
     setBusy("Testing with sample text…"); setError(undefined)
-    const reply = readReply<Json>(await desk.record({ project: props.project, args: ["jev", "add", ...flags(), "--model", model().trim(), "--test-only"] }).catch((e: unknown) => failure(e)))
+    const reply = readReply<Json>(await desk.record({ project: props.project, args: ["jev", "add", ...addFlags(), "--model", model().trim(), "--test-only"] }).catch((e: unknown) => failure(e)))
     setBusy("")
     if (reply.ok) setTest(reply.data.test); else setError(reply.error)
   }
   const save = async () => {
     if (!model().trim() || busy()) return
+    if (preset()!.kind === "auto" && kind() === "auto" && !test()?.detected_kind) {
+      return setError({ message: "Test it first, or say which kind of model it is.", recovery: "Untested, Dridh cannot tell a decision model from a chat model." })
+    }
     setBusy("Saving…"); setError(undefined)
-    const reply = readReply<Json>(await desk.record({ project: props.project, args: ["jev", "add", ...flags(), "--model", model().trim(), "--no-test", ...(position() === "fallback" ? ["--fallback"] : [])] }).catch((e: unknown) => failure(e)))
+    const reply = readReply<Json>(await desk.record({ project: props.project, args: ["jev", "add", ...addFlags(test()), "--model", model().trim(), "--no-test", ...(position() === "fallback" ? ["--fallback"] : [])] }).catch((e: unknown) => failure(e)))
     setBusy("")
     if (!reply.ok) return setError(reply.error)
     ctx.toast.show({ title: "Dridh", description: `Jev ${position() === "first" ? "asks" : "falls back to"} ${preset()!.label} · ${model().trim()}.`, variant: "success" })
@@ -1294,15 +1313,30 @@ function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close
         <Show when={preset()}>
           {/* Every provider's address can be changed: a decision model (SystemOne) is called at
               /inference/systemone/v1/systemone under it, a chat model at /chat/completions (advice only). */}
-          <p class="dridh-small"><span class={`dridh-pill dridh-pill--${preset()!.kind === "systemone" ? "success" : "neutral"}`}>
-            {preset()!.kind === "systemone" ? "Decision model" : preset()!.kind === "auto" ? "Decision model first, else chat (advice only)" : "Chat model: advice only"}</span></p>
+          <p class="dridh-small"><span class={`dridh-pill dridh-pill--${preset()!.kind === "systemone" || kind() === "decision" ? "success" : "neutral"}`}>
+            {!decides() ? "Chat model: advice only" : preset()!.kind === "auto" && kind() === "auto" ? "Decision model first, else chat (advice only)" : "Decision model"}</span></p>
           <label class="dridh-field">
             <span class="dridh-field__label">Address</span>
             <ui.TextInput value={address()} onInput={setAddress} onSubmit={() => void loadModels()} label="Address" placeholder={preset()!.kind === "systemone" ? "https://opencode.ai" : "https://gateway.example.com/v1"} size="large" class="dridh-wide dridh-mono" />
             <span class="dridh-field__hint">{address().trim()
-              ? `Dridh calls ${address().trim().replace(/\/+$/, "")}${preset()!.kind === "systemone" ? "/inference/systemone/v1/systemone" : preset()!.kind === "auto" ? "/inference/systemone/v1/systemone first, and …/chat/completions only if that does not answer" : "/chat/completions"}. Plain http is accepted only for localhost.`
+              ? `Dridh calls ${address().trim().replace(/\/+$/, "")}${!decides() ? "/chat/completions" : preset()!.kind === "auto" && kind() === "auto" ? `${shownPath()} first, and …/chat/completions only if that does not answer` : shownPath()}. Plain http is accepted only for localhost.`
               : "The base address. Plain http is accepted only for localhost."}</span>
           </label>
+          <Show when={preset()!.kind === "auto"}>
+            <div class="dridh-field" role="radiogroup" aria-label="Kind of model">
+              <span class="dridh-field__label">Kind of model</span>
+              <label><input type="radio" name="jev-kind" checked={kind() === "auto"} onChange={() => { setKind("auto"); setTest(undefined) }} /> Find out by testing (decision model first)</label>
+              <label><input type="radio" name="jev-kind" checked={kind() === "decision"} onChange={() => { setKind("decision"); setTest(undefined) }} /> A decision model (typed answers with probabilities)</label>
+              <label><input type="radio" name="jev-kind" checked={kind() === "chat"} onChange={() => { setKind("chat"); setTest(undefined) }} /> A chat model (advice only)</label>
+            </div>
+          </Show>
+          <Show when={decides()}>
+            <label class="dridh-field">
+              <span class="dridh-field__label">Decision path</span>
+              <ui.TextInput value={path()} onInput={(v: string) => { setPath(v); setTest(undefined) }} label="Decision path" placeholder={SYSTEMONE_PATH} size="large" class="dridh-wide dridh-mono" />
+              <span class="dridh-field__hint">Where the decision model answers under the address. Keep {SYSTEMONE_PATH} for SystemOne; change it for a decision model served elsewhere.</span>
+            </label>
+          </Show>
           <Show when={preset()!.id !== "ollama"}>
             <label class="dridh-field">
               <span class="dridh-field__label">Key variable</span>

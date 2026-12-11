@@ -150,11 +150,29 @@ def secret_kind(value: str | None) -> str | None:
     return match.group(1) if match else "literal"
 
 
+DECISION_PATH = re.compile(r"(/[A-Za-z0-9._~-]+)+")
+
+
+def decision_path(value: str | None) -> str | None:
+    """A decision model's path under its address: ``/segment/segment``, letters, digits and ``. _ ~ -`` only, no query,
+    no ``..``; a missing leading ``/`` is added and a trailing one removed. Empty means the default."""
+    if value is None or not value.strip():
+        return None
+    text = "/" + value.strip().strip("/")
+    if len(text) > 200 or not DECISION_PATH.fullmatch(text) or any(part in {".", ".."} for part in text.split("/")):
+        raise ValueError("path is where the decision model answers under the address, such as /inference/systemone/v1/systemone: "
+                         "segments of letters, digits, '.', '_', '~' or '-', no query, at most 200 characters")
+    return text
+
+
 class JevProviderConfig(BaseModel):
     """One place Jev's evaluation can come from.
 
     ``systemone`` is a decision model: it answers typed questions with real probabilities. ``openai_compatible`` is a
     chat model (OpenRouter, a LiteLLM proxy, Ollama, ...): its answers are its own statement, so they are advice only.
+
+    ``path`` is where a decision model answers under ``base_url`` (default ``/inference/systemone/v1/systemone``), so a
+    decision model served at another path can be used. A chat model is always called at ``/chat/completions``.
 
     The key is given as OpenCode's config allows: ``api_key`` holds the key itself, ``{env:NAME}`` or ``{file:path}``;
     ``key_env`` (the name of an environment variable) still works. A key itself is never accepted in a file Git tracks."""
@@ -164,10 +182,22 @@ class JevProviderConfig(BaseModel):
     name: str
     kind: Literal["systemone", "openai_compatible"]
     base_url: str
+    path: str | None = None
     model: str
     key_env: str | None = None
     api_key: str | None = Field(default=None, repr=False)
     timeout_seconds: float | None = Field(default=None, gt=0, le=30)
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, value: str | None) -> str | None:
+        return decision_path(value)
+
+    @model_validator(mode="after")
+    def _path_is_for_decision_models(self) -> JevProviderConfig:
+        if self.path and self.kind != "systemone":
+            raise ValueError("path is for decision models; a chat model is always called at /chat/completions under base_url")
+        return self
 
     @field_validator("api_key")
     @classmethod

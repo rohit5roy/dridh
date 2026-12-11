@@ -38,6 +38,7 @@ class Provider:
 
     def __init__(self, serves: str) -> None:
         self.serves, self.delay = serves, 0.0
+        self.decision_path = ENDPOINT_PATH  # where it answers as a decision model
         self.chat_reply: dict | None = None  # a chat reply other than the well-formed answer
         self.requests: list[tuple[str, str | None]] = []
         outer = self
@@ -58,7 +59,7 @@ class Provider:
                 self.rfile.read(int(self.headers.get("Content-Length", "0")))
                 outer.requests.append((self.path, self.headers.get("Authorization")))
                 time.sleep(outer.delay)
-                if outer.serves == "decision" and self.path == ENDPOINT_PATH:
+                if outer.serves == "decision" and self.path == outer.decision_path:
                     self._send(200, DECISION_ANSWER)
                 elif outer.serves == "chat" and self.path.endswith(CHAT_PATH):
                     self._send(200, outer.chat_reply or {"choices": [{"message": {"role": "assistant", "content": json.dumps(CHAT_ANSWER)}}]})
@@ -90,7 +91,7 @@ def chat():
 @pytest.fixture()
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "home-config"))
-    for name in ("OPENCODE_PROVIDER_CREDENTIAL", "DRIDH_JEV_API_KEY", "DRIDH_JEV_URL"):
+    for name in ("OPENCODE_PROVIDER_CREDENTIAL", "DRIDH_JEV_API_KEY", "DRIDH_JEV_URL", "DRIDH_JEV_PATH"):
         monkeypatch.delenv(name, raising=False)
     root = tmp_path / "proj"
     root.mkdir()
@@ -130,7 +131,7 @@ def test_an_http_error_names_the_url_called_and_how_to_fix_it(decision: Provider
     client = JevClient(base_url=decision.url, model="m", api_key=KEY, kind="openai_compatible", sleep=lambda _s: None)
     outcome = client.evaluate("state", QUESTION, fallback)
     assert outcome.status is JevStatus.PROVIDER_FAILURE
-    assert f"{decision.url}{CHAT_PATH}" in outcome.detail and "decision model is called at" in outcome.detail
+    assert f"{decision.url}{CHAT_PATH}" in outcome.detail and "A decision model's path can be set" in outcome.detail
 
 
 def test_a_timeout_says_how_long_each_attempt_waited(chat: Provider) -> None:
@@ -258,3 +259,54 @@ def test_the_builtin_systemone_reads_opencodes_own_key_name_and_says_when_none_i
     spec = providers.builtin_spec()
     assert spec.base_url == "https://opencode.ai" and spec.key_status() == "found"
     assert JevClient(model="jev-1.13-free").base_url == "https://opencode.ai"
+
+
+# ------------------------------------------------------------------------------- a decision model at its own path
+
+def test_a_decision_model_is_called_at_the_path_it_is_configured_with(decision: Provider, workspace) -> None:
+    decision.decision_path = "/v2/decide"
+    spec = providers.draft_spec("custom", base_url=decision.url, model="d", kind="systemone", path="v2/decide/")
+    assert spec.path == "/v2/decide" and spec.public()["endpoint"] == f"{decision.url}/v2/decide"
+    result = providers.probe(spec)
+    assert result["ok"] and decision.requests[-1][0] == "/v2/decide"
+    providers.upsert(workspace, spec.to_config(), first=True)
+    saved = load_config(workspace.root / CONFIG_FILENAME).jev.providers[0]
+    assert saved.path == "/v2/decide" and providers.specs(workspace)[0].path == "/v2/decide"  # kept in dridh.yaml and used
+
+
+def test_without_a_path_the_systemone_path_is_used_and_not_written(decision: Provider, workspace) -> None:
+    spec = providers.draft_spec("custom", base_url=decision.url, model="d", kind="systemone")
+    assert spec.path is None and spec.public()["path"] == ENDPOINT_PATH and providers.probe(spec)["ok"]
+    assert "path" not in spec.to_config().model_dump(exclude_none=True)
+
+
+def test_testing_another_address_tries_the_given_decision_path_first(decision: Provider) -> None:
+    decision.decision_path = "/elsewhere/decide"
+    found = providers.probe(providers.draft_spec("litellm", base_url=decision.url, model="d", path="/elsewhere/decide"))
+    assert found["ok"] and found["detected_kind"] == "systemone"
+
+
+def test_a_pasted_address_ending_in_the_path_is_trimmed() -> None:
+    assert normalise_address("https://gateway.example.com/team/v2/decide", "systemone", "/v2/decide")[0] == "https://gateway.example.com/team"
+
+
+@pytest.mark.parametrize("bad", ["/a?b=1", "/../x", "/a b", "http://x/y"])
+def test_a_path_that_is_not_a_plain_path_is_refused(bad: str) -> None:
+    with pytest.raises(ValueError):
+        JevProviderConfig(name="d", kind="systemone", base_url="https://example.com", model="m", path=bad)
+
+
+def test_a_path_is_refused_for_a_chat_model() -> None:
+    with pytest.raises(ValueError, match="path is for decision models"):
+        JevProviderConfig(name="c", kind="openai_compatible", base_url="https://example.com/v1", model="m", path="/x")
+    with pytest.raises(DridhError, match="A path is for decision models"):
+        providers.draft_spec("openrouter", model="m", path="/x")
+
+
+def test_the_builtin_systemone_takes_its_path_from_the_environment(decision: Provider, monkeypatch: pytest.MonkeyPatch) -> None:
+    decision.decision_path = "/custom/systemone"
+    monkeypatch.setenv("DRIDH_JEV_URL", decision.url)
+    monkeypatch.setenv("DRIDH_JEV_PATH", "/custom/systemone")
+    monkeypatch.setenv("DRIDH_JEV_API_KEY", KEY)
+    spec = providers.builtin_spec()
+    assert spec.path == "/custom/systemone" and providers.probe(spec)["ok"]

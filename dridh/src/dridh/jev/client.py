@@ -57,14 +57,14 @@ PASTED_ENDPOINTS = ("/chat/completions", ENDPOINT_PATH, "/completions")
 KIND_LABELS = {"systemone": "decision model", "openai_compatible": "chat model"}
 
 
-def normalise_address(url: str | None, kind: str) -> tuple[str | None, list[str]]:
+def normalise_address(url: str | None, kind: str, path: str | None = None) -> tuple[str | None, list[str]]:
     """The address Dridh should call, and notes for the person: a pasted endpoint path is removed (Dridh adds it), and a
     chat address with no version segment is flagged, because most chat-completions servers expect one (``…/v1``)."""
     if not url:
         return None, []
     notes: list[str] = []
     address = url.strip().rstrip("/")
-    for suffix in sorted(PASTED_ENDPOINTS, key=len, reverse=True):
+    for suffix in sorted({*PASTED_ENDPOINTS, *([path] if path else [])}, key=len, reverse=True):
         if address.endswith(suffix):
             trimmed = address[: -len(suffix)].rstrip("/")
             notes.append(f"Removed {suffix} from the address: Dridh adds the endpoint itself.")
@@ -211,6 +211,7 @@ class JevClient:
         sleep: Callable[[float], None] = time.sleep,
         kind: str = "systemone",
         name: str = DEFAULT_PROVIDER_NAME,
+        path: str | None = None,
     ) -> None:
         if kind not in ("systemone", "openai_compatible"):
             raise DridhError(ErrorCode.CONFIGURATION_ERROR, f"Unknown Jev provider kind '{kind}'.")
@@ -219,7 +220,10 @@ class JevClient:
         configured = base_url if base_url is not None else os.environ.get("DRIDH_JEV_URL")
         if not configured and kind == "systemone" and (api_key or builtin_key()):
             configured = DEFAULT_BASE_URL
-        self.base_url, self.address_notes = normalise_address(configured, kind)
+        # Where a decision model answers under its address: the provider's own path, DRIDH_JEV_PATH, or SystemOne's.
+        self.path = (path or os.environ.get("DRIDH_JEV_PATH") or ENDPOINT_PATH) if kind == "systemone" else CHAT_PATH
+        self.path = "/" + self.path.strip().strip("/")
+        self.base_url, self.address_notes = normalise_address(configured, kind, self.path)
         self.model = model
         self.api_key = api_key if api_key is not None else builtin_key()
         raw_timeout = timeout_seconds if timeout_seconds is not None else float(os.environ.get("DRIDH_JEV_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS))
@@ -242,7 +246,7 @@ class JevClient:
         """The exact URL Dridh calls, shown to the person before a test and in every HTTP error."""
         if not self.base_url:
             return None
-        return f"{self.base_url}{ENDPOINT_PATH if self.kind == 'systemone' else CHAT_PATH}"
+        return f"{self.base_url}{self.path}"
 
     def evaluate(self, state: str, questions: list[JevQuestion], fallback: Fallback) -> JevOutcome:
         _validate(questions, state)
@@ -283,13 +287,13 @@ class JevClient:
     def _request(self, state: str, questions: list[JevQuestion]) -> tuple[str, bytes]:
         if self.kind == "systemone":
             body = {"model": self.model, "state": state, "questions": {question.key: question.to_wire() for question in questions}}
-            return f"{self.base_url}{ENDPOINT_PATH}", json.dumps(body).encode("utf-8")
+            return f"{self.base_url}{self.path}", json.dumps(body).encode("utf-8")
         body = {
             "model": self.model, "temperature": 0, "max_tokens": 4096, "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": _EVALUATOR_SYSTEM_PROMPT},
                          {"role": "user", "content": _evaluator_user_prompt(state, questions)}],
         }
-        return f"{self.base_url}{CHAT_PATH}", json.dumps(body).encode("utf-8")
+        return f"{self.base_url}{self.path}", json.dumps(body).encode("utf-8")
 
     def _attempt(self, url: str, body: bytes) -> dict[str, Any] | tuple[JevStatus, str, float | None, bool]:
         headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "dridh-jev-client/1.0"}
@@ -320,8 +324,9 @@ class JevClient:
                 return JevStatus.PROVIDER_FAILURE, detail, retry_after, True
             detail = f"Jev rejected the request with HTTP {exc.code} from {url}."
             if exc.code in (404, 405):
-                detail += (" Check the address and the kind: a decision model is called at <address>" + ENDPOINT_PATH
-                           + ", a chat model at <address>" + CHAT_PATH + " (its address usually ends in /v1).")
+                detail += (f" Check the address, the kind and the path: this {KIND_LABELS.get(self.kind, self.kind)} is called at "
+                           f"<address>{self.path}. A decision model's path can be set (default {ENDPOINT_PATH}); a chat model "
+                           f"is called at <address>{CHAT_PATH} (its address usually ends in /v1).")
             if safe_detail:
                 detail += f" Provider detail: {safe_detail}"
             return JevStatus.PROVIDER_FAILURE, detail, None, False

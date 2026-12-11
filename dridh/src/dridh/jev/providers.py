@@ -33,6 +33,7 @@ from dridh.config.dridh_yaml import (
     DridhConfig,
     JevProviderConfig,
     UserConfig,
+    decision_path,
     load_config,
     load_user_config,
     save_config,
@@ -45,6 +46,7 @@ from dridh.jev.client import (
     DEFAULT_BASE_URL,
     DEFAULT_MODEL,
     DEFAULT_PROVIDER_NAME,
+    ENDPOINT_PATH,
     JevClient,
     JevOutcome,
     JevQuestion,
@@ -89,6 +91,7 @@ class ProviderSpec:
     api_key_ref: str | None = None  # the key itself, {env:NAME} or {file:path}; never shown
     key_from: str | None = None  # where the key reference was found: "project", "user" or None
     refused: str | None = None  # why the key is not used (a key itself in a file Git tracks)
+    path: str | None = None  # where a decision model answers under base_url; None is SystemOne's path
 
     def to_config(self) -> JevProviderConfig:
         key_env = self.key_env
@@ -96,7 +99,7 @@ class ProviderSpec:
             key_env = next((name for name in BUILTIN_KEY_ENVS if os.environ.get(name)), "OPENCODE_PROVIDER_CREDENTIAL")
         project_key = self.api_key_ref if self.key_from == "project" else None
         return JevProviderConfig(name=self.name, kind=self.kind, base_url=self.base_url or "", model=self.model,
-                                 key_env=key_env, api_key=project_key, timeout_seconds=self.timeout_seconds)
+                                 path=self.path if self.kind == "systemone" else None, key_env=key_env, api_key=project_key, timeout_seconds=self.timeout_seconds)
 
     def api_key(self) -> str | None:
         if self.refused:
@@ -152,7 +155,7 @@ class ProviderSpec:
 
     def public(self) -> dict[str, Any]:
         return {"name": self.name, "kind": self.kind, "kind_label": self.kind_label, "base_url": self.base_url,
-                "endpoint": self.endpoint(), "model": self.model, "key_env": self.key_env, "key": self.key_status(),
+                "path": (self.path or ENDPOINT_PATH) if self.kind in ("systemone", "auto") else None, "endpoint": self.endpoint(), "model": self.model, "key_env": self.key_env, "key": self.key_status(),
                 "key_hint": self.key_hint(), "builtin": self.builtin, "advice_only": self.kind == "openai_compatible"}
 
 
@@ -202,36 +205,44 @@ def preset_list() -> list[dict[str, Any]]:
         if preset_id == "opencode":  # the name that holds a key here, so the picker proposes the one that works
             key_env = next((name for name in BUILTIN_KEY_ENVS if os.environ.get(name)), key_env)
             key = "found" if os.environ.get(key_env) else "missing"
-        out.append({"id": preset_id, "label": preset["label"], "kind": preset["kind"], "base_url": preset["base_url"], "model": preset["model"],
+        out.append({"id": preset_id, "label": preset["label"], "kind": preset["kind"], "base_url": preset["base_url"],
+                    "path": ENDPOINT_PATH if preset["kind"] in ("systemone", "auto") else None, "model": preset["model"],
                     "key_env": key_env, "key": key, "about": preset["about"]})
     return out
 
 
 def draft_spec(preset: str, *, base_url: str | None = None, model: str | None = None, key_env: str | None = None,
-               name: str | None = None, kind: str | None = None) -> ProviderSpec:
+               name: str | None = None, kind: str | None = None, path: str | None = None) -> ProviderSpec:
     """A provider that is not saved yet, built from a preset and the person's changes. ``kind`` (``systemone``,
-    ``openai_compatible`` or ``auto``) overrides the preset's: a decision model may live at any address."""
+    ``openai_compatible`` or ``auto``) overrides the preset's: a decision model may live at any address, and at any
+    ``path`` under it (SystemOne's when not given)."""
     chosen = PRESETS.get(preset)
     if chosen is None:
         raise DridhError(ErrorCode.VALIDATION_FAILED, f"Unknown preset '{preset}'.", details=(f"choose from: {', '.join(PRESETS)}",))
     chosen_kind = kind or chosen["kind"]
     if chosen_kind not in ("systemone", "openai_compatible", "auto"):
         raise DridhError(ErrorCode.VALIDATION_FAILED, f"Unknown kind '{chosen_kind}'.", details=("choose decision, chat or auto",))
-    address, _notes = normalise_address(base_url or chosen["base_url"], "openai_compatible" if chosen_kind == "auto" else chosen_kind)
+    if path and chosen_kind == "openai_compatible":
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "A path is for decision models.",
+                         details=("a chat model is always called at /chat/completions under its address",))
+    path = decision_path(path)
+    address, _notes = normalise_address(base_url or chosen["base_url"], "openai_compatible" if chosen_kind == "auto" else chosen_kind, path)
     if not address:
         raise DridhError(ErrorCode.VALIDATION_FAILED, "A custom provider needs an address.")
     config = JevProviderConfig(name=name or preset, kind="systemone" if chosen_kind == "auto" else chosen_kind, base_url=address,
-                               model=model or chosen["model"] or "pending", key_env=key_env if key_env is not None else chosen["key_env"])
-    return ProviderSpec(config.name, chosen_kind, config.base_url, config.model, config.key_env, config.timeout_seconds)
+                               path=path, model=model or chosen["model"] or "pending",
+                               key_env=key_env if key_env is not None else chosen["key_env"])
+    return ProviderSpec(config.name, chosen_kind, config.base_url, config.model, config.key_env, config.timeout_seconds, path=config.path)
 
 
 def builtin_spec() -> ProviderSpec:
-    """OpenCode SystemOne as configured today: DRIDH_JEV_URL, DRIDH_JEV_MODEL, and a key from BUILTIN_KEY_ENVS."""
+    """OpenCode SystemOne as configured today: DRIDH_JEV_URL, DRIDH_JEV_PATH, DRIDH_JEV_MODEL, and a key from BUILTIN_KEY_ENVS."""
     url = os.environ.get("DRIDH_JEV_URL")
     has_key = any(os.environ.get(name) for name in BUILTIN_KEY_ENVS)
     base = url or (DEFAULT_BASE_URL if has_key else None)
     return ProviderSpec(DEFAULT_PROVIDER_NAME, "systemone", base.rstrip("/") if base else None,
-                        os.environ.get("DRIDH_JEV_MODEL") or DEFAULT_MODEL, None, None, builtin=True)
+                        os.environ.get("DRIDH_JEV_MODEL") or DEFAULT_MODEL, None, None, builtin=True,
+                        path=decision_path(os.environ.get("DRIDH_JEV_PATH")))
 
 
 def specs(workspace: WorkspaceInfo) -> list[ProviderSpec]:
@@ -258,16 +269,17 @@ def specs(workspace: WorkspaceInfo) -> list[ProviderSpec]:
                 refused = LITERAL_IN_GIT.format(user=user_config_path(), name=p.name)
         if not ref and not p.key_env and p.name in user.keys:
             ref, key_from = user.keys[p.name], "user"
-        out.append(ProviderSpec(p.name, p.kind, p.base_url, p.model, p.key_env, p.timeout_seconds, api_key_ref=ref,
+        out.append(ProviderSpec(p.name, p.kind, p.base_url, p.model, p.key_env, p.timeout_seconds, path=p.path, api_key_ref=ref,
                                 key_from=key_from, refused=refused))
     return out
 
 
 def client_for(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None) -> JevClient:
     if spec.builtin:
-        return JevClient(base_url=spec.base_url or "", model=spec.model, opener=opener, name=spec.name)
+        return JevClient(base_url=spec.base_url or "", model=spec.model, opener=opener, name=spec.name, path=spec.path)
+    kind = "systemone" if spec.kind == "auto" else spec.kind
     return JevClient(base_url=spec.base_url or "", model=spec.model, api_key=spec.api_key() or "", timeout_seconds=spec.timeout_seconds,
-                     opener=opener, kind="systemone" if spec.kind == "auto" else spec.kind, name=spec.name)
+                     opener=opener, kind=kind, name=spec.name, path=spec.path if kind == "systemone" else None)
 
 
 class JevChain:

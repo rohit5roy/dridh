@@ -114,6 +114,17 @@ def test_add_refuses_to_save_a_provider_whose_test_fails(project: Path, server: 
     assert forced.returncode == 0 and len(listed(project)) == 1
 
 
+def test_add_saves_a_decision_models_own_path_and_refuses_one_for_a_chat_model(project: Path, server: Server) -> None:
+    out = jev(project, "add", "--preset", "custom", "--name", "decider", "--base-url", server.url, "--model", "d",
+              "--kind", "decision", "--path", "/v2/decide", "--no-test")
+    assert out.returncode == 0, out.stderr
+    assert listed(project)[0]["path"] == "/v2/decide"
+    assert json.loads(out.stdout)["providers"][0]["endpoint"] == f"{server.url}/v2/decide"
+    chat = jev(project, "add", "--preset", "custom", "--name", "talker", "--base-url", server.url, "--model", "c",
+               "--kind", "chat", "--path", "/v2/decide", "--no-test")
+    assert chat.returncode != 0 and "A path is for decision models" in chat.stdout + chat.stderr
+
+
 def test_add_refuses_a_key_pasted_where_a_variable_name_belongs(project: Path, server: Server) -> None:
     out = jev(project, "add", "--preset", "custom", "--base-url", server.url, "--model", "m", "--key-env", "sk-live-abc123", "--no-test")
     assert out.returncode != 0 and "NAME of an environment variable" in out.stdout + out.stderr
@@ -142,6 +153,7 @@ def test_the_guided_setup_walks_provider_model_test_and_save(project: Path, serv
     script = iter([
         "5",            # preset: Other OpenAI-compatible
         server.url,     # address
+        "",             # path: SystemOne's (tried first; this server is a chat model)
         "",             # key variable: none
         "acme",         # filter
         "2",            # the second match
@@ -166,7 +178,7 @@ def test_the_guided_setup_does_not_save_a_failing_provider_unless_told_to(projec
     from dridh.workspace.layout import open_workspace
 
     server.broken = True
-    script = iter(["5", server.url, "", "", "1", "n"])
+    script = iter(["5", server.url, "", "", "", "1", "n"])
     result = wizard.run(open_workspace(project), wizard.IO(say=lambda _t: None, ask=lambda _p, _d: next(script)))
     assert result["saved"] is False and listed(project) == []
 

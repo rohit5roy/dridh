@@ -4,6 +4,17 @@ Jev is Dridh's advisory evaluator. At each checkpoint (use cases, design, plan, 
 
 Which service answers is configurable, per project, in `dridh.yaml`.
 
+There are two kinds of model in Dridh:
+
+- **The language models the agents run on** (Coordinator, Researcher, Report Writer, ...). These come from OpenCode and
+  are chosen there, like any OpenCode model.
+- **Decision models**, such as Jev (OpenCode SystemOne) or another decision model. They answer typed questions with real
+  probabilities and are configured in Dridh: an address, a **path** under it, a model and a key. SystemOne answers at
+  `/inference/systemone/v1/systemone`, the default path. A decision model served at another path gets that path set.
+
+A chat model can also stand in for Jev when no decision model is available. Its answers are advice only: no probabilities,
+and no threshold is ever passed on them.
+
 ## Providers
 
 `jev.providers` is a priority list. The first provider that answers is used; if it does not, the next one is tried; if none does, the fixed fallback is used and the evaluation records why.
@@ -21,6 +32,12 @@ jev:
       base_url: https://opencode.ai
       model: jev-1.13-free
       key_env: OPENCODE_PROVIDER_CREDENTIAL
+    - name: decider               # another decision model, at its own path
+      kind: systemone
+      base_url: https://decisions.example.com
+      path: /v2/decide            # Dridh calls https://decisions.example.com/v2/decide
+      model: decision-model-name
+      key_env: DECIDER_API_KEY
   thresholds: {}        # unchanged: per-checkpoint readiness thresholds
 ```
 
@@ -29,6 +46,7 @@ jev:
 | `name` | 1-32 lowercase letters, digits, `-` or `_`. Unique in the list. |
 | `kind` | `systemone`: a **decision model**, answering typed questions with real probabilities, at any address. `openai_compatible`: a **chat model** behind any chat-completions endpoint (OpenRouter, Ollama, ...), whose answers are advice only. `auto` (a LiteLLM proxy, another address): the decision API is tried first, then chat. |
 | `base_url` | `https` only; plain `http` is accepted for `localhost`, `127.0.0.1`, `::1` and `host.docker.internal`. No credentials, query or fragment. For a chat model it ends where `/models` and `/chat/completions` begin (usually `…/v1`). A pasted endpoint path (`/chat/completions`, `/inference/systemone/v1/systemone`) is removed: Dridh adds it. |
+| `path` | Decision models only: where the model answers under `base_url`. Default `/inference/systemone/v1/systemone` (SystemOne), and not written when it is the default. Segments of letters, digits, `.`, `_`, `~` or `-`; no query and no `..`. A chat model is always called at `/chat/completions`, so a `path` on one is refused. The built-in SystemOne takes it from `DRIDH_JEV_PATH`. |
 | `model` | The model name, 1-120 characters, no spaces. |
 | `api_key` | The key, in the same forms OpenCode's config allows: `{env:NAME}` reads an environment variable, `{file:path}` reads a file, anything else is the key itself. A key itself is not used from a `dridh.yaml` that Git tracks, so it is never committed: keep it in your own file (below) or use `{env:…}`. |
 | `key_env` | The **name** of an environment variable that holds the key (the older form of `{env:NAME}`). |
@@ -51,7 +69,7 @@ the key without showing it, or reads it from standard input; `--env NAME` or `--
 `--clear` forgets it). The panels' Set key action does the same. Dridh never prints a key, never writes one to the
 ledger, and leaves it out of every error message.
 
-With no list at all, the built-in default is used: OpenCode SystemOne, configured by the `DRIDH_JEV_URL`, `DRIDH_JEV_MODEL`, `DRIDH_JEV_API_KEY` and `OPENCODE_PROVIDER_CREDENTIAL` environment variables, as in earlier releases. Without a key it is off and the fixed fallback is used.
+With no list at all, the built-in default is used: OpenCode SystemOne, configured by the `DRIDH_JEV_URL`, `DRIDH_JEV_PATH`, `DRIDH_JEV_MODEL`, `DRIDH_JEV_API_KEY`, `OPENCODE_PROVIDER_CREDENTIAL` and `OPENCODE_API_KEY` environment variables, as in earlier releases. Without a key it is off and the fixed fallback is used.
 
 ## Decision models and chat models
 

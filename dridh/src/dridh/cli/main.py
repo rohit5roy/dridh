@@ -3053,6 +3053,8 @@ def jev_add(
     base_url: str | None = typer.Option(None, "--base-url", help="Required for custom; optional for the others. A pasted endpoint path is removed."),
     kind: str | None = typer.Option(None, "--kind", help="decision (typed answers with probabilities), chat (advice only) or auto "
                                                          "(test which it is). Default: the preset's; auto for custom."),
+    path: str | None = typer.Option(None, "--path", help="Where a decision model answers under the address. "
+                                                         "Default: /inference/systemone/v1/systemone. Not for chat models."),
     key_env: str | None = typer.Option(None, "--key-env", help="NAME of the environment variable that holds the key."),
     fallback: bool = typer.Option(False, "--fallback", help="Add as a fallback instead of the first choice."),
     test: bool = typer.Option(True, "--test/--no-test", help="Test before saving (sample text only)."),
@@ -3070,7 +3072,7 @@ def jev_add(
         raise DridhError(ErrorCode.VALIDATION_FAILED, f"Unknown kind '{kind}'.", details=("choose decision, chat or auto",))
     try:
         spec = providers.draft_spec(preset, base_url=base_url, model=model, key_env=key_env, name=name,
-                                    kind=JEV_KINDS[kind] if kind else None)
+                                    kind=JEV_KINDS[kind] if kind else None, path=path)
     except ValidationError as exc:
         raise DridhError(ErrorCode.CONFIGURATION_ERROR, "That provider setting is not valid.", details=(providers.describe(exc)[:300],)) from None
     if spec.kind == "auto" and not (test or test_only):
@@ -3095,7 +3097,8 @@ def jev_add(
         raise DridhError(ErrorCode.JEV_UNAVAILABLE, f"Not saved: the test failed. {result['detail']}", recovery="Fix it and run the command again, or add --no-test.")
     chosen_kind = (result or {}).get("detected_kind") or spec.kind
     try:
-        config = JevProviderConfig(name=spec.name, kind=chosen_kind, base_url=spec.base_url or "", model=spec.model, key_env=spec.key_env)
+        config = JevProviderConfig(name=spec.name, kind=chosen_kind, base_url=spec.base_url or "", model=spec.model, key_env=spec.key_env,
+                                   path=spec.path if chosen_kind == "systemone" else None)
     except ValueError as exc:
         raise DridhError(ErrorCode.CONFIGURATION_ERROR, "That provider setting is not valid.", details=(providers.describe(exc)[:300],)) from None
     saved = providers.upsert(workspace, config, first=not fallback)

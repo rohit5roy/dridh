@@ -710,7 +710,7 @@ export default Plugin.define({
       if (!preset) return
       // Every provider's address can be changed, prefilled with the usual one: a decision model is called at
       // /inference/systemone/v1/systemone under it, a chat model at /chat/completions.
-      const calls = preset.kind === "systemone" ? "/inference/systemone/v1/systemone" : preset.kind === "auto" ? "/inference/systemone/v1/systemone first, and /chat/completions only if that does not answer," : "/chat/completions"
+      const calls = preset.kind === "systemone" ? "the decision path (next step)" : preset.kind === "auto" ? "the decision path (next step) first, and /chat/completions only if that does not answer," : "/chat/completions"
       const address = (await dialogs.prompt({ title: `${preset.label}: address`, description: `${preset.kind === "systemone" ? "A decision model." : preset.kind === "auto" ? "Tried as a decision model first, then as a chat model (advice only)." : "A chat model: advice only."} The base address; Dridh calls ${calls} under it.`, value: preset.base_url || "", placeholder: preset.kind === "systemone" ? "https://opencode.ai" : "https://gateway.example.com/v1" }))?.trim() ?? ""
       if (!address) return
       let kind: string | undefined
@@ -721,6 +721,14 @@ export default Plugin.define({
           { title: "A chat model", value: "chat", description: "Its answers are its own statement: advice only, no threshold" },
         ] })
         if (!kind) return
+      }
+      // A decision model (Jev, or another one) may answer at its own path under the address; SystemOne's by default.
+      let pathArgs: string[] = []
+      if (preset.kind === "systemone" || (preset.kind === "auto" && kind !== "chat")) {
+        const defaultPath = preset.path ?? "/inference/systemone/v1/systemone"
+        const path = (await dialogs.prompt({ title: `${preset.label}: decision path`, description: `Where the decision model answers under ${address.replace(/\/+$/, "")}. Keep ${defaultPath} for SystemOne; change it for a decision model served elsewhere.`, value: defaultPath, placeholder: defaultPath }))?.trim()
+        if (path === undefined) return
+        if (path && path.replace(/\/+$/, "") !== defaultPath) pathArgs = ["--path", path]
       }
       let keyEnv: string | undefined = preset.key_env ?? undefined
       const keySource = preset.id === "opencode" && preset.key === "found" ? "env" : await dialogs.select<string>({ title: "The key", options: [
@@ -753,21 +761,26 @@ export default Plugin.define({
         model = (await dialogs.prompt({ title: `${preset.label}: model`, description: listed?.note ?? "The model name to ask.", value: model ?? "", placeholder: "model-name" }))?.trim()
       }
       if (!model) return
-      const args = ["jev", "add", ...base, "--model", model]
+      const args = ["jev", "add", ...base, ...pathArgs, "--model", model]
       let tested = false
       try {
         const result = await busyWith("testing with sample text", () => dridhJson([...args, "--test-only"], root()))
         tested = Boolean(result.passed)
-        if (result.test?.detected_kind) { const at = args.indexOf("--kind"); if (at >= 0) args.splice(at, 2); args.push("--kind", result.test.detected_kind === "systemone" ? "decision" : "chat") }
+        if (result.test?.detected_kind) {
+          const at = args.indexOf("--kind"); if (at >= 0) args.splice(at, 2); args.push("--kind", result.test.detected_kind === "systemone" ? "decision" : "chat")
+          const pathAt = args.indexOf("--path"); if (result.test.detected_kind !== "systemone" && pathAt >= 0) args.splice(pathAt, 2)  // a chat model has no path
+        }
         ctx.ui.toast.show({ title: `${preset.label} · ${model}`, message: tested ? `Answered in ${(result.test.latency_ms / 1000).toFixed(1)} s.${result.test.self_reported ? " A chat model: its answers are advice only." : " A decision model."}` : String(result.test?.detail ?? "No answer."), variant: tested ? "success" : "warning" })
       } catch (e) { fail(e) }
       if (!tested) {
         const keep = await dialogs.confirm({ title: "The test did not pass", message: "Save it anyway? Jev will keep using the next provider until this one answers.", label: { confirm: "Save anyway", cancel: "Don't save" } })
         if (!keep) return
-        if (args.includes("auto")) {
+        const kindAt = args.indexOf("--kind")
+        if (kindAt >= 0 ? args[kindAt + 1] === "auto" : preset.kind === "auto") {  // untested, so say which kind it is
           const said = await dialogs.select<string>({ title: "Untested: what kind of model is it?", options: [{ title: "A decision model", value: "decision" }, { title: "A chat model", value: "chat" }] })
           if (!said) return
-          args.splice(args.indexOf("auto"), 1, said)
+          if (kindAt >= 0) args.splice(kindAt + 1, 1, said); else args.push("--kind", said)
+          if (said === "chat" && args.includes("--path")) args.splice(args.indexOf("--path"), 2)
         }
       }
       const position = await dialogs.select<string>({

@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.config.dridh_yaml import JevProviderConfig
 from dridh.jev import providers
-from dridh.jev.client import normalise_address
+from dridh.jev.client import ENDPOINT_PATH, normalise_address
 from dridh.workspace.layout import WorkspaceInfo
 
 SHOWN_MODELS = 15
@@ -101,6 +101,12 @@ def run(workspace: WorkspaceInfo, io: IO, *, opener: Callable[..., Any] | None =
         return JevProviderConfig(name=name, kind=check_kind, base_url=cleaned or value, model="x").base_url
 
     base_url = _ask_valid(io, "\nAddress", preset["base_url"] or None, address)
+    path = None
+    if kind in ("systemone", "auto"):  # a decision model may answer at its own path under the address
+        path = _ask_valid(io, "Path where a decision model answers (Enter for SystemOne's)", ENDPOINT_PATH,
+                          lambda value: JevProviderConfig(name=name, kind="systemone", base_url=base_url, model="x", path=value).path)
+        if path == ENDPOINT_PATH:
+            path = None
     key_env = None
     if kind in ("openai_compatible", "auto") or preset["key_env"]:
         suggestion = preset["key_env"]
@@ -114,7 +120,7 @@ def run(workspace: WorkspaceInfo, io: IO, *, opener: Callable[..., Any] | None =
         io.say(f"\n  {key_env} is not set in this terminal. Export it and the test below will pass; the setting is saved either way.")
 
     model = _choose_model(io, draft, preset["model"])
-    spec = providers.ProviderSpec(name, kind, base_url, model, key_env)
+    spec = providers.ProviderSpec(name, kind, base_url, model, key_env, path=path)
     JevProviderConfig(name=name, kind=check_kind, base_url=base_url, model=model, key_env=key_env)
 
     io.say("\nTesting with sample text only (nothing from your project is sent)...")
