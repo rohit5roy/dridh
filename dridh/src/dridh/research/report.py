@@ -158,6 +158,8 @@ def _texts(synthesis: dict[str, Any]) -> list[tuple[str, str]]:
         out.append((f"options[{index}]", str(option.get("facts", ""))))
     for index, risk in enumerate(synthesis.get("risks") or []):
         out.append((f"risks[{index}]", str(risk.get("text", ""))))
+        if str(risk.get("reduce", "")).strip():
+            out.append((f"risks[{index}].reduce", str(risk["reduce"])))
     for index, item in enumerate(synthesis.get("deliverables") or []):
         out.append((f"deliverables[{index}]", str(item.get("body", ""))))
     return out
@@ -256,7 +258,7 @@ def check(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[st
                     if not any(abs(value - s) <= max(tolerance, abs(s) * Decimal("0.005")) for s in sources):
                         problems.append(f"{where}: {value.normalize():f} is not a number in {', '.join(refs)}")
     for index, point in enumerate(synthesis.get("open_points") or []):
-        for ref in REF_TOKEN.findall(str(point.get("text", ""))):
+        for ref in REF_TOKEN.findall(f"{point.get('text', '')} {point.get('why', '')}"):
             if ref not in known:
                 problems.append(f"open_points[{index}]: {ref} is not in this dossier revision")
     for index, number in enumerate(synthesis.get("key_numbers") or []):
@@ -456,7 +458,7 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
                     for o in synthesis["options"]]
             if pid == "risks" and synthesis.get("risks"):
                 body += ["", "| Risk | Likelihood | What reduces it |", "|---|---|---|"] + [
-                    f"| {_cites(_cell(r.get('text')))} | {_cell(r.get('likelihood', ''))} | {_cell(r.get('reduce', ''))} |"
+                    f"| {_cites(_cell(r.get('text')))} | {_cell(r.get('likelihood', ''))} | {_cites(_cell(r.get('reduce', '')))} |"
                     for r in synthesis["risks"]]
         if any(line.strip() for line in body):
             # Lines as written: a table's rows and a chart's lines stay together; a blank line only where the body has one.
@@ -480,7 +482,7 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
             who = f" Who could settle it: {point['who']}." if point.get("who") else ""
             missing = {d["id"]: d["text"] for d in promised_deliverables(dossier)}.get(str(point.get("deliverable") or ""))
             lead = f"Not produced: {missing}. " if missing else ""
-            lines.append(f"- {lead}{_cites(str(point.get('text', '')))} {str(point.get('why', '')).strip()}{who}".rstrip())
+            lines.append(f"- {lead}{_cites(str(point.get('text', '')))} {_cites(str(point.get('why', '')).strip())}{who}".rstrip())
     brief = dossier.get("plan") or {}
     lines += ["", "## What we were asked", "", f"> {session['question']}", ""]
     ids = brief.get("question_ids") or [f"Q{i}" for i in range(1, len(brief.get("questions") or []) + 1)]

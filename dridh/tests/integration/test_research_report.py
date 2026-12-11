@@ -141,6 +141,8 @@ def _at(project, session) -> str:
     ({"deliverables": []}, "the brief promised D1"),
     ({"deliverables": [{"for": "D9", "title": "x", "body": "y [F-001]."}]}, "use its id (D1, D2)"),
     ({"open_points": [{"text": "No estimate.", "why": "No volumes.", "deliverable": "D7"}]}, "D7 is not a promised deliverable"),
+    ({"risks": [{"text": "Fees change [F-001].", "likelihood": "low", "reduce": "Watch F-777 [F-777]."}]}, "F-777 is not in dossier revision"),
+    ({"open_points": [{"text": "Why the fee exists.", "why": "Only [F-888] hints at it."}]}, "F-888 is not in this dossier revision"),
     ({"answer": {"text": "x", "sure": "certain", "why_sure": "y"}}, "answer.sure"),
 ])
 def test_a_synthesis_that_breaks_a_rule_is_refused_naming_where(generated, changes: dict, named: str) -> None:
