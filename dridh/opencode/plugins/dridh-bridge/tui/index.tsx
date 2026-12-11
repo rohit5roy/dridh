@@ -1841,7 +1841,7 @@ export default Plugin.define({
         if (key.name === "up" || key.name === "k") return setIndex((i) => Math.max(0, i - 1))
         if (key.name === "return" || key.name === "enter") {
           const research = (view()?.research ?? []).find((r: Json) => selected()?.path?.startsWith(r.folder + "/"))
-          if (research) return show({ name: "research", data: { session: research.session_id } })
+          if (research) return show({ name: "research", data: { session: research.session_id, reader: true } })
           const stage = stageOf(selected()?.path)
           if (stage) return show({ name: "document", data: { stage } })
           return ctx.ui.toast.show({ message: selected()?.path ?? "No document selected.", variant: "info" })

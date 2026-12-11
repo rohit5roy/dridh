@@ -669,8 +669,8 @@ def main() -> int:
         words = card_in_view(ids["stopped"])
         text = screen_text()
         shown = {s: research_state(s) for s in (ids["in_review"], ids["open"], ids["stopped"])}
-        expected = {ids["in_review"]: ("Dossier in review", ["close"]), ids["open"]: ("Open", ["stop", "close"]),
-                    ids["stopped"]: ("Stopped by you", ["resume", "close"])}
+        expected = {ids["in_review"]: ("Dossier in review", ["close"]), ids["open"]: ("Open", ["stop", "change", "close"]),
+                    ids["stopped"]: ("Stopped by you", ["resume", "change", "close"])}  # change: steer the brief
         on_screen = {"card": f"Research {ids['stopped']}" in text, "stopped by you": "Stopped by you" in text,
                      "resume": word_at("Resume", words=words) is not None}
         step("23-research-card", shown == expected and all(on_screen.values()), f"stored {shown}; on screen {on_screen}")
