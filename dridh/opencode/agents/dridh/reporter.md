@@ -36,7 +36,7 @@ facts: everything you state comes from the dossier, and Dridh checks it before t
      related findings into one argument; never list findings one by one.
    - `options` (comparison and build versus buy): one row per option with a verdict and the deciding facts.
    - `risks`: with likelihood and what reduces each.
-   - `deliverables`: one for each promised deliverable (`for` is its exact text), written in full: a design, a list
+   - `deliverables`: one for each promised deliverable (`for` is its id, D1, D2, ..., from `deliverables_promised`; one the dossier cannot support goes in `open_points` with `deliverable` set to its id and `why`), written in full: a design, a list
      of corrections, a roadmap, a schema. Mark your own proposals with `proposal: true`.
    - `open_points`: what could not be confirmed, why, and who could settle it. Unverified and contested findings
      belong here and nowhere else.

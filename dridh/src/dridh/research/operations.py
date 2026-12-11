@@ -172,9 +172,12 @@ OPERATIONS: dict[str, dict[str, Any]] = {
             "risks": {"type": "array", "items": {"type": "object", "required": ["text"], "properties": {
                 "text": TEXT, "likelihood": {"enum": ["low", "medium", "high"]}, "reduce": {"type": "string"}}}},
             "deliverables": {"type": "array", "items": {"type": "object", "required": ["for", "title", "body"], "properties": {
-                "for": TEXT, "title": TEXT, "body": TEXT, "proposal": {"type": "boolean"}}}},
+                "for": {**TEXT, "description": "The promised deliverable's id (D1, D2, ...) from research.report.context, or its full text."},
+                "title": TEXT, "body": TEXT, "proposal": {"type": "boolean"}}}},
             "open_points": {"type": "array", "items": {"type": "object", "required": ["text"], "properties": {
-                "text": TEXT, "why": {"type": "string"}, "who": {"type": "string"}}}}}}},
+                "text": TEXT, "why": {"type": "string"}, "who": {"type": "string"},
+                "deliverable": {"type": "string", "pattern": "^D[0-9]+$",
+                                "description": "A promised deliverable this open point says could not be produced, and why."}}}}}}},
         ["session_id", "synthesis"],
         {"session_id": "RS-001", "synthesis": {
             "dossier_revision": 1, "title": "Why refunds post twice",

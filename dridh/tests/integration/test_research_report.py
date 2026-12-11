@@ -90,7 +90,7 @@ def synthesis(revision: int, **changes) -> dict:
         "key_numbers": [{"label": "Fee per refund", "value": "2", "unit": "USD", "ref": "F-001"}],
         "parts": {"overview": {"paragraphs": ["The refund function subtracts the fee before paying out [F-001]. "
                                               "This suggests the fee is a processing charge [F-002]."]}},
-        "deliverables": [{"for": "the answer with the code", "title": "The answer, with the code",
+        "deliverables": [{"for": "D1", "title": "The answer, with the code",
                           "body": "`refund` subtracts `fee = 2` [F-001]."},
                          {"for": "a monthly cost estimate", "title": "Monthly cost",
                           "body": "Between 2000 and 6000 USD a month, depending on volume [EST-001]."}],
@@ -103,7 +103,8 @@ def synthesis(revision: int, **changes) -> dict:
 def test_the_report_agent_sees_the_dossier_and_writes_a_report_dridh_composes(generated) -> None:
     project, session, _ = generated
     context = ok(call(project, "research.report.context", {"session_id": session}, agent="dridh/reporter"))
-    assert context["kind"] == "codebase" and context["deliverables_promised"] == BRIEF["deliverables"]
+    assert context["kind"] == "codebase" and context["deliverables_promised"] == [
+        {"id": f"D{n}", "text": text} for n, text in enumerate(BRIEF["deliverables"], start=1)]
     assert [p["id"] for p in context["parts"]][:2] == ["overview", "architecture"]
     written = ok(call(project, "research.report.write", {"session_id": session, "synthesis": synthesis(context["dossier_revision"])},
                       agent="dridh/reporter"))
@@ -135,13 +136,26 @@ def _at(project, session) -> str:
     ({"parts": {"overview": {"paragraphs": ["The fee is a processing charge [F-002]."]}}}, "rests only on inferred findings"),
     ({"parts": {"overview": {"paragraphs": ["Every refund loses 5 dollars [F-001]."]}}}, "5 is not a number in F-001"),
     ({"parts": {"overview": {"paragraphs": ["Refunds cost 9000 a month."]}}}, "states a number without citing"),
-    ({"deliverables": []}, "the brief promised"),
+    ({"deliverables": []}, "the brief promised D1"),
+    ({"deliverables": [{"for": "D9", "title": "x", "body": "y [F-001]."}]}, "use its id (D1, D2)"),
+    ({"open_points": [{"text": "No estimate.", "why": "No volumes.", "deliverable": "D7"}]}, "D7 is not a promised deliverable"),
     ({"answer": {"text": "x", "sure": "certain", "why_sure": "y"}}, "answer.sure"),
 ])
 def test_a_synthesis_that_breaks_a_rule_is_refused_naming_where(generated, changes: dict, named: str) -> None:
     project, session, _ = generated
     response = call(project, "research.report.write", {"session_id": session, "synthesis": synthesis(1, **changes)}, agent="dridh/reporter")
     assert not response["ok"] and named in json.dumps(response["error"]), response["error"]
+
+
+def test_a_deliverable_is_named_by_id_or_full_text_or_explained_in_an_open_point(generated) -> None:
+    project, session, _ = generated
+    by_text = synthesis(1, deliverables=[{"for": "The answer  WITH the code", "title": "The answer, with the code",
+                                          "body": "`refund` subtracts `fee = 2` [F-001]."}],
+                        open_points=[{"text": "No monthly figure.", "why": "The dossier records no refund volumes.", "deliverable": "D2"}])
+    written = ok(call(project, "research.report.write", {"session_id": session, "synthesis": by_text}, agent="dridh/reporter"))
+    text = (project.project_root / written["path"]).read_text()
+    assert "*Promised in the brief: the answer with the code*" in text
+    assert "- Not produced: a monthly cost estimate. No monthly figure. The dossier records no refund volumes." in text
 
 
 def test_only_the_report_writer_may_write_a_report(generated) -> None:

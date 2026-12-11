@@ -1267,6 +1267,7 @@ export const RESEARCH_INPUT_SCHEMA = {
                         "type": "string"
                       },
                       "for": {
+                        "description": "The promised deliverable's id (D1, D2, ...) from research.report.context, or its full text.",
                         "minLength": 1,
                         "type": "string"
                       },
@@ -1324,6 +1325,11 @@ export const RESEARCH_INPUT_SCHEMA = {
                 "open_points": {
                   "items": {
                     "properties": {
+                      "deliverable": {
+                        "description": "A promised deliverable this open point says could not be produced, and why.",
+                        "pattern": "^D[0-9]+$",
+                        "type": "string"
+                      },
                       "text": {
                         "minLength": 1,
                         "type": "string"

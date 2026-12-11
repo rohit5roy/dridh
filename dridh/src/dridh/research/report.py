@@ -82,17 +82,31 @@ def _dossier_row(connection: sqlite3.Connection, session_id: str, revision: int 
     return row
 
 
+def promised_deliverables(dossier: dict[str, Any]) -> list[dict[str, str]]:
+    """What the agreed brief promised, numbered D1, D2, ... in its order: the report names them by id."""
+    return [{"id": f"D{n}", "text": str(text)} for n, text in enumerate((dossier.get("plan") or {}).get("deliverables") or [], start=1)]
+
+
+def deliverable_id(dossier: dict[str, Any], given: Any) -> str | None:
+    """The id a deliverable's `for` names: the id itself, or the promised text in full (spacing and case aside)."""
+    said = " ".join(str(given or "").split()).casefold()
+    for item in promised_deliverables(dossier):
+        if said in (item["id"].casefold(), " ".join(item["text"].split()).casefold()):
+            return item["id"]
+    return None
+
+
 def context(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
     """``research.report.context``: everything the report agent may use, and nothing else: the dossier JSON of the latest
-    revision, the parts its kind of research needs, and the rules Dridh checks."""
+    revision, the parts its kind of research needs, and the rules Dridh checks. The short parts come first and the
+    dossier last: a client that shortens a long tool answer keeps what the writer must follow."""
     row = _dossier_row(connection, session_id)
     dossier = json.loads(row["dossier_json"])
     mode = dossier["session"]["mode"]
-    brief = (dossier.get("plan") or {})
     return {
-        "session_id": session_id, "dossier_revision": row["revision"], "dossier": dossier, "kind": mode,
+        "session_id": session_id, "dossier_revision": row["revision"], "kind": mode,
         "parts": [{"id": pid, "title": title, "written_by": who} for pid, title, who in FORMATS.get(mode, [])],
-        "deliverables_promised": brief.get("deliverables") or [],
+        "deliverables_promised": promised_deliverables(dossier),
         "rules": [
             "Use only what this dossier records. Add no facts.",
             "Cite every factual sentence with the findings, calculations or estimates it rests on: [F-001], [F-001, F-003], [CAL-002], [EST-001].",
@@ -100,7 +114,9 @@ def context(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
             "resting only on inferred findings is worded as a conclusion (\"this suggests\", \"we conclude\", \"likely\").",
             "Unverified and contested findings appear only in open_points, never as statements elsewhere.",
             "Every number in a sentence must match a number in what that sentence cites.",
-            "Write one deliverable for each promised deliverable (its `for` is the promised text). Mark your own design proposals as proposals.",
+            "Write one deliverable for each promised deliverable: its `for` is the deliverable's id (D1, D2, ...). One that the dossier "
+            "cannot support goes in open_points instead, with `deliverable` set to its id and `why` saying what is missing. Mark your "
+            "own design proposals as proposals.",
             "Write for a reader deciding something, in plain words, short paragraphs. Lead with the answer.",
         ],
         "shape": {
@@ -111,9 +127,10 @@ def context(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
             "parts": {pid: {"paragraphs": ["... [F-001]"]} for pid, _, who in FORMATS.get(mode, []) if who == "agent"},
             "options": [{"id": "option id", "verdict": "fits|fits_with_conditions|does_not_fit|unknown", "facts": "... [F-002]"}],
             "risks": [{"text": "... [F-004]", "likelihood": "low|medium|high", "reduce": "..."}],
-            "deliverables": [{"for": "the promised deliverable", "title": "...", "body": "markdown ... [F-001]", "proposal": False}],
-            "open_points": [{"text": "... [F-009]", "why": "...", "who": "who could settle it"}],
+            "deliverables": [{"for": "D1", "title": "...", "body": "markdown ... [F-001]", "proposal": False}],
+            "open_points": [{"text": "... [F-009]", "why": "...", "who": "who could settle it", "deliverable": "D3, only when it could not be produced"}],
         },
+        "dossier": dossier,
     }
 
 
@@ -250,12 +267,20 @@ def check(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[st
                 abs(v - s) <= max(t, abs(s) * Decimal("0.005")) for v, t in _numbers(str(number.get("value", "")))
                 for s in _source_numbers(dossier, structure, [ref])):
             problems.append(f"key_numbers[{index}]: {number.get('value')} is not a number in {ref}")
-    promised = [str(d) for d in ((dossier.get("plan") or {}).get("deliverables") or [])]
-    written_for = {str(d.get("for", "")).strip() for d in synthesis.get("deliverables") or []}
+    promised = promised_deliverables(dossier)
+    for index, item in enumerate(synthesis.get("deliverables") or []):
+        if deliverable_id(dossier, item.get("for")) is None:
+            known = ", ".join(d["id"] for d in promised) or "none"
+            problems.append(f"deliverables[{index}].for: {str(item.get('for', ''))[:80]!r} is not a promised deliverable; use its id ({known})")
+    written = {deliverable_id(dossier, d.get("for")) for d in synthesis.get("deliverables") or []}
+    explained = {str(p.get("deliverable")) for p in synthesis.get("open_points") or [] if p.get("deliverable") and str(p.get("why", "")).strip()}
+    for index, point in enumerate(synthesis.get("open_points") or []):
+        if point.get("deliverable") and point["deliverable"] not in {d["id"] for d in promised}:
+            problems.append(f"open_points[{index}].deliverable: {point['deliverable']} is not a promised deliverable")
     for item in promised:
-        if item.strip() not in written_for:
-            problems.append(f"deliverables: the brief promised \"{item[:60]}\": write it (for: \"{item[:60]}\"), or say in "
-                            "open_points why it could not be produced")
+        if item["id"] not in written and item["id"] not in explained:
+            problems.append(f"deliverables: the brief promised {item['id']}, \"{item['text']}\": write it (for: \"{item['id']}\"), or add an "
+                            f"open point with deliverable: \"{item['id']}\" and why it could not be produced")
     for index, option in enumerate(synthesis.get("options") or []):
         if option.get("verdict") not in VERDICTS:
             problems.append(f"options[{index}].verdict: one of {', '.join(VERDICTS)}")
@@ -439,6 +464,9 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
                 lines.pop()
     for item in synthesis.get("deliverables") or []:
         lines += ["", f"## {item.get('title') or item.get('for')}", ""]
+        promised = {d["id"]: d["text"] for d in promised_deliverables(dossier)}.get(deliverable_id(dossier, item.get("for")) or "")
+        if promised:
+            lines += [f"*Promised in the brief: {promised}*", ""]
         if item.get("proposal"):
             lines += ["*A proposal by the research, not a finding: the facts it rests on are cited.*", ""]
         lines.append(_cites(str(item.get("body", ""))))
@@ -446,7 +474,9 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
         lines += ["", "## What we could not confirm", ""]
         for point in synthesis["open_points"]:
             who = f" Who could settle it: {point['who']}." if point.get("who") else ""
-            lines.append(f"- {_cites(str(point.get('text', '')))} {str(point.get('why', '')).strip()}{who}".rstrip())
+            missing = {d["id"]: d["text"] for d in promised_deliverables(dossier)}.get(str(point.get("deliverable") or ""))
+            lead = f"Not produced: {missing}. " if missing else ""
+            lines.append(f"- {lead}{_cites(str(point.get('text', '')))} {str(point.get('why', '')).strip()}{who}".rstrip())
     brief = dossier.get("plan") or {}
     lines += ["", "## What we were asked", "", f"> {session['question']}", ""]
     ids = brief.get("question_ids") or [f"Q{i}" for i in range(1, len(brief.get("questions") or []) + 1)]
