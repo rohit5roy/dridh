@@ -997,7 +997,7 @@ export default Plugin.define({
               {(r: Json, i) => <ResearchLines session={r} number={i() + 1} />}
             </For>
           </Show>
-          <text fg={c.muted}>{`${sessions().length ? `1-${Math.min(9, sessions().length)} read a dossier · ` : ""}/dridh-research starts research · /dridh-files lists every document`}</text>
+          <text fg={c.muted}>{`${sessions().length ? `1-${Math.min(9, sessions().length)} open a session · ` : ""}/dridh-research starts research · /dridh-files lists every document`}</text>
         </box>
       )
     }
@@ -2174,10 +2174,10 @@ export default Plugin.define({
                 <Show when={panelView().name === "coverage"}><CoverageBody active={active} narrow={input.width < 110} /></Show>
                 <Show when={panelView().name === "files"}><FilesBody active={active} /></Show>
                 <Show when={panelView().name === "research" && !panelView().data?.session}><ResearchListBody active={active} /></Show>
-                <Show when={panelView().name === "research" && panelView().data?.session && !panelView().data?.reader} keyed>
-                  <ResearchSessionBody session={panelView().data.session} active={active} />
+                <Show when={panelView().name === "research" && !panelView().data?.reader && panelView().data?.session} keyed>
+                  {(session: string) => <ResearchSessionBody session={session} active={active} />}
                 </Show>
-                <Show when={panelView().name === "research" && panelView().data?.session && panelView().data?.reader} keyed>
+                <Show when={panelView().name === "research" && panelView().data?.reader && panelView().data?.session} keyed>
                   {(session: string) => <ResearchBody session={session} active={active} width={() => input.width} />}
                 </Show>
                 <Show when={panelView().name === "document" && panelView().data?.stage} keyed>

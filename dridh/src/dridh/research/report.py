@@ -449,7 +449,7 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
         if who == "auto":
             body = _auto(pid, dossier, structure)
         else:
-            body = [_cites(str(p)) for p in (parts.get(pid) or {}).get("paragraphs") or []]
+            body = [x for p in (parts.get(pid) or {}).get("paragraphs") or [] for x in (_cites(str(p)), "")]
             if pid == "options" and synthesis.get("options"):
                 body += ["", "| Option | Verdict | Why |", "|---|---|---|"] + [
                     f"| {_cell(o.get('id'))} | {VERDICTS.get(o.get('verdict'), '')} | {_cites(_cell(o.get('facts', '')))} |"
@@ -459,7 +459,11 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
                     f"| {_cites(_cell(r.get('text')))} | {_cell(r.get('likelihood', ''))} | {_cell(r.get('reduce', ''))} |"
                     for r in synthesis["risks"]]
         if any(line.strip() for line in body):
-            lines += ["", f"## {title}", "", *[x for paragraph in body for x in (paragraph, "") if paragraph is not None]]
+            # Lines as written: a table's rows and a chart's lines stay together; a blank line only where the body has one.
+            lines += ["", f"## {title}", ""]
+            for line in (x for x in body if x is not None):
+                if not (line == "" and lines[-1] == ""):
+                    lines.append(line)
             while lines and lines[-1] == "":
                 lines.pop()
     for item in synthesis.get("deliverables") or []:

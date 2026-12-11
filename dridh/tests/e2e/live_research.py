@@ -70,6 +70,7 @@ class Run:
         self.smoke: tui.Smoke | None = None
         self.count = 0
         self.recorder: tui.Recorder | None = None
+        self.recording = self.out / "recording.jsonl"
 
     # ------------------------------------------------------------------ helpers
 
@@ -127,6 +128,15 @@ class Run:
         self.record(f"tui-{self.count:02d}-{name}", True)
 
     # ------------------------------------------------------------------ setup
+
+    def resume(self) -> None:
+        """--resume: the project of an earlier run, as it stands; only the terminal steps run again (fresh screens)."""
+        if not self.folder():
+            raise SystemExit(f"--resume needs an earlier run's project with a dossier in {self.project}")
+        stamp = time.strftime("%Y%m%d-%H%M%S")  # the earlier run's screens and recording are kept, never replaced
+        self.shots = self.out / f"screens-tui-resumed-{stamp}"
+        self.recording = self.out / f"recording-resumed-{stamp}.jsonl"
+        self.steps = json.loads((self.out / "steps.json").read_text()) if (self.out / "steps.json").is_file() else []
 
     def setup(self) -> None:
         shutil.rmtree(self.out, ignore_errors=True)
@@ -207,7 +217,7 @@ class Run:
                             self.opencode, "--standalone", "--session", COORDINATOR_SESSION, str(self.project)])
         subprocess.run(["tmux", "kill-session", "-t", tui.SESSION], capture_output=True, check=False)  # noqa: S603, S607
         tui.tmux("new-session", "-d", "-s", tui.SESSION, "-x", str(tui.WIDTH), "-y", str(tui.HEIGHT), command)
-        self.recorder = tui.Recorder(self.out / "recording.jsonl").begin()
+        self.recorder = tui.Recorder(self.recording).begin()
         tui.until(lambda: "dridh" in tui.screen().lower(), 120)
         time.sleep(5)
         self.shot("conversation")
@@ -352,8 +362,23 @@ class Run:
             previous, page = text, page + 1
             self.shot(f"{name}-page-{page:02d}")
 
+    def session_page(self) -> None:
+        """The session page, from wherever the panel is: the reader (b), the Research list (1), or elsewhere (e, 1)."""
+        for _ in range(4):
+            text = tui.screen()
+            if "Now:" in text and f"{SESSION} ·" in text:
+                return
+            if f"Research {SESSION} ·" in text and "b back to the session" in text:
+                tui.keys("b")
+            elif "evidence first, decisions second" in text:
+                tui.keys("1")
+            else:
+                tui.research_tab()
+            tui.until(lambda: "Now:" in tui.screen(), 15)
+        raise SystemExit("the session page did not open")
+
     def read(self) -> None:
-        tui.keys("b")  # back to the session page, then its reader
+        self.session_page()
         time.sleep(2)
         for name in ("Progress", "Findings", "Sources", "Budget and activity", "Files"):
             tui.until(lambda name=name: f"[{name}]" in tui.screen(), 5)
@@ -374,6 +399,10 @@ class Run:
             self.pages("dossier")
 
     def decide(self) -> None:
+        self.session_page()
+        tui.keys("r")
+        tui.until(lambda: f"Research {SESSION} ·" in tui.screen() and "b back to the session" in tui.screen(), 60)
+        time.sleep(3)
         status = self.status()
         verb, key = ("approve", "a") if not (status.get("dossier") or {}).get("stale") else ("request changes", "c")
         tui.keys(key)
@@ -461,22 +490,28 @@ def main() -> int:
     parser.add_argument("--max-turns", type=int, default=8)
     parser.add_argument("--turn-timeout", type=int, default=1500)
     parser.add_argument("--decide", action="store_true", help="also decide on the dossier in the terminal panel, typed")
+    parser.add_argument("--resume", action="store_true", help="reopen --out's finished project: read, record and decide again")
     args = parser.parse_args()
     run = Run(args)
-    run.setup()
-    run.coordinator()
+    if args.resume:
+        run.resume()
+    else:
+        run.setup()
+        run.coordinator()
     try:
         run.open_terminal()
-        run.brief()
-        run.research()
-        run.report()
+        if not args.resume:
+            run.brief()
+            run.research()
+            run.report()
         run.read()
         if args.decide:
             run.decide()
     finally:
         run.close_terminal()
-        made = render_video(run.out / "recording.jsonl", run.out / "recording.mp4")
-        run.record("15-recording", made, str(run.out / "recording.mp4") if made else "ffmpeg or Pillow is not installed")
+        video = run.recording.with_suffix(".mp4")
+        made = render_video(run.recording, video)
+        run.record("15-recording", made, str(video) if made else "ffmpeg or Pillow is not installed")
     failed = [s["step"] for s in run.steps if not s["ok"]]
     log(f"done: {len(run.steps)} steps, failed: {failed or 'none'}; evidence in {args.out}")
     return 1 if failed else 0

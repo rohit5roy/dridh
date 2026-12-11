@@ -113,6 +113,8 @@ def test_the_report_agent_sees_the_dossier_and_writes_a_report_dridh_composes(ge
     order = [text.index(h) for h in ("## The answer", "## What to do", "## Key numbers", "## Overview", "## The answer, with the code",
                                      "## Monthly cost", "## What we could not confirm", "## What we were asked", "## Sources")]
     assert order == sorted(order)  # the answer first, the question as asked near the end
+    rows = text.split("\n")
+    assert not any(a.startswith("|") and b == "" and c.startswith("|") for a, b, c in zip(rows, rows[1:], rows[2:], strict=False))  # tables stay whole
     assert "[^F-001]" in text and "[^F-001]: F-001, the source says this: refund subtracts a fee of 2" in text
     assert "[^EST-001]: EST-001, an estimate of Monthly fee cost (USD/month): low 2000, high 6000" in text  # in reading order
     again = report.compose(*_inputs(project, session), synthesis(1), revision=1, dossier_revision=1, generated_at=_at(project, session))
