@@ -173,6 +173,14 @@ def test_testing_another_address_finds_out_which_kind_it_is(decision: Provider, 
     assert found_chat["ok"] and found_chat["detected_kind"] == "openai_compatible" and "advice only" in found_chat["detail"]
 
 
+def test_a_litellm_gateway_is_tried_as_a_decision_model_first(decision: Provider, chat: Provider) -> None:
+    assert providers.PRESETS["litellm"]["kind"] == "auto"  # never assumed to be chat: a gateway may front SystemOne
+    in_front_of_systemone = providers.probe(providers.draft_spec("litellm", base_url=decision.url, model="d"))
+    in_front_of_chat = providers.probe(providers.draft_spec("litellm", base_url=f"{chat.url}/v1", model="c"))
+    assert in_front_of_systemone["ok"] and in_front_of_systemone["detected_kind"] == "systemone"
+    assert in_front_of_chat["ok"] and in_front_of_chat["detected_kind"] == "openai_compatible"
+
+
 def test_a_chat_model_is_advice_only_and_never_passes_a_threshold(chat: Provider, workspace) -> None:
     from dridh.automation.evidence import jev_passes
     from dridh.jev.checkpoints import run_checkpoint

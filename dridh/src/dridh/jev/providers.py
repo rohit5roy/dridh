@@ -65,8 +65,10 @@ PRESETS: dict[str, dict[str, Any]] = {
                  "about": "Typed answers with real probabilities. The model Dridh's thresholds were tuned on."},
     "openrouter": {"label": "OpenRouter", "kind": "openai_compatible", "base_url": "https://openrouter.ai/api/v1", "model": None,
                    "key_env": "OPENROUTER_API_KEY", "needs_key": True, "about": "Any model OpenRouter offers."},
-    "litellm": {"label": "LiteLLM proxy", "kind": "openai_compatible", "base_url": "http://localhost:4000", "model": None,
-                "key_env": "LITELLM_API_KEY", "needs_key": False, "about": "Your own gateway in front of many providers."},
+    # A gateway can front a decision model (SystemOne) as well as chat models: the decision path is tried first.
+    "litellm": {"label": "LiteLLM proxy", "kind": "auto", "base_url": "http://localhost:4000", "model": None,
+                "key_env": "LITELLM_API_KEY", "needs_key": False,
+                "about": "Your own gateway in front of many providers. Dridh tries the SystemOne decision path first."},
     "ollama": {"label": "Ollama or another local server", "kind": "openai_compatible", "base_url": "http://localhost:11434/v1",
                "model": None, "key_env": None, "needs_key": False, "about": "Runs on this machine; nothing leaves it."},
     "custom": {"label": "Another address (decision or chat model)", "kind": "auto", "base_url": "", "model": None,

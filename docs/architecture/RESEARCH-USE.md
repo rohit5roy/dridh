@@ -292,9 +292,10 @@ Researcher cannot treat it as evidence.
 - **OpenCode SystemOne, the default:** a decision model at `/inference/systemone/v1/systemone`. Its key is read from
   `DRIDH_JEV_API_KEY`, `OPENCODE_PROVIDER_CREDENTIAL` or `OPENCODE_API_KEY` (OpenCode's own name for it).
 - **Changing the address, LiteLLM:** every provider's address can be changed, in the terminal panel (`/dridh-evaluator`)
-  and in the desktop app (Evaluator (Jev) → Change…), which shows the exact URL Dridh will call. LiteLLM, OpenRouter and
-  Ollama are chat models (advice only). A gateway that serves the SystemOne decision API can be added as "Another
-  address", and testing finds out which kind it is.
+  and in the desktop app (Evaluator (Jev) → Change…), which shows the exact URL Dridh will call. A LiteLLM
+  proxy is tried as a decision model first (`/inference/systemone/v1/systemone` under its address, for a gateway in
+  front of SystemOne), and as a chat model (`/chat/completions`, advice only) only if that does not answer; the test
+  says which it found. OpenRouter and Ollama are chat models (advice only).
 - **Keys:** in `dridh.yaml` as `api_key: "{env:NAME}"` or `"{file:~/path}"`, or saved in your own settings file
   (`~/.config/dridh/dridh.yaml`, readable only by you) with `dridh jev key NAME`, which reads the key without showing it.
   A key written as itself in a file git tracks is refused. The panels have **Set key** beside each provider.

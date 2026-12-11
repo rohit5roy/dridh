@@ -710,8 +710,8 @@ export default Plugin.define({
       if (!preset) return
       // Every provider's address can be changed, prefilled with the usual one: a decision model is called at
       // /inference/systemone/v1/systemone under it, a chat model at /chat/completions.
-      const calls = preset.kind === "systemone" ? "/inference/systemone/v1/systemone" : preset.kind === "auto" ? "the decision endpoint, else /chat/completions" : "/chat/completions"
-      const address = (await dialogs.prompt({ title: `${preset.label}: address`, description: `${preset.kind === "systemone" ? "A decision model." : preset.kind === "auto" ? "A decision or chat model: found out when tested." : "A chat model: advice only."} The base address; Dridh calls ${calls} under it.`, value: preset.base_url || "", placeholder: preset.kind === "systemone" ? "https://opencode.ai" : "https://gateway.example.com/v1" }))?.trim() ?? ""
+      const calls = preset.kind === "systemone" ? "/inference/systemone/v1/systemone" : preset.kind === "auto" ? "/inference/systemone/v1/systemone first, and /chat/completions only if that does not answer," : "/chat/completions"
+      const address = (await dialogs.prompt({ title: `${preset.label}: address`, description: `${preset.kind === "systemone" ? "A decision model." : preset.kind === "auto" ? "Tried as a decision model first, then as a chat model (advice only)." : "A chat model: advice only."} The base address; Dridh calls ${calls} under it.`, value: preset.base_url || "", placeholder: preset.kind === "systemone" ? "https://opencode.ai" : "https://gateway.example.com/v1" }))?.trim() ?? ""
       if (!address) return
       let kind: string | undefined
       if (preset.id === "custom") {

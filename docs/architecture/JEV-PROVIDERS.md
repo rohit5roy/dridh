@@ -27,7 +27,7 @@ jev:
 | Field | Meaning |
 |---|---|
 | `name` | 1-32 lowercase letters, digits, `-` or `_`. Unique in the list. |
-| `kind` | `systemone`: a **decision model**, answering typed questions with real probabilities, at any address. `openai_compatible`: a **chat model** behind any chat-completions endpoint (OpenRouter, a LiteLLM proxy, Ollama, ...), whose answers are advice only. |
+| `kind` | `systemone`: a **decision model**, answering typed questions with real probabilities, at any address. `openai_compatible`: a **chat model** behind any chat-completions endpoint (OpenRouter, Ollama, ...), whose answers are advice only. `auto` (a LiteLLM proxy, another address): the decision API is tried first, then chat. |
 | `base_url` | `https` only; plain `http` is accepted for `localhost`, `127.0.0.1`, `::1` and `host.docker.internal`. No credentials, query or fragment. For a chat model it ends where `/models` and `/chat/completions` begin (usually `…/v1`). A pasted endpoint path (`/chat/completions`, `/inference/systemone/v1/systemone`) is removed: Dridh adds it. |
 | `model` | The model name, 1-120 characters, no spaces. |
 | `api_key` | The key, in the same forms OpenCode's config allows: `{env:NAME}` reads an environment variable, `{file:path}` reads a file, anything else is the key itself. A key itself is not used from a `dridh.yaml` that Git tracks, so it is never committed: keep it in your own file (below) or use `{env:…}`. |

@@ -1295,12 +1295,12 @@ function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close
           {/* Every provider's address can be changed: a decision model (SystemOne) is called at
               /inference/systemone/v1/systemone under it, a chat model at /chat/completions (advice only). */}
           <p class="dridh-small"><span class={`dridh-pill dridh-pill--${preset()!.kind === "systemone" ? "success" : "neutral"}`}>
-            {preset()!.kind === "systemone" ? "Decision model" : preset()!.kind === "auto" ? "Decision or chat model: found out when tested" : "Chat model: advice only"}</span></p>
+            {preset()!.kind === "systemone" ? "Decision model" : preset()!.kind === "auto" ? "Decision model first, else chat (advice only)" : "Chat model: advice only"}</span></p>
           <label class="dridh-field">
             <span class="dridh-field__label">Address</span>
             <ui.TextInput value={address()} onInput={setAddress} onSubmit={() => void loadModels()} label="Address" placeholder={preset()!.kind === "systemone" ? "https://opencode.ai" : "https://gateway.example.com/v1"} size="large" class="dridh-wide dridh-mono" />
             <span class="dridh-field__hint">{address().trim()
-              ? `Dridh calls ${address().trim().replace(/\/+$/, "")}${preset()!.kind === "systemone" ? "/inference/systemone/v1/systemone" : preset()!.kind === "auto" ? " (the decision endpoint, else /chat/completions)" : "/chat/completions"}. Plain http is accepted only for localhost.`
+              ? `Dridh calls ${address().trim().replace(/\/+$/, "")}${preset()!.kind === "systemone" ? "/inference/systemone/v1/systemone" : preset()!.kind === "auto" ? "/inference/systemone/v1/systemone first, and …/chat/completions only if that does not answer" : "/chat/completions"}. Plain http is accepted only for localhost.`
               : "The base address. Plain http is accepted only for localhost."}</span>
           </label>
           <Show when={preset()!.id !== "ollama"}>
