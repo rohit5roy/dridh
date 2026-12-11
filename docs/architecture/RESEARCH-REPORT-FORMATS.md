@@ -217,8 +217,11 @@ formats possible:
 
 As proposed in [Research gaps](RESEARCH-GAPS.md):
 
+- The report is written by a separate report agent (owner's decision) that sees only the recorded dossier at one
+  revision: it cannot add anything that was not recorded. Dridh stores what it writes and composes the report from it
+  the same way every time.
 - The report is generated from one dossier revision and records that revision's hash.
-- The person reads the report and decides on the dossier; approval binds both.
+- The person reads the report and decides on the dossier; approval binds both hashes (owner's decision).
 - Request changes can target the report (wording, emphasis) without new research, or the dossier (the facts).
 
 ## Testing
