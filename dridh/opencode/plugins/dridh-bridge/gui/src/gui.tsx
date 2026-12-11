@@ -42,7 +42,10 @@ export default Plugin.define({
     // When research needs the person (a brief to agree, a comparison to confirm, a dossier to decide), open the
     // Research tab beside the session, once for each new thing, even when the side panel is closed: the panel's own
     // alerts cannot reach a person who has not opened it. Dridh's stamp is read first; its state only when it changed.
+    // Only what comes up while the person works opens the tab: what already waited when the app first looked at the
+    // project is shown by the Research tab's list, and opening it then would pull the panel away from the Feature tab.
     const opened = new Set<string>()
+    const seeded = new Set<string>()
     const stamps: Record<string, string> = {}
     let busy = false
     const watch = async () => {
@@ -57,10 +60,13 @@ export default Plugin.define({
         const read = readReply(await desk.read({ project: session.directory, args: ["ui", "state"] }))
         const state = (read.ok ? read.data : undefined) as
           { research?: { sessions?: { session_id: string; needs_you?: { kind: string; title: string; detail?: string }[] }[] } } | undefined
+        const first = !seeded.has(session.directory)
+        seeded.add(session.directory)
         for (const row of state?.research?.sessions ?? []) {
           const need = (row.needs_you ?? [])[0]
           if (!need) continue
           const key = `${session.directory}|${row.session_id}|${need.kind}|${need.detail ?? ""}`
+          if (first) { opened.add(key); continue }
           if (opened.has(key)) continue
           opened.add(key)
           ctx.layout.open(`${ctx.id}:${RESEARCH_TAB}`, session)

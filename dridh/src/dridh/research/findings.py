@@ -356,12 +356,14 @@ def validate(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_i
 
 
 _QUANTITY = re.compile(r"(?<![A-Za-z_\-./])\d+(?:[.,]\d+)?\s*(?:%|percent|ms|s\b|seconds|minutes|hours|days|times|x\b|"
-                       r"[A-Z]{3}\b|users|requests|rows|bytes|KB|MB|GB)", re.IGNORECASE)
+                       r"users|requests|rows|bytes|KB|MB|GB)", re.IGNORECASE)
+# A currency code is three capital letters (USD, EUR): matched with case, so "version 2 was" or "in 2024 the" is no quantity.
+_CURRENCY = re.compile(r"(?<![A-Za-z_\-./])\d+(?:[.,]\d+)?\s*[A-Z]{3}\b")
 
 
 def _has_quantity(claim: str) -> bool:
     """A number with a unit or a count in the claim (not an identifier like EV-007, a version or a line number)."""
-    return bool(_QUANTITY.search(claim))
+    return bool(_QUANTITY.search(claim) or _CURRENCY.search(claim))
 
 
 # ----------------------------------------------------------------------------------------------------- prune

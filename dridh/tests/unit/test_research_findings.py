@@ -387,3 +387,11 @@ def test_an_absence_claim_states_where_was_searched(project) -> None:
     absent = find(project, claim="Nothing calls refund() twice.", classification="VERIFIED", evidence=[ref],
                   claim_kind="ABSENCE", scope="every file under orders/ and tests/, searched for 'refund('")
     assert absent["scope"].startswith("every file under orders/")
+
+
+def test_a_word_after_a_number_is_not_a_currency_but_a_currency_code_is() -> None:
+    from dridh.research.findings import _has_quantity
+
+    assert not _has_quantity("Version 2 was released in 2023 with exactly-once delivery.")
+    assert not _has_quantity("In 2024 the order service moved to events.")
+    assert _has_quantity("It costs 120 USD per month.") and _has_quantity("It takes 60 days.")
