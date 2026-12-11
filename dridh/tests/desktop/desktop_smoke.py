@@ -844,7 +844,8 @@ def main() -> int:
             if "Request changes" in screen_text():
                 break
         time.sleep(1)
-        reader = {"dialog": dialog_open(), "status": re.search(r"in revie|revision \d+\W+SHA-?2", seen) is not None,
+        # the reading view opens in the panel itself (revision 35), not in a dialog over the app
+        reader = {"reading view": re.search(r"(?i)revision \d+", text) is not None, "status": re.search(r"in revie|revision \d+\W+SHA-?2", seen) is not None,
                   "stale": re.search(r"Stale|changed since it was captured", seen) is not None,
                   "approval disabled": "Approval is disabled while cited evidence is stale" in text,
                   "decision buttons": "Request changes" in text and "Reject" in text,

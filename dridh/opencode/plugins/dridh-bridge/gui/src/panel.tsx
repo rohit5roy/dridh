@@ -460,8 +460,18 @@ function ResearchTab(props: { env: Env; project: string; state: Json; refresh: (
   const sessions = (): Json[] => props.state.research?.sessions ?? []
   const dossiers = () => sessions().filter((s) => s.dossier)
   // A session opens in this tab, the whole side panel (items 11 and 16): its live page, and its dossier in the same space.
-  const [opened, setOpened] = createSignal<{ session: string; reader?: boolean }>()
-  const read = (session: string) => setOpened({ session, reader: true })
+  const [opened, setOpened] = createSignal<{ session: string; reader?: boolean; fromList?: boolean }>()
+  const read = (session: string, fromList = true) => setOpened({ session, reader: true, fromList })
+  // Escape steps back one level, to where the person came from (the dossier read from the list returns to the list),
+  // and is left to a dialog while one is open (a decision's dialog closes first).
+  const onKey = (e: KeyboardEvent) => {
+    const at = opened()
+    if (e.key !== "Escape" || !at || document.querySelector('[role="dialog"]')) return
+    e.stopPropagation()
+    setOpened(at.reader && !at.fromList ? { session: at.session } : undefined)
+  }
+  document.addEventListener("keydown", onKey)
+  onCleanup(() => document.removeEventListener("keydown", onKey))
   return (
     <Switch>
       <Match when={opened()?.reader}>
@@ -469,7 +479,7 @@ function ResearchTab(props: { env: Env; project: string; state: Json; refresh: (
       </Match>
       <Match when={opened()}>
         <ResearchSessionView env={props.env} project={props.project} session={opened()!.session} stamp={props.state.research?.stamp}
-          back={() => setOpened(undefined)} read={() => read(opened()!.session)} refresh={props.refresh} />
+          back={() => setOpened(undefined)} read={() => read(opened()!.session, false)} refresh={props.refresh} />
       </Match>
       <Match when={!opened()}>
     <div class="dridh-pad dridh-stack">
