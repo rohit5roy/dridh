@@ -170,8 +170,10 @@ def record(connection: sqlite3.Connection, workspace: Any, session_id: str, brie
         result["state"] = "OPEN"
         result["next"] = "The project agrees briefs automatically (research.brief: auto): research can start."
     elif row["state"] == "BRIEFING":
-        result["next"] = ("Show the person this brief in the conversation, ask any clarifying questions with the question "
-                          "tool, and stop. Research starts when they choose Start research.")
+        result["ask"] = ask(connection, session_id)
+        result["next"] = ("Show the person this brief in the conversation in a few lines and stop. The Coordinator then "
+                          "puts `ask` to them with the question tool (Start research, Change the brief, Cancel research); "
+                          "research starts when they choose Start research, there or in the panel.")
     else:
         result["next"] = ("The brief changed during the research. Say so in one line, with what changed, and continue; "
                           "the person sees the new revision in the panel and can step in.")
@@ -244,3 +246,67 @@ def latest_checkpoint(connection: sqlite3.Connection, session_id: str) -> dict[s
     row = connection.execute("SELECT detail_json, created_at FROM research_session_event WHERE session_id=? AND event='checkpoint' "
                              "ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
     return None if row is None else {**json.loads(row[0]), "at": row[1]}
+
+
+# ---------------------------------------------------------------------------------------------- the brief in the chat
+
+START, CHANGE, CANCEL = "Start research", "Change the brief", "Cancel research"
+
+
+def waiting(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    """The brief revision that waits for the person: proposed, in BRIEFING, not yet answered."""
+    from dridh.research import sessions
+
+    brief = current(connection, session_id)
+    if brief is None or sessions.get(connection, session_id)["state"] != "BRIEFING":
+        return None
+    answered = brief["decision"] and brief["decision"]["revision"] == brief["revision"]
+    return None if answered else brief
+
+
+def ask(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    """The question to put to the person in the conversation, exactly (the `question` tool's input): three buttons, and
+    a typed answer for a change. Dridh records the answer the person gives (hook.brief_answer), never the agent."""
+    brief = waiting(connection, session_id)
+    if brief is None:
+        return None
+    count = len(brief.get("questions") or [])
+    return {"questions": [{
+        "header": "Research brief",
+        "question": f"{session_id}, brief revision {brief['revision']}: {brief.get('title') or brief.get('restated')} "
+                    f"({count} sub-question{'s' if count != 1 else ''}). Start the research with this brief?",
+        "options": [{"label": START, "description": "Agree the brief: the Researcher starts gathering evidence."},
+                    {"label": CHANGE, "description": "Say what to change; the Researcher proposes a revised brief."},
+                    {"label": CANCEL, "description": "Close the session; nothing is gathered."}],
+        "multiple": False}]}
+
+
+def answer(connection: sqlite3.Connection, questions: Any, answers: Any, *, actor: str = "human:person") -> list[dict[str, Any]]:
+    """The person's answers to brief questions asked in the conversation, as OpenCode's `question` tool returned them.
+    Only a question whose text is exactly the one Dridh asks for that session's waiting revision counts; anything else is
+    ignored. A typed answer (not one of the buttons) asks for that change."""
+    recorded = []
+    for index, question in enumerate(questions if isinstance(questions, list) else []):
+        text = str((question or {}).get("question") or "") if isinstance(question, dict) else ""
+        found = re.match(r"(RS-\d{3,}), brief revision (\d+):", text)
+        if not found:
+            continue
+        session_id, revision = found.group(1), int(found.group(2))
+        try:
+            expected = ask(connection, session_id)
+        except DridhError:
+            continue
+        if expected is None or expected["questions"][0]["question"] != text:
+            continue
+        given = answers[index] if isinstance(answers, list) and index < len(answers) else []
+        chosen = [str(a).strip() for a in (given if isinstance(given, list) else [given]) if str(a).strip()]
+        if not chosen:
+            continue
+        label = chosen[0]
+        decision, note = {START: ("AGREED", None), CANCEL: ("CANCELLED", None)}.get(label, ("CHANGES_ASKED", None))
+        if decision == "CHANGES_ASKED":
+            note = "The person chose to change the brief and has not said how yet: ask them." if label == CHANGE else label
+        status = decide(connection, session_id, decision, actor=actor, source="CHAT", expected_revision=revision, note=note)
+        recorded.append({"session_id": session_id, "revision": revision, "decision": decision, "note": note,
+                         "state": status["state"]})
+    return recorded

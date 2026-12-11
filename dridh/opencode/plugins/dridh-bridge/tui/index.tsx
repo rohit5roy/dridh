@@ -708,11 +708,11 @@ export default Plugin.define({
         options: (view.presets ?? []).map((p: Json) => ({ title: p.label, value: p, description: `${p.about} ${keyNote(p.key, p.key_env)}.` })),
       })
       if (!preset) return
-      let address: string = preset.base_url
-      if (!address || preset.id === "litellm" || preset.id === "ollama" || preset.id === "custom") {
-        address = (await dialogs.prompt({ title: `${preset.label}: address`, description: "The server's base address, ending where /models and /chat/completions begin.", value: preset.base_url || "", placeholder: "https://gateway.example.com/v1" }))?.trim() ?? ""
-        if (!address) return
-      }
+      // Every provider's address can be changed, prefilled with the usual one: a decision model is called at
+      // /inference/systemone/v1/systemone under it, a chat model at /chat/completions.
+      const calls = preset.kind === "systemone" ? "/inference/systemone/v1/systemone" : preset.kind === "auto" ? "the decision endpoint, else /chat/completions" : "/chat/completions"
+      const address = (await dialogs.prompt({ title: `${preset.label}: address`, description: `${preset.kind === "systemone" ? "A decision model." : preset.kind === "auto" ? "A decision or chat model: found out when tested." : "A chat model: advice only."} The base address; Dridh calls ${calls} under it.`, value: preset.base_url || "", placeholder: preset.kind === "systemone" ? "https://opencode.ai" : "https://gateway.example.com/v1" }))?.trim() ?? ""
+      if (!address) return
       let kind: string | undefined
       if (preset.id === "custom") {
         kind = await dialogs.select<string>({ title: "What kind of model is it?", options: [
@@ -1913,7 +1913,7 @@ export default Plugin.define({
           try {
             await busyWith(verb === "agree" ? "starting the research" : verb === "change" ? "asking for changes" : "cancelling", () =>
               dridhJson(["research", verb, props.session, ...(verb === "cancel" ? [] : revision), "--by", name, "--from", "TUI", ...(note ? ["--note", note] : [])], root()))
-            ctx.ui.toast.show({ message: verb === "agree" ? `Research ${props.session} started. The Researcher gathers evidence now.` : verb === "change" ? "Asked for changes. The Researcher revises the brief." : `Research ${props.session} cancelled.`, variant: "success" })
+            ctx.ui.toast.show({ message: verb === "agree" ? `Brief agreed. Tell the Dridh Coordinator "go on": it hands ${props.session} to the Researcher, which starts gathering evidence.` : verb === "change" ? "Asked for changes. Tell the Dridh Coordinator \"go on\": the Researcher revises the brief." : `Research ${props.session} cancelled.`, variant: "success" })
             await Promise.all([load(), refresh()])
           } catch (e) {
             ctx.ui.toast.show({ message: (e as Error).message, variant: "error" })

@@ -553,6 +553,7 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "budget_shown": shown_budget,
         "dossier": dossier, "review": _review(connection, session_id, workspace), "controls": controls,
         "brief": current_brief, "checkpoint": _brief.latest_checkpoint(connection, session_id),
+        "ask": _brief.ask(connection, session_id),  # put to the person with the question tool, exactly
         "title": (current_brief or {}).get("title"),
         "comparison": _comparison(connection, session_id),
         "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],

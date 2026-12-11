@@ -447,14 +447,14 @@ export function ResearchPanel(props: { env: Env; session: MountedSession; screen
           <div class="dridh-pad"><Problem error={live.error()!} /></div>
         </Match>
         <Match when={live.state()}>
-          <ResearchTab env={props.env} project={project()} state={live.state()} refresh={live.refresh} />
+          <ResearchTab env={props.env} project={project()} state={live.state()} refresh={live.refresh} screen={props.screen} />
         </Match>
       </Switch>
     </div>
   )
 }
 
-function ResearchTab(props: { env: Env; project: string; state: Json; refresh: () => Promise<void> }) {
+function ResearchTab(props: { env: Env; project: string; state: Json; refresh: () => Promise<void>; screen?: SessionScreen }) {
   const { ctx } = props.env
   const ui = ctx.ui
   const sessions = (): Json[] => props.state.research?.sessions ?? []
@@ -478,7 +478,7 @@ function ResearchTab(props: { env: Env; project: string; state: Json; refresh: (
         <ResearchReader env={props.env} project={props.project} session={opened()!.session} inline close={() => setOpened({ session: opened()!.session })} />
       </Match>
       <Match when={opened()}>
-        <ResearchSessionView env={props.env} project={props.project} session={opened()!.session} stamp={props.state.research?.stamp}
+        <ResearchSessionView env={props.env} project={props.project} session={opened()!.session} stamp={props.state.research?.stamp} screen={props.screen}
           back={() => setOpened(undefined)} read={() => read(opened()!.session, false)} refresh={props.refresh} />
       </Match>
       <Match when={!opened()}>
@@ -526,7 +526,7 @@ function ResearchTab(props: { env: Env; project: string; state: Json; refresh: (
 /** One research session as it happens (RESEARCH-GAPS.md items 6, 11, 12, 15), the same as the terminal panel shows it:
  *  what needs the person first, with the one action Dridh says answers it; what is happening now; progress by
  *  sub-question; findings with their excerpts; sources; budget; recent activity; files. Reloads when Dridh's stamp moves. */
-function ResearchSessionView(props: { env: Env; project: string; session: string; stamp?: string; back: () => void; read: () => void; refresh: () => Promise<void> }) {
+function ResearchSessionView(props: { env: Env; project: string; session: string; stamp?: string; back: () => void; read: () => void; refresh: () => Promise<void>; screen?: SessionScreen }) {
   const { ctx, desk } = props.env
   const ui = ctx.ui
   const [view, setView] = createSignal<Json>()
@@ -540,7 +540,7 @@ function ResearchSessionView(props: { env: Env; project: string; session: string
   const after = async () => { await Promise.all([load(), props.refresh()]) }
   const run = async (action: Json) => {
     if (action.verb === "agree" || action.verb === "change" || action.verb === "cancel") {
-      return ctx.dialogs.open((dialog) => <BriefDecisionDialog env={props.env} project={props.project} session={props.session} action={action} view={view()} close={() => dialog.close()} done={after} />)
+      return ctx.dialogs.open((dialog) => <BriefDecisionDialog env={props.env} project={props.project} session={props.session} action={action} view={view()} close={() => dialog.close()} done={after} screen={props.screen} />)
     }
     if (["approve", "request-changes", "reject", "confirm"].includes(action.verb)) {
       return ctx.dialogs.open((dialog) => <ResearchDecisionDialog env={props.env} project={props.project} session={{ session_id: props.session, dossier: view()?.dossier }} verb={action.verb} close={() => dialog.close()} done={after} />)
@@ -716,7 +716,7 @@ function AcceptDialog(props: { env: Env; project: string; session: string; view:
 
 /** Agree the research brief, ask for changes (with what to change), or cancel before anything is gathered. One action,
  *  recorded with the person's name; not a typed confirmation, because it decides nothing irreversible. */
-function BriefDecisionDialog(props: { env: Env; project: string; session: string; action: Json; view: Json; close: () => void; done: () => Promise<void> }) {
+function BriefDecisionDialog(props: { env: Env; project: string; session: string; action: Json; view: Json; close: () => void; done: () => Promise<void>; screen?: SessionScreen }) {
   const { ctx, desk, reviewer } = props.env
   const ui = ctx.ui
   const [name, setName] = createSignal(reviewer.value?.name ?? "")
@@ -735,7 +735,19 @@ function BriefDecisionDialog(props: { env: Env; project: string; session: string
     const reply = readReply<Json>(await desk.record({ project: props.project, args }).catch((e: unknown) => failure(e)))
     setBusy(false)
     if (!reply.ok) return setError(reply.error)
-    ctx.toast.show({ title: `Research ${props.session}`, description: verb() === "agree" ? "Started: the Researcher gathers evidence now." : verb() === "change" ? "Asked for changes: the Researcher revises the brief." : "Cancelled.", variant: "success" })
+    // The Researcher's turn ended when it proposed the brief: the conversation is what starts it again. The message
+    // goes into the message box for the person to send, as Request changes does; nothing is sent for them.
+    const revisionShown = props.view?.brief?.revision
+    const handover = verb() === "agree"
+      ? `The brief for ${props.session}${revisionShown ? ` (revision ${revisionShown})` : ""} is agreed. Hand it to the Researcher to start the research.`
+      : verb() === "change" ? `I asked for a change to the brief of ${props.session}: ${note().trim()}\n\nHave the Researcher propose a revised brief.` : ""
+    if (handover && props.screen) {
+      props.screen.composer.setText(handover)
+      props.screen.composer.focus()
+    }
+    ctx.toast.show({ title: `Research ${props.session}`, description: verb() === "agree"
+      ? (props.screen ? "Agreed. Press Enter to send the message in the box: the Researcher then starts gathering evidence." : "Agreed. Tell the Coordinator to continue: the Researcher then starts gathering evidence.")
+      : verb() === "change" ? (props.screen ? "Asked. Press Enter to send the note in the box to the Researcher." : "Asked. Tell the Coordinator to continue.") : "Cancelled.", variant: "success" })
     await props.done()
     props.close()
   }
@@ -1280,14 +1292,18 @@ function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close
           </div>
         </Show>
         <Show when={preset()}>
-          <Show when={!preset()!.base_url || ["litellm", "ollama", "custom"].includes(preset()!.id)}>
-            <label class="dridh-field">
-              <span class="dridh-field__label">Address</span>
-              <ui.TextInput value={address()} onInput={setAddress} onSubmit={() => void loadModels()} label="Address" placeholder="https://gateway.example.com/v1" size="large" class="dridh-wide dridh-mono" />
-              <span class="dridh-field__hint">The base address, ending where /models and /chat/completions begin. Plain http is accepted only for localhost.</span>
-            </label>
-          </Show>
-          <Show when={["litellm", "custom"].includes(preset()!.id)}>
+          {/* Every provider's address can be changed: a decision model (SystemOne) is called at
+              /inference/systemone/v1/systemone under it, a chat model at /chat/completions (advice only). */}
+          <p class="dridh-small"><span class={`dridh-pill dridh-pill--${preset()!.kind === "systemone" ? "success" : "neutral"}`}>
+            {preset()!.kind === "systemone" ? "Decision model" : preset()!.kind === "auto" ? "Decision or chat model: found out when tested" : "Chat model: advice only"}</span></p>
+          <label class="dridh-field">
+            <span class="dridh-field__label">Address</span>
+            <ui.TextInput value={address()} onInput={setAddress} onSubmit={() => void loadModels()} label="Address" placeholder={preset()!.kind === "systemone" ? "https://opencode.ai" : "https://gateway.example.com/v1"} size="large" class="dridh-wide dridh-mono" />
+            <span class="dridh-field__hint">{address().trim()
+              ? `Dridh calls ${address().trim().replace(/\/+$/, "")}${preset()!.kind === "systemone" ? "/inference/systemone/v1/systemone" : preset()!.kind === "auto" ? " (the decision endpoint, else /chat/completions)" : "/chat/completions"}. Plain http is accepted only for localhost.`
+              : "The base address. Plain http is accepted only for localhost."}</span>
+          </label>
+          <Show when={preset()!.id !== "ollama"}>
             <label class="dridh-field">
               <span class="dridh-field__label">Key variable</span>
               <ui.TextInput value={keyEnv()} onInput={setKeyEnv} label="Key variable" placeholder="MY_GATEWAY_KEY" size="large" class="dridh-wide dridh-mono" />

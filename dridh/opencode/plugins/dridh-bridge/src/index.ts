@@ -535,6 +535,24 @@ export default Plugin.define({
             }
           } catch { /* the call stands; its result is simply not evidence */ }
         })() : undefined
+        // The person answered a question in the conversation: when it is Dridh's own research brief question, their
+        // answer is their decision (OpenCode's question tool is answered by the person, never by the agent). Dridh
+        // records it, source CHAT, and the agent is told what was recorded so it can go on in the same turn.
+        const briefAnswer = input.tool === "question" && input.status === "completed" && (input.agent === RESEARCHER || input.agent === "dridh/coordinator") ? (async () => {
+          const result = input.result as { output?: { answers?: unknown }; metadata?: { answers?: unknown }; content?: unknown }
+          const answers = result?.metadata?.answers ?? result?.output?.answers
+          const questions = (input.input as { questions?: unknown } | undefined)?.questions
+          try {
+            const reply = await client.call("hook.brief_answer", { agent: input.agent, session_id: input.sessionID, questions, answers },
+              { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 20_000 })
+            for (const r of (reply?.recorded ?? []) as { session_id: string; revision: number; decision: string; state: string; note?: string }[]) {
+              const said = r.decision === "AGREED" ? `agreed; ${r.session_id} is now ${r.state}: hand it to the Researcher to start gathering evidence`
+                : r.decision === "CANCELLED" ? `cancelled; ${r.session_id} is closed and nothing is gathered`
+                : `a change was asked (${r.note ?? ""}); have the Researcher propose a revised brief`
+              ;(input as { result: unknown }).result = appendNote(result as never, `\n\n[Dridh recorded the person's answer: brief revision ${r.revision} ${said}.]`)
+            }
+          } catch { /* the answer stands in the conversation; the panel still offers the decision */ }
+        })() : undefined
         const begin = started.get(input.id)
         started.delete(input.id)
         const value = input.input && typeof input.input === "object" ? (input.input as Record<string, unknown>) : {}
@@ -548,7 +566,7 @@ export default Plugin.define({
           ...(typeof value.operation === "string" && input.tool.startsWith("dridh_") ? { operation: value.operation.slice(0, 80) } : {}),
           input_sha256: createHash("sha256").update(JSON.stringify(input.input ?? null)).digest("hex"),
         }, { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 10_000 }))
-        return capture  // an MCP result waits for its evidence note; every other call returns at once
+        return capture ?? briefAnswer  // an MCP result waits for its evidence note, a brief answer for its record; others return at once
       }),
     ]
 

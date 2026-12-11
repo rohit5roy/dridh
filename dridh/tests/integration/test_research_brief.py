@@ -160,3 +160,44 @@ def test_the_commands_refuse_an_agent_and_work_for_a_person(project) -> None:
     assert agreed.returncode == 0, agreed.stdout + agreed.stderr
     with StateStore(project.state_db, project.workspace_id) as store:
         assert sessions.get(store.read(), session)["state"] == "OPEN"
+
+
+def answer_in_chat(info, questions, answers, agent: str = "dridh/coordinator") -> dict:
+    request = {"protocol_version": 1, "request_id": str(uuid.uuid4()), "workspace_root": str(info.project_root),
+               "operation": "hook.brief_answer", "payload": {"agent": agent, "session_id": "ses_coordinator_0001",
+                                                              "questions": questions, "answers": answers},
+               "caller": {"source": "plugin", "agent": agent, "session_id": "ses_coordinator_0001"}}
+    return handle_request(json.dumps(request)).model_dump()
+
+
+def test_the_person_answers_the_brief_in_the_conversation_and_dridh_records_it(project) -> None:
+    session = call(project, "research.start", {"question": "q?", "mode": "codebase"})["data"]["session_id"]
+    recorded = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]
+    asked = recorded["ask"]["questions"][0]
+    assert [o["label"] for o in asked["options"]] == ["Start research", "Change the brief", "Cancel research"]
+    assert asked["question"].startswith(f"{session}, brief revision 1: What refund subtracts")
+    # A reworded question is not Dridh's: nothing is recorded, whatever the answer.
+    reworded = [{**asked, "question": asked["question"].replace("Start the research", "Shall we begin")}]
+    assert answer_in_chat(project, reworded, [["Start research"]])["data"]["recorded"] == []
+    # Dridh's exact question, answered by the person: agreed, source CHAT, the session opens.
+    done = answer_in_chat(project, [asked], [["Start research"]])["data"]["recorded"]
+    assert done == [{"session_id": session, "revision": 1, "decision": "AGREED", "note": None, "state": "OPEN"}]
+    with StateStore(project.state_db, project.workspace_id) as store:
+        assert brief.current(store.read(), session)["decision"]["source"] == "CHAT"
+        assert brief.ask(store.read(), session) is None  # answered: nothing more to ask
+
+
+def test_a_typed_answer_asks_for_that_change_and_a_new_revision_is_asked_again(project) -> None:
+    session = call(project, "research.start", {"question": "q?", "mode": "codebase"})["data"]["session_id"]
+    asked = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]["ask"]["questions"][0]
+    done = answer_in_chat(project, [asked], [["Also check the webhook retries"]])["data"]["recorded"]
+    assert done[0]["decision"] == "CHANGES_ASKED" and done[0]["note"] == "Also check the webhook retries"
+    again = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]["ask"]["questions"][0]
+    assert again["question"].startswith(f"{session}, brief revision 2:")
+    assert answer_in_chat(project, [asked], [["Start research"]])["data"]["recorded"] == []  # the old revision's question
+
+
+def test_only_the_coordinator_or_researcher_conversation_counts(project) -> None:
+    session = call(project, "research.start", {"question": "q?", "mode": "codebase"})["data"]["session_id"]
+    asked = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]["ask"]["questions"][0]
+    assert answer_in_chat(project, [asked], [["Start research"]], agent="dridh/ideator")["data"]["recorded"] == []

@@ -36,6 +36,13 @@ OPENCODE_GATEWAY_HOSTS = ("opencode.ai",)
 DEFAULT_PROVIDER_NAME = "opencode"
 MAX_OPENAI_ANSWER_CHARS = 20_000
 DEFAULT_BASE_URL = "https://opencode.ai"
+# Where the built-in SystemOne provider finds its key, in order: Dridh's own variable, the OpenCode provider credential,
+# and OPENCODE_API_KEY, the name OpenCode itself uses for its key.
+BUILTIN_KEY_ENVS = ("DRIDH_JEV_API_KEY", "OPENCODE_PROVIDER_CREDENTIAL", "OPENCODE_API_KEY")
+
+
+def builtin_key() -> str | None:
+    return next((os.environ[name] for name in BUILTIN_KEY_ENVS if os.environ.get(name)), None)
 DEFAULT_MODEL = "jev-1.13-free"
 QUESTION_TYPES = frozenset({"noul", "choice", "score"})
 MAX_STATE_CHARS = 4000
@@ -210,11 +217,11 @@ class JevClient:
         self.kind = kind
         self.name = name
         configured = base_url if base_url is not None else os.environ.get("DRIDH_JEV_URL")
-        if not configured and kind == "systemone" and (api_key or os.environ.get("DRIDH_JEV_API_KEY") or os.environ.get("OPENCODE_PROVIDER_CREDENTIAL")):
+        if not configured and kind == "systemone" and (api_key or builtin_key()):
             configured = DEFAULT_BASE_URL
         self.base_url, self.address_notes = normalise_address(configured, kind)
         self.model = model
-        self.api_key = api_key if api_key is not None else (os.environ.get("DRIDH_JEV_API_KEY") or os.environ.get("OPENCODE_PROVIDER_CREDENTIAL"))
+        self.api_key = api_key if api_key is not None else builtin_key()
         raw_timeout = timeout_seconds if timeout_seconds is not None else float(os.environ.get("DRIDH_JEV_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS))
         if not 0 < raw_timeout <= MAX_TIMEOUT_SECONDS:
             raise DridhError(

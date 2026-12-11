@@ -41,6 +41,7 @@ from dridh.config.dridh_yaml import (
     user_config_path,
 )
 from dridh.jev.client import (
+    BUILTIN_KEY_ENVS,
     DEFAULT_BASE_URL,
     DEFAULT_MODEL,
     DEFAULT_PROVIDER_NAME,
@@ -52,7 +53,6 @@ from dridh.jev.client import (
 )
 from dridh.workspace.layout import WorkspaceInfo
 
-BUILTIN_KEY_ENVS = ("DRIDH_JEV_API_KEY", "OPENCODE_PROVIDER_CREDENTIAL")
 MODELS_TIMEOUT_SECONDS = 10.0
 MAX_MODELS = 400
 UNREACHABLE_AFTER = 3  # consecutive evaluations the first provider failed before the person is asked
@@ -222,7 +222,7 @@ def draft_spec(preset: str, *, base_url: str | None = None, model: str | None = 
 
 
 def builtin_spec() -> ProviderSpec:
-    """OpenCode SystemOne as configured today: DRIDH_JEV_URL, DRIDH_JEV_MODEL, DRIDH_JEV_API_KEY / OPENCODE_PROVIDER_CREDENTIAL."""
+    """OpenCode SystemOne as configured today: DRIDH_JEV_URL, DRIDH_JEV_MODEL, and a key from BUILTIN_KEY_ENVS."""
     url = os.environ.get("DRIDH_JEV_URL")
     has_key = any(os.environ.get(name) for name in BUILTIN_KEY_ENVS)
     base = url or (DEFAULT_BASE_URL if has_key else None)
@@ -361,6 +361,9 @@ def probe(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None, timeo
     """One real round trip with sample text only. Never raises; says what happened in words a person can act on.
     ``timeout`` caps each attempt (a health check should not wait the full default)."""
     started = time.monotonic()
+    if not spec.base_url and spec.builtin:  # the built-in SystemOne has its address; what it lacks is a key
+        return {"ok": False, "status": "KEY_MISSING", "latency_ms": 0,
+                "detail": f"OpenCode SystemOne needs a key: set one of {', '.join(BUILTIN_KEY_ENVS)}.", **spec.public()}
     if not spec.base_url:
         return {"ok": False, "status": "NOT_CONFIGURED", "latency_ms": 0, "detail": "No address is set for this provider.", **spec.public()}
     key = spec.key_status()

@@ -117,9 +117,14 @@ Session start, and what starts what:
   `disclosure`; never call a model "fully local" unless the disclosure says "Declared fully local — not independently
   verified"). Then hand the session to the Researcher with the `subagent` tool: `agent: "dridh/researcher"`, a short
   `description`, and a `prompt` naming the session ("Investigate research session RS-NNN: …" with the question and
-  anything the person said about scope). The Researcher first proposes a research brief and waits for the person to
-  agree it (Start research in the panel, or `dridh research agree RS-NNN`); tell the person that is the next step. It
-  is one of two subagents you may start. When the Researcher comes back having generated a dossier (its result, or
+  anything the person said about scope). The Researcher first proposes a research brief and stops. Then ask the person in the conversation:
+  `research.status {session_id}` returns `ask` while a brief waits; call the `question` tool with exactly that input
+  (its header, question and three options, unchanged: Dridh records the person's answer only for its own question).
+  Dridh adds a note to the answer saying what it recorded. Agreed: hand the session to the Researcher again at once
+  ("The brief of RS-NNN is agreed: do the research …"). A change asked: hand it back with the person's words to
+  propose a revised brief, then ask again. Cancelled: say so in one line. If the question could not be asked (a run
+  without a person), tell them to choose Start research in the panel or run `dridh research agree RS-NNN`. The
+  Researcher is one of two subagents you may start. When the Researcher comes back having generated a dossier (its result, or
   `research.status` shows `IN_REVIEW` and no report for that revision), start the Report Writer with the `subagent`
   tool: `agent: "dridh/reporter"`, a prompt naming the session ("Write the report for research session RS-NNN"). It
   writes the readable report from the dossier; then tell the person the report and the dossier are ready to read and

@@ -25,7 +25,7 @@ from dridh.common.errors import DridhError, ErrorCode
 
 HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event", "hook.research_event",
                              "hook.research_reconcile", "hook.research_model",
-                             "hook.mcp_check", "hook.mcp_capture"})
+                             "hook.mcp_check", "hook.mcp_capture", "hook.brief_answer"})
 MAX_CONTEXT_CHARS = 1400
 SETUP_QUESTION = "Set up Dridh here: is this a new codebase or an existing repository?"
 SETUP_CONTEXT = (
@@ -156,6 +156,8 @@ def dispatch_hook(request: Any) -> dict[str, Any]:
             return _research_model(request, payload, session_id)
         if request.operation in ("hook.mcp_check", "hook.mcp_capture"):
             return _mcp(request, payload, agent, session_id)
+        if request.operation == "hook.brief_answer":
+            return _brief_answer(request, payload, agent)
     except DridhError as exc:
         if exc.code is ErrorCode.VALIDATION_FAILED:
             raise
@@ -163,6 +165,21 @@ def dispatch_hook(request: Any) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - a hook must never disturb the OpenCode session
         return {"recorded": False, "text": "", "reason": type(exc).__name__}
     raise DridhError(ErrorCode.VALIDATION_FAILED, "Unknown hook operation.")
+
+
+def _brief_answer(request: Any, payload: dict[str, Any], agent: str) -> dict[str, Any]:
+    """The person answered a research brief question in the conversation (OpenCode's `question` tool, which only the
+    person can answer): record it as their decision, source CHAT. Only Dridh's own question for a waiting revision counts."""
+    from dridh.research import brief
+    from dridh.state.store import StateStore
+
+    if agent not in ("dridh/coordinator", "dridh/researcher"):
+        return {"recorded": []}
+    info = _workspace(request)
+    if info is None:
+        return {"recorded": []}
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        return {"recorded": brief.answer(connection, payload.get("questions"), payload.get("answers"))}
 
 
 def _mcp(request: Any, payload: dict[str, Any], agent: str, session_id: str | None) -> dict[str, Any]:

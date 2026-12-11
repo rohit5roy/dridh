@@ -239,3 +239,14 @@ def test_an_invalid_key_is_never_echoed_in_the_error(workspace) -> None:
     with pytest.raises(DridhError) as caught:
         load_config(workspace.root / CONFIG_FILENAME)
     assert "in-it-secret" not in str(caught.value) + "".join(caught.value.details)
+
+
+def test_the_builtin_systemone_reads_opencodes_own_key_name_and_says_when_none_is_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("DRIDH_JEV_URL", "DRIDH_JEV_API_KEY", "OPENCODE_PROVIDER_CREDENTIAL", "OPENCODE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    missing = providers.probe(providers.builtin_spec())
+    assert missing["status"] == "KEY_MISSING" and "OPENCODE_API_KEY" in missing["detail"] and "address" not in missing["detail"]
+    monkeypatch.setenv("OPENCODE_API_KEY", KEY)
+    spec = providers.builtin_spec()
+    assert spec.base_url == "https://opencode.ai" and spec.key_status() == "found"
+    assert JevClient(model="jev-1.13-free").base_url == "https://opencode.ai"

@@ -39,6 +39,39 @@ export default Plugin.define({
       if (session?.directory) void probe(session.directory)
     })
 
+    // When research needs the person (a brief to agree, a comparison to confirm, a dossier to decide), open the
+    // Research tab beside the session, once for each new thing, even when the side panel is closed: the panel's own
+    // alerts cannot reach a person who has not opened it. Dridh's stamp is read first; its state only when it changed.
+    const opened = new Set<string>()
+    const stamps: Record<string, string> = {}
+    let busy = false
+    const watch = async () => {
+      const session = ctx.sessions.current()
+      if (busy || !session?.directory || !known()[session.directory]) return
+      busy = true
+      try {
+        const stamped = readReply(await desk.read({ project: session.directory, args: ["ui", "stamp"] }))
+        const stamp = stamped.ok ? JSON.stringify(stamped.data) : ""
+        if (stamps[session.directory] === stamp) return
+        stamps[session.directory] = stamp
+        const read = readReply(await desk.read({ project: session.directory, args: ["ui", "state"] }))
+        const state = (read.ok ? read.data : undefined) as
+          { research?: { sessions?: { session_id: string; needs_you?: { kind: string; title: string; detail?: string }[] }[] } } | undefined
+        for (const row of state?.research?.sessions ?? []) {
+          const need = (row.needs_you ?? [])[0]
+          if (!need) continue
+          const key = `${session.directory}|${row.session_id}|${need.kind}|${need.detail ?? ""}`
+          if (opened.has(key)) continue
+          opened.add(key)
+          ctx.layout.open(`${ctx.id}:${RESEARCH_TAB}`, session)
+          ctx.toast.show({ title: `Research ${row.session_id}: ${need.title}`, description: need.detail ?? "Open the Research tab to answer.", variant: "default" })
+          break
+        }
+      } catch { /* the next tick tries again */ } finally { busy = false }
+    }
+    const timer = setInterval(() => void watch(), 3000)
+    void timer
+
     ctx.add(Panel, {
       id: TAB,
       region: "side",

@@ -14,7 +14,7 @@ from __future__ import annotations
 SESSION_STATES = ("BRIEFING", "OPEN", "PAUSED", "IN_REVIEW", "APPROVED", "REJECTED", "CLOSED")  # BRIEFING: schema 22
 EVIDENCE_TYPES = ("CODE", "WEB", "MCP", "BROWSER")  # MCP and BROWSER: schema 22
 BRIEF_DECISIONS = ("AGREED", "CHANGES_ASKED", "CANCELLED")
-DECISION_SOURCES = ("CLI", "TUI", "DESKTOP", "AUTO", "TEST")
+DECISION_SOURCES = ("CLI", "TUI", "DESKTOP", "CHAT", "AUTO", "TEST")
 FINDING_TAG_KINDS = ("option", "criterion", "component", "step", "theme")
 FINDING_RELATIONS = ("causes", "contradicts", "supports", "supersedes")
 SOURCE_TIERS = ("owner", "standard", "third_party", "community", "code", "person")

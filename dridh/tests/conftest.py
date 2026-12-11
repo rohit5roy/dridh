@@ -76,3 +76,15 @@ def research_brief_auto():  # type: ignore[no-untyped-def]
         os.environ.pop("DRIDH_RESEARCH_BRIEF", None)
     else:
         os.environ["DRIDH_RESEARCH_BRIEF"] = saved
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_ambient_opencode_key():  # type: ignore[no-untyped-def]
+    """OPENCODE_API_KEY is one of the names the built-in Jev provider reads. A key in the environment running the tests
+    must not decide what they see; a test that needs one sets it itself. Restored when the session ends."""
+    import os
+
+    saved = os.environ.pop("OPENCODE_API_KEY", None)
+    yield
+    if saved is not None:
+        os.environ["OPENCODE_API_KEY"] = saved
