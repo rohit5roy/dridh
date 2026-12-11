@@ -217,6 +217,19 @@ def _planner_testing(user_text: str) -> dict:
     }
 
 
+def _route(text: str) -> re.Match | None:
+    """The scripted choices after the first "ROUTE:", decoded as one JSON object wherever it ends: OpenCode or the
+    plugin may add text after the person's message (the research context, for one), so it need not end the message."""
+    start = text.find("ROUTE:{")
+    if start < 0:
+        return None
+    try:
+        _, end = json.JSONDecoder(strict=False).raw_decode(text, start + len("ROUTE:"))
+    except ValueError:
+        return None
+    return re.compile(r"ROUTE:(\{.*\})", re.S).fullmatch(text, start, end)
+
+
 def decide(request: dict) -> dict:
     messages = request.get("messages", [])
     if not request.get("tools"):
@@ -237,7 +250,7 @@ def decide(request: dict) -> dict:
     _state["last_result"] = last_result[:300]
     _state["results"] = [_text(r)[:600] for r in results]
 
-    route = re.search(r"ROUTE:(\{.*\})\s*$", user_text, re.S)
+    route = _route(user_text)
     packed = re.search(r"ROUTE64:([A-Za-z0-9+/=]+)", user_text)  # a script inside another (a subagent's prompt), base64
     if packed and route is None:  # the Coordinator's own message carries it too, inside its plain ROUTE
         import base64

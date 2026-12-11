@@ -681,7 +681,7 @@ def main() -> int:
             raise Failed("no Resume button on the stopped session's card")
         click(resume, 4)
         resumed = research_state(ids["stopped"])
-        step("24-research-resumed", resumed == ("Open", ["stop", "close"]), f"{ids['stopped']} after Resume: {resumed}")
+        step("24-research-resumed", resumed == ("Open", ["stop", "change", "close"]), f"{ids['stopped']} after Resume: {resumed}")
 
         words = card_in_view(ids["stopped"])  # resumed, it moved from the paused sessions to the open ones
         heading = word_at(ids["stopped"], words=words)
@@ -690,7 +690,7 @@ def main() -> int:
             raise Failed("no Stop button under the resumed session")
         click(stop, 4)
         stopped_again = research_state(ids["stopped"])
-        step("25-research-stopped", stopped_again == ("Stopped by you", ["resume", "close"]), f"after Stop: {stopped_again}")
+        step("25-research-stopped", stopped_again == ("Stopped by you", ["resume", "change", "close"]), f"after Stop: {stopped_again}")
 
         words = card_in_view(ids["stopped"])  # stopped again, it moved back
         heading = word_at(ids["stopped"], words=words)
@@ -706,7 +706,7 @@ def main() -> int:
         else:
             keys("Escape", wait=2)
         kept = research_state(ids["stopped"])
-        step("26a-research-kept", not dialog_open() and kept == ("Stopped by you", ["resume", "close"]),
+        step("26a-research-kept", not dialog_open() and kept == ("Stopped by you", ["resume", "change", "close"]),
              f"dialog closed {not dialog_open()}; {ids['stopped']} kept: {kept}")
 
         seen = bring_into_view(r"Jev review.*advice", r"Request changes")  # the in-review card, all on one screen
