@@ -184,3 +184,13 @@ test("research.start carries the Coordinator's model from OpenCode, never one th
     assert.equal(data.payload.caller_model, undefined, "only the calling session's own model")
   } finally { await stop() }
 })
+
+test("MCP tools are told apart from OpenCode's and Dridh's own, and a captured result tells the Researcher its evidence ID", async () => {
+  const { isMcpTool, resultText, appendNote } = plugin
+  for (const tool of ["browse_navigate", "team_notes_search", "context_7_resolve_library_id"]) assert.equal(isMcpTool(tool), true, tool)
+  for (const tool of ["dridh_research", "dridh_code", "dridh_bridge", "read", "grep", "glob", "question", "bash", "webfetch"]) assert.equal(isMcpTool(tool), false, tool)
+  assert.equal(resultText({ content: [{ type: "text", text: "a" }, { type: "text", text: "b" }] }), "a\nb")
+  assert.equal(resultText({ output: { title: "x" } }), '{"title":"x"}')
+  assert.deepEqual(appendNote({ content: "page" }, " [EV-001]"), { content: "page [EV-001]" })
+  assert.equal(appendNote({ content: [{ type: "text", text: "page" }] }, " [EV-001]").content.at(-1).text, " [EV-001]")
+})

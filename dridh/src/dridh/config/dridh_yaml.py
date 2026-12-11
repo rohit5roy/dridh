@@ -384,6 +384,17 @@ class ResearchModelDeclaration(BaseModel):
     proxy: bool | None = None
 
 
+class ResearchMcpConfig(BaseModel):
+    """MCP servers and the browser for research (research/mcp.py). ``read_only`` lists tools, as ``server.tool``, the
+    person knows only read; ``deny`` refuses tools even when they read."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    read_only: list[str] = Field(default_factory=list)
+    deny: list[str] = Field(default_factory=list)
+
+
 class ResearchConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -395,6 +406,7 @@ class ResearchConfig(BaseModel):
     # wait: a new session starts with a brief the person agrees before any evidence is gathered (the default).
     # auto: the brief is still recorded and shown, but agreed at once.
     brief: Literal["wait", "auto"] = "wait"
+    mcp: ResearchMcpConfig = Field(default_factory=ResearchMcpConfig)
 
 
 class DridhConfig(BaseModel):

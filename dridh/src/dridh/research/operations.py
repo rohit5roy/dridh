@@ -18,6 +18,7 @@ import json
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
+from dridh.research.sessions import SOURCES as _SOURCES
 
 SESSION = {"type": "string", "pattern": "^RS-[0-9]{3,}$", "description": "The research session, RS-NNN."}
 EXCERPT_REF = {"type": "string", "pattern": "^EV-[0-9]{3,}(@[0-9]+)?(\\.[0-9]+)?$",
@@ -69,7 +70,7 @@ OPERATIONS: dict[str, dict[str, Any]] = {
         "Open a session for a question. Only on the person's explicit request.",
         {"question": TEXT, "mode": {"enum": ["codebase", "problem", "build_vs_buy", "comparison", "technology", "feasibility",
                                              "market", "competitive"]},
-         "sources": {"type": "array", "items": {"enum": ["code", "web"]}}, "new": {"type": "boolean"}},
+         "sources": {"type": "array", "items": {"enum": list(_SOURCES)}}, "new": {"type": "boolean"}},
         ["question", "mode"], {"question": "Why do refunds sometimes post twice?", "mode": "problem"}),
     "research.status": _op("Where a session stands; without session_id, every session of this project.",
                            {"session_id": SESSION}, [], {"session_id": "RS-001"}),
@@ -116,6 +117,11 @@ OPERATIONS: dict[str, dict[str, Any]] = {
         ["session_id", "found", "left"],
         {"session_id": "RS-001", "found": "Refunds are retried by the queue worker without a key (F-002).",
          "left": "How to stop duplicates (Q3).", "question": "Q2"}),
+    "research.excerpt": _op(
+        "Quote sentences, word for word, from an MCP or browser capture Dridh made of a tool's result, so findings can cite them.",
+        {"session_id": SESSION, "evidence_id": EXCERPT_REF, "excerpts": {"type": "array", "minItems": 1, "items": TEXT}},
+        ["session_id", "evidence_id", "excerpts"],
+        {"session_id": "RS-001", "evidence_id": "EV-014", "excerpts": ["Agents can drive the browser through the WebDriver BiDi protocol."]}),
     "research.finding.tag": _op(
         "Say what a finding is about, so the report can group it: an option, a criterion, a component, a step, a theme.",
         {"session_id": SESSION, "finding_id": {"type": "string", "pattern": "^F-[0-9]{3,}$"},

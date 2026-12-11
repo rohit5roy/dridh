@@ -77,6 +77,28 @@ export const DECISION_COMMAND =
 export const DECISION_REFUSED_MESSAGE =
   "Agents cannot record approvals, releases or other decisions. Tell the person which Dridh command to run in their terminal."
 
+/** A tool that is neither OpenCode's own nor Dridh's: an MCP server's (OpenCode names them <server>_<tool>). */
+const RESEARCH_OWN_TOOLS = new Set(["dridh_research", "dridh_code", "read", "glob", "grep", "question"])
+export function isMcpTool(tool: string): boolean {
+  return !RESEARCH_OWN_TOOLS.has(tool) && !tool.startsWith("dridh_") && tool.includes("_")
+}
+
+/** The text of a tool result, whatever its shape. */
+export function resultText(result: { output?: unknown; content?: unknown } | undefined): string {
+  if (!result) return ""
+  if (typeof result.content === "string") return result.content
+  if (Array.isArray(result.content)) return result.content.map((c: { text?: unknown }) => (typeof c?.text === "string" ? c.text : "")).join("\n")
+  if (typeof result.output === "string") return result.output
+  return result.output === undefined ? "" : JSON.stringify(result.output)
+}
+
+/** The same result with a note added at the end of its text. */
+export function appendNote<T extends { content?: unknown }>(result: T, note: string): T {
+  if (typeof result?.content === "string") return { ...result, content: result.content + note }
+  if (Array.isArray(result?.content)) return { ...result, content: [...result.content, { type: "text", text: note }] }
+  return { ...result, content: resultText(result as never) + note }
+}
+
 export function isDecisionCommand(tool: string, input: unknown): boolean {
   if (!(SHELL_TOOLS as readonly string[]).includes(tool) || !input || typeof input !== "object") return false
   const command = (input as Record<string, unknown>).command
@@ -467,6 +489,21 @@ export default Plugin.define({
         if (!isDridh(input.agent)) return
         markDridh(input.sessionID, input.agent)
         if (isDecisionCommand(input.tool, input.input)) throw new Error(DECISION_REFUSED_MESSAGE)
+        // MCP tools (and OpenCode Browse) for the Researcher: Dridh decides every call, whatever the model attempts. The
+        // server must be named in the agreed brief and the tool must only read (research/mcp.py).
+        if (input.agent === RESEARCHER && isMcpTool(input.tool)) {
+          return (async () => {  // only an MCP call waits for Dridh; every other check stays synchronous
+            let verdict: { allowed?: boolean; reason?: string; recovery?: string } = {}
+            try {
+              verdict = await client.call("hook.mcp_check", { agent: input.agent, session_id: input.sessionID, tool: input.tool },
+                { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 15_000 })
+            } catch (error) {
+              throw new Error(`Dridh could not check this tool, so it is refused: ${(error as Error).message}`)
+            }
+            if (!verdict?.allowed) throw new Error([verdict?.reason ?? "Refused by Dridh.", verdict?.recovery].filter(Boolean).join(" "))
+            started.set(input.id, Date.now())
+          })()
+        }
         if (isCodeSearch(input.tool, input.input)) searched.add(input.sessionID)
         else if ((TEXT_SEARCH_TOOLS as readonly string[]).includes(input.tool) && !searched.has(input.sessionID)) {
           // Code Reacher first: refused once per session, until the agent has searched with dridh_code (also when the
@@ -484,6 +521,20 @@ export default Plugin.define({
       }),
       await ctx.tool.hook("execute.after", (input) => {
         if (!isDridh(input.agent)) return
+        // The result of an allowed MCP call becomes evidence: Dridh stores and hashes it, and the Researcher is told
+        // its ID so it can quote from it (research.excerpt). Findings cite those excerpts, never the conversation.
+        const capture = input.agent === RESEARCHER && isMcpTool(input.tool) && input.status === "completed" ? (async () => {
+          const result = input.result as { output?: unknown; content?: unknown; metadata?: unknown }
+          const text = resultText(result)
+          try {
+            const captured = await client.call("hook.mcp_capture", { agent: input.agent, session_id: input.sessionID, tool: input.tool,
+              arguments: input.input, output: text }, { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 20_000 })
+            if (captured?.captured) {
+              const note = `\n\n[Dridh captured this result as ${captured.evidence_id} (${captured.type}). To rely on it, quote sentences from it with research.excerpt {session_id, evidence_id: "${captured.evidence_id}", excerpts: [...]}.]`
+              ;(input as { result: unknown }).result = appendNote(result, note)
+            }
+          } catch { /* the call stands; its result is simply not evidence */ }
+        })() : undefined
         const begin = started.get(input.id)
         started.delete(input.id)
         const value = input.input && typeof input.input === "object" ? (input.input as Record<string, unknown>) : {}
@@ -497,6 +548,7 @@ export default Plugin.define({
           ...(typeof value.operation === "string" && input.tool.startsWith("dridh_") ? { operation: value.operation.slice(0, 80) } : {}),
           input_sha256: createHash("sha256").update(JSON.stringify(input.input ?? null)).digest("hex"),
         }, { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 10_000 }))
+        return capture  // an MCP result waits for its evidence note; every other call returns at once
       }),
     ]
 

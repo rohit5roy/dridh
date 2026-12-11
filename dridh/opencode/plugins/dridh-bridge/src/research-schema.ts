@@ -20,6 +20,7 @@ export const RESEARCH_INPUT_SCHEMA = {
         "research.estimate",
         "research.evidence.get",
         "research.evidence.view",
+        "research.excerpt",
         "research.finding.link",
         "research.finding.record",
         "research.finding.tag",
@@ -751,6 +752,37 @@ export const RESEARCH_INPUT_SCHEMA = {
             "session_id"
           ],
           "title": "research.evidence.view",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Quote sentences, word for word, from an MCP or browser capture Dridh made of a tool's result, so findings can cite them.",
+          "properties": {
+            "evidence_id": {
+              "description": "Evidence Dridh issued: an excerpt EV-NNN.k (optionally EV-NNN@revision.k).",
+              "pattern": "^EV-[0-9]{3,}(@[0-9]+)?(\\.[0-9]+)?$",
+              "type": "string"
+            },
+            "excerpts": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "session_id": {
+              "description": "The research session, RS-NNN.",
+              "pattern": "^RS-[0-9]{3,}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "session_id",
+            "evidence_id",
+            "excerpts"
+          ],
+          "title": "research.excerpt",
           "type": "object"
         },
         {
@@ -1553,8 +1585,9 @@ export const RESEARCH_INPUT_SCHEMA = {
             "sources": {
               "items": {
                 "enum": [
+                  "web",
                   "code",
-                  "web"
+                  "provided"
                 ]
               },
               "type": "array"
@@ -1608,4 +1641,4 @@ export const RESEARCH_INPUT_SCHEMA = {
 } as const
 
 /** One line per operation: its required | optional fields and what it does. */
-export const RESEARCH_REFERENCE: string = "research.brief {session_id, brief}: Propose the research brief (and later a change of course). The person agrees before any evidence is gathered.\nresearch.calculate {session_id, record | dry_run}: Dridh computes a number from inputs and a formula; never supply the result.\nresearch.capabilities {}: What research is possible here: kinds, sources, budgets, templates.\nresearch.capture {session_id | url, excerpts, discovery_id, github}: Capture a web page (excerpts must appear word for word) or a repository's metadata (github).\nresearch.capture_code {session_id, path, excerpts | lines, repository}: Capture code lines you will cite; each excerpt becomes EV-NNN.k.\nresearch.checkpoint {session_id, found, left | proposal, question}: A progress note at a checkpoint (each sub-question answered, half the budget): found so far, what is left.\nresearch.code.call_paths {session_id, symbol | direction, depth, repository}: Capture a symbol and its callers or callees as evidence.\nresearch.comparison.define {session_id, comparison | dry_run}: Propose a comparison (options, criteria, weights summing to 100, assumptions); the person confirms it.\nresearch.comparison.map {session_id, cells | dry_run}: Fill the evidence map: one cell per option and criterion.\nresearch.comparison.score {session_id}: Score the confirmed comparison (Dridh computes it).\nresearch.contradiction.record {session_id, description, sides}: Record a contradiction: two or more sides, each citing excerpts.\nresearch.estimate {session_id, estimate}: One estimate with named scenarios (low, mid, high), each a calculation in the same unit; supersede an older one.\nresearch.evidence.get {evidence_id | revision}: Read one captured excerpt back.\nresearch.evidence.view {session_id}: Evidence of a session, for review.\nresearch.finding.link {session_id, from, to, relation}: Relate two findings: one causes, contradicts, supports or supersedes the other (draws the cause chain).\nresearch.finding.record {session_id, claim, classification | evidence, claim_kind, support, question, reasoning, why_unverified, contradiction_id, limitations, assumptions, numbers, scope, dry_run}: Record one finding, checked on write.\nresearch.finding.tag {session_id, finding_id, tags}: Say what a finding is about, so the report can group it: an option, a criterion, a component, a step, a theme.\nresearch.finding.withdraw {session_id, finding_id, reason}: Withdraw a finding, with the reason.\nresearch.generate {session_id, sections}: Generate the dossier from the recorded work and these written sections.\nresearch.git.history {session_id | path, text, change, limit, repository}: Find commits by file, message text or a changed string, and capture them.\nresearch.handoff.context {feature}: Accepted findings for a feature.\nresearch.handoff.link {session_id, feature}: Link an approved session to a feature.\nresearch.pause {session_id | unanswered}: Pause the session because what is left cannot be answered.\nresearch.plan {session_id, plan}: Record the plan (a new revision).\nresearch.report.context {session_id}: The report agent's input: the dossier at its latest revision, the parts its kind needs, and the rules.\nresearch.report.write {session_id, synthesis}: The report agent's synthesis; Dridh checks it against the dossier revision and composes the report.\nresearch.review.respond {session_id, responses | review_id}: Answer Jev's advisory concerns: ADDRESSED or DISAGREE, with a note.\nresearch.search {session_id, query | limit, filters}: Ask the configured search provider; returns a discovery record D-NNN (never citable).\nresearch.source.tier {session_id, evidence_id, tier}: Say what kind of source a capture is, so the report groups sources: the owner's own documentation, a standard, third-party data, a community forum, code, or a person.\nresearch.start {question, mode | sources, new}: Open a session for a question. Only on the person's explicit request.\nresearch.status { | session_id}: Where a session stands; without session_id, every session of this project.\nresearch.validate {session_id}: Check the session mechanically before generating."
+export const RESEARCH_REFERENCE: string = "research.brief {session_id, brief}: Propose the research brief (and later a change of course). The person agrees before any evidence is gathered.\nresearch.calculate {session_id, record | dry_run}: Dridh computes a number from inputs and a formula; never supply the result.\nresearch.capabilities {}: What research is possible here: kinds, sources, budgets, templates.\nresearch.capture {session_id | url, excerpts, discovery_id, github}: Capture a web page (excerpts must appear word for word) or a repository's metadata (github).\nresearch.capture_code {session_id, path, excerpts | lines, repository}: Capture code lines you will cite; each excerpt becomes EV-NNN.k.\nresearch.checkpoint {session_id, found, left | proposal, question}: A progress note at a checkpoint (each sub-question answered, half the budget): found so far, what is left.\nresearch.code.call_paths {session_id, symbol | direction, depth, repository}: Capture a symbol and its callers or callees as evidence.\nresearch.comparison.define {session_id, comparison | dry_run}: Propose a comparison (options, criteria, weights summing to 100, assumptions); the person confirms it.\nresearch.comparison.map {session_id, cells | dry_run}: Fill the evidence map: one cell per option and criterion.\nresearch.comparison.score {session_id}: Score the confirmed comparison (Dridh computes it).\nresearch.contradiction.record {session_id, description, sides}: Record a contradiction: two or more sides, each citing excerpts.\nresearch.estimate {session_id, estimate}: One estimate with named scenarios (low, mid, high), each a calculation in the same unit; supersede an older one.\nresearch.evidence.get {evidence_id | revision}: Read one captured excerpt back.\nresearch.evidence.view {session_id}: Evidence of a session, for review.\nresearch.excerpt {session_id, evidence_id, excerpts}: Quote sentences, word for word, from an MCP or browser capture Dridh made of a tool's result, so findings can cite them.\nresearch.finding.link {session_id, from, to, relation}: Relate two findings: one causes, contradicts, supports or supersedes the other (draws the cause chain).\nresearch.finding.record {session_id, claim, classification | evidence, claim_kind, support, question, reasoning, why_unverified, contradiction_id, limitations, assumptions, numbers, scope, dry_run}: Record one finding, checked on write.\nresearch.finding.tag {session_id, finding_id, tags}: Say what a finding is about, so the report can group it: an option, a criterion, a component, a step, a theme.\nresearch.finding.withdraw {session_id, finding_id, reason}: Withdraw a finding, with the reason.\nresearch.generate {session_id, sections}: Generate the dossier from the recorded work and these written sections.\nresearch.git.history {session_id | path, text, change, limit, repository}: Find commits by file, message text or a changed string, and capture them.\nresearch.handoff.context {feature}: Accepted findings for a feature.\nresearch.handoff.link {session_id, feature}: Link an approved session to a feature.\nresearch.pause {session_id | unanswered}: Pause the session because what is left cannot be answered.\nresearch.plan {session_id, plan}: Record the plan (a new revision).\nresearch.report.context {session_id}: The report agent's input: the dossier at its latest revision, the parts its kind needs, and the rules.\nresearch.report.write {session_id, synthesis}: The report agent's synthesis; Dridh checks it against the dossier revision and composes the report.\nresearch.review.respond {session_id, responses | review_id}: Answer Jev's advisory concerns: ADDRESSED or DISAGREE, with a note.\nresearch.search {session_id, query | limit, filters}: Ask the configured search provider; returns a discovery record D-NNN (never citable).\nresearch.source.tier {session_id, evidence_id, tier}: Say what kind of source a capture is, so the report groups sources: the owner's own documentation, a standard, third-party data, a community forum, code, or a person.\nresearch.start {question, mode | sources, new}: Open a session for a question. Only on the person's explicit request.\nresearch.status { | session_id}: Where a session stands; without session_id, every session of this project.\nresearch.validate {session_id}: Check the session mechanically before generating."

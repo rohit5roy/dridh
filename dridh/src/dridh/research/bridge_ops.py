@@ -29,6 +29,7 @@ ALLOWED: dict[str, frozenset[str]] = {
     "research.plan": frozenset({RESEARCHER}),
     "research.brief": frozenset({RESEARCHER}),
     "research.checkpoint": frozenset({RESEARCHER}),
+    "research.excerpt": frozenset({RESEARCHER}),
     "research.finding.tag": frozenset({RESEARCHER}),
     "research.finding.link": frozenset({RESEARCHER}),
     "research.estimate": frozenset({RESEARCHER}),
@@ -57,7 +58,7 @@ ALLOWED: dict[str, frozenset[str]] = {
 }
 RESEARCH_OPERATIONS = frozenset(ALLOWED)
 # Operations that change a session and therefore pass the execution, open-session and budget checks first.
-SESSION_WRITES = frozenset({"research.plan", "research.checkpoint", "research.finding.tag", "research.finding.link",
+SESSION_WRITES = frozenset({"research.plan", "research.checkpoint", "research.excerpt", "research.finding.tag", "research.finding.link",
                             "research.estimate", "research.source.tier", "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture",
                             "research.finding.record", "research.finding.withdraw", "research.contradiction.record",
                             "research.calculate", "research.comparison.define", "research.comparison.map", "research.comparison.score",
@@ -163,8 +164,10 @@ def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]
         raise
     dry = payload.pop("dry_run", None) is True and operation in operations.DRY_RUN_OPERATIONS
     if operation == "research.capabilities":
+        from dridh.research import mcp
+
         return {**sessions.capabilities(workspace), "disclosure": disclosure.disclosure(workspace),
-                "operations": operations.reference()}
+                "operations": operations.reference(), "mcp_servers": mcp.servers(workspace.project_root)}
 
     def _handle(connection: Any) -> dict[str, Any] | None:
         if operation == "research.start":
@@ -252,6 +255,11 @@ def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]
             if operation == "research.estimate":
                 return structure.estimate(connection, session_id, dict(payload.get("estimate") or {}), actor)
             return structure.tier(connection, session_id, str(payload.get("evidence_id", "")), str(payload.get("tier", "")), actor)
+        if operation == "research.excerpt":
+            from dridh.research import mcp
+
+            return mcp.add_excerpts(connection, workspace, session_id=session_id, evidence_id=str(payload.get("evidence_id", "")),
+                                    excerpts=[str(x) for x in payload.get("excerpts") or []], actor=actor)
         if operation == "research.checkpoint":
             from dridh.research import brief
 
