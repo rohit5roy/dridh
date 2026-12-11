@@ -518,8 +518,7 @@ reading.
 | 4. The report | 8, 5, 17 | The report step, templates per kind, diagrams from data, and the comparison confirmation as a readable page. |
 | 5. More sources | 2, 7, 3 | MCP and browser captures through Dridh; Jev settings in the panels. |
 
-Each phase is its own pull request (owner's decision). Phase 4 is the largest and the one that most changes what
-research feels like.
+All phases ship together in one pull request (owner's decision). The order above is the order of work.
 
 ## Decisions
 
@@ -528,7 +527,7 @@ The owner has settled every open question:
 - **Chat models in Jev** give advice only, with no thresholds (item 1).
 - **The brief** waits for the person by default; `research.brief: auto` is opt-in (item 18).
 - **The browser** (OpenCode Browse) is allowed per session in the brief and used whenever required, read-only (item 7).
-- **Delivery:** one pull request per phase.
+- **Delivery:** everything in one pull request (owner's decision; replaces the earlier one-per-phase choice).
 - **The report is written by a separate report agent** that sees only the recorded dossier at one revision, so it
   cannot add anything that was not recorded.
 - **Approval covers both** the report and the dossier: the decision binds both hashes, so what was read is what was
