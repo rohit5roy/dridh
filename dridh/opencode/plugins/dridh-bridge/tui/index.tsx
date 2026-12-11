@@ -1017,7 +1017,7 @@ export default Plugin.define({
             <span style={{ fg: c.muted }}>{`${r().step_shown ? ` · ${r().step_shown}` : ""}${r().dossier?.stale ? " · stale" : ""}`}</span></text>
           <text fg={c.muted}>{`  ${String(r().question).slice(0, 80)}`}</text>
           <Show when={r().explanation}><text fg={colour()}>{`  ${r().explanation}`}</text></Show>
-          <Show when={r().disclosure && ["OPEN", "PAUSED"].includes(r().state)}><text fg={c.muted}>{`  ${String(r().disclosure).slice(0, 160)}`}</text></Show>
+          <Show when={r().disclosure && ["BRIEFING", "OPEN", "PAUSED"].includes(r().state)}><text fg={c.muted}>{`  ${String(r().disclosure).slice(0, 160)}`}</text></Show>
           <Show when={r().overview}><text fg={c.muted}>{`  ${r().overview}`}</text></Show>
           <Show when={r().review?.headline}><text fg={r().review.reviewed && r().review.counts?.concerns ? c.warn : c.muted}>{`  Jev review (advice only): ${r().review.headline}`}</text></Show>
           <Show when={r().budget_shown?.text}><text fg={c.muted}>{`  ${r().budget_shown.text}`}</text></Show>

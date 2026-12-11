@@ -873,7 +873,7 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
       <Show when={r().budget_shown}>{(b) => <Meter done={Math.min(Number(b().used), Number(b().limit))} total={Number(b().limit)} unit={b().label} text={b().text} />}</Show>
       <Show when={r().overview}><p class="dridh-muted dridh-small">{r().overview}</p></Show>
       <Show when={r().review?.headline}><p class={r().review.reviewed && r().review.counts?.concerns ? "dridh-small" : "dridh-muted dridh-small"}>Jev review (advice only): {r().review.headline}</p></Show>
-      <Show when={r().disclosure && ["OPEN", "PAUSED"].includes(r().state)}><p class="dridh-muted dridh-small">{r().disclosure}</p></Show>
+      <Show when={r().disclosure && ["BRIEFING", "OPEN", "PAUSED"].includes(r().state)}><p class="dridh-muted dridh-small">{r().disclosure}</p></Show>
       <Show when={r().detail}><details class="dridh-details dridh-small"><summary>Details</summary><p class="dridh-muted">{r().detail}</p></details></Show>
       <Show when={(r().needs_you ?? [])[0]}><p class="dridh-small"><strong>Needs you:</strong> {r().needs_you[0].title}</p></Show>
       <div class="dridh-actions">

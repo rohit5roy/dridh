@@ -901,7 +901,7 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
         raise StepFailed("27-research-resumed: the other session changed")
     capture_research_start(smoke, database)
     capture_research_pauses(smoke, project.parent / f"{project.name}-pauses", dridh)
-    capture_research_live_stop(smoke, project.parent / f"{project.name}-pauses")
+    capture_research_live_stop(smoke, project.parent / f"{project.name}-pauses", dridh)
     capture_research_decisions(smoke, project.parent / f"{project.name}-decisions", dridh)
 
 
@@ -1037,7 +1037,7 @@ def capture_research_pauses(smoke: Smoke, project: Path, dridh: Path) -> None:
             raise StepFailed(f"29-research-pause-reasons: {detail!r} is not shown")
 
 
-def capture_research_live_stop(smoke: Smoke, project: Path) -> None:
+def capture_research_live_stop(smoke: Smoke, project: Path, dridh: Path) -> None:
     """Stop against a live Researcher turn (RESEARCH.md §3.2, native interruption): the Coordinator hands research to
     the Researcher (OpenCode's subagent tool); while the Researcher's turn is running, /dridh-research-stop stores the
     stop first, then asks OpenCode to interrupt that turn. The session is stopped and the turn ends interrupted."""
@@ -1052,23 +1052,33 @@ def capture_research_live_stop(smoke: Smoke, project: Path) -> None:
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(1.5)
     try:
-        _live_stop(smoke, database)
+        _live_stop(smoke, database, project, dridh)
     finally:
         if not running:
             stub.terminate()
 
 
-def _live_stop(smoke: Smoke, database: Path) -> None:
+def _live_stop(smoke: Smoke, database: Path, project: Path, dridh: Path) -> None:
     # The session this turn opens: the next after those already stored (the pause fixtures come first).
     live = f"RS-{len(query(database, 'SELECT id FROM research_session')) + 1:03d}"
+    brief = {"title": "Which payment events repeat", "restated": "Find which payment events can be delivered twice.",
+             "questions": ["Which events repeat?"], "scope": {"in": ["the payment code"], "out": []},
+             "sources": [{"kind": "code", "why": "the events are handled in this repository"}],
+             "deliverables": ["the events that repeat, with the code"], "method": "Read the payment event handlers."}
+    # As in a real session: the Researcher proposes the brief and waits; the person agrees it (below); then it plans.
+    proposes = {"calls": [{"tool": "research", "operation": "research.brief", "payload": {"session_id": live, "brief": brief}}],
+                "reply": "Brief proposed; waiting for the person."}
     researcher = {"calls": [{"tool": "research", "operation": "research.plan",
                              "payload": {"session_id": live, "plan": {"questions": ["Which events repeat?"], "method": "read the code"}}},
                             {"tool": "hold", "seconds": 240}], "reply": "Plan recorded."}
     coordinator = {"calls": [{"tool": "research", "operation": "research.start",
                               "payload": {"question": "Which payment events repeat?", "mode": "codebase", "new": True}},
-                             {"tool": "subagent", "arguments": {"agent": "dridh/researcher", "description": "Research repeats",
-                                                                "prompt": f"Investigate research session {live}. ROUTE:{json.dumps(researcher)}"}}],
-                   "reply": f"{live} is with the Researcher."}
+                             {"tool": "subagent", "arguments": {"agent": "dridh/researcher", "description": "Propose the brief",
+                                                                "prompt": f"Propose the brief for {live}. ROUTE:{json.dumps(proposes)}"}}],
+                   "reply": f"{live} waits for you to agree its brief."}
+    continues = {"calls": [{"tool": "subagent", "arguments": {"agent": "dridh/researcher", "description": "Research repeats",
+                                                              "prompt": f"Investigate research session {live}. ROUTE:{json.dumps(researcher)}"}}],
+                 "reply": f"{live} is with the Researcher."}
     keys("Escape")
     def agent() -> str:  # the agent line under the message box: "<agent> · <model>"
         lines = [line for line in screen().splitlines() if "· Scripted" in line]
@@ -1082,6 +1092,16 @@ def _live_stop(smoke: Smoke, database: Path) -> None:
     if "oordinator" not in agent():
         raise StepFailed(f"30-research-live-turn: the Dridh Coordinator could not be selected; the agent line is {agent()!r}")
     tmux("send-keys", "-t", SESSION, "-l", f"Yes, research which payment events repeat. ROUTE:{json.dumps(coordinator)}")
+    keys("Enter")
+    if not until(lambda: query(database, f"SELECT count(*) FROM research_brief WHERE session_id='{live}'") == [(1,)], 90):
+        raise StepFailed(f"30-research-live-turn: the Researcher did not propose a brief; states {query(database, 'SELECT id, state FROM research_session')}")
+    agreed = subprocess.run([str(dridh), "research", "agree", live, "--by", REVIEWER, "--project", str(project)],  # noqa: S603
+                            capture_output=True, text=True, timeout=60, check=False)
+    if agreed.returncode != 0 or research_state(database, live)[0] != "OPEN":
+        raise StepFailed(f"30-research-live-turn: agreeing the brief failed: {agreed.stdout[-300:]} {agreed.stderr[-300:]}")
+    if not until(lambda: "waits for you to agree its brief" in screen(), 60):  # the Coordinator's turn has ended
+        raise StepFailed("30-research-live-turn: the Coordinator did not finish its turn after the brief was proposed")
+    tmux("send-keys", "-t", SESSION, "-l", f"I agreed the brief; go on. ROUTE:{json.dumps(continues)}")
     keys("Enter")
     if not until(lambda: query(database, f"SELECT count(*) FROM research_plan WHERE session_id='{live}'") == [(1,)], 120):
         raise StepFailed(f"30-research-live-turn: the Researcher did not record its plan; states {query(database, 'SELECT id, state FROM research_session')}")
