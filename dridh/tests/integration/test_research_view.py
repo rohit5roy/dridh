@@ -98,3 +98,13 @@ def test_both_panels_get_the_same_view_from_the_command(project) -> None:
     stamp = subprocess.run([sys.executable, "-m", "dridh", "ui", "stamp", "--workspace", str(project.project_root)],
                            capture_output=True, text=True, env=env, timeout=120)
     assert stamp.returncode == 0 and json.loads(stamp.stdout)["stamp"] == data["stamp"]
+
+
+def test_a_page_captured_again_is_one_source_at_its_latest_revision() -> None:
+    from dridh.research.view import _latest_sources
+
+    records = {"EV-001@1": {"evidence_id": "EV-001", "captured_at": "2026-01-01T10:00"},
+               "EV-001@2": {"evidence_id": "EV-001", "captured_at": "2026-01-01T11:00"},
+               "EV-002@1": {"evidence_id": "EV-002", "captured_at": "2026-01-01T10:30"}}
+    shown = _latest_sources(records)
+    assert [(s["evidence_id"], s["revision"], s["revisions"]) for s in shown] == [("EV-001", 2, 2), ("EV-002", 1, 1)]

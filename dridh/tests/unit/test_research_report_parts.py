@@ -75,3 +75,12 @@ def test_architecture_needs_at_least_two_components() -> None:
 def test_numbers_are_read_with_their_shown_precision() -> None:
     assert report._numbers("about 1.8M a year") == [(Decimal("1.8") * 1_000_000, Decimal("0.05") * 1_000_000)]
     assert [v for v, _ in report._numbers("between 2,000 and 6000 (Q2) [F-001]")] == [Decimal(2000), Decimal(6000)]
+
+
+def test_readers_without_footnotes_get_brackets_and_a_notes_list() -> None:
+    from dridh.research.report import for_readers
+
+    text = "## The answer\n\nIt rounds [^F-001][^F-002]. Fees apply [^EST-001].\n\n---\n\n[^F-001]: F-001, the source says this: a.\n[^F-002]: F-002, b.\n[^EST-001]: EST-001, an estimate.\n"
+    shown = for_readers(text)
+    assert "[^" not in shown and "It rounds [F-001, F-002]. Fees apply [EST-001]." in shown
+    assert shown.endswith("## Notes\n\n- **F-001**: the source says this: a.\n- **F-002**: b.\n- **EST-001**: an estimate.\n")

@@ -640,7 +640,7 @@ function ResearchSessionView(props: { env: Env; project: string; session: string
         <div class="dridh-actions">
           <Show when={(view().controls ?? []).includes("stop")}><ui.Button variant="ghost" size="small" busy={busy() === "stop"} onClick={() => void run({ verb: "stop", args: ["research", "stop", props.session] })}>Stop</ui.Button></Show>
           <Show when={(view().controls ?? []).includes("change") && view().state !== "BRIEFING"}><ui.Button variant="ghost" size="small" onClick={() => void run({ verb: "change", args: ["research", "change", props.session] })}>Change the brief…</ui.Button></Show>
-          <Show when={view().dossier}><ui.Button variant="ghost" size="small" icon="file-document" onClick={props.read}>Read the dossier</ui.Button></Show>
+          <Show when={view().dossier}><ui.Button variant="ghost" size="small" icon="file-document" onClick={props.read}>{(view().files ?? []).some((f: Json) => f.kind === "report") ? "Read the report" : "Read the dossier"}</ui.Button></Show>
           <Show when={view().dossier?.status === "APPROVED"}><ui.Button variant="ghost" size="small" onClick={() => ctx.dialogs.open((dialog) => <AcceptDialog env={props.env} project={props.project} session={props.session} view={view()} close={() => dialog.close()} done={after} />)}>Accept findings for a feature…</ui.Button></Show>
         </div>
       </Show>
@@ -1845,7 +1845,7 @@ function ResearchReader(props: { env: Env; project: string; session: string; clo
                   </ul>
                 </nav>
               </Show>
-              <article class="dridh-prose" ref={body}><ui.Markdown text={reading() === "report" ? view().report_text : view().text} /></article>
+              <article class="dridh-prose" ref={body}><ui.Markdown text={reading() === "report" ? (view().report_reader || view().report_text) : view().text} /></article>
             </div>
           </Show>
         </Show>
@@ -1857,7 +1857,7 @@ function ResearchReader(props: { env: Env; project: string; session: string; clo
         footer={<ui.Button variant="ghost" onClick={props.close}>Close</ui.Button>}>{content()}</ui.Dialog>}>
       <div class="dridh-pad dridh-stack">
         <div><ui.Button variant="ghost" size="small" icon="arrow-left" onClick={props.close}>Back to {props.session}</ui.Button></div>
-        <header class="dridh-head"><div class="dridh-eyebrow">Research {props.session} · dossier</div>
+        <header class="dridh-head"><div class="dridh-eyebrow">Research {props.session} · {reading() === "report" ? "report" : "dossier"}</div>
           <p class="dridh-muted">{view()?.session?.question ?? ""}</p></header>
         {content()}
       </div>

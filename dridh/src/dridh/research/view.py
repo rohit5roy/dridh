@@ -39,6 +39,20 @@ def stamp(connection: sqlite3.Connection) -> str:
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
 
+def _latest_sources(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each source once, at its latest revision (a page captured again for more quotes is one source), newest first.
+    Older revisions stay readable through the findings that cite them."""
+    latest: dict[str, tuple[int, dict[str, Any]]] = {}
+    counts: dict[str, int] = {}
+    for key, source in records.items():
+        evidence_id, _, revision = key.partition("@")
+        counts[evidence_id] = counts.get(evidence_id, 0) + 1
+        if evidence_id not in latest or int(revision or 0) > latest[evidence_id][0]:
+            latest[evidence_id] = (int(revision or 0), source)
+    shown = [{**source, "revision": revision, "revisions": counts[evidence_id]} for evidence_id, (revision, source) in latest.items()]
+    return sorted(shown, key=lambda s: s.get("captured_at") or "", reverse=True)
+
+
 def _source(record: dict[str, Any]) -> dict[str, Any]:
     source = record.get("source") or {}
     kind = record.get("type")
@@ -223,7 +237,7 @@ def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
         "running": status.get("running"), "created_at": status.get("created_at"),
         "needs_you": needs, "next_action": needs[0]["action"] if needs else None, "now": now,
         "brief": brief or None, "checkpoint": status.get("checkpoint"), "progress": progress, "findings": grouped,
-        "sources": sorted(records.values(), key=lambda s: s.get("captured_at") or "", reverse=True), "searches": searches,
+        "sources": _latest_sources(records), "searches": searches,
         "budget": _budget(status), "activity": activity, "files": _files(workspace, status),
         "controls": status.get("controls") or [], "disclosure": status.get("disclosure"), "dossier": status.get("dossier"),
         "review": status.get("review"), "counts": status.get("counts"), "stamp": stamp(connection),

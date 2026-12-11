@@ -82,6 +82,26 @@ def _dossier_row(connection: sqlite3.Connection, session_id: str, revision: int 
     return row
 
 
+FOOTNOTE_MARKS = re.compile(r"(?:\[\^((?:F|CAL|EST)-\d{3,})\])+")
+FOOTNOTE_LINE = re.compile(r"^\[\^((?:F|CAL|EST)-\d{3,})\]:\s*(?:\1,\s*)?(.*)$")
+
+
+def for_readers(markdown: str) -> str:
+    """The report for readers that do not draw Markdown footnotes (both panels): each run of marks becomes one bracket,
+    [F-001, F-002], and the footnotes become a Notes list. The report file itself keeps its footnotes."""
+    body, notes = [], []
+    for line in markdown.splitlines():
+        found = FOOTNOTE_LINE.match(line)
+        if found:
+            notes.append(f"- **{found.group(1)}**: {found.group(2)}")
+        else:
+            body.append(FOOTNOTE_MARKS.sub(lambda m: " [" + ", ".join(re.findall(r"\[\^([^\]]+)\]", m.group(0))) + "]", line)
+                        .replace("  [", " ["))
+    while body and body[-1].strip() in ("", "---"):
+        body.pop()
+    return "\n".join(body + (["", "## Notes", "", *notes] if notes else [])) + "\n"
+
+
 def promised_deliverables(dossier: dict[str, Any]) -> list[dict[str, str]]:
     """What the agreed brief promised, numbered D1, D2, ... in its order: the report names them by id."""
     return [{"id": f"D{n}", "text": str(text)} for n, text in enumerate((dossier.get("plan") or {}).get("deliverables") or [], start=1)]
