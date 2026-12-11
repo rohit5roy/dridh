@@ -93,6 +93,20 @@ def test_live_checks_jev_with_a_short_timeout_and_sample_text_only(tmp_path: Pat
     assert report["live"] is True and jev["state"] == "warn" and "did not answer" in jev["detail"]
 
 
+def test_a_slow_jev_in_the_quick_live_check_is_not_called_broken(tmp_path: Path, clean_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dridh.config.dridh_yaml import JevProviderConfig
+    from dridh.jev import providers
+
+    clean_env.setenv("GATEWAY_KEY", "x")
+    info, _ = init_workspace(tmp_path, mode="new")
+    providers.upsert(info, JevProviderConfig(name="gw", kind="openai_compatible", base_url="http://127.0.0.1:9", model="m",
+                                             key_env="GATEWAY_KEY", timeout_seconds=30), first=True)
+    monkeypatch.setattr(providers, "probe", lambda spec, timeout=None: {"ok": False, "status": "TIMEOUT", "detail": "slow"})
+    jev = by_id(health(info, live=True))["jev"]
+    assert jev["state"] == "info" and "quick check" in jev["detail"] and "30 s" in jev["detail"]
+    assert "Choose another" not in jev["fix"]
+
+
 def test_full_mode_adds_git_docker_and_opencode(tmp_path: Path, clean_env) -> None:
     info, _ = init_workspace(tmp_path, mode="new")
     checks = by_id(health(info, full=True))
