@@ -414,6 +414,8 @@ def _auto(part: str, dossier: dict[str, Any], structure: dict[str, Any]) -> list
                  "    x-axis [" + ", ".join(f'"{_mermaid_label(c, 20)}"' for c in criteria) + "]",
                  f'    y-axis "Lead" {_num(low)} --> {_num(high)}',
                  "    bar [" + ", ".join(_num(v) for v in down) + "]", "    bar [" + ", ".join(_num(v) for v in up) + "]", "```", "",
+                 f"Each criterion has two bars: the first is the lead with its weight {SENSITIVITY} points lower, "
+                 f"the second with it {SENSITIVITY} points higher.", "",
                  "| Criterion | Weight −10 | Weight +10 |", "|---|---|---|"]
         lines += [f"| {_cell(c)} | {_num(d)} | {_num(u)} |" for c, d, u in zip(criteria, down, up, strict=True)]
         return lines
@@ -423,7 +425,7 @@ def _auto(part: str, dossier: dict[str, Any], structure: dict[str, Any]) -> list
             return []
         lines = ["| Estimate | Low | Mid | High |", "|---|---|---|---|"]
         for e in current:
-            cell = {k: f"{v['output']['value']} {v['output']['unit']} [^{v['calculation']}]" for k, v in e["scenarios"].items()}
+            cell = {k: f"{_whole(v['output']['value'])} {v['output']['unit']} [^{v['calculation']}]" for k, v in e["scenarios"].items()}
             lines.append(f"| {_cell(e['metric'])} [^{e['estimate_id']}] | {cell.get('low', '–')} | {cell.get('mid', '–')} | {cell.get('high', '–')} |")
         mids = [(e["metric"], e["scenarios"].get("mid") or next(iter(e["scenarios"].values()))) for e in current]
         try:
@@ -555,6 +557,12 @@ def _auto(part: str, dossier: dict[str, Any], structure: dict[str, Any]) -> list
 
 def _num(value: float) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".") if value != int(value) else str(int(value))
+
+
+def _whole(value: Any) -> str:
+    """A recorded value as written, without a trailing .0 on a whole number (2160.0 → 2160); ranges and text unchanged."""
+    text = str(value)
+    return re.sub(r"^(-?\d+)\.0+$", r"\1", text)
 
 
 def _first(value: Any) -> float:

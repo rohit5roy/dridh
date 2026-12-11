@@ -57,9 +57,10 @@ def test_cost_shows_current_estimates_and_names_superseded_ones() -> None:
         {"estimate_id": "EST-001", "metric": "Build", "unit": "USD", "current": False, "scenarios": {"mid": {"calculation": "CAL-001", "output": out}}},
         {"estimate_id": "EST-002", "metric": "Build", "unit": "USD", "current": True,
          "scenarios": {"low": {"calculation": "CAL-002", "output": {"value": "80", "unit": "USD"}},
-                       "mid": {"calculation": "CAL-003", "output": out}}}]}
+                       "mid": {"calculation": "CAL-003", "output": out},
+                       "high": {"calculation": "CAL-004", "output": {"value": "120.0", "unit": "USD"}}}}]}
     text = "\n".join(report._auto("cost", DOSSIER, structure))
-    assert "| Build [^EST-002] | 80 USD [^CAL-002] | 100 USD [^CAL-003] | – |" in text
+    assert "| Build [^EST-002] | 80 USD [^CAL-002] | 100 USD [^CAL-003] | 120 USD [^CAL-004] |" in text  # 120.0 shown as 120
     assert "EST-001" in text.split("Superseded estimates")[1]  # never shown as current
 
 
@@ -100,6 +101,7 @@ def test_sensitivity_is_drawn_from_the_leaders_lead_and_only_when_recorded() -> 
     text = "\n".join(report._auto("sensitivity", {**DOSSIER, "sections": {"scorecard": card}}, {}))
     assert "xychart-beta horizontal" in text and "bar [12.5]" in text and "bar [-3]" in text and 'y-axis "Lead" -3 --> 12.5' in text
     assert "| cost | 12.5 | -3 |" in text
+    assert "the first is the lead with its weight 10 points lower, the second with it 10 points higher" in text  # no legend in the chart
 
 
 def test_an_estimates_parts_are_a_pie_and_its_years_a_running_total() -> None:
