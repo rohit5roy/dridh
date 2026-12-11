@@ -3,19 +3,20 @@
 Status: analysis, for deciding what to build next. Checked against `main` at 0.14.0rc1 (after 0.13.0). Nothing here is
 built yet.
 
-Seventeen problems were noticed while using Dridh's research hands on, in the OpenCode terminal (TUI) and desktop app.
+Eighteen problems were noticed while using Dridh's research hands on, in the OpenCode terminal (TUI) and desktop app.
 Each one below was traced to the code that causes it. Where the cause could not be confirmed from the code alone, the
 entry says so and names what would confirm it.
 
 ## Summary
 
-The seventeen items come down to five underlying problems:
+The eighteen items come down to six underlying problems:
 
 | Theme | Items | What is wrong |
 |---|---|---|
 | A. The output is a record, not a report | 5, 8, 17 | The dossier is built for audit (evidence register, maps, finding IDs). Nothing turns it into something a person wants to read. |
 | B. Research in progress is invisible | 6, 11, 15 | Until a dossier exists, the panels show counts and summaries only. Evidence, findings and files cannot be read from the UI. |
 | C. Human steps only work in a terminal | 3, 4, 10, 12 | Comparison confirmation, Jev keys and provider setup need the CLI or environment variables. The desktop app has no route at all for some. |
+| F. The person cannot steer the research | 18 | The Researcher starts gathering evidence the moment it gets the query. It never states what it will research, never asks, and nothing waits for the person until the dossier exists. |
 | D. The two panels disagree | 9, 12, 13, 16 | The TUI and desktop panel each poll on their own and each decide which controls to show. They drift apart and offer different next steps. |
 | E. The Researcher's tools are narrow and loosely specified | 1, 2, 7, 14 | One untyped `payload` for about 30 operations, no MCP, no browser, and a Jev client that builds its URL one fixed way. |
 
@@ -46,6 +47,7 @@ friction.
 | 15 | Files the Researcher produces are hard to reach in the TUI | B | Medium | Confirmed |
 | 16 | The desktop markdown reader's modal is too small to use | D | Medium | Confirmed |
 | 17 | The person's question becomes the dossier's heading | A | Low | Confirmed |
+| 18 | The Researcher never asks or says what it will research; it starts at once, with no chance to steer | F | High | Confirmed |
 
 ### 1. Jev appends `/chat/completions` on decision models
 
@@ -352,6 +354,50 @@ question typed quickly ("why do refunds sometimes post twice??") becomes the doc
 **Fix:** a separate, short title. The Researcher proposes one with the plan; the person can change it; the question
 stays, verbatim, under "We were asked".
 
+### 18. No chance to steer the research
+
+The Researcher's instructions (`opencode/agents/dridh/researcher.md`) go from `research.status` to `research.plan` to
+capturing evidence, with nothing in between:
+
+- `research.plan` records the plan; nobody confirms it. The Researcher moves straight on to searching and capturing.
+- The Researcher has no `question` permission, so it cannot ask the person anything with options, and its
+  instructions never tell it to ask.
+- Dridh does not stop evidence gathering before the plan is agreed: `research.search`, `research.capture` and
+  `research.finding` work as soon as the session is open.
+- The person first sees what was researched when the dossier exists. A misread question, a wrong scope, or a missing
+  sub-question is found only at the end, after the budget is spent. The comparison confirmation (item 5) is the only
+  earlier checkpoint, and only for comparisons.
+
+**Fix: a research brief, agreed before any evidence is gathered.**
+
+1. **The Researcher proposes a brief.** Right after the session opens, before any search or capture, it records:
+   - the question as it understands it, restated in one or two sentences, and a short title (item 17);
+   - the sub-questions it will answer, numbered by Dridh;
+   - what is in scope and out of scope;
+   - the sources it intends to use (code, web, which MCP servers) and why;
+   - the deliverables it will produce (a recommendation, a design, a list of corrections, a roadmap…);
+   - for a comparison, the proposed options, criteria and weights (this replaces item 5's separate confirmation);
+   - its assumptions, and the budget it expects to use.
+2. **It asks before it starts.** Where the query is ambiguous, it asks up to three clarifying questions with the
+   `question` tool (fixed options plus free text), and folds the answers into the brief.
+3. **The person agrees or changes it.** The brief is shown in the conversation and in both panels, with **Start
+   research**, **Change** and **Cancel**. Change lets the person edit the brief or say what to change; the Researcher
+   revises it. Agreeing is a single action recorded with who and when; it is not a typed confirmation, because it
+   decides nothing irreversible. For a comparison, the person confirms the criteria and weights here, as now, bound by
+   hash.
+4. **Dridh enforces the gate.** A new session state, `BRIEFING`, comes before `OPEN`. In it, every evidence operation
+   (`research.search`, `research.capture`, `research.capture_code`, `research.finding`, `research.calculate`) is refused
+   with "the brief is not agreed yet". The gate holds whatever the model does.
+5. **Steering during the run.** The person can add, drop or reorder sub-questions at any time, from the panel or by
+   saying so; the Researcher records a new brief revision and continues. At checkpoints (each sub-question answered,
+   and at 50% of the budget) the Researcher posts a short progress note: what it found so far, what is left, and
+   whether it proposes a change of course. It continues unless the person steps in.
+6. **The Coordinator hands over to the brief.** Its consent step ("Shall I start research on …?") leads to the brief,
+   not straight into evidence gathering.
+
+A project that wants the old behaviour can set `research.brief: auto` in `dridh.yaml`: the brief is still recorded and
+shown, but agreed automatically. The default is to wait for the person.
+
 ## Proposal: a separate report-generation step
 
 The formats for each kind of research, and what one real dossier showed, are in
@@ -411,7 +457,7 @@ reading.
 | Phase | Items | Why first |
 |---|---|---|
 | 1. Stop the failures | 1, 14, 10 | Broken Jev and refused tool calls waste a run before anything else matters. |
-| 2. One view, both panels | 13, 12, 4, 9 | A shared view model and in-panel confirmations remove the terminal round trips and the disagreements. |
+| 2. Steering and one view | 18, 13, 12, 4, 9 | The brief gives the person control before evidence is gathered; a shared view model and in-panel confirmations remove the terminal round trips and the disagreements. |
 | 3. See research as it happens | 6, 11, 15, 16 | The live view and a proper reader. |
 | 4. The report | 8, 5, 17 | The report step, templates per kind, diagrams from data, and the comparison confirmation as a readable page. |
 | 5. More sources | 2, 7, 3 | MCP and browser captures through Dridh; Jev settings in the panels. |
