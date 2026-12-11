@@ -627,7 +627,8 @@ def _disclosure_line(model: dict[str, Any]) -> str:
     recipients = model.get("recipients") or []
     if not recipients:
         return ""
-    parts = [f"{'Jev (advice only): ' if r.get('role') == 'jev' else ''}{r.get('model') or 'unknown model'} via "
+    roles = {"jev": "Jev (advice only)", "dridh/researcher": "Researcher", "dridh/reporter": "Report Writer"}
+    parts = [f"{roles.get(str(r.get('role')), str(r.get('role') or 'Model'))}: {r.get('model') or 'unknown model'} via "
              f"{r.get('provider') or 'unknown provider'} ({r.get('label')})" for r in recipients]
     return "Research goes to: " + "; ".join(parts)
 
