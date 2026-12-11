@@ -521,18 +521,18 @@ reading.
 Each phase is its own pull request (owner's decision). Phase 4 is the largest and the one that most changes what
 research feels like.
 
-## Open questions for the owner
+## Decisions
 
-1. **Report authorship:** written by the Researcher in the same session, or by a separate report agent that sees only
-   the dossier JSON? The separate agent is stricter (it cannot know anything not recorded) and costs one more call.
-2. **Approval binding:** should approval bind the report too, or only the dossier, with the report shown as derived?
-Decided:
+The owner has settled every open question:
 
 - **Chat models in Jev** give advice only, with no thresholds (item 1).
 - **The brief** waits for the person by default; `research.brief: auto` is opt-in (item 18).
 - **The browser** (OpenCode Browse) is allowed per session in the brief and used whenever required, read-only (item 7).
 - **Delivery:** one pull request per phase.
-
+- **The report is written by a separate report agent** that sees only the recorded dossier at one revision, so it
+  cannot add anything that was not recorded.
+- **Approval covers both** the report and the dossier: the decision binds both hashes, so what was read is what was
+  approved.
 - **Jev keys** may be kept in `dridh.yaml` (or a user-level `~/.config/dridh/dridh.yaml`), in the same forms
   OpenCode's config allows: the key itself, `{env:…}` or `{file:…}` (item 3).
 - **MCP** reuses the servers configured in OpenCode; the Researcher chooses which ones a session uses, and only
