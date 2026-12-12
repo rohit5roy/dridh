@@ -523,3 +523,28 @@ def test_generate_applies_recorded_answers_before_planning(tmp_path) -> None:
         pass
     assert len(runner.prompts) == 2 and "PREVIOUS PLAN" in runner.prompts[-1]
     assert service._load(session_id)["indexer"]["blockers"] == []
+
+
+def test_a_create_beside_an_existing_symbol_needs_a_reason() -> None:
+    service = PlannerService.__new__(PlannerService)
+    baseline = {"components": [{"id": "CMP-01"}], "flows": [{"id": "SF-01.1", "use_case_id": "UC-01"}],
+                "tdd_traceability": [{"flow_id": "SF-01.1", "component_id": "CMP-01"}]}
+    reuse = {"capability": "retry a request", "symbol": "retry()", "location": "src/net.py:10", "decision": "create"}
+    with pytest.raises(DridhError) as exc_info:
+        service._validate_indexer({"stories": [{**_story("api"), "reuse": reuse}]}, baseline)
+    assert "needs a reason" in exc_info.value.message
+    out = service._validate_indexer({"stories": [{**_story("api"), "reuse": {**reuse, "reason": "The existing helper retries HTTP only."}}]}, baseline)
+    assert out["stories"][0]["reuse"]["decision"] == "create"
+
+
+def test_a_reuse_assessment_is_a_known_shape_and_reports_on_the_card() -> None:
+    service = PlannerService.__new__(PlannerService)
+    baseline = {"components": [{"id": "CMP-01"}], "flows": [{"id": "SF-01.1", "use_case_id": "UC-01"}],
+                "tdd_traceability": [{"flow_id": "SF-01.1", "component_id": "CMP-01"}]}
+    with pytest.raises(DridhError):
+        service._validate_indexer({"stories": [{**_story("api"), "reuse": {"capability": "x", "decision": "borrow"}}]}, baseline)
+    with pytest.raises(DridhError):
+        service._validate_indexer({"stories": [{**_story("api"), "reuse": {"capability": "x", "decision": "reuse", "related_stories": ["missing"]}}]}, baseline)
+    from dridh.planner.service import _reuse_line
+    line = _reuse_line({"capability": "retry a request", "symbol": "retry()", "location": "src/net.py:10", "decision": "create", "reason": "HTTP only"})
+    assert "create: retry a request" in line and "needs attention" in line

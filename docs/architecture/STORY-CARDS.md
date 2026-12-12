@@ -62,6 +62,14 @@ everything under it. A glob matches with `**` across directories and `*` and `?`
 literal, so `app/[id]/page.tsx` owns that file. For deciding which stories may run in parallel, a glob counts as its
 literal base directory, which can only report more overlap, never less.
 
+## The reuse assessment and the engineering rules
+
+A story card carries a reuse assessment made before its todos were written: the capability searched for in Code
+Reacher, the existing symbol and location, the decision (`reuse`, `extend` or `create`), the reason and any related
+stories. A `create` beside a strongly matching symbol is marked for attention, and it needs a reason. The card also
+carries its component's layer and bounded context, the allowed and forbidden dependency rules that touch it, and the
+contracts it may use, so the Executor sees the rules it is checked against without reading the design.
+
 ## Mocks, and the WireMock exception
 
 A story fails when its diff adds a mock, stub or fake of the system under test or its dependencies. Only added code
