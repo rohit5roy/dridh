@@ -28,6 +28,7 @@ from dridh.state.store import append_ledger, canonical_json, utc_now
 from dridh.workspace.layout import WorkspaceInfo
 
 REPORT_NAME = "002-RESEARCH-REPORT"
+REPORTS_FOLDER = "reports"  # every report revision, as written
 SENSITIVITY = 10  # points a weight moves in the sensitivity check (comparison.SENSITIVITY_POINTS)
 REF = re.compile(r"\[((?:F|CAL|EST)-\d{3,})(?:\s*,\s*((?:F|CAL|EST)-\d{3,}))*\]")
 REF_TOKEN = re.compile(r"(?:F|CAL|EST)-\d{3,}")
@@ -1052,8 +1053,11 @@ def write(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
     markdown = compose(dossier, snapshot, synthesis, revision=report_revision, dossier_revision=row["revision"],
                        generated_at=generated_at)
     folder = Path(row["relative_path"]).parent
-    relative = str(folder / f"{REPORT_NAME}.md")
+    # each revision is its own file, recorded and never changed; beside the dossier, a copy of the latest for whoever
+    # opens the folder (not a record: it is replaced by the next report and says when it is out of date)
+    relative = str(folder / REPORTS_FOLDER / f"{REPORT_NAME}-revision-{report_revision}.md")
     dossiers._atomic_write(Path(workspace.project_root) / relative, markdown)
+    dossiers._atomic_write(Path(workspace.project_root) / folder / f"{REPORT_NAME}.md", markdown)
     digest = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
     stored = {k: v for k, v in synthesis.items() if k != "_revision"}
     connection.execute("INSERT INTO research_report (session_id, revision, dossier_revision, dossier_json_sha256, synthesis_json, "
@@ -1076,17 +1080,21 @@ def stale_line(report_revision: int, written_for: int, dossier_revision: int) ->
 
 
 def mark_stale(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str, dossier_revision: int) -> bool:
-    """When a newer dossier revision is generated, the report beside it (written for an older one) says so on its first
-    line, in the file itself: whoever opens the folder sees it, in any reader. The reader in the panels shows only a
-    report written for the current revision; this record of the old report is kept as it was."""
+    """When a newer dossier revision is generated, the copy of the latest report beside it (written for an older one)
+    says so on its first line: whoever opens the folder sees it, in any reader. The recorded report revisions in
+    ``reports/`` are never changed, so each stays readable and matches its recorded hash; whether a report is out of
+    date is a fact of the record (its dossier revision is older), which the panels' reader shows itself."""
     from dridh.research import dossier as dossiers
 
     previous = latest(connection, session_id)
     if previous is None or previous["dossier_revision"] >= dossier_revision:
         return False
-    path = Path(workspace.project_root) / previous["path"]
-    if not path.is_file():
-        return False
+    path = Path(workspace.project_root) / Path(previous["path"]).parent / f"{REPORT_NAME}.md"
+    if Path(previous["path"]).parent.name == REPORTS_FOLDER:
+        path = Path(workspace.project_root) / Path(previous["path"]).parent.parent / f"{REPORT_NAME}.md"
+    recorded = {row[0] for row in connection.execute("SELECT relative_path FROM research_report WHERE session_id=?", (session_id,))}
+    if not path.is_file() or str(path.relative_to(workspace.project_root)) in recorded:
+        return False  # a recorded file (a report written before revisions had their own files) is never changed
     text = path.read_text(encoding="utf-8")
     if text.startswith(STALE_MARK):
         text = text.split("\n", 2)[2] if text.count("\n") >= 2 else ""

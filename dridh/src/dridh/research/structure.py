@@ -309,6 +309,9 @@ def estimate_detail(connection: sqlite3.Connection, session_id: str, estimate_id
         if share < 0:
             raise _invalid(f"parts.{name} is negative: a pie shows shares of a whole.", f"{parts[name]} is {share}")
     whole_name = "mid" if scenarios and "mid" in scenarios else (next(iter(scenarios)) if scenarios and len(scenarios) == 1 else None)
+    if shares and not whole_name:
+        raise _invalid("parts need a value to add up to: the estimate has no mid scenario (or one only).",
+                       f"scenarios: {', '.join(scenarios or {}) or 'none'}; add a mid scenario, or leave parts out")
     if shares and whole_name:
         whole = checked(scenarios[whole_name], f"scenarios.{whole_name}")
         total = sum(shares.values(), Decimal(0))

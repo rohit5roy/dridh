@@ -297,6 +297,10 @@ def test_an_estimates_chart_data_must_make_an_honest_chart(generated) -> None:
             assert said in str(caught.value), (said, str(caught.value))
 
         refused({"parts": {"a": "CAL-001", "b": "CAL-002"}}, "add up to 8000, not the estimate's mid value 2000")
+        with pytest.raises(DridhError) as caught:  # low and high only: no one value the parts could add up to
+            structure.estimate_detail(connection, session, "EST-009", {"parts": {"a": "CAL-001", "b": "CAL-002"}},
+                                      "USD/month", "agent:dridh/researcher", scenarios={"low": "CAL-001", "high": "CAL-002"})
+        assert "parts need a value to add up to" in str(caught.value)
         refused({"years": [{"label": "Year 1", "calculation": "CAL-001"}, {"label": "Year 1", "calculation": "CAL-002"}]},
                 "Each year has its own label")
         structure.estimate_detail(connection, session, "EST-009", {"years": [{"label": "Year 1", "calculation": "CAL-001"},
@@ -306,8 +310,9 @@ def test_an_estimates_chart_data_must_make_an_honest_chart(generated) -> None:
 
 def test_a_new_dossier_revision_marks_the_old_report_stale_and_a_new_report_needs_no_new_research(generated, monkeypatch: pytest.MonkeyPatch) -> None:
     """The report belongs to one dossier revision. After changes are requested and a new revision is generated, the old
-    report says so on its first line and the reader shows no report, saying why; the Report Writer then writes the next
-    report from the new revision, with nothing researched again."""
+    report's copy beside the dossier says so on its first line, while the report as written (its own revision file) is
+    kept byte for byte and still matches its recorded hash; the reader shows no report, saying why; the Report Writer
+    then writes the next report from the new revision, with nothing researched again."""
     project, session, _ = generated
     first = ok(call(project, "research.report.write", {"session_id": session, "synthesis": synthesis(1)}, agent="dridh/reporter"))
     monkeypatch.delenv("DRIDH_AGENT_SESSION", raising=False)
@@ -317,8 +322,14 @@ def test_a_new_dossier_revision_marks_the_old_report_stale_and_a_new_report_need
         "brief": "Refund subtracts a fixed fee of 2.", "method": "Read the code again.", "analysis": "The fee is fixed.",
         "conclusions": ["Keep the fee documented."], "code_locations": [{"path": "orders/payments.py", "lines": [2, 2],
                                                                          "description": "the fee"}]}}))
-    old = (project.project_root / first["path"]).read_text()
-    assert old.startswith("> **Stale:** report revision 1 was written from dossier revision 1; the dossier is now at revision 2.")
+    from dridh.research import report as reports
+
+    assert first["path"].endswith("/reports/002-RESEARCH-REPORT-revision-1.md")
+    beside = project.project_root / Path(first["path"]).parent.parent / "002-RESEARCH-REPORT.md"
+    assert beside.read_text().startswith(
+        "> **Stale:** report revision 1 was written from dossier revision 1; the dossier is now at revision 2.")
+    as_written = (project.project_root / first["path"]).read_text()
+    assert not as_written.startswith("> **Stale:**") and reports.verify_file(project, first)  # history kept as it was
     shown = subprocess.run([sys.executable, "-m", "dridh", "ui", "research-dossier", session, "--project", str(project.project_root)],
                            capture_output=True, text=True, check=True, env={**os.environ, "DRIDH_AGENT_SESSION": ""})
     payload = json.loads(shown.stdout)
@@ -329,8 +340,10 @@ def test_a_new_dossier_revision_marks_the_old_report_stale_and_a_new_report_need
         for table in researched:
             researched[table] = store.read().execute(f"SELECT count(*) FROM {table} WHERE session_id=?", (session,)).fetchone()[0]  # noqa: S608
     second = ok(call(project, "research.report.write", {"session_id": session, "synthesis": synthesis(2)}, agent="dridh/reporter"))
-    assert (second["revision"], second["dossier_revision"], second["path"]) == (2, 2, first["path"])
-    assert not (project.project_root / second["path"]).read_text().startswith("> **Stale:**")
+    assert (second["revision"], second["dossier_revision"]) == (2, 2)
+    assert second["path"].endswith("/reports/002-RESEARCH-REPORT-revision-2.md")
+    assert beside.read_text() == (project.project_root / second["path"]).read_text()  # the copy is the new report again
+    assert reports.verify_file(project, first) and reports.verify_file(project, second)  # both revisions readable as written
     with StateStore(project.state_db, project.workspace_id) as store:
         after = {t: store.read().execute(f"SELECT count(*) FROM {t} WHERE session_id=?", (session,)).fetchone()[0] for t in researched}  # noqa: S608
     assert after == researched  # the report was rewritten from the record; nothing was researched again
