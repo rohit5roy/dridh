@@ -171,3 +171,11 @@ refused before anything is written to it, with a message saying how to re-create
 the workspace and are kept; the approvals and runs recorded in the old workspace are not carried over. New Technical
 Designs are written to Standards 2.3.0 with Table 16; a design written to an earlier standard has no risk flags, so in
 `post_approval` its stories go to a person.
+
+## Engineering findings and automatic release
+
+A measured engineering proxy (function or class size, methods per interface, outgoing calls) is a warning, not a
+failure: like a test-quality warning it holds automatic release, and a person decides. A blocking finding (a broken
+architecture rule, near-identical code without an exception, an unproven invariant or interface contract) fails the
+story or the feature-wide scan, so it never reaches a lot release. An exception a person accepted is shown with its
+reviewer and expiry and stops holding the release until it expires.

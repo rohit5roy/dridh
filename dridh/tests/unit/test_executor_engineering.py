@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from dridh.code_reacher.indexer import CodeIndexer
-from dridh.executor.engineering_checks import _resolve, added_ranges, run_checks
+from dridh.executor.engineering_checks import added_ranges, resolve_target, run_checks
 from dridh.state.store import StateStore
 from dridh.workspace.layout import init_workspace
 
@@ -76,10 +76,10 @@ def test_added_ranges_are_the_new_side_of_each_hunk():
 def test_a_relation_target_resolves_by_entity_or_module_path():
     names = {"orders.service.place": "src/orders/service.py"}
     files = ["src/orders/service.py", "src/orders/model.ts"]
-    assert _resolve("orders.service.place", names, files) == "src/orders/service.py"
-    assert _resolve("service.place", names, files) == "src/orders/service.py"
-    assert _resolve("orders.model", names, files) == "src/orders/model.ts"
-    assert _resolve("nowhere.at.all", names, files) is None
+    assert resolve_target("orders.service.place", names, files) == "src/orders/service.py"
+    assert resolve_target("service.place", names, files) == "src/orders/service.py"
+    assert resolve_target("orders.model", names, files) == "src/orders/model.ts"
+    assert resolve_target("nowhere.at.all", names, files) is None
 
 
 def test_a_design_without_engineering_rules_reports_not_defined_and_never_blocks(project):

@@ -570,10 +570,56 @@ class DeliveryEngine:
                 connection.execute("UPDATE pull_request SET state='MERGED', merged_at=?, updated_at=? WHERE workspace_id=? AND story_id=? AND number=?",
                                    (utc_now(), utc_now(), self.workspace.workspace_id, story_id, number))
             merged.append({"story_id": story_id, "number": number, "sha": result.get("sha"), "repository": item["repository"]})
+        # Every story is merged: scan the whole feature once, before the documents merge and the review completes.
+        # Parallel stories never saw each other's unmerged code, so only this scan can see what they did together.
+        engineering = self._feature_engineering(run_id, feature, order)
+        if engineering.get("blocking"):
+            first = next(f for f in engineering["findings"] if f["blocking"])
+            return {**stop(engineering.get("story_id") or "feature",
+                           f"The feature-wide engineering scan found {engineering['blocking']} blocking finding(s), "
+                           f"first {first['id']}: {first['message']}"),
+                    "engineering": engineering}
         documents = self._merge_documents(run, feature, sleep=sleep)
         if documents.get("stopped"):
-            return {**stop("documents", documents["stopped"]), "documents": documents}
-        return {"run_id": run_id, "merged": merged, "documents": documents, "complete": True}
+            return {**stop("documents", documents["stopped"]), "documents": documents, "engineering": engineering}
+        return {"run_id": run_id, "merged": merged, "documents": documents, "engineering": engineering, "complete": True}
+
+    def _feature_engineering(self, run_id: str, feature: str, order: list[dict[str, Any]]) -> dict[str, Any]:
+        """The feature-wide engineering scan of the integrated code, with the design's rules and the person's
+        unexpired exceptions. Blocking findings stop delivery; warnings go to the review. A design that predates
+        Standards 2.4.0 defines nothing, and the scan says so instead of passing or blocking."""
+        if self.repository is not None:
+            return {"skipped": "the feature-wide scan runs in the anchor repository only"}
+        from dridh.delivery.feature_scan import scan_feature
+        from dridh.engineering import EngineeringRules
+        from dridh.engineering import exceptions as engineering_exceptions
+
+        with self._store() as store:
+            run = RunRepository(store.read(), self.workspace.workspace_id).get_run(run_id)
+        stories = self.planner.planned_stories(run["planner_session_id"])
+        engineering = next((story.get("engineering") for story in stories if (story.get("engineering") or {}).get("defined")), None)
+        if not engineering:
+            return {"defined": False, "detail": "This design does not define engineering rules; the feature-wide scan did not run."}
+        rules = EngineeringRules.from_json(engineering.get("rules"))
+        name = self.integration_branch(feature)
+        worktree = self._integration_worktree(feature, name)
+        self._git("fetch", self.config.remote, check=False)
+        remote = f"{self.config.remote}/{self.config.target_branch}"
+        base = self._git("merge-base", remote, "HEAD", cwd=worktree, check=False).stdout.strip() or \
+            self._git("rev-parse", remote, cwd=worktree, check=False).stdout.strip()
+        head = self._git("rev-parse", "HEAD", cwd=worktree).stdout.strip()
+        changed = [line for line in self._git("diff", "--name-only", base, "HEAD", cwd=worktree, check=False).stdout.splitlines() if line] if base else []
+        with self._store() as store:
+            accepted = engineering_exceptions.accepted_map(store.read(), self.workspace.workspace_id)
+            result = scan_feature(connection=store.read(), workspace_id=self.workspace.workspace_id,
+                                  project_root=self.workspace.project_root, root=worktree, changed=changed, rules=rules,
+                                  file_components=engineering.get("file_components") or [],
+                                  standards=engineering.get("standards") or {}, accepted=accepted)
+        last = order[-1]["story_id"] if order else ""
+        if last:
+            self._gate(last, "FEATURE_ENGINEERING", "FAIL" if result["blocking"] else ("WARN" if result["warnings"] else "PASS"),
+                       result, head)
+        return {**result, "defined": True, "story_id": last, "head": head}
 
     def _merge_documents(self, run: dict[str, Any], feature: str, *, sleep=time.sleep) -> dict[str, Any]:  # type: ignore[no-untyped-def]
         """Last: one PR that brings the feature's documents folder to the target branch, then its merge."""

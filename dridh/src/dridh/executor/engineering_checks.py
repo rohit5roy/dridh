@@ -19,6 +19,7 @@ the design" and nothing fails.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 from dataclasses import dataclass, field
@@ -46,6 +47,11 @@ class Outcome:
 
     def record(self, check: str, state: str, items: list[str] | None = None, detail: str = "") -> None:
         self.checks[check] = {"state": state, "findings": (items or [])[:10], **({"detail": detail} if detail else {})}
+
+
+def finding_id(check: str, rule: str, message: str, path: str = "") -> str:
+    """A stable ID for a finding: the same check on the same code gives the same ID, so an exception can name it."""
+    return "ENG-" + hashlib.sha256(f"{check}|{rule}|{message}|{path}".encode()).hexdigest()[:10]
 
 
 def parse_source(path: Path) -> Any | None:
@@ -107,7 +113,7 @@ def _index(connection: sqlite3.Connection, workspace_id: str) -> tuple[Any, Path
     return run_id, root, files, names
 
 
-def _resolve(target: str, names: dict[str, str], files: list[str]) -> str | None:
+def resolve_target(target: str, names: dict[str, str], files: list[str]) -> str | None:
     """A relation target as a file path in the index: an exact entity, a suffix of one, or a module path."""
     key = target.strip().replace("::", ".").replace("/", ".").strip(".")
     if not key:
@@ -127,7 +133,7 @@ def _resolve(target: str, names: dict[str, str], files: list[str]) -> str | None
     return None
 
 
-def _component(path: str, mapping: list[list[str]], story_component: str, story_ownership: list[str]) -> str | None:
+def component_for(path: str, mapping: list[list[str]], story_component: str, story_ownership: list[str]) -> str | None:
     for pattern, component in mapping:
         if owns(pattern, path):
             return component
@@ -160,10 +166,21 @@ def _prove(ids: list[str], test: dict[str, Any] | None, root: Path) -> dict[str,
 
 def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_root: Path, worktree: Path,
                changed: list[str], diff_text: str, story: dict[str, Any], stage: str,
-               test: dict[str, Any] | None = None) -> Outcome:
+               test: dict[str, Any] | None = None, accepted: dict[str, dict[str, Any]] | None = None) -> Outcome:
     """The checks of one stage: ``pre`` (architecture and duplicates, before the tests) or ``post``
     (invariants, interface contracts and measured proxies, after them)."""
     outcome = Outcome()
+    accepted = accepted or {}
+
+    def settle(check: str, rule: str, message: str, path: str = "") -> str | None:
+        """A blocking finding, or None when a person's unexpired exception covers it (then a warning says so)."""
+        identifier = finding_id(check, rule, message, path)
+        found = accepted.get(identifier)
+        if found:
+            outcome.warnings.append(f"{identifier} accepted by {found['reviewer']} until {found['expires']}: {found['reason']} ({message})")
+            return None
+        return f"{identifier} {message}"
+
     engineering = story.get("engineering") or {}
     rules = EngineeringRules.from_json(engineering.get("rules"))
     if not engineering or not engineering.get("defined"):
@@ -189,21 +206,22 @@ def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_roo
             edges: list[Edge] = []
             unresolved: list[str] = []
             for relative, (_path, model) in parsed.items():
-                source_component = _component(relative, engineering.get("file_components") or [], story.get("component_id") or "",
+                source_component = component_for(relative, engineering.get("file_components") or [], story.get("component_id") or "",
                                               list(story.get("file_ownership") or []))
                 for relation in model.relations:
-                    target_path = _resolve(relation.target_name, index[3], index[2]) if index else None
+                    target_path = resolve_target(relation.target_name, index[3], index[2]) if index else None
                     if target_path is None:
                         if relation.relation_type in ("IMPORTS", "EXTENDS"):
                             unresolved.append(f"{relative}:{relation.line} {relation.relation_type} {relation.target_name}")
                         continue
-                    target_component = _component(target_path, engineering.get("file_components") or [], story.get("component_id") or "",
+                    target_component = component_for(target_path, engineering.get("file_components") or [], story.get("component_id") or "",
                                                   list(story.get("file_ownership") or []))
                     edges.append(Edge(source_component, target_component, relative, target_path, relation.relation_type,
                                       relation.line, relation.target_name))
             unique = list(dict.fromkeys(edges))
             found = [item for item in edge_findings(rules, unique)]
-            messages = [f"{item.rule}: {item.message} ({item.path}; {item.evidence})" for item in found if item.blocking]
+            messages = [settled for item in found if item.blocking
+                        for settled in [settle("architecture", item.rule, f"{item.rule}: {item.message} ({item.path}; {item.evidence})", item.path)] if settled]
             warnings = [f"{item.rule}: {item.message} ({item.path})" for item in found if not item.blocking]
             warnings += [f"Architecture: the dependency could not be resolved: {item}" for item in sorted(set(unresolved))[:10]]
             outcome.findings += messages
@@ -255,7 +273,8 @@ def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_roo
                                               blocking_threshold=blocking, warn_threshold=warning, justified=justified)
                     if found is not None:
                         duplicates.append(found)
-            messages = [f"DRY: {item.message}" for item in duplicates if item.blocking]
+            messages = [settled for item in duplicates if item.blocking
+                        for settled in [settle("duplicate", item.rule, f"DRY: {item.message}", item.path)] if settled]
             warnings = [f"DRY: {item.message}" for item in duplicates if not item.blocking]
             outcome.findings += messages
             outcome.warnings += warnings
@@ -269,8 +288,9 @@ def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_roo
         outcome.record("invariants", "passed", detail="No invariant is assigned to this story.")
     else:
         proof = _prove(invariants, test, worktree)
-        unproven = [f"{key}: {value.get('reason', 'not proven')}" for key, value in proof.items() if not value["proven"]]
-        outcome.findings += [f"Invariant not proven: {item}" for item in unproven]
+        unproven = [settled for key, value in proof.items() if not value["proven"]
+                    for settled in [settle("invariant", key, f"Invariant not proven: {key}: {value.get('reason', 'not proven')}")] if settled]
+        outcome.findings += unproven
         outcome.record("invariants", "failed" if unproven else "passed", unproven, detail=", ".join(invariants))
 
     # 4. Interface contracts.
@@ -288,7 +308,8 @@ def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_roo
                 proof = _prove([f"{interface_id}", implementation], test, worktree)
                 if not all(value["proven"] for value in proof.values()):
                     missing.append(f"{interface_id} on {implementation}: the contract test named for both did not pass")
-        outcome.findings += [f"Interface contract not proven: {item}" for item in missing]
+        outcome.findings += [settled for item in missing
+                             for settled in [settle("interface", item.split(":", 1)[0], f"Interface contract not proven: {item}")] if settled]
         outcome.record("interfaces", "failed" if missing else "passed", missing, detail=", ".join(interfaces))
 
     # 5. Measured proxies.
