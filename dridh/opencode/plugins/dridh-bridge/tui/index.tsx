@@ -2166,6 +2166,8 @@ export default Plugin.define({
             useKeyboard((key) => {
               if (!input.focused) return
               if (key.name === "escape") return input.close()
+              // the research reader keeps t for itself: it turns between the report and the dossier
+              if (key.name === "t" && panelView().name === "research" && panelView().data?.reader) return
               const tab = { o: "overview", e: "research", ...(panelView().name === "document" ? {} : { d: "document" }), h: "checklist", ...(panelView().name === "lot" ? {} : { l: "lot" }), m: "metrics", v: "coverage", t: "files" }[key.name as "o"] as View["name"] | undefined
               if (tab && tab !== panelView().name) {
                 if (tab === "lot") return openLot()

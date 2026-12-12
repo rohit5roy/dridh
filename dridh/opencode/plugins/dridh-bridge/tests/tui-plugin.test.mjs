@@ -163,3 +163,9 @@ test("a spinner shows in the status line while Dridh is working, and only then",
   assert.ok(source.includes('indexing the code · ${job.phase === "files" ? "reading files" : "embedding"} ${Math.floor((100 * job.done) / job.total)}%'), "indexing shows how far it is")
   assert.match(source, /if \(spinTimer\) clearInterval\(spinTimer\)\s*\n\s*for \(const stop of stopListening\) stop\(\)/, "unloading stops the timer and the listeners")
 })
+
+test("in the side panel, t in the research reader turns to the dossier and does not open the Files tab", () => {
+  assert.match(source, /if \(key\.name === "t" && view\(\)\?\.report_text\) \{ setShowDossier/, "the reader turns between the report and the dossier on t")
+  const guard = source.indexOf('if (key.name === "t" && panelView().name === "research" && panelView().data?.reader) return')
+  assert.ok(guard > 0 && guard < source.indexOf('t: "files" }[key.name'), "the panel lets the reader keep t before its tab keys")
+})
