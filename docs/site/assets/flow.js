@@ -80,6 +80,54 @@ const STAGES = [
 ];
 const TRACK = ["Idea", "Use cases", "Design", "Plan", "Build", "Done"];
 
+/* Research moves through the same shapes: two steps, Dridh's check, your reading and your decision. */
+const RESEARCH = [
+  { name: "Brief", labels: { D1: "Complete?", D2: "Start?", A: "Reads your\nquestion", B: "Proposes\nthe brief", C: "You read\nthe brief",
+    L1: "no · fixes it, checks again", L2: "you change the brief", D1C: "yes", X: "yes · research starts" }, moves: [
+    ["A", null, "The Coordinator hands your question to the Researcher."],
+    ["B", "AB", "The Researcher proposes a brief: numbered questions, the sources it will use, and what it will deliver."],
+    ["D1", "BD1", "Dridh checks that the brief is complete."],
+    ["C", "D1C", "It asks you in the chat: start, change or cancel. Nothing is gathered yet."],
+    ["D2", "CD2", "You ask for a change."],
+    ["B", "L2", "The brief is revised…"],
+    ["D1", "BD1", "…and checked again."],
+    ["C", "D1C", "Back to you."],
+    ["D2", "CD2", "You choose Start research."],
+    [null, "X", "On to the evidence."],
+  ] },
+  { name: "Evidence", labels: { D1: "Checked?", D2: "Confirm?", A: "Captures\nsources", B: "Records a\nfinding", C: "You read the\ncomparison",
+    L1: "no · refused, recorded again", L2: "you change the criteria", D1C: "yes", X: "yes · Dridh scores it" }, moves: [
+    ["A", null, "Dridh captures every page or file the Researcher reads: your code, the web, and the MCP servers you allowed, read-only."],
+    ["B", "AB", "The Researcher records a finding, citing the exact excerpts."],
+    ["D1", "BD1", "Dridh checks every quote against its source and recomputes every number."],
+    ["B", "L1", "A quote does not match its source, so the finding is refused and recorded again."],
+    ["D1", "BD1", "Checked again."],
+    ["C", "D1C", "For a comparison, the options, criteria and weights wait for you."],
+    ["D2", "CD2", "You confirm them."],
+    [null, "X", "Dridh scores the options itself."],
+  ] },
+  { name: "Report", labels: { D1: "Supported?", D2: "Approve?", A: "Builds the\ndossier", B: "Writes the\nreport", C: "You read\nthe report",
+    L1: "no · fixes it, checks again", L2: "you ask for changes", D1C: "yes", X: "yes · decided" }, moves: [
+    ["A", null, "Dridh builds the dossier: the record of every finding and source."],
+    ["B", "AB", "A separate Report Writer turns it into a report you can read, with charts drawn from the record."],
+    ["D1", "BD1", "Dridh checks every sentence and number against the record."],
+    ["B", "L1", "A number does not match its record, so the sentence is fixed…"],
+    ["D1", "BD1", "…and checked again."],
+    ["C", "D1C", "The report and the dossier wait for you."],
+    ["D2", "CD2", "You approve it, by typed confirmation."],
+    [null, "X", "Approved."],
+  ] },
+];
+const FLOWS = {
+  feature: { stages: STAGES, track: TRACK, start: "You describe the feature in plain words. The Coordinator takes it from there.",
+    done: "Done: you mark the feature complete. Pull requests are optional; with merging on, Dridh merges them in order once you confirm.",
+    idle: "Press Play to walk through how a feature moves." },
+  research: { stages: RESEARCH, track: ["Question", "Brief", "Evidence", "Report", "Decided"],
+    start: "You ask a question in plain words. The Coordinator hands it to the Researcher.",
+    done: "Decided: the report and its dossier stay in your repository, and the findings you accepted can feed a feature.",
+    idle: "Press Play to walk through how research moves." },
+};
+
 function el(name, attrs = {}, parent) {
   const node = document.createElementNS(NS, name);
   for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
@@ -136,6 +184,8 @@ function wrap(text, width) {
 }
 
 export function mountFlow(root) {
+  const flow = FLOWS[root.dataset.flow] ?? FLOWS.feature;
+  const STAGES = flow.stages, TRACK = flow.track; // eslint-disable-line no-shadow
   root.classList.add("flow-ready");
   const head = document.createElement("div");
   head.className = "flow-head";
@@ -218,7 +268,7 @@ export function mountFlow(root) {
     [...track.children].forEach((li, i) => { li.classList.toggle("is-now", i === 0); li.classList.remove("is-done"); });
     label(0); focus(null); place("A");
     for (const dg of diagrams) dg.token.classList.add("is-gone");
-    caption.textContent = "You describe the feature in plain words. The Coordinator takes it from there.";
+    caption.textContent = flow.start;
     await wait(2200); await paused(); if (myRun !== run) return;
     for (let s = 0; s < STAGES.length; s += 1) {
       label(s);
@@ -235,7 +285,7 @@ export function mountFlow(root) {
     focus(null);
     for (const dg of diagrams) dg.token.classList.add("is-gone");
     [...track.children].forEach((li, i) => { li.classList.toggle("is-done", i < TRACK.length - 1); li.classList.toggle("is-now", i === TRACK.length - 1); });
-    caption.textContent = "Done: you mark the feature complete. Pull requests are optional, and Dridh never merges.";
+    caption.textContent = flow.done;
     await wait(4200); await paused();
     if (myRun === run) play();
   }
@@ -248,7 +298,7 @@ export function mountFlow(root) {
   // Start when it scrolls into view, so the walkthrough begins at the beginning.
   label(0); place("A");
   for (const dg of diagrams) dg.token.classList.add("is-gone");
-  caption.textContent = reduce ? "Press Play to walk through how a feature moves." : "You describe the feature in plain words. The Coordinator takes it from there.";
+  caption.textContent = reduce ? flow.idle : flow.start;
   if (!reduce) {
     const seen = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) { seen.disconnect(); play(); } }, { threshold: 0.35 });
     seen.observe(root);

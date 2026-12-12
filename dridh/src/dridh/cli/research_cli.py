@@ -132,6 +132,61 @@ def _lifecycle(action: str, session: str, project: str | None, confirm_close: bo
     _cli()._emit(result)
 
 
+BY = typer.Option("person", "--by", help="Who decides (recorded with the decision).")
+FROM = typer.Option("CLI", "--from", hidden=True, help="Where the decision was made: CLI, TUI or DESKTOP (set by the panels).")
+
+
+def _brief_decision(decision: str, session: str, by: str, source: str, note: str | None, revision: int | None,
+                    project: str | None) -> None:
+    from dridh.research import brief
+
+    _human_only()
+    if source not in ("CLI", "TUI", "DESKTOP"):
+        raise typer.BadParameter("--from is CLI, TUI or DESKTOP")
+    info, store = _store(project)
+    with store, store.transaction() as connection:
+        result = brief.decide(connection, session, decision, actor=f"human:{by}", source=source,
+                              expected_revision=revision, note=note)
+    _cli()._emit(result)
+
+
+@research_app.command("brief")
+def research_brief(session: str = typer.Argument(...), project: str | None = PROJECT) -> None:
+    """Show the research brief: what the Researcher will research, the sub-questions, scope, sources and deliverables."""
+    from dridh.research import brief
+
+    info, store = _store(project)
+    with store:
+        current = brief.current(store.read(), session)
+    if current is None:
+        _cli()._emit({"session_id": session, "brief": None,
+                      "next": "The Researcher has not proposed a brief yet. Ask it in the conversation."})
+        return
+    _cli()._emit({"session_id": session, "brief": current})
+
+
+@research_app.command("agree")
+def research_agree(session: str = typer.Argument(...), revision: int | None = typer.Option(None, "--revision",
+                   help="The brief revision you read (refused if it changed since)."), by: str = BY, source: str = FROM,
+                   project: str | None = PROJECT) -> None:
+    """Agree the research brief: the Researcher starts gathering evidence."""
+    _brief_decision("AGREED", session, by, source, None, revision, project)
+
+
+@research_app.command("change")
+def research_change(session: str = typer.Argument(...), note: str = typer.Option(..., "--note", help="What to change."),
+                    revision: int | None = typer.Option(None, "--revision"), by: str = BY, source: str = FROM,
+                    project: str | None = PROJECT) -> None:
+    """Ask for a change to the brief, before or during the research (add, drop or reorder sub-questions, scope...)."""
+    _brief_decision("CHANGES_ASKED", session, by, source, note, revision, project)
+
+
+@research_app.command("cancel")
+def research_cancel(session: str = typer.Argument(...), by: str = BY, source: str = FROM, project: str | None = PROJECT) -> None:
+    """Cancel research before it starts: the session closes and nothing is gathered."""
+    _brief_decision("CANCELLED", session, by, source, None, None, project)
+
+
 @research_app.command("stop")
 def research_stop(session: str = typer.Argument(...), project: str | None = PROJECT) -> None:
     """Stop a session now: every research operation is refused from this moment, whichever agent sends it."""
@@ -220,17 +275,22 @@ def _decide(decision: str, session: str, reviewer: str, reason: str, project: st
     if decision == "APPROVED":  # refused before anything is typed when the cited evidence is stale
         with store, store.transaction() as connection:
             dossiers.refuse_stale_approval(connection, info, session)
+    from dridh.research import report as reports
+
     with store:
         current = dossiers.latest_dossier(store.read(), session)
+        written = reports.latest(store.read(), session, current["revision"]) if current else None
     if current is None or current["status"] != "IN_REVIEW":
         from dridh.common.errors import DridhError, ErrorCode
 
         raise DridhError(ErrorCode.INVALID_TRANSITION, "There is no dossier revision in review for this session.",
                          details=(session,))
-    expected = dossiers.confirmation_text(session, current, decision)
+    expected = dossiers.confirmation_text(session, current, decision, written)
     stale = f"\nStale: {'; '.join(current['stale_reasons'])}" if current["stale"] else ""
+    read = (f"\nReport revision {written['revision']}\n  {written['path']}\n  SHA-256 {written['markdown_sha256']}" if written
+            else "\nNo report was written for this revision; the decision binds the dossier only.")
     _cli()._confirm(expected, f"{session} dossier revision {current['revision']}\n  {current['path']}\n  SHA-256 "
-                              f"{current['markdown_sha256']}{stale}")
+                              f"{current['markdown_sha256']}{stale}{read}")
     with store, store.transaction() as connection:
         result = dossiers.decide(connection, info, session_id=session, decision=decision, reviewer=reviewer,
                                  reason=reason, expected_revision=current["revision"],

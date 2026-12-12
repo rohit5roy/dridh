@@ -1,6 +1,6 @@
 # Research (design, R0)
 
-> **Status: built. Revision 34.** This is the R0 deliverable: the decisions, contracts and boundaries agreed before any
+> **Status: built. Revision 35.** This is the R0 deliverable: the decisions, contracts and boundaries agreed before any
 > code was written. It is implemented in the same change (M and R1–R12); how to use it is in
 > [RESEARCH-USE.md](RESEARCH-USE.md), and every §14 item with its proof is in
 > [RESEARCH-ACCEPTANCE.md](RESEARCH-ACCEPTANCE.md). Revision 2 added migrations and migration-aware
@@ -82,6 +82,17 @@
 > has scored the comparison the person confirmed (§5.7): a live run had shown the Researcher's own guesses standing in
 > for both before anything was confirmed. It also discloses, from the start, the model the Researcher inherits from the
 > Coordinator's conversation (§3.1), so its first call is no longer stopped as undisclosed.
+>
+> Revision 35 closes the problems found in hands-on use ([RESEARCH-GAPS.md](RESEARCH-GAPS.md), eighteen items): a
+> **brief** agreed before any evidence is gathered (new state `BRIEFING`, questions numbered Q1, Q2, ... by Dridh, and
+> changeable during the research); **typed operations**, one schema per operation shared by the plugin and Dridh, with
+> refusals that name the field and `dry_run`; **one research view** built by Dridh for both panels, with the session page
+> as the research happens and decisions made in the panels; a **readable report** written by a separate Report Writer
+> agent from the dossier alone, checked and composed by Dridh per kind of research
+> ([RESEARCH-REPORT-FORMATS.md](RESEARCH-REPORT-FORMATS.md)), and bound to the decision by its hash; **MCP servers and
+> the browser** already set up in OpenCode as read-only sources, named in the brief and checked by Dridh before each
+> call; Jev's **chat models as advice only**, with keys kept out of tracked files; and a neutral source-ownership list.
+> Schema 22 records all of it (§2.1).
 >
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
@@ -1646,6 +1657,26 @@ it:
 - [ ] (R8, revision 34) A comparison or build-versus-buy dossier is refused until Dridh has scored the confirmed
       comparison over the latest evidence map; a scorecard from an older plan, comparison or map does not count; the
       scorecard and sensitivity are always Dridh's, and the Researcher's own text under those names never appears
+- [ ] (revision 35) The brief: a new session waits in BRIEFING and nothing that gathers or records evidence runs until
+      the person agrees the brief revision they read; they can ask for changes or cancel, and steer during the research
+      with a new revision; `research.brief: auto` agrees at once; findings name brief questions by Dridh's IDs
+- [ ] (revision 35) Typed operations: every research operation has one schema, shared by the plugin's tool and Dridh's
+      check; a refusal names the field path and shows a valid example, is counted in the ledger, and `dry_run` checks
+      without recording
+- [ ] (revision 35) One research view built by Dridh for both panels, with what needs the person first, progress by
+      sub-question, findings with excerpts, sources, budget and activity, and files; a stamp changes whenever research
+      changes, so the panels reload
+- [ ] (revision 35) The report: written by the Report Writer, which may only read the dossier at one revision and write
+      the report; Dridh refuses a synthesis that cites what the dossier lacks, states an unverified finding outside the
+      open points, or uses an unrecorded number; Dridh composes it per kind with charts from recorded data only, and
+      the decision binds the report's hash
+- [ ] (revision 35) MCP servers and the browser already set up in OpenCode are sources only when the agreed brief names
+      them, only through tools that read, checked by Dridh before each call; results become evidence the Researcher
+      quotes; refused calls are never captured
+- [ ] (revision 35) Jev's chat models are advice only (no probabilities, no threshold passed); the kind of an address is
+      detected; errors name the address and why; a key is never written as itself into a file git tracks and never
+      echoed
+- [ ] (revision 35) Schema 22: a 0.13 workspace upgrades keeping every research row
 
 ## 15. Decisions recorded
 

@@ -20,9 +20,14 @@ Run with Dridh's own Python. Prints the project and the session IDs as JSON.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+# Synthetic sessions built in place, as `research.brief: auto` opens them: these fixtures show the panels a session's
+# later states; the brief itself is shown by the live run and tested in tests/integration/test_research_brief.py.
+os.environ.setdefault("DRIDH_RESEARCH_BRIEF", "auto")
 
 ACTOR = "agent:dridh/researcher"
 

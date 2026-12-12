@@ -669,8 +669,8 @@ def main() -> int:
         words = card_in_view(ids["stopped"])
         text = screen_text()
         shown = {s: research_state(s) for s in (ids["in_review"], ids["open"], ids["stopped"])}
-        expected = {ids["in_review"]: ("Dossier in review", ["close"]), ids["open"]: ("Open", ["stop", "close"]),
-                    ids["stopped"]: ("Stopped by you", ["resume", "close"])}
+        expected = {ids["in_review"]: ("Dossier in review", ["close"]), ids["open"]: ("Open", ["stop", "change", "close"]),
+                    ids["stopped"]: ("Stopped by you", ["resume", "change", "close"])}  # change: steer the brief
         on_screen = {"card": f"Research {ids['stopped']}" in text, "stopped by you": "Stopped by you" in text,
                      "resume": word_at("Resume", words=words) is not None}
         step("23-research-card", shown == expected and all(on_screen.values()), f"stored {shown}; on screen {on_screen}")
@@ -681,7 +681,7 @@ def main() -> int:
             raise Failed("no Resume button on the stopped session's card")
         click(resume, 4)
         resumed = research_state(ids["stopped"])
-        step("24-research-resumed", resumed == ("Open", ["stop", "close"]), f"{ids['stopped']} after Resume: {resumed}")
+        step("24-research-resumed", resumed == ("Open", ["stop", "change", "close"]), f"{ids['stopped']} after Resume: {resumed}")
 
         words = card_in_view(ids["stopped"])  # resumed, it moved from the paused sessions to the open ones
         heading = word_at(ids["stopped"], words=words)
@@ -690,7 +690,7 @@ def main() -> int:
             raise Failed("no Stop button under the resumed session")
         click(stop, 4)
         stopped_again = research_state(ids["stopped"])
-        step("25-research-stopped", stopped_again == ("Stopped by you", ["resume", "close"]), f"after Stop: {stopped_again}")
+        step("25-research-stopped", stopped_again == ("Stopped by you", ["resume", "change", "close"]), f"after Stop: {stopped_again}")
 
         words = card_in_view(ids["stopped"])  # stopped again, it moved back
         heading = word_at(ids["stopped"], words=words)
@@ -706,10 +706,11 @@ def main() -> int:
         else:
             keys("Escape", wait=2)
         kept = research_state(ids["stopped"])
-        step("26a-research-kept", not dialog_open() and kept == ("Stopped by you", ["resume", "close"]),
+        step("26a-research-kept", not dialog_open() and kept == ("Stopped by you", ["resume", "change", "close"]),
              f"dialog closed {not dialog_open()}; {ids['stopped']} kept: {kept}")
 
-        seen = bring_into_view(r"Jev review.*advice", r"Request changes")  # the in-review card, all on one screen
+        # the in-review card, all on one screen: from its badge down to its decision buttons (the Jev line is between)
+        seen = bring_into_view(r"[Dd]ossier in review", r"Request changes")
         card = {"dossier in review": re.search(r"[Dd]ossier in review", seen) is not None,
                 "request changes button": "Request changes" in seen, "reject button": "Reject" in seen,
                 "no terminal command": "dridh research approve" not in seen,
@@ -843,7 +844,8 @@ def main() -> int:
             if "Request changes" in screen_text():
                 break
         time.sleep(1)
-        reader = {"dialog": dialog_open(), "status": re.search(r"in revie|revision \d+\W+SHA-?2", seen) is not None,
+        # the reading view opens in the panel itself (revision 35), not in a dialog over the app
+        reader = {"reading view": re.search(r"(?i)revision \d+", text) is not None, "status": re.search(r"in revie|revision \d+\W+SHA-?2", seen) is not None,
                   "stale": re.search(r"Stale|changed since it was captured", seen) is not None,
                   "approval disabled": "Approval is disabled while cited evidence is stale" in text,
                   "decision buttons": "Request changes" in text and "Reject" in text,
@@ -928,7 +930,7 @@ def main() -> int:
              f"suggestion on screen {suggested}; nothing started before the answer {nothing_started}")
         say("Yes, research it.", [{"tool": "research", "operation": "research.start",
                                    "payload": {"question": "Why do refunds post twice?", "mode": "codebase", "new": True}}],
-            "Research is open. The Researcher starts with your next message.")
+            "Research is open. The Researcher proposes a brief first; nothing is gathered until you agree it.")
         started: list[str] = []
         for _ in range(20):
             time.sleep(3)
@@ -940,7 +942,7 @@ def main() -> int:
         new_session = state_of(started[0])
         time.sleep(6)
         seen = bring_into_view(rf"Research {started[0]}", r"goes to")
-        card = {"session open": new_session.get("state") == "OPEN", "card": started[0] in seen,
+        card = {"session waits for its brief": new_session.get("state") == "BRIEFING", "card": started[0] in seen,
                 "disclosure before the Researcher runs": "goes to" in seen}
         step("33-research-started-on-yes", all(card.values()), f"{started[0]}: {card}")
 

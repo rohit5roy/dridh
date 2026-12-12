@@ -518,3 +518,22 @@ def test_market_and_competitive_modes_need_web_research(project) -> None:
     modes = {m["mode"]: m for m in sessions.capabilities(project)["modes"]}
     assert not modes["market"]["available"] and not modes["competitive"]["available"]
     assert modes["comparison"]["available"] and modes["technology"]["available"] and modes["feasibility"]["available"]
+
+
+def test_the_researcher_sees_the_comparisons_ids_and_answers_and_refusals_name_them(project) -> None:
+    proposed = define(project)
+    shown = run(project, sessions.status, "RS-001")["comparison"]
+    assert [o["id"] for o in shown["options"]] == ["vendor-a", "vendor-b", "build"] and shown["confirmed"] is False
+    assert {c["id"]: c.get("answers") or c.get("unit") for c in shown["criteria"]} == {
+        "price": "INR/month", "channels": ["all", "none", "some"], "latency": "s"}
+    assert "do not record it again" in shown["next"]
+    confirm(project, proposed["comparison_sha256"], proposed["revision"])
+    assert run(project, sessions.status, "RS-001")["comparison"]["confirmed"] is True
+    with pytest.raises(DridhError) as unknown:
+        run(project, comparison.record_map, "RS-001", [{"option": "vendor-c", "criterion": "price", "state": "MISSING", "reason": "x"}], ACTOR)
+    assert "options: build, vendor-a, vendor-b" in unknown.value.details and "criteria: price, channels, latency" in unknown.value.details
+    f = finding(project)
+    with pytest.raises(DridhError) as wrong:
+        run(project, comparison.record_map, "RS-001", [{"option": "vendor-a", "criterion": "channels", "state": "SUPPORTED",
+                                                        "value": "most", "findings": [f]}], ACTOR)
+    assert "channels: all, none, some" in wrong.value.details

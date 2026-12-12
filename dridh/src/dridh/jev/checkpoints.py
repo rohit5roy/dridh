@@ -50,6 +50,8 @@ def run_checkpoint(
     except Exception as exc:  # noqa: BLE001 - Jev (or its persistence) failing must never stop a deterministic workflow
         return {"evaluation_id": None, "status": "UNAVAILABLE", "decision": "FALLBACK_DETERMINISTIC", "readiness": None,
                 "used_fallback": True, "flagged": False, "advisory": True, "threshold": threshold, "detail": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    advice_only = result.decision == "ADVICE_ONLY"
     return {"evaluation_id": result.evaluation_id, "status": result.status, "decision": result.decision,
             "readiness": result.readiness_probability, "used_fallback": result.used_fallback,
-            "flagged": result.decision in FLAGGED, "advisory": True, "threshold": threshold, "detail": result.detail[:300]}
+            "flagged": result.decision in FLAGGED, "advisory": True, "advice_only": advice_only,
+            "threshold": None if advice_only else threshold, "detail": result.detail[:300]}

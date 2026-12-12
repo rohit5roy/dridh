@@ -234,13 +234,21 @@ def start(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, question:
     folder = f"{number:03d}-{_slug(question)}"
     budget = research_config(workspace).budget.model_dump()
     now = utc_now()
+    from dridh.research import brief as _brief
+
+    first_state = "BRIEFING" if _brief.mode(workspace) == "wait" else "OPEN"
     connection.execute("INSERT INTO research_session (id, workspace_id, number, question, mode, folder, state, "
-                       "budget_json, model_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?)",
-                       (session_id, workspace.workspace_id, number, question.strip(), mode, folder, canonical_json(budget),
-                        canonical_json(model or {}), actor, now, now))
-    _event(connection, session_id, "opened", actor, to_state="OPEN", detail={"mode": mode, "sources": sources})
+                       "budget_json, model_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (session_id, workspace.workspace_id, number, question.strip(), mode, folder, first_state,
+                        canonical_json(budget), canonical_json(model or {}), actor, now, now))
+    _event(connection, session_id, "opened", actor, to_state=first_state, detail={"mode": mode, "sources": sources})
     append_ledger(connection, "RESEARCH_SESSION_OPENED", actor, {"session_id": session_id, "mode": mode})
-    result = {"created": True, "session_id": session_id, "folder": folder, "open_sessions": existing, "sources": sources}
+    result = {"created": True, "session_id": session_id, "folder": folder, "open_sessions": existing, "sources": sources,
+              "state": first_state}
+    if first_state == "BRIEFING":
+        result["next"] = ("Propose the research brief with research.brief (restated question, title, sub-questions, scope, "
+                          "sources, deliverables, method, assumptions, budget), show it to the person and wait: nothing "
+                          "that gathers evidence runs until they choose Start research.")
     if mode in GENERAL_MODES and not sources:
         result["note"] = ("Where the evidence comes from was not said. Without a web search provider this session can cite "
                           "only this codebase and what you provide. " + WEB_SETUP.split(". Or ")[0] + " for public web sources.")
@@ -334,7 +342,7 @@ def close(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[s
         raise _error("The session is already closed.", session_id, code=ErrorCode.INVALID_TRANSITION)
     connection.execute("UPDATE research_execution SET active=0 WHERE session_id=? AND active=1", (session_id,))
     _transition(connection, session_id, to="CLOSED", reason=None, actor=actor,
-                allowed_from=("OPEN", "PAUSED", "IN_REVIEW", "APPROVED", "REJECTED"))
+                allowed_from=("BRIEFING", "OPEN", "PAUSED", "IN_REVIEW", "APPROVED", "REJECTED"))
     return status(connection, session_id)
 
 
@@ -350,6 +358,7 @@ def record_plan(connection: sqlite3.Connection, session_id: str, plan: dict[str,
         raise _error("A plan states its method.")
     revision = connection.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM research_plan WHERE session_id=?",
                                   (session_id,)).fetchone()[0]
+    plan = {**plan, "questions": [re.sub(r"^\s*(?:Q\d+\s*[:.)\-]\s*)+", "", q).strip() for q in questions]}  # no "Q1: Q2:"
     body = canonical_json(plan)
     digest = hashlib.sha256(body.encode()).hexdigest()
     connection.execute("INSERT INTO research_plan (session_id, revision, plan_json, plan_sha256, recorded_by, recorded_at) "
@@ -415,6 +424,9 @@ def require_open(connection: sqlite3.Connection, session_id: str, actor: str, *,
     """Before every research operation: the session is OPEN and within budget. At a limit it pauses (``budget``) and
     the operation is refused; it never continues silently. Every refusal changes nothing else."""
     row = get(connection, session_id)
+    if row["state"] == "BRIEFING":
+        raise _error("The research brief is not agreed yet, so nothing that gathers or records evidence runs.",
+                     f"{session_id} is waiting for the person's agreement", code=ErrorCode.INVALID_TRANSITION)
     if row["state"] != "OPEN":
         text = (RESEARCHER_PAUSED if paused_by_researcher(row["pause_reason"], row["pause_detail"])
                 else REASON_TEXT.get(row["pause_reason"], row["pause_reason"]))
@@ -440,6 +452,9 @@ def _step(connection: sqlite3.Connection, row: sqlite3.Row, counts: dict[str, in
         return "decided"
     if row["state"] == "CLOSED":
         return "closed"
+    if row["state"] == "BRIEFING":
+        return "waiting for your agreement" if connection.execute(
+            "SELECT 1 FROM research_brief WHERE session_id=?", (row["id"],)).fetchone() else "proposing the brief"
     if row["state"] == "IN_REVIEW" or (dossier and dossier.get("status") == "IN_REVIEW"):
         return "in review"
     if current_plan(connection, row["id"]) is None:
@@ -464,7 +479,9 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
     answered = {r[0] for r in connection.execute(
         "SELECT DISTINCT question FROM research_finding f WHERE session_id=? AND question IS NOT NULL "
         "AND classification IN ('VERIFIED', 'CORROBORATED', 'INFERRED') AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=f.session_id AND w.finding_id=f.id)", (session_id,))}
-    open_questions = [q for q in (plan or {}).get("questions", []) if q not in answered]
+    ids = (plan or {}).get("question_ids") or []
+    open_questions = [q for i, q in enumerate((plan or {}).get("questions", []))
+                      if q not in answered and (i >= len(ids) or ids[i] not in answered)]
     counts["open_questions"] = len(open_questions)
     running = connection.execute("SELECT id FROM research_execution WHERE session_id=? AND active=1 AND outcome IS NULL",
                                  (session_id,)).fetchone() is not None and row["state"] == "OPEN"
@@ -499,14 +516,19 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
     by_researcher = row["state"] == "PAUSED" and paused_by_researcher(reason, row["pause_detail"])
     shown = ("Closed" if row["state"] == "CLOSED" else RESEARCHER_PAUSED if by_researcher
              else REASON_TEXT.get(reason, reason) if row["state"] == "PAUSED"
-             else {"IN_REVIEW": "Dossier in review", "APPROVED": "Dossier approved", "REJECTED": "Dossier rejected"}.get(
+             else {"IN_REVIEW": "Dossier in review", "APPROVED": "Dossier approved", "REJECTED": "Dossier rejected",
+                   "BRIEFING": "Brief"}.get(
                  row["state"], "Running" if running else "Open"))
     step = _step(connection, row, counts, dossier)
     paused = row["state"] == "PAUSED"
     shown_budget = _budget_shown({name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
                                  running, row["state"], None if by_researcher else reason)
     measured_limit = paused and reason == "budget" and not by_researcher
-    controls = {"OPEN": ["stop", "close"], "PAUSED": ["resume", "close"], "CLOSED": [],
+    from dridh.research import brief as _brief
+
+    current_brief = _brief.current(connection, session_id)
+    controls = {"BRIEFING": (["agree", "change", "cancel"] if current_brief else ["cancel"]),
+                "OPEN": ["stop", "change", "close"], "PAUSED": ["resume", "change", "close"], "CLOSED": [],
                 "IN_REVIEW": ["close"], "APPROVED": ["close"], "REJECTED": ["close"]}[row["state"]]
     return {
         "session_id": session_id, "question": row["question"], "mode": row["mode"], "folder": row["folder"],
@@ -530,8 +552,32 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "disclosure": _disclosure_line(json.loads(row["model_json"] or "{}")),
         "budget_shown": shown_budget,
         "dossier": dossier, "review": _review(connection, session_id, workspace), "controls": controls,
+        "brief": current_brief, "checkpoint": _brief.latest_checkpoint(connection, session_id),
+        "ask": _brief.ask(connection, session_id),  # put to the person with the question tool, exactly
+        "title": (current_brief or {}).get("title"),
+        "comparison": _comparison(connection, session_id),
         "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
     }
+
+
+def _comparison(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    """The recorded comparison with its option and criterion ids, so the Researcher maps evidence to exactly these, and
+    whether the person confirmed this revision (a new comparison needs confirming again). None when there is none."""
+    from dridh.research import comparison
+
+    plan = current_plan(connection, session_id)
+    if not plan or "comparison" not in plan:
+        return None
+    defined = plan["comparison"]
+    confirmed = comparison.confirmation(connection, session_id)
+    return {"plan_revision": plan["revision"], "confirmed": confirmed is not None,
+            "confirmed_by": (confirmed or {}).get("confirmed_by"),
+            "options": [{"id": o.get("id"), "name": o.get("name")} for o in defined.get("options") or []],
+            "criteria": [{"id": c.get("id"), "kind": c.get("kind"), "direction": c.get("direction"),
+                          **({"answers": sorted(c.get("mapping") or {})} if c.get("kind") == "categorical" else {"unit": c.get("unit")})}
+                         for c in defined.get("criteria") or []],
+            "weights": defined.get("weights") or {},
+            "next": None if confirmed else "Waiting for the person to confirm this comparison (dridh research confirm); do not record it again."}
 
 
 def _review(connection: sqlite3.Connection, session_id: str, workspace: WorkspaceInfo | None) -> dict[str, Any] | None:
@@ -581,7 +627,8 @@ def _disclosure_line(model: dict[str, Any]) -> str:
     recipients = model.get("recipients") or []
     if not recipients:
         return ""
-    parts = [f"{'Jev (advice only): ' if r.get('role') == 'jev' else ''}{r.get('model') or 'unknown model'} via "
+    roles = {"jev": "Jev (advice only)", "dridh/researcher": "Researcher", "dridh/reporter": "Report Writer"}
+    parts = [f"{roles.get(str(r.get('role')), str(r.get('role') or 'Model'))}: {r.get('model') or 'unknown model'} via "
              f"{r.get('provider') or 'unknown provider'} ({r.get('label')})" for r in recipients]
     return "Research goes to: " + "; ".join(parts)
 

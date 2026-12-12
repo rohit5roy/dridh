@@ -68,7 +68,7 @@ function python(bin: string): string[] {
 }
 
 type HelperEvent =
-  | { event: "prompt"; summary: string; expected: string }
+  | { event: "prompt"; summary: string; expected: string; secret?: boolean }
   | { event: "exit"; code: number; stdout: string; tty: string }
 
 interface Pending {
@@ -146,7 +146,7 @@ export function main(ctx: MainContext) {
         if (first.event === "exit") return success({ done: true, result: result(first) })
         const id = randomUUID()
         pending.set(id, { child, next, timer: setTimeout(() => abandon(id), 10 * 60_000) })
-        return success({ id, summary: first.summary, expected: first.expected } satisfies Challenge)
+        return success({ id, summary: first.summary, expected: first.expected, ...(first.secret ? { secret: true } : {}) } satisfies Challenge)
       } catch (e) {
         return failure(e)
       }

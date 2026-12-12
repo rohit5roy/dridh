@@ -16,7 +16,7 @@
  */
 import { Plugin } from "@opencode/plugin/tui"
 import { useKeyboard as useKeyboardAlways } from "@opentui/solid"
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { execFile, spawn } from "node:child_process"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
 import { missingExecutableMessage, panelOpencode, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
@@ -231,6 +231,42 @@ export default Plugin.define({
     }
     void refresh()
     const timer = setInterval(refresh, 5000)
+    // Between full refreshes, a cheap stamp (it changes whenever research or the ledger changes) is checked every 1.5 s;
+    // when it moved, both this panel and an open research page reload at once instead of waiting for the next 5 s.
+    const [researchStamp, setResearchStamp] = createSignal("")
+    let stampBusy = false
+    const stampTimer = setInterval(async () => {
+      if (stampBusy || !state()) return
+      stampBusy = true
+      try {
+        const next = String((await dridhJson(["ui", "stamp"], root()))?.stamp ?? "")
+        if (next && next !== researchStamp()) {
+          const first = researchStamp() === ""
+          setResearchStamp(next)
+          if (!first) void refresh()
+        }
+      } catch { /* the 5 s refresh reports problems */ } finally { stampBusy = false }
+    }, 1500)
+    onCleanup(() => clearInterval(stampTimer))
+    // What waits for the person, a progress note and a ready dossier are announced once each, in either panel's words.
+    const announced = new Map<string, string>()
+    createEffect(on(() => state()?.research?.sessions, (sessions?: Json[]) => {
+      for (const r of sessions ?? []) {
+        const need = (r.needs_you ?? [])[0]
+        const key = need ? `${need.kind}:${r.brief?.revision ?? ""}:${r.dossier?.revision ?? ""}` : ""
+        const seen = announced.get(r.session_id)
+        if (seen !== undefined && key && key !== seen) {
+          ctx.ui.toast.show({ title: `Research ${r.session_id}`, message: `${need.title}. e opens the Research tab.`, variant: "warning", duration: 8000 })
+        }
+        announced.set(r.session_id, key)
+        const note = r.checkpoint?.at ? `note:${r.checkpoint.at}` : ""
+        const seenNote = announced.get(`${r.session_id}:note`)
+        if (seenNote !== undefined && note && note !== seenNote) {
+          ctx.ui.toast.show({ title: `Research ${r.session_id}: progress`, message: String(r.checkpoint.found).slice(0, 160), variant: "info", duration: 6000 })
+        }
+        announced.set(`${r.session_id}:note`, note)
+      }
+    }))
 
     const feature = () => state()?.feature
     const action = () => state()?.human_action
@@ -594,7 +630,7 @@ export default Plugin.define({
         }
         const lines = (started.disclosure?.recipients ?? []).map((r: Json) => `Researcher: ${r.model} via ${r.provider} · ${r.label}\n  receives ${r.evidence_scope}`)
         await dialogs.confirm({ title: `Research ${started.session_id} is open`, message: [...lines, "", started.disclosure?.leaves_the_machine ?? "", "",
-          "Say anything to the Dridh Coordinator (Shift+Tab selects it) and the Researcher starts."].join("\n"), label: { confirm: "OK", cancel: "Close" } })
+          "Say anything to the Dridh Coordinator (Shift+Tab selects it): the Researcher first proposes a brief, and nothing is gathered until you agree it on the session page."].join("\n"), label: { confirm: "OK", cancel: "Close" } })
         await refresh()
       } catch (e) {
         const recovery = (e as { recovery?: string }).recovery
@@ -624,7 +660,8 @@ export default Plugin.define({
       const fail = (e: unknown) => ctx.ui.toast.show({ message: (e as Error).message, variant: "error" })
       const view = await dridhJson(["ui", "jev"], root()).catch((e) => { fail(e); return undefined })
       if (!view) return
-      const keyNote = (key: string, name?: string) => key === "found" ? "key found" : key === "missing" ? `key missing${name ? ` (${name})` : ""}` : "no key needed"
+      const keyNote = (key: string, name?: string) => key === "found" ? "key found" : key === "missing" ? `key missing${name ? ` (${name})` : ""}`
+        : key === "optional" ? "no key (optional for a local server)" : key === "refused" ? "key refused: a key itself in a file Git tracks" : "no key needed"
       const configured = (view.providers ?? []).filter((p: Json) => p.base_url)  // the built-in default has no address until it has a key
       const others = configured.slice(1)
       const first = configured[0]
@@ -635,6 +672,8 @@ export default Plugin.define({
           ...others.map((p: Json) => ({ title: `Use ${p.name}`, value: `use:${p.name}`, description: `${p.model} · ${keyNote(p.key, p.key_env)}` })),
           { title: "Add or change a provider…", value: "add", description: "OpenRouter, LiteLLM, a local server, or OpenCode SystemOne" },
           { title: "Test the current one", value: "check", description: first ? `${first.name} · ${first.model}` : "" },
+          ...configured.filter((p: Json) => !p.builtin).map((p: Json) => ({ title: `Set the key for ${p.name}…`, value: `key:${p.name}`, description: keyNote(p.key, p.key_hint) })),
+          ...configured.filter((p: Json) => !p.builtin).map((p: Json) => ({ title: `Remove ${p.name}`, value: `remove:${p.name}`, description: `${p.kind_label ?? p.kind} · ${p.model}` })),
         ].filter((o, i, all) => all.findIndex((x) => x.value === o.value) === i),
       })
       if (!choice) return
@@ -643,6 +682,17 @@ export default Plugin.define({
           const result = await busyWith("testing Jev", () => dridhJson(["jev", "check"], root()))
           for (const r of result.results ?? []) ctx.ui.toast.show({ title: `${r.name} · ${r.model}`, message: r.ok ? `answered in ${(r.latency_ms / 1000).toFixed(1)} s` : r.detail, variant: r.ok ? "success" : "warning" })
         } catch (e) { fail(e) }
+        return
+      }
+      if (choice.startsWith("key:")) {
+        // The key is typed into Dridh's own hidden prompt on the real terminal; it never appears here or in a command.
+        await onTerminal(`Key for ${choice.slice(4)}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", choice.slice(4)])
+        return void refresh()
+      }
+      if (choice.startsWith("remove:")) {
+        await keySettled()
+        if (!(await dialogs.confirm({ title: `Remove ${choice.slice(7)} from Jev's list?`, message: "Its saved key stays in your settings file until you clear it with dridh jev key NAME --clear." }))) return
+        try { await busyWith("removing", () => dridhJson(["jev", "remove", choice.slice(7)], root())); await refresh() } catch (e) { fail(e) }
         return
       }
       if (choice.startsWith("use:")) {
@@ -658,19 +708,47 @@ export default Plugin.define({
         options: (view.presets ?? []).map((p: Json) => ({ title: p.label, value: p, description: `${p.about} ${keyNote(p.key, p.key_env)}.` })),
       })
       if (!preset) return
-      let address: string = preset.base_url
-      if (!address || preset.id === "litellm" || preset.id === "ollama" || preset.id === "custom") {
-        address = (await dialogs.prompt({ title: `${preset.label}: address`, description: "The server's base address, ending where /models and /chat/completions begin.", value: preset.base_url || "", placeholder: "https://gateway.example.com/v1" }))?.trim() ?? ""
-        if (!address) return
+      // Every provider's address can be changed, prefilled with the usual one: a decision model is called at
+      // /inference/systemone/v1/systemone under it, a chat model at /chat/completions.
+      const calls = preset.kind === "systemone" ? "the decision path (next step)" : preset.kind === "auto" ? "the decision path (next step) first, and /chat/completions only if that does not answer," : "/chat/completions"
+      const address = (await dialogs.prompt({ title: `${preset.label}: address`, description: `${preset.kind === "systemone" ? "A decision model." : preset.kind === "auto" ? "Tried as a decision model first, then as a chat model (advice only)." : "A chat model: advice only."} The base address; Dridh calls ${calls} under it.`, value: preset.base_url || "", placeholder: preset.kind === "systemone" ? "https://opencode.ai" : "https://gateway.example.com/v1" }))?.trim() ?? ""
+      if (!address) return
+      let kind: string | undefined
+      if (preset.id === "custom") {
+        kind = await dialogs.select<string>({ title: "What kind of model is it?", options: [
+          { title: "Find out by testing", value: "auto", description: "Dridh tries the decision API first, then the chat endpoint" },
+          { title: "A decision model", value: "decision", description: "Typed answers with real probabilities (like OpenCode SystemOne)" },
+          { title: "A chat model", value: "chat", description: "Its answers are its own statement: advice only, no threshold" },
+        ] })
+        if (!kind) return
+      }
+      // A decision model (Jev, or another one) may answer at its own path under the address; SystemOne's by default.
+      let pathArgs: string[] = []
+      if (preset.kind === "systemone" || (preset.kind === "auto" && kind !== "chat")) {
+        const defaultPath = preset.path ?? "/inference/systemone/v1/systemone"
+        const path = (await dialogs.prompt({ title: `${preset.label}: decision path`, description: `Where the decision model answers under ${address.replace(/\/+$/, "")}. Keep ${defaultPath} for SystemOne; change it for a decision model served elsewhere.`, value: defaultPath, placeholder: defaultPath }))?.trim()
+        if (path === undefined) return
+        if (path && path.replace(/\/+$/, "") !== defaultPath) pathArgs = ["--path", path]
       }
       let keyEnv: string | undefined = preset.key_env ?? undefined
-      if (preset.id === "custom" || preset.id === "litellm") {
-        const named = await dialogs.prompt({ title: "Key variable", description: "The NAME of the environment variable that holds the key, never the key. Leave empty if none is needed.", value: keyEnv ?? "", placeholder: "MY_GATEWAY_KEY" })
-        if (named === undefined) return
-        keyEnv = named.trim() || undefined
+      const keySource = preset.id === "opencode" && preset.key === "found" ? "env" : await dialogs.select<string>({ title: "The key", options: [
+        { title: "Type the key (saved for you)", value: "type", description: "Dridh asks for it without showing it and keeps it in your own settings file" },
+        ...(keyEnv ? [{ title: `From the environment variable ${keyEnv}`, value: "env", description: process.env[keyEnv] ? "set in this terminal" : "not set in this terminal" }] : []),
+        { title: "From another environment variable…", value: "named", description: "Its name, never the key" },
+        { title: "No key", value: "none", description: "A local server usually needs none" },
+      ] })
+      if (!keySource) return
+      if (keySource === "named") {
+        const named = (await dialogs.prompt({ title: "Key variable", description: "The NAME of the environment variable that holds the key, never the key.", value: keyEnv ?? "", placeholder: "MY_GATEWAY_KEY" }))?.trim()
+        if (!named) return
+        keyEnv = named
       }
-      if (keyEnv && !process.env[keyEnv]) ctx.ui.toast.show({ title: "Dridh", message: `${keyEnv} is not set in this terminal. Export it and restart OpenCode; the test will say so.`, variant: "warning" })
-      const base = ["--preset", preset.id, "--base-url", address, ...(keyEnv ? ["--key-env", keyEnv] : [])]
+      if (keySource === "type" || keySource === "none") keyEnv = undefined
+      if (keySource === "type") {
+        await onTerminal(`Key for ${preset.id}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", preset.id])
+      }
+      if (keyEnv && !process.env[keyEnv]) ctx.ui.toast.show({ title: "Dridh", message: `${keyEnv} is not set in this terminal. Export it and restart OpenCode, or set the key from /dridh-evaluator.`, variant: "warning" })
+      const base = ["--preset", preset.id, "--base-url", address, ...(keyEnv ? ["--key-env", keyEnv] : []), ...(kind ? ["--kind", kind] : [])]
       let model: string | undefined = preset.model ?? undefined
       let listed: Json | undefined
       try { listed = await busyWith("loading models", () => dridhJson(["jev", "models", ...base], root())) } catch (e) { fail(e) }
@@ -683,16 +761,27 @@ export default Plugin.define({
         model = (await dialogs.prompt({ title: `${preset.label}: model`, description: listed?.note ?? "The model name to ask.", value: model ?? "", placeholder: "model-name" }))?.trim()
       }
       if (!model) return
-      const args = ["jev", "add", ...base, "--model", model]
+      const args = ["jev", "add", ...base, ...pathArgs, "--model", model]
       let tested = false
       try {
         const result = await busyWith("testing with sample text", () => dridhJson([...args, "--test-only"], root()))
         tested = Boolean(result.passed)
-        ctx.ui.toast.show({ title: `${preset.label} · ${model}`, message: tested ? `Answered in ${(result.test.latency_ms / 1000).toFixed(1)} s.${result.test.self_reported ? " Scores are the model's own confidence, not probabilities." : ""}` : String(result.test?.detail ?? "No answer."), variant: tested ? "success" : "warning" })
+        if (result.test?.detected_kind) {
+          const at = args.indexOf("--kind"); if (at >= 0) args.splice(at, 2); args.push("--kind", result.test.detected_kind === "systemone" ? "decision" : "chat")
+          const pathAt = args.indexOf("--path"); if (result.test.detected_kind !== "systemone" && pathAt >= 0) args.splice(pathAt, 2)  // a chat model has no path
+        }
+        ctx.ui.toast.show({ title: `${preset.label} · ${model}`, message: tested ? `Answered in ${(result.test.latency_ms / 1000).toFixed(1)} s.${result.test.self_reported ? " A chat model: its answers are advice only." : " A decision model."}` : String(result.test?.detail ?? "No answer."), variant: tested ? "success" : "warning" })
       } catch (e) { fail(e) }
       if (!tested) {
         const keep = await dialogs.confirm({ title: "The test did not pass", message: "Save it anyway? Jev will keep using the next provider until this one answers.", label: { confirm: "Save anyway", cancel: "Don't save" } })
         if (!keep) return
+        const kindAt = args.indexOf("--kind")
+        if (kindAt >= 0 ? args[kindAt + 1] === "auto" : preset.kind === "auto") {  // untested, so say which kind it is
+          const said = await dialogs.select<string>({ title: "Untested: what kind of model is it?", options: [{ title: "A decision model", value: "decision" }, { title: "A chat model", value: "chat" }] })
+          if (!said) return
+          if (kindAt >= 0) args.splice(kindAt + 1, 1, said); else args.push("--kind", said)
+          if (said === "chat" && args.includes("--path")) args.splice(args.indexOf("--path"), 2)
+        }
       }
       const position = await dialogs.select<string>({
         title: "How should it be used?",
@@ -905,7 +994,7 @@ export default Plugin.define({
     }
 
     /** The Research tab (RESEARCH.md §8.4, revision 33): every research session with its state and next step, and every
-     *  dossier with its document status, with or without a feature. 1-9 open a session's dossier in the reader. */
+     *  dossier with its document status, with or without a feature. 1-9 open a session's page (its dossier and report are behind r there). */
     function ResearchListBody(props: { active: () => boolean }) {
       const sessions = (): Json[] => state()?.research?.sessions ?? []
       useKeyboard((key) => {
@@ -921,7 +1010,7 @@ export default Plugin.define({
               {(r: Json, i) => <ResearchLines session={r} number={i() + 1} />}
             </For>
           </Show>
-          <text fg={c.muted}>{`${sessions().length ? `1-${Math.min(9, sessions().length)} read a dossier · ` : ""}/dridh-research starts research · /dridh-files lists every document`}</text>
+          <text fg={c.muted}>{`${sessions().length ? `1-${Math.min(9, sessions().length)} open a session · ` : ""}/dridh-research starts research · /dridh-files lists every document`}</text>
         </box>
       )
     }
@@ -941,7 +1030,7 @@ export default Plugin.define({
             <span style={{ fg: c.muted }}>{`${r().step_shown ? ` · ${r().step_shown}` : ""}${r().dossier?.stale ? " · stale" : ""}`}</span></text>
           <text fg={c.muted}>{`  ${String(r().question).slice(0, 80)}`}</text>
           <Show when={r().explanation}><text fg={colour()}>{`  ${r().explanation}`}</text></Show>
-          <Show when={r().disclosure && ["OPEN", "PAUSED"].includes(r().state)}><text fg={c.muted}>{`  ${String(r().disclosure).slice(0, 160)}`}</text></Show>
+          <Show when={r().disclosure && ["BRIEFING", "OPEN", "PAUSED"].includes(r().state)}><text fg={c.muted}>{`  ${String(r().disclosure).slice(0, 160)}`}</text></Show>
           <Show when={r().overview}><text fg={c.muted}>{`  ${r().overview}`}</text></Show>
           <Show when={r().review?.headline}><text fg={r().review.reviewed && r().review.counts?.concerns ? c.warn : c.muted}>{`  Jev review (advice only): ${r().review.headline}`}</text></Show>
           <Show when={r().budget_shown?.text}><text fg={c.muted}>{`  ${r().budget_shown.text}`}</text></Show>
@@ -959,7 +1048,7 @@ export default Plugin.define({
       const sessions: Json[] = state()?.research?.sessions ?? []
       const target = wanted ? sessions.find((s) => s.session_id === wanted) : sessions.find((s) => s.state === "IN_REVIEW")
       if (!target) return ctx.ui.toast.show({ message: wanted ? `No research session ${wanted}.` : "No dossier is waiting for a decision.", variant: "info" })
-      show({ name: "research", data: { session: target.session_id } })
+      show({ name: "research", data: { session: target.session_id, reader: true } })
     }
 
     /** Stop, resume or close a research session. Stop is stored first, then OpenCode is asked to interrupt the turn. */
@@ -1765,7 +1854,7 @@ export default Plugin.define({
         if (key.name === "up" || key.name === "k") return setIndex((i) => Math.max(0, i - 1))
         if (key.name === "return" || key.name === "enter") {
           const research = (view()?.research ?? []).find((r: Json) => selected()?.path?.startsWith(r.folder + "/"))
-          if (research) return show({ name: "research", data: { session: research.session_id } })
+          if (research) return show({ name: "research", data: { session: research.session_id, reader: true } })
           const stage = stageOf(selected()?.path)
           if (stage) return show({ name: "document", data: { stage } })
           return ctx.ui.toast.show({ message: selected()?.path ?? "No document selected.", variant: "info" })
@@ -1791,6 +1880,178 @@ export default Plugin.define({
       )
     }
 
+    /** One research session as it happens (RESEARCH-GAPS.md items 6, 11, 12, 15): what needs the person first, with the
+     *  one action that answers it (the same action the desktop app shows), what the Researcher is doing now, then one
+     *  section at a time: progress by sub-question, findings with their excerpts, sources, budget and activity, files.
+     *  The page reloads when Dridh's stamp changes. Keys: a agree the brief, g change it, x cancel it, f confirm the
+     *  comparison, u resume, p stop, r read the dossier, Tab next section, j/k scroll, b back. */
+    function ResearchSessionBody(props: { session: string; active: () => boolean }) {
+      const SECTIONS = ["Progress", "Findings", "Sources", "Budget and activity", "Files"] as const
+      const [view, setView] = createSignal<Json>(undefined)
+      const [problem, setProblem] = createSignal<string>()
+      const [section, setSection] = createSignal(0)
+      let scroll: Json
+      const load = () => dridhJson(["ui", "research-view", props.session], root()).then((v) => { setView(v); setProblem(undefined) })
+        .catch((e) => setProblem((e as Error).message))
+      void load()
+      createEffect(on(researchStamp, () => void load(), { defer: true }))
+      const needs = (): Json[] => view()?.needs_you ?? []
+      const has = (verb: string) => needs().some((n) => n.action?.verb === verb || (n.also ?? []).some((a: Json) => a.verb === verb))
+      let acting = false
+      const act = async (verb: string) => {
+        if (acting) return
+        acting = true
+        try { await actNow(verb) } finally { acting = false }
+      }
+      const actNow = async (verb: string) => {
+        const v = view()
+        if (!v) return
+        if (verb === "agree" || verb === "change" || verb === "cancel") {
+          if (!has(verb) && !(verb === "change" && (v.controls ?? []).includes("change"))) {
+            return ctx.ui.toast.show({ message: verb === "agree" ? "There is no brief waiting for your agreement." : `The brief cannot be ${verb === "cancel" ? "cancelled" : "changed"} now.`, variant: "info" })
+          }
+          const name = await reviewer()
+          if (!name) return
+          let note: string | undefined
+          if (verb === "change") {
+            await keySettled()
+            note = (await dialogs.prompt({ title: "Change the brief", description: "What should the Researcher change? Add, drop or reorder sub-questions, change the scope or the sources.", placeholder: "Also check who calls refund" }))?.trim()
+            if (!note) return
+          }
+          if (verb === "cancel") {
+            await keySettled()
+            if (!(await dialogs.confirm({ title: `Cancel research ${props.session}?`, message: "The session closes. Nothing was gathered yet." }))) return
+          }
+          const revision = v.brief?.revision ? ["--revision", String(v.brief.revision)] : []
+          try {
+            await busyWith(verb === "agree" ? "starting the research" : verb === "change" ? "asking for changes" : "cancelling", () =>
+              dridhJson(["research", verb, props.session, ...(verb === "cancel" ? [] : revision), "--by", name, "--from", "TUI", ...(note ? ["--note", note] : [])], root()))
+            ctx.ui.toast.show({ message: verb === "agree" ? `Brief agreed. Tell the Dridh Coordinator "go on": it hands ${props.session} to the Researcher, which starts gathering evidence.` : verb === "change" ? "Asked for changes. Tell the Dridh Coordinator \"go on\": the Researcher revises the brief." : `Research ${props.session} cancelled.`, variant: "success" })
+            await Promise.all([load(), refresh()])
+          } catch (e) {
+            ctx.ui.toast.show({ message: (e as Error).message, variant: "error" })
+          }
+          return
+        }
+        if (verb === "confirm") {
+          if (!has("confirm")) return ctx.ui.toast.show({ message: "No comparison is waiting for your confirmation.", variant: "info" })
+          const name = await reviewer()
+          if (!name) return
+          await onTerminal(`Confirm the comparison of research ${props.session}`, ["Dridh shows the options, criteria, weights and assumptions, then asks you to type the confirmation.", "Nothing is scored until you confirm: the weights are yours, not the model's."], ["research", "confirm", props.session, "--reviewer", name])
+          ctx.ui.toast.show({ message: `When the comparison is confirmed, tell the Dridh Coordinator "go on": the Researcher maps and scores it.`, variant: "info" })
+          return void load()
+        }
+        if (verb === "owner") {
+          const unknown = (v.sources ?? []).filter((x: Json) => x.kind === "web" && !x.owner && x.domain).map((x: Json) => x.domain)
+          if (!unknown.length) return ctx.ui.toast.show({ message: "Every captured web source has a known owner.", variant: "info" })
+          await keySettled()
+          const domain = unknown.length === 1 ? unknown[0] : (await dialogs.select({ title: "Which site?", options: [...new Set(unknown)].map((d) => ({ title: String(d), value: d })) })) as string | undefined
+          if (!domain) return
+          const owner = (await dialogs.prompt({ title: `Who owns ${domain}?`, description: "Recorded as your statement. Two web sources count as independent only when different organisations own them.", placeholder: "The company that owns the site" }))?.trim()
+          if (!owner) return
+          try {
+            await busyWith("recording the owner", () => dridhJson(["research", "owner", domain, owner, "--basis", "person"], root()))
+            return void load()
+          } catch (e) { return ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+        }
+        if (verb === "accept") {
+          if (v.dossier?.status !== "APPROVED") return ctx.ui.toast.show({ message: "Findings can be accepted for a feature once the dossier is approved.", variant: "info" })
+          const name = await reviewer()
+          if (!name) return
+          await keySettled()
+          const ids = (await dialogs.prompt({ title: "Accept findings for a feature", description: "The finding IDs, separated by spaces (for example F-001 F-003).", placeholder: "F-001 F-003" }))?.trim().split(/[\s,]+/).filter(Boolean)
+          if (!ids?.length) return
+          await onTerminal(`Accept findings of research ${props.session}`, ["Accepted findings become proposed context for a feature; you still confirm each answer there."], ["research", "accept", props.session, ...ids, "--reviewer", name])
+          return void load()
+        }
+        if (verb === "resume" || verb === "stop") {
+          if (!(v.controls ?? []).includes(verb)) return ctx.ui.toast.show({ message: `This session cannot be ${verb === "stop" ? "stopped" : "resumed"} now.`, variant: "info" })
+          try {
+            await busyWith(verb === "stop" ? "stopping" : "resuming", () => dridhJson(["research", verb, props.session], root()))
+            await Promise.all([load(), refresh()])
+          } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+        }
+      }
+      useKeyboard((key) => {
+        if (!props.active() || acting) return
+        if (scroll && (key.name === "down" || key.name === "j")) return scroll.scrollBy(1)
+        if (scroll && (key.name === "up" || key.name === "k")) return scroll.scrollBy(-1)
+        if (scroll && key.name === "pagedown") return scroll.scrollBy(20)
+        if (scroll && key.name === "pageup") return scroll.scrollBy(-20)
+        if (key.name === "tab") { setSection((section() + (key.shift ? SECTIONS.length - 1 : 1)) % SECTIONS.length); return scroll?.scrollTo?.(0) }
+        if (key.name === "a") return void act("agree")
+        if (key.name === "g") return void act("change")
+        if (key.name === "x") return void act("cancel")
+        if (key.name === "f") return void act("confirm")
+        if (key.name === "u") return void act("resume")
+        if (key.name === "p") return void act("stop")
+        if (key.name === "w") return void act("owner")
+        if (key.name === "y") return void act("accept")
+        if (key.name === "r") return view()?.dossier ? show({ name: "research", data: { session: props.session, reader: true } }) : ctx.ui.toast.show({ message: "No dossier yet: it is written when the research is done.", variant: "info" })
+        if (key.name === "b") return show({ name: "research" })
+      })
+      const tone = (t?: string) => (t === "danger" ? c.bad : t === "attention" ? c.warn : c.muted)
+      const bar = (share?: number) => (share == null ? "" : `${"█".repeat(Math.round(share * 20))}${"░".repeat(20 - Math.round(share * 20))} `)
+      const keys = () => [has("agree") ? "a start research" : "", has("change") || (view()?.controls ?? []).includes("change") ? "g change the brief" : "", has("cancel") ? "x cancel" : "",
+        has("confirm") ? "f confirm the comparison" : "", (view()?.controls ?? []).includes("resume") ? "u resume" : "", (view()?.controls ?? []).includes("stop") ? "p stop" : "",
+        view()?.dossier ? "r read the dossier" : "", view()?.dossier?.status === "APPROVED" ? "y accept findings" : "",
+        (view()?.sources ?? []).some((x: Json) => x.kind === "web" && !x.owner) ? "w who owns a site" : "", "Tab next section", "j/k scroll", "b back"].filter(Boolean).join(" · ")
+      return (
+        <Show when={view()} fallback={<text fg={problem() ? c.bad : c.muted}>{problem() ?? "Loading…"}</text>}>
+          <box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0}>
+            <text flexShrink={0}><span style={{ fg: c.heading }}><b>{`${view().title}`}</b></span><span style={{ fg: c.muted }}>{`  ${props.session} · ${view().mode} · ${view().shown_as ?? view().state}${view().stage ? ` · ${view().stage}` : ""}`}</span></text>
+            <For each={needs()}>{(n: Json) => <text flexShrink={0} fg={c.warn}>{`▶ ${n.title}${n.detail ? `: ${n.detail}` : ""}`}</text>}</For>
+            <text flexShrink={0} fg={view().running ? c.ok : c.text}>{`Now: ${view().now}`}</text>
+            <Show when={view().checkpoint}><text flexShrink={0} fg={c.muted}>{`Latest note: ${view().checkpoint.found} Left: ${view().checkpoint.left}`}</text></Show>
+            <text flexShrink={0}><For each={[...SECTIONS]}>{(name, i) => <span style={{ fg: i() === section() ? c.accent : c.dim }}>{`${i() === section() ? "[" : " "}${name}${i() === section() ? "]" : " "} `}</span>}</For></text>
+            <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} flexShrink={1} minHeight={0} border borderColor={c.border} paddingLeft={1}>
+              <box flexDirection="column">
+                <Show when={section() === 0}>
+                  <Show when={view().brief} fallback={<text fg={c.muted}>The Researcher has not proposed a brief yet.</text>}>
+                    <text fg={c.muted}>{`Brief revision ${view().brief.revision}: ${view().brief.restated}`}</text>
+                    <Show when={(view().brief.scope?.out ?? []).length}><text fg={c.muted}>{`Out of scope: ${view().brief.scope.out.join("; ")}`}</text></Show>
+                    <text fg={c.muted}>{`Sources: ${(view().brief.sources ?? []).map((s: Json) => `${s.kind}${s.name ? ` (${s.name})` : ""}`).join(", ")} · Produces: ${(view().brief.deliverables ?? []).join("; ")}`}</text>
+                  </Show>
+                  <For each={view().progress ?? []}>{(p: Json) => <text><span style={{ fg: p.state === "answered" ? c.ok : p.state === "in progress" ? c.warn : p.state === "not started" ? c.muted : c.bad }}>{`${p.symbol} ${p.id} `}</span><span style={{ fg: c.text }}>{p.text}</span><span style={{ fg: c.muted }}>{`  ${p.state}${p.findings ? ` · ${p.findings} finding${p.findings === 1 ? "" : "s"}` : ""}`}</span></text>}</For>
+                </Show>
+                <Show when={section() === 1}>
+                  <Show when={(view().findings ?? []).some((g: Json) => g.findings.length)} fallback={<text fg={c.muted}>No findings yet.</text>}>
+                    <For each={view().findings ?? []}>{(g: Json) => <Show when={g.findings.length}>
+                      <text fg={c.heading}>{`${g.question.id ? `${g.question.id} ` : ""}${g.question.text}`}</text>
+                      <For each={g.findings}>{(f: Json) => <box flexDirection="column" paddingLeft={2}>
+                        <text><span style={{ fg: c.accent }}>{`${f.finding_id} `}</span><span style={{ fg: c.text }}>{f.claim}</span><span style={{ fg: c.muted }}>{`  (${f.sure})`}</span></text>
+                        <For each={f.cited}>{(e: Json) => <text fg={c.dim}>{`   “${String(e.text ?? "").replace(/\s+/g, " ").slice(0, 200)}” — ${e.title ?? e.ref}`}</text>}</For>
+                      </box>}</For>
+                    </Show>}</For>
+                  </Show>
+                </Show>
+                <Show when={section() === 2}>
+                  <Show when={(view().sources ?? []).length || (view().searches ?? []).length} fallback={<text fg={c.muted}>Nothing captured yet.</text>}>
+                    <For each={view().sources ?? []}>{(src: Json) => <box flexDirection="column">
+                      <text><span style={{ fg: c.accent }}>{`${src.evidence_id} `}</span><span style={{ fg: c.text }}>{src.title}</span><span style={{ fg: c.muted }}>{`  ${src.where}${src.owner ? ` · ${src.owner}` : ""}${src.private ? " · private (your login)" : ""} · ${String(src.captured_at ?? "").slice(0, 16)}`}</span></text>
+                      <For each={src.excerpts}>{(e: Json) => <text fg={c.dim}>{`   ${e.id} “${String(e.text).replace(/\s+/g, " ").slice(0, 160)}”`}</text>}</For>
+                    </box>}</For>
+                    <For each={view().searches ?? []}>{(q: Json) => <text fg={c.muted}>{`${q.discovery_id} searched “${q.query}” · ${q.results} results${q.warning ? ` · ${q.warning}` : ""}`}</text>}</For>
+                  </Show>
+                </Show>
+                <Show when={section() === 3}>
+                  <For each={view().budget ?? []}>{(b: Json) => <text><span style={{ fg: tone(b.tone) }}>{bar(b.share)}</span><span style={{ fg: c.text }}>{`${b.used}${b.limit != null ? ` of ${b.limit}` : ""} ${b.label}`}</span></text>}</For>
+                  <text fg={c.heading}>Recent activity</text>
+                  <For each={view().activity ?? []}>{(a: Json) => <text><span style={{ fg: c.dim }}>{`${String(a.at).slice(11, 16)} `}</span><span style={{ fg: c.text }}>{a.text}</span></text>}</For>
+                </Show>
+                <Show when={section() === 4}>
+                  <Show when={(view().files ?? []).length} fallback={<text fg={c.muted}>No files yet. The dossier and the report appear here when written; r opens the dossier.</text>}>
+                    <For each={view().files ?? []}>{(f: Json) => <text><span style={{ fg: f.kind === "file" ? c.text : c.accent }}>{`${f.kind === "report" ? "Report" : f.kind === "dossier" ? "Dossier" : "File"}  `}</span><span style={{ fg: c.muted }}>{f.path}</span></text>}</For>
+                  </Show>
+                </Show>
+              </box>
+            </scrollbox>
+            <text flexShrink={0} fg={c.muted}>{keys()}</text>
+          </box>
+        </Show>
+      )
+    }
+
     /** A Research Dossier in the reader (RESEARCH.md §8.4): rendered text, status, staleness, and the decisions, each
      *  made on the real terminal with Dridh's typed confirmation naming the revision and its hash. */
     function ResearchBody(props: { session: string; active: () => boolean; width: () => number }) {
@@ -1804,10 +2065,16 @@ export default Plugin.define({
       const load = () => dridhJson(["ui", "research-dossier", props.session], root()).then((v) => { setView(v); setProblem(undefined) })
         .catch((e) => setProblem((e as Error).message))
       void load()
+      // The readable report first, when it was written; t shows the dossier (the record) instead, and back.
+      const [showDossier, setShowDossier] = createSignal(false)
+      const reading = () => (view()?.report_text && !showDossier() ? "report" : "dossier")
+      const shownText = () => (reading() === "report" ? view()?.report_text : view()?.text)
       createEffect(() => {
         const v = view()
         if (!v?.text) return
-        runGlow(v.display ?? v.text, Math.max(40, props.width() - 6), ctx.themeMode).then((out) => { setGlowFailed(false); setRendered(parseAnsi(out)) })
+        const source = reading() === "report" ? (v.report_display || v.report_text) : (v.display ?? v.text)
+        setRendered(undefined)
+        runGlow(source, Math.max(40, props.width() - 6), ctx.themeMode).then((out) => { setGlowFailed(false); setRendered(parseAnsi(out)) })
           .catch(() => { setRendered(undefined); setGlowFailed(true) })
       })
       const inReview = () => view()?.dossier?.status === "IN_REVIEW"
@@ -1850,22 +2117,23 @@ export default Plugin.define({
         if (key.name === "x") return void decide("reject")
         if (key.name === "c") return void decide("request-changes")
         if (key.name === "r") return void load()
-        if (key.name === "b") return show({ name: "research" })
+        if (key.name === "t" && view()?.report_text) { setShowDossier(!showDossier()); return scroll?.scrollTo?.(0) }
+        if (key.name === "b") return show({ name: "research", data: { session: props.session } })
       })
       return (
         <Show when={view()} fallback={<text fg={problem() ? c.bad : c.muted}>{problem() ?? "Loading…"}</text>}>
           <Show when={view().dossier} fallback={<text fg={c.muted}>{`${props.session} has no dossier yet. ${view().session?.shown_as ?? ""} · ${view().session?.step ?? ""}`}</text>}>
             <box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0}>
-              <text flexShrink={0}><span style={{ fg: c.heading }}><b>{`Research ${props.session} · revision ${view().dossier.revision}`}</b></span>
+              <text flexShrink={0}><span style={{ fg: c.heading }}><b>{`Research ${props.session} · ${reading() === "report" ? `report, from dossier revision ${view().dossier.revision}` : `dossier revision ${view().dossier.revision}`}`}</b></span>
                 <span style={{ fg: view().dossier.status === "APPROVED" ? c.ok : view().dossier.status === "REJECTED" ? c.bad : c.warn }}>{`  ${String(view().dossier.status).replace("_", " ").toLowerCase()}`}</span>
                 <span style={{ fg: c.warn }}>{view().dossier.stale ? "  · stale: its evidence changed" : ""}</span></text>
-              <text fg={c.muted} flexShrink={0}>{`j/k scroll · r refresh · b research list${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""} · ${mode()}`}</text>
+              <text fg={c.muted} flexShrink={0}>{`j/k scroll · ${view().report_text ? (reading() === "report" ? "t the dossier · " : "t the report · ") : ""}r refresh · b back to the session${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""} · ${mode()}`}</text>
               <Show when={inReview() && view().dossier.stale}><text fg={c.warn} flexShrink={0}>Approval is blocked while cited evidence is stale; request changes or reject.</text></Show>
               {/* fills the space left and scrolls inside it; without shrinking it grows to the dossier's height and cannot scroll */}
               <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} flexShrink={1} minHeight={0} border borderColor={c.border} paddingLeft={1}>
                 <box flexDirection="column">
                   <Show when={rendered()} fallback={<Show when={glowFailed()} fallback={<text fg={c.muted}>Rendering the dossier…</text>}>
-                    <For each={String(view().text).split("\n")}>{(line: string) => <text fg={/^#{1,3}\s/.test(line) ? c.heading : c.text}>{line || " "}</text>}</For></Show>}>
+                    <For each={String(shownText() ?? "").split("\n")}>{(line: string) => <text fg={/^#{1,3}\s/.test(line) ? c.heading : c.text}>{line || " "}</text>}</For></Show>}>
                     <For each={rendered()}>
                       {(line: Seg[]) => (
                         <text>
@@ -1920,7 +2188,10 @@ export default Plugin.define({
                 <Show when={panelView().name === "coverage"}><CoverageBody active={active} narrow={input.width < 110} /></Show>
                 <Show when={panelView().name === "files"}><FilesBody active={active} /></Show>
                 <Show when={panelView().name === "research" && !panelView().data?.session}><ResearchListBody active={active} /></Show>
-                <Show when={panelView().name === "research" && panelView().data?.session} keyed>
+                <Show when={panelView().name === "research" && !panelView().data?.reader && panelView().data?.session} keyed>
+                  {(session: string) => <ResearchSessionBody session={session} active={active} />}
+                </Show>
+                <Show when={panelView().name === "research" && panelView().data?.reader && panelView().data?.session} keyed>
                   {(session: string) => <ResearchBody session={session} active={active} width={() => input.width} />}
                 </Show>
                 <Show when={panelView().name === "document" && panelView().data?.stage} keyed>
@@ -1962,7 +2233,7 @@ export default Plugin.define({
     ctx.ui.router.register({ name: "metrics", render: () => <Page title="metrics"><MetricsBody active={always} /></Page> })
     ctx.ui.router.register({ name: "coverage", render: () => <Page title="coverage"><CoverageBody active={always} /></Page> })
     ctx.ui.router.register({ name: "files", render: () => <Page title="documents"><FilesBody active={always} /></Page> })
-    ctx.ui.router.register({ name: "research", render: (input) => <Page title="research">{input.data?.session ? <ResearchBody session={input.data.session} active={always} width={() => (ctx.renderer.width ?? 160) - 4} /> : <ResearchListBody active={always} />}</Page> })
+    ctx.ui.router.register({ name: "research", render: (input) => <Page title="research">{input.data?.session ? (input.data?.reader ? <ResearchBody session={input.data.session} active={always} width={() => (ctx.renderer.width ?? 160) - 4} /> : <ResearchSessionBody session={input.data.session} active={always} />) : <ResearchListBody active={always} />}</Page> })
 
     /** A view in the home-screen dialog: the same bodies as the pages, closed with esc or q. */
     function homeView(view: View): Json {
@@ -1974,7 +2245,7 @@ export default Plugin.define({
       if (view.name === "metrics") return <Page title="metrics" close={close}><MetricsBody active={always} /></Page>
       if (view.name === "coverage") return <Page title="coverage" close={close}><CoverageBody active={always} /></Page>
       if (view.name === "files") return <Page title="documents" close={close}><FilesBody active={always} /></Page>
-      if (view.name === "research") return <Page title="research" close={close}>{view.data?.session ? <ResearchBody session={view.data.session} active={always} width={width} /> : <ResearchListBody active={always} />}</Page>
+      if (view.name === "research") return <Page title="research" close={close}>{view.data?.session ? (view.data?.reader ? <ResearchBody session={view.data.session} active={always} width={width} /> : <ResearchSessionBody session={view.data.session} active={always} />) : <ResearchListBody active={always} />}</Page>
       return <Page title="overview" close={close}><OverviewBody active={always} /></Page>
     }
 

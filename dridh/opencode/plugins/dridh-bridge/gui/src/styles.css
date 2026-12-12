@@ -154,6 +154,12 @@
 .dridh-field__hint--ok { color: var(--v2-state-fg-success); }
 .dridh-phrase { display: block; font-family: var(--v2-font-family-code); font-size: 13px; padding: 8px 10px; border-radius: 6px; background: var(--v2-background-bg-layer-02); color: var(--v2-state-fg-warning); user-select: text; overflow-wrap: anywhere; }
 .dridh-summary { margin: 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--v2-font-family-code); font-size: 12px; padding: 10px 12px; border-radius: 6px; background: var(--v2-background-bg-layer-02); color: var(--v2-text-text-muted); }
+/* Research in progress: quoted excerpts under a finding or a source, and the activity list. */
+.dridh-quote { margin: 4px 0 4px 2px; padding: 4px 10px; border-left: 3px solid var(--dridh-line); color: var(--dridh-text); overflow-wrap: anywhere; }
+.dridh-select, .dridh-input { width: 100%; font: inherit; color: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--v2-border-border-base); background: var(--v2-background-bg-base); }
+.dridh-select:focus, .dridh-input:focus { outline: none; border-color: var(--v2-border-border-focus); }
+.dridh-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.dridh-summary--open { max-height: none; }
 .dridh-textarea { width: 100%; resize: vertical; min-height: 120px; font: inherit; color: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--v2-border-border-base); background: var(--v2-background-bg-base); }
 .dridh-textarea:focus { outline: none; border-color: var(--v2-border-border-focus); }
 

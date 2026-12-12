@@ -63,6 +63,7 @@ def _models(info: WorkspaceInfo) -> dict[str, str]:
 
 def _jev(info: WorkspaceInfo, live: bool) -> dict[str, str]:
     from dridh.jev import providers
+    from dridh.jev.client import DEFAULT_TIMEOUT_SECONDS
 
     state = providers.status(info)
     first = state["providers"][0]
@@ -76,6 +77,11 @@ def _jev(info: WorkspaceInfo, live: bool) -> dict[str, str]:
         result = providers.probe(spec, timeout=LIVE_PROBE_SECONDS)
         if result["ok"]:
             return _check("jev", "Jev evaluator", OK, f"{name} answered in {result['latency_ms'] / 1000:.1f} s.")
+        waits = spec.timeout_seconds if spec.timeout_seconds is not None else DEFAULT_TIMEOUT_SECONDS
+        if result.get("status") == "TIMEOUT" and waits > LIVE_PROBE_SECONDS:
+            # Slow is not broken: the quick check waits only a few seconds; a review waits as long as configured.
+            return _check("jev", "Jev evaluator", INFO, f"{name} did not answer within this quick check's {LIVE_PROBE_SECONDS:g} s; "
+                          f"a review waits up to {waits:g} s.", "dridh jev check waits as long as a review does.")
         return _check("jev", "Jev evaluator", WARN, f"{name} did not answer: {result['detail']}", "Choose another: /dridh-evaluator or dridh jev setup. Reviews still work without it.")
     if state["needs_choice"]:
         return _check("jev", "Jev evaluator", WARN, state["reason"] or f"{name} has not been answering.", "Choose another: /dridh-evaluator or dridh jev setup.")

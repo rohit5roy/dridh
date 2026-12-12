@@ -102,7 +102,7 @@ def test_the_researcher_profile_is_deny_by_default_with_exactly_its_tools() -> N
     rules = re.findall(r'- action: ([^\n]+)\n\s+resource: "([^"]+)"\n\s+effect: (allow|deny)', head)
     assert rules[0] == ('"*"', "*", "deny")
     allowed = {action for action, resource, effect in rules if effect == "allow"}
-    assert allowed == {"dridh_research", "dridh_code", "read", "glob", "grep"}
+    assert allowed == {"dridh_research", "dridh_code", "read", "glob", "grep", "question", '"*_*"'}  # question: the brief; *_*: MCP tools, decided by Dridh
     denied_paths = {(a, r) for a, r, e in rules if e == "deny" and r != "*"}
     assert {("read", ".opencode/dridh/*"), ("read", ".git/*"), ("read", "../*")} <= denied_paths
     for tool in ("dridh_bridge", "bash", "execute", "edit", "write", "webfetch", "websearch", "dridh_jev_decide"):

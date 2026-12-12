@@ -41,7 +41,7 @@ def test_er_diagram_reads_cardinality() -> None:
 
 
 def test_unsupported_or_malformed_diagrams_keep_their_source() -> None:
-    markdown = "x\n```mermaid\npie title Pets\n  \"Dogs\" : 3\n```\n\n```mermaid\nflowchart LR\n  A -->\n```\n"
+    markdown = "x\n```mermaid\nmindmap\n  root\n```\n\n```mermaid\nflowchart LR\n  A -->\n```\n"  # pie is drawn now
     out, drawn, kept = render_markdown(markdown)
     assert (drawn, kept) == (0, 2) and out == markdown
 

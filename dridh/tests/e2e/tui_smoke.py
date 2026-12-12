@@ -844,7 +844,7 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
         keys("j")
     keys("Enter")
     reader_rendered("25-research-dossier")
-    smoke.wait("25-research-dossier", "Research RS-001 · revision 1", forbid=raw_json)
+    smoke.wait("25-research-dossier", "Research RS-001 · dossier revision 1", forbid=raw_json)
     status = subprocess.run([str(dridh), "research", "status", "RS-001", "--json", "--project", str(project)],  # noqa: S603
                             capture_output=True, text=True, timeout=60, check=False)
     stored = json.loads(status.stdout or "{}")
@@ -901,7 +901,7 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
         raise StepFailed("27-research-resumed: the other session changed")
     capture_research_start(smoke, database)
     capture_research_pauses(smoke, project.parent / f"{project.name}-pauses", dridh)
-    capture_research_live_stop(smoke, project.parent / f"{project.name}-pauses")
+    capture_research_live_stop(smoke, project.parent / f"{project.name}-pauses", dridh)
     capture_research_decisions(smoke, project.parent / f"{project.name}-decisions", dridh)
 
 
@@ -915,7 +915,7 @@ def fixture(dridh: Path, kind: str, project: Path, step: str) -> dict:
 
 def reader_rendered(step: str) -> None:
     """A research dossier in the reader, rendered by glow: its hint line says "· glow" once glow has rendered it."""
-    if not until(lambda: re.search(r"b research list.*· glow\b", screen()) is not None, 60):
+    if not until(lambda: re.search(r"b back to the session.*· glow\b", screen()) is not None, 60):
         raise StepFailed(f"{step}: the dossier is not rendered by glow; the reader says {re.findall(r'(rendering…|raw source[^·]*)', screen())}")
 
 
@@ -1003,8 +1003,8 @@ def capture_research_start(smoke: Smoke, database: Path) -> None:
     for needle in ("Researcher:", "receives", "Say anything to the Dridh Coordinator"):
         if needle not in shown:
             raise StepFailed(f"28-research-start-disclosure: {needle!r} is not shown")
-    if query(database, "SELECT state FROM research_session WHERE id='RS-003'") != [("OPEN",)]:
-        raise StepFailed("28-research-start-disclosure: RS-003 is not stored as open")
+    if query(database, "SELECT state FROM research_session WHERE id='RS-003'") != [("BRIEFING",)]:  # waits for its brief
+        raise StepFailed("28-research-start-disclosure: RS-003 is not stored as waiting for its brief")
     keys("Enter")
     keys("/dridh")
     time.sleep(1)
@@ -1037,7 +1037,7 @@ def capture_research_pauses(smoke: Smoke, project: Path, dridh: Path) -> None:
             raise StepFailed(f"29-research-pause-reasons: {detail!r} is not shown")
 
 
-def capture_research_live_stop(smoke: Smoke, project: Path) -> None:
+def capture_research_live_stop(smoke: Smoke, project: Path, dridh: Path) -> None:
     """Stop against a live Researcher turn (RESEARCH.md §3.2, native interruption): the Coordinator hands research to
     the Researcher (OpenCode's subagent tool); while the Researcher's turn is running, /dridh-research-stop stores the
     stop first, then asks OpenCode to interrupt that turn. The session is stopped and the turn ends interrupted."""
@@ -1052,16 +1052,24 @@ def capture_research_live_stop(smoke: Smoke, project: Path) -> None:
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(1.5)
     try:
-        _live_stop(smoke, database)
+        _live_stop(smoke, database, project, dridh)
     finally:
         if not running:
             stub.terminate()
 
 
-def _live_stop(smoke: Smoke, database: Path) -> None:
+def _live_stop(smoke: Smoke, database: Path, project: Path, dridh: Path) -> None:
     # The session this turn opens: the next after those already stored (the pause fixtures come first).
     live = f"RS-{len(query(database, 'SELECT id FROM research_session')) + 1:03d}"
-    researcher = {"calls": [{"tool": "research", "operation": "research.plan",
+    brief = {"title": "Which payment events repeat", "restated": "Find which payment events can be delivered twice.",
+             "questions": ["Which events repeat?"], "scope": {"in": ["the payment code"], "out": []},
+             "sources": [{"kind": "code", "why": "the events are handled in this repository"}],
+             "deliverables": ["the events that repeat, with the code"], "method": "Read the payment event handlers."}
+    # As in a real session: the Researcher proposes the brief; the person agrees it (below) while the Researcher's turn
+    # waits; then it plans and keeps working, and that running turn is the one stopped.
+    researcher = {"calls": [{"tool": "research", "operation": "research.brief", "payload": {"session_id": live, "brief": brief}},
+                            {"tool": "wait", "seconds": 30},
+                            {"tool": "research", "operation": "research.plan",
                              "payload": {"session_id": live, "plan": {"questions": ["Which events repeat?"], "method": "read the code"}}},
                             {"tool": "hold", "seconds": 240}], "reply": "Plan recorded."}
     coordinator = {"calls": [{"tool": "research", "operation": "research.start",
@@ -1083,6 +1091,12 @@ def _live_stop(smoke: Smoke, database: Path) -> None:
         raise StepFailed(f"30-research-live-turn: the Dridh Coordinator could not be selected; the agent line is {agent()!r}")
     tmux("send-keys", "-t", SESSION, "-l", f"Yes, research which payment events repeat. ROUTE:{json.dumps(coordinator)}")
     keys("Enter")
+    if not until(lambda: query(database, f"SELECT count(*) FROM research_brief WHERE session_id='{live}'") == [(1,)], 90):
+        raise StepFailed(f"30-research-live-turn: the Researcher did not propose a brief; states {query(database, 'SELECT id, state FROM research_session')}")
+    agreed = subprocess.run([str(dridh), "research", "agree", live, "--by", REVIEWER, "--project", str(project)],  # noqa: S603
+                            capture_output=True, text=True, timeout=60, check=False)
+    if agreed.returncode != 0 or research_state(database, live)[0] != "OPEN":
+        raise StepFailed(f"30-research-live-turn: agreeing the brief failed: {agreed.stdout[-300:]} {agreed.stderr[-300:]}")
     if not until(lambda: query(database, f"SELECT count(*) FROM research_plan WHERE session_id='{live}'") == [(1,)], 120):
         raise StepFailed(f"30-research-live-turn: the Researcher did not record its plan; states {query(database, 'SELECT id, state FROM research_session')}")
     conversation = query(database, f"SELECT opencode_session_id FROM research_binding WHERE session_id='{live}'")
@@ -1131,7 +1145,7 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         keys(f"/dridh-research-read {session}")
         time.sleep(1)
         keys("Enter")
-        smoke.wait(f"{step}-reader", f"Research {session} · revision 1", forbid=raw_json, capture=False)
+        smoke.wait(f"{step}-reader", f"Research {session} · dossier revision 1", forbid=raw_json, capture=False)
         reader_rendered(f"{step}-reader")
         smoke.save_plain(f"{step}-reader")  # the dossier with its decision keys
         keys(key)

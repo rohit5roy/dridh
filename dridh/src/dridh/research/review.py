@@ -250,7 +250,7 @@ def dossier_state(dossier: dict[str, Any]) -> str:
     ordered = _ordered(dossier)
     lines = [DATA_NOTICE, "", f"Research question: {_clip((dossier.get('session') or {}).get('question') or sections.get('brief'), 240)}"]
     for number, question in enumerate(plan.get("questions") or [], start=1):
-        answered = sorted(str(f["finding_id"]) for f in ordered if f.get("question") == question and
+        answered = sorted(str(f["finding_id"]) for f in ordered if f.get("question") in (question, f"Q{number}") and
                           f.get("classification") in ("VERIFIED", "CORROBORATED", "INFERRED"))
         lines.append(f"Question Q{number}: {_clip(question, 140)} (answered by: {', '.join(answered) or 'no finding'})")
     lines.append("Findings:")

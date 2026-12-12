@@ -27,7 +27,7 @@ from dridh.common.redaction import redact
 
 # The database version this Dridh writes. An older database from MIN_MIGRATABLE_SCHEMA onwards is upgraded the first
 # time it is opened (dridh.state.migrations); anything else is refused before anything writes to it.
-STATE_SCHEMA_VERSION = 21
+STATE_SCHEMA_VERSION = 22
 GENESIS_HASH = "0" * 64
 
 # execution/Git, Code Reacher and Jev canonical records.

@@ -24,6 +24,7 @@ import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { ResearchEvents, subscriptionLoop } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
+import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
 const DEFAULT_RUNTIME_TIMEOUT_MS = 30_000
@@ -72,9 +73,31 @@ export function researchError(error: BridgeError): Error {
 }
 
 export const DECISION_COMMAND =
-  /\bdridh\b[^\n;&|]*\b(?:approve|signoff|review-lot|release|deliver\s+merge|execute\s+start|feature\s+complete|automation\s+(?:dependency|signoff|qualify|run|resume)|research\s+(?:reject|request-changes|confirm|stop|resume|close|prune|owner|accept))\b/i
+  /\bdridh\b[^\n;&|]*\b(?:approve|signoff|review-lot|release|deliver\s+merge|execute\s+start|feature\s+complete|automation\s+(?:dependency|signoff|qualify|run|resume)|research\s+(?:reject|request-changes|confirm|stop|resume|close|prune|owner|accept|agree|change|cancel)|jev\s+(?:key|add|use|remove|setup))\b/i
 export const DECISION_REFUSED_MESSAGE =
   "Agents cannot record approvals, releases or other decisions. Tell the person which Dridh command to run in their terminal."
+
+/** A tool that is neither OpenCode's own nor Dridh's: an MCP server's (OpenCode names them <server>_<tool>). */
+const RESEARCH_OWN_TOOLS = new Set(["dridh_research", "dridh_code", "read", "glob", "grep", "question"])
+export function isMcpTool(tool: string): boolean {
+  return !RESEARCH_OWN_TOOLS.has(tool) && !tool.startsWith("dridh_") && tool.includes("_")
+}
+
+/** The text of a tool result, whatever its shape. */
+export function resultText(result: { output?: unknown; content?: unknown } | undefined): string {
+  if (!result) return ""
+  if (typeof result.content === "string") return result.content
+  if (Array.isArray(result.content)) return result.content.map((c: { text?: unknown }) => (typeof c?.text === "string" ? c.text : "")).join("\n")
+  if (typeof result.output === "string") return result.output
+  return result.output === undefined ? "" : JSON.stringify(result.output)
+}
+
+/** The same result with a note added at the end of its text. */
+export function appendNote<T extends { content?: unknown }>(result: T, note: string): T {
+  if (typeof result?.content === "string") return { ...result, content: result.content + note }
+  if (Array.isArray(result?.content)) return { ...result, content: [...result.content, { type: "text", text: note }] }
+  return { ...result, content: resultText(result as never) + note }
+}
 
 export function isDecisionCommand(tool: string, input: unknown): boolean {
   if (!(SHELL_TOOLS as readonly string[]).includes(tool) || !input || typeof input !== "object") return false
@@ -205,17 +228,11 @@ export default Plugin.define({
         description:
           "Dridh research: the only way to research. Dridh captures the evidence and checks every finding; you plan, " +
           "capture code lines you will cite, record findings citing the excerpt IDs Dridh returns, calculate, validate " +
-          "and generate the dossier. Operations: " + RESEARCH_OPERATIONS.join(", ") + ". Payload fields go in `payload`. " +
+          "and generate the dossier. Each operation's fields go in `payload` (required | optional):\n" + RESEARCH_REFERENCE +
+          "\nA payload that does not fit is refused with the fields to change and a valid example. research.calculate, " +
+          "research.finding.record and research.comparison.define/map take dry_run: true to check without recording. " +
           "Stop, resume, close and every decision belong to the person, not to this tool.",
-        input: {
-          type: "object",
-          properties: {
-            operation: { type: "string", enum: RESEARCH_OPERATIONS, description: "One research operation" },
-            payload: { type: "object", description: "The operation's fields, e.g. {session_id, path, lines, excerpts}" },
-          },
-          required: ["operation"],
-          additionalProperties: false,
-        },
+        input: RESEARCH_INPUT_SCHEMA as unknown as Record<string, unknown>,
         options: { namespace: "dridh" },
         execute: async (input, context: ToolContext) => {
           const { operation, payload = {} } = input as { operation: string; payload?: Record<string, unknown> }
@@ -472,6 +489,21 @@ export default Plugin.define({
         if (!isDridh(input.agent)) return
         markDridh(input.sessionID, input.agent)
         if (isDecisionCommand(input.tool, input.input)) throw new Error(DECISION_REFUSED_MESSAGE)
+        // MCP tools (and OpenCode Browse) for the Researcher: Dridh decides every call, whatever the model attempts. The
+        // server must be named in the agreed brief and the tool must only read (research/mcp.py).
+        if (input.agent === RESEARCHER && isMcpTool(input.tool)) {
+          return (async () => {  // only an MCP call waits for Dridh; every other check stays synchronous
+            let verdict: { allowed?: boolean; reason?: string; recovery?: string } = {}
+            try {
+              verdict = await client.call("hook.mcp_check", { agent: input.agent, session_id: input.sessionID, tool: input.tool },
+                { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 15_000 })
+            } catch (error) {
+              throw new Error(`Dridh could not check this tool, so it is refused: ${(error as Error).message}`)
+            }
+            if (!verdict?.allowed) throw new Error([verdict?.reason ?? "Refused by Dridh.", verdict?.recovery].filter(Boolean).join(" "))
+            started.set(input.id, Date.now())
+          })()
+        }
         if (isCodeSearch(input.tool, input.input)) searched.add(input.sessionID)
         else if ((TEXT_SEARCH_TOOLS as readonly string[]).includes(input.tool) && !searched.has(input.sessionID)) {
           // Code Reacher first: refused once per session, until the agent has searched with dridh_code (also when the
@@ -489,6 +521,38 @@ export default Plugin.define({
       }),
       await ctx.tool.hook("execute.after", (input) => {
         if (!isDridh(input.agent)) return
+        // The result of an allowed MCP call becomes evidence: Dridh stores and hashes it, and the Researcher is told
+        // its ID so it can quote from it (research.excerpt). Findings cite those excerpts, never the conversation.
+        const capture = input.agent === RESEARCHER && isMcpTool(input.tool) && input.status === "completed" ? (async () => {
+          const result = input.result as { output?: unknown; content?: unknown; metadata?: unknown }
+          const text = resultText(result)
+          try {
+            const captured = await client.call("hook.mcp_capture", { agent: input.agent, session_id: input.sessionID, tool: input.tool,
+              arguments: input.input, output: text }, { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 20_000 })
+            if (captured?.captured) {
+              const note = `\n\n[Dridh captured this result as ${captured.evidence_id} (${captured.type}). To rely on it, quote sentences from it with research.excerpt {session_id, evidence_id: "${captured.evidence_id}", excerpts: [...]}.]`
+              ;(input as { result: unknown }).result = appendNote(result, note)
+            }
+          } catch { /* the call stands; its result is simply not evidence */ }
+        })() : undefined
+        // The person answered a question in the conversation: when it is Dridh's own research brief question, their
+        // answer is their decision (OpenCode's question tool is answered by the person, never by the agent). Dridh
+        // records it, source CHAT, and the agent is told what was recorded so it can go on in the same turn.
+        const briefAnswer = input.tool === "question" && input.status === "completed" && (input.agent === RESEARCHER || input.agent === "dridh/coordinator") ? (async () => {
+          const result = input.result as { output?: { answers?: unknown }; metadata?: { answers?: unknown }; content?: unknown }
+          const answers = result?.metadata?.answers ?? result?.output?.answers
+          const questions = (input.input as { questions?: unknown } | undefined)?.questions
+          try {
+            const reply = await client.call("hook.brief_answer", { agent: input.agent, session_id: input.sessionID, questions, answers },
+              { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 20_000 })
+            for (const r of (reply?.recorded ?? []) as { session_id: string; revision: number; decision: string; state: string; note?: string }[]) {
+              const said = r.decision === "AGREED" ? `agreed; ${r.session_id} is now ${r.state}: hand it to the Researcher to start gathering evidence`
+                : r.decision === "CANCELLED" ? `cancelled; ${r.session_id} is closed and nothing is gathered`
+                : `a change was asked (${r.note ?? ""}); have the Researcher propose a revised brief`
+              ;(input as { result: unknown }).result = appendNote(result as never, `\n\n[Dridh recorded the person's answer: brief revision ${r.revision} ${said}.]`)
+            }
+          } catch { /* the answer stands in the conversation; the panel still offers the decision */ }
+        })() : undefined
         const begin = started.get(input.id)
         started.delete(input.id)
         const value = input.input && typeof input.input === "object" ? (input.input as Record<string, unknown>) : {}
@@ -502,6 +566,7 @@ export default Plugin.define({
           ...(typeof value.operation === "string" && input.tool.startsWith("dridh_") ? { operation: value.operation.slice(0, 80) } : {}),
           input_sha256: createHash("sha256").update(JSON.stringify(input.input ?? null)).digest("hex"),
         }, { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 10_000 }))
+        return capture ?? briefAnswer  // an MCP result waits for its evidence note, a brief answer for its record; others return at once
       }),
     ]
 

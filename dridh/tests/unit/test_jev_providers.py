@@ -91,13 +91,14 @@ def client(chat: Chat, **kw) -> JevClient:
                      sleep=lambda _s: None, **kw)
 
 
-def test_chat_answers_become_the_same_strict_typed_answers(chat: Chat) -> None:
+def test_chat_answers_are_strict_typed_answers_without_invented_probabilities(chat: Chat) -> None:
     outcome = client(chat).evaluate("Plan is complete.", QUESTIONS, fallback)
     assert outcome.status is JevStatus.ANSWERED and outcome.decided_by_jev
     assert outcome.answers["readiness"] == {"type": "noul", "noul": 0.93}
     route = outcome.answers["route"]
     assert route["choice"] == "billing" and route["confidence"] == 0.8
-    assert abs(sum(route["probabilities"].values()) - 1.0) < 1e-9 and set(route["probabilities"]) == {"billing", "shipping", "other"}
+    assert "probabilities" not in route  # a chat model states a confidence; Dridh never turns it into probabilities
+    assert "probabilities" not in outcome.answers["grade"]
     assert outcome.answers["grade"]["score"] == 2 and outcome.answers["grade"]["legend"] == {"0": "poor", "1": "fair", "2": "good"}
     assert (outcome.provider, outcome.model, outcome.kind, outcome.self_reported) == ("gateway", "vendor/alpha", "openai_compatible", True)
 
@@ -268,15 +269,17 @@ def test_an_evaluation_records_the_real_provider_and_model(chat: Chat, workspace
     service = JevEvaluationService(workspace, client=jev_providers.JevChain([client(chat)]))
     result = service.evaluate("All stories done.", default_evaluation_questions("story_readiness"), subject_type="TASK", subject_id="s1",
                               agent_id="dridh/test", session_id=None, evaluation_level="TASK", task_type="story_readiness")
-    assert result.decision == "READY_FOR_REVIEW" and not result.used_fallback
+    assert result.decision == "ADVICE_ONLY" and not result.used_fallback  # a chat model never passes a threshold
+    assert result.readiness_probability is None
     from dridh.state.store import StateStore
 
     with StateStore(workspace.state_db, workspace.workspace_id) as store:
-        row = store.read().execute("SELECT provider, model, output_json FROM jev_evaluation").fetchone()
+        row = store.read().execute("SELECT provider, model, output_json, rationale FROM jev_evaluation").fetchone()
         health = store.read().execute("SELECT provider, model, status FROM jev_provider_health").fetchone()
     assert (row[0], row[1]) == ("gateway", "vendor/alpha") and tuple(health) == ("gateway", "vendor/alpha", "HEALTHY")
     output = json.loads(row[2])
     assert output["provider_kind"] == "openai_compatible" and output["confidence_basis"] == "self_reported"
+    assert output["advice_only"] is True and row[3].startswith("Advice only") and "no threshold applies" in row[3]
 
 
 def test_status_asks_for_a_choice_only_after_repeated_failures(workspace, monkeypatch: pytest.MonkeyPatch) -> None:

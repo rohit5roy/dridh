@@ -61,3 +61,30 @@ def stand_in_glow(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-
     os.environ["DRIDH_GLOW"] = str(stand_in)
     yield
     os.environ.pop("DRIDH_GLOW", None)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def research_brief_auto():  # type: ignore[no-untyped-def]
+    """Research waits for the person to agree a brief by default. Tests written before the brief open sessions and
+    gather evidence straight away, so they run with research.brief: auto; the brief's own tests set it back to wait."""
+    import os
+
+    saved = os.environ.get("DRIDH_RESEARCH_BRIEF")
+    os.environ["DRIDH_RESEARCH_BRIEF"] = "auto"
+    yield
+    if saved is None:
+        os.environ.pop("DRIDH_RESEARCH_BRIEF", None)
+    else:
+        os.environ["DRIDH_RESEARCH_BRIEF"] = saved
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_ambient_opencode_key():  # type: ignore[no-untyped-def]
+    """OPENCODE_API_KEY is one of the names the built-in Jev provider reads. A key in the environment running the tests
+    must not decide what they see; a test that needs one sets it itself. Restored when the session ends."""
+    import os
+
+    saved = os.environ.pop("OPENCODE_API_KEY", None)
+    yield
+    if saved is not None:
+        os.environ["OPENCODE_API_KEY"] = saved

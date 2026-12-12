@@ -20,6 +20,7 @@ from dridh.state.store import StateStore, utc_now
 from dridh.workspace.layout import WorkspaceInfo
 
 READINESS_THRESHOLD = 0.90
+ADVICE_ONLY = "ADVICE_ONLY"  # a chat model answered: advice for a person, never a pass or a flag
 MAX_CONTEXT_CHARS = 4000
 
 
@@ -154,8 +155,14 @@ class JevEvaluationService:
         action = answers.get("next_action")
         if isinstance(action, dict) and action.get("type") == "choice":
             chosen_action = action.get("choice")
+        advice_only = outcome.decided_by_jev and outcome.self_reported
+        stated_readiness = readiness if advice_only else None
+        if advice_only:  # a chat model's numbers are its own statement: shown as advice, never compared with a threshold
+            readiness = None
         if deterministic_findings:
             decision = "REPAIR"
+        elif advice_only:
+            decision = ADVICE_ONLY
         elif outcome.decided_by_jev and (readiness is not None and readiness < readiness_threshold):
             decision = "REPAIR"
         elif outcome.decided_by_jev and chosen_action == "repair":
@@ -172,6 +179,10 @@ class JevEvaluationService:
         rationale = detail
         if deterministic_findings:
             rationale = "Deterministic validation found blocking issues."
+        elif advice_only:
+            said = f" It stated readiness {stated_readiness:.2f}." if stated_readiness is not None else ""
+            rationale = (f"Advice only: {outcome.provider or 'the provider'} is a chat model, so its answers are its own "
+                         f"statement, not probabilities, and no threshold applies.{said} A person decides.")
         elif readiness is not None:
             rationale = f"Jev readiness probability: {readiness:.4f}."
         output = {
@@ -198,6 +209,8 @@ class JevEvaluationService:
             "confidence_basis": "self_reported" if outcome.self_reported else "model_probabilities",
             "attempts": outcome.attempts,
             "used_fallback": outcome.used_fallback,
+            "advice_only": advice_only,
+            "stated_readiness": stated_readiness,
             "answers": answers,
             "metadata": metadata or {},
             "deterministic_findings": [str(redact(item))[:500] for item in deterministic_findings[:20]],

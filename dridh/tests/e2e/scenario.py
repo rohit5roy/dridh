@@ -275,6 +275,7 @@ def main() -> int:
             "planner.md",
             "technical-designer.md",
             "researcher.md",
+            "reporter.md",
             "workers/code-summarizer.md",
             "workers/designer-doc-generator.md",
             "workers/designer-handoff.md",

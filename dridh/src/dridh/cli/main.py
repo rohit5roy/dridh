@@ -3041,43 +3041,105 @@ def jev_setup(project: str = PROJECT_OPTION) -> None:
     _emit(wizard.run(_workspace(project), io))
 
 
+JEV_KINDS = {"decision": "systemone", "chat": "openai_compatible", "auto": "auto", "systemone": "systemone",
+             "openai_compatible": "openai_compatible"}
+
+
 @jev_app.command("add")
 def jev_add(
     preset: str = typer.Option(..., "--preset", help="opencode, openrouter, litellm, ollama or custom."),
     model: str = typer.Option(..., "--model", help="The model name (`dridh jev models` lists them)."),
     name: str | None = typer.Option(None, "--name", help="Default: the preset's name."),
-    base_url: str | None = typer.Option(None, "--base-url", help="Required for custom; optional for the others."),
+    base_url: str | None = typer.Option(None, "--base-url", help="Required for custom; optional for the others. A pasted endpoint path is removed."),
+    kind: str | None = typer.Option(None, "--kind", help="decision (typed answers with probabilities), chat (advice only) or auto "
+                                                         "(test which it is). Default: the preset's; auto for custom."),
+    path: str | None = typer.Option(None, "--path", help="Where a decision model answers under the address. "
+                                                         "Default: /inference/systemone/v1/systemone. Not for chat models."),
     key_env: str | None = typer.Option(None, "--key-env", help="NAME of the environment variable that holds the key."),
     fallback: bool = typer.Option(False, "--fallback", help="Add as a fallback instead of the first choice."),
     test: bool = typer.Option(True, "--test/--no-test", help="Test before saving (sample text only)."),
     test_only: bool = typer.Option(False, "--test-only", help="Test and report; save nothing."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Add or replace a provider without prompts (for scripts)."""
+    """Add or replace a provider without prompts (for scripts). The key is set separately with `dridh jev key NAME`."""
+    from pydantic import ValidationError
+
     from dridh.config.dridh_yaml import JevProviderConfig
     from dridh.jev import providers
 
     _jev_human_only()
-    if preset not in providers.PRESETS:
-        raise DridhError(ErrorCode.VALIDATION_FAILED, f"Unknown preset '{preset}'.", details=(f"choose from: {', '.join(providers.PRESETS)}",))
-    chosen = providers.PRESETS[preset]
-    address = base_url or chosen["base_url"]
-    if not address:
-        raise DridhError(ErrorCode.VALIDATION_FAILED, "A custom provider needs --base-url.")
+    if kind is not None and kind not in JEV_KINDS:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"Unknown kind '{kind}'.", details=("choose decision, chat or auto",))
     try:
-        config = JevProviderConfig(name=name or preset, kind=chosen["kind"], base_url=address, model=model, key_env=key_env or chosen["key_env"])
-    except ValueError as exc:
+        spec = providers.draft_spec(preset, base_url=base_url, model=model, key_env=key_env, name=name,
+                                    kind=JEV_KINDS[kind] if kind else None, path=path)
+    except ValidationError as exc:
         raise DridhError(ErrorCode.CONFIGURATION_ERROR, "That provider setting is not valid.", details=(providers.describe(exc)[:300],)) from None
+    if spec.kind == "auto" and not (test or test_only):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "Without a test Dridh cannot tell whether this is a decision or a chat model.",
+                         recovery="Give --kind decision or --kind chat, or let it test.")
+    from dataclasses import replace as _replace
+
+    from dridh.config.dridh_yaml import load_user_config
+
+    known = {item.name: item for item in providers.specs(_workspace(project))}
+    if not spec.key_env:  # a key already saved for this provider is used for the test (project first, then your own file)
+        if spec.name in known and known[spec.name].api_key_ref:
+            spec = _replace(spec, api_key_ref=known[spec.name].api_key_ref, key_from=known[spec.name].key_from)
+        elif load_user_config().jev.keys.get(spec.name):
+            spec = _replace(spec, api_key_ref=load_user_config().jev.keys[spec.name], key_from="user")
     workspace = _workspace(project)
-    spec = providers.ProviderSpec(config.name, config.kind, config.base_url, config.model, config.key_env, config.timeout_seconds)
     result = providers.probe(spec) if (test or test_only) else None
     if test_only:
         _emit({"ok": True, "passed": bool(result and result["ok"]), "saved": False, "test": result})
         return
     if result is not None and not result["ok"]:
         raise DridhError(ErrorCode.JEV_UNAVAILABLE, f"Not saved: the test failed. {result['detail']}", recovery="Fix it and run the command again, or add --no-test.")
+    chosen_kind = (result or {}).get("detected_kind") or spec.kind
+    try:
+        config = JevProviderConfig(name=spec.name, kind=chosen_kind, base_url=spec.base_url or "", model=spec.model, key_env=spec.key_env,
+                                   path=spec.path if chosen_kind == "systemone" else None)
+    except ValueError as exc:
+        raise DridhError(ErrorCode.CONFIGURATION_ERROR, "That provider setting is not valid.", details=(providers.describe(exc)[:300],)) from None
     saved = providers.upsert(workspace, config, first=not fallback)
     _emit({"ok": True, "test": result, "providers": [item.public() for item in saved]})
+
+
+@jev_app.command("key")
+def jev_key(
+    name: str = typer.Argument(..., help="The provider's name."),
+    env: str | None = typer.Option(None, "--env", help="Read the key from this environment variable instead of saving it."),
+    file: str | None = typer.Option(None, "--file", help="Read the key from this file instead of saving it."),
+    clear: bool = typer.Option(False, "--clear", help="Forget the saved key."),
+) -> None:
+    """Save a provider's key in your own settings file (~/.config/dridh/dridh.yaml, readable only by you), for every
+    project. The key is read from the terminal without showing it, or from standard input; never from the command line."""
+    import getpass
+
+    from dridh.jev import providers
+
+    _jev_human_only()
+    if clear:
+        path = providers.clear_key(name)
+        _emit({"ok": True, "provider": name, "saved_in": str(path), "key": "cleared"})
+        return
+    if env and file:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "Give --env or --file, not both.")
+    if env:
+        reference = f"{{env:{env}}}"
+    elif file:
+        reference = f"{{file:{file}}}"
+    else:
+        reference = getpass.getpass(f"Key for {name} (not shown): ") if sys.stdin.isatty() else sys.stdin.readline()
+        reference = reference.strip()
+        if not reference:
+            raise DridhError(ErrorCode.VALIDATION_FAILED, "No key was given.")
+    try:
+        path = providers.set_key(name, reference)
+    except ValueError as exc:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "That is not a usable key.", details=(providers.describe(exc)[:200],)) from None
+    _emit({"ok": True, "provider": name, "saved_in": str(path),
+           "key": "reference saved" if env or file else "saved (not shown)"})
 
 
 @jev_app.command("use")
@@ -3273,6 +3335,32 @@ def ui_research(project: str = PROJECT_OPTION) -> None:
         typer.echo(dump({"sessions": sessions.list_sessions(store.read()), "capabilities": sessions.capabilities(info)}))
 
 
+@ui_app.command("research-view")
+def ui_research_view(session: str = typer.Argument(...), project: str = PROJECT_OPTION) -> None:
+    """Everything both panels show about one research session, built once so they show the same thing: what needs
+    the person (with the one action that answers it), what is happening now, progress by sub-question, findings,
+    sources, budget, recent activity and files."""
+    from dridh.research import view
+    from dridh.state.store import StateStore as _Store
+    from dridh.ui.state import dump
+
+    info = _workspace(project)
+    with _Store(info.state_db, info.workspace_id) as store:
+        typer.echo(dump(view.build(store.read(), info, session)))
+
+
+@ui_app.command("stamp")
+def ui_stamp(project: str = PROJECT_OPTION) -> None:
+    """A short value that changes when research or the ledger changes. The panels check it every second or two and
+    reload their view only when it changed."""
+    from dridh.research import view
+    from dridh.state.store import StateStore as _Store
+
+    info = _workspace(project)
+    with _Store(info.state_db, info.workspace_id) as store:
+        typer.echo(json.dumps({"stamp": view.stamp(store.read())}))
+
+
 @ui_app.command("research-dossier")
 def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJECT_OPTION) -> None:
     """A session's latest dossier for the panels' reader: its text, status, staleness and the decision commands."""
@@ -3286,6 +3374,9 @@ def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJE
         connection = store.read()
         latest = dossiers.latest_dossier(connection, session)
         status = sessions.status(connection, session, info)
+        from dridh.research import report as _reports
+
+        written = _reports.latest(connection, session, latest["revision"]) if latest else None
     text = (info.project_root / latest["path"]).read_text(encoding="utf-8") if latest and (info.project_root / latest["path"]).is_file() else ""
     if text:  # Jev's advice follows the dossier as its own section; the decision still binds only the dossier file
         from dridh.research import review as _review
@@ -3300,5 +3391,16 @@ def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJE
     from dridh.ui.mermaid import render_markdown
 
     display, drawn, kept = render_markdown(text)  # the terminal reader: Mermaid drawn as text, as for feature documents
+    report_text = ""
+    if written is not None and (info.project_root / written["path"]).is_file():
+        report_text = (info.project_root / written["path"]).read_text(encoding="utf-8")
+    from dridh.research.report import for_readers
+
+    report_reader = for_readers(report_text) if report_text else ""  # the panels draw no footnotes
+    report_display, _, _ = render_markdown(report_reader) if report_text else ("", 0, 0)
+    report_sections = [{"title": line.lstrip("#").strip(), "level": len(line) - len(line.lstrip("#")), "line": number}
+                       for number, line in enumerate(report_reader.splitlines(), start=1) if line.startswith("#")]
     typer.echo(dump({"session": status, "dossier": latest, "text": text, "display": display,
-                     "diagrams": {"drawn": drawn, "source_only": kept}, "sections": sections, "commands": commands}))
+                     "diagrams": {"drawn": drawn, "source_only": kept}, "sections": sections, "commands": commands,
+                     "report": written, "report_text": report_text, "report_reader": report_reader, "report_display": report_display,
+                     "report_sections": report_sections}))
