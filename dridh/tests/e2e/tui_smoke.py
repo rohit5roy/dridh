@@ -1237,15 +1237,13 @@ def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
     evaluator asks where a decision model answers (its decision path)."""
     raw_json = ('"ok"', '"error":')
     seeded = fixture(dridh, "report", project, "38-research-report-in-reader")
+    session = seeded["session"]
     open_panel(project)
     keys("Escape")
-    tmux("send-keys", "-t", SESSION, "-l", f"/dridh-research-read {seeded['session']}")
+    keys(f"/dridh-research-read {session}")
     time.sleep(1)
-    for _ in range(3):  # the first Enter may only pick the command from the list
-        keys("Enter")
-        if until(lambda: "report, from dossier revision 1" in screen(), 20):
-            break
-    smoke.wait("38-research-report-in-reader", "report, from dossier revision 1", timeout=60, forbid=raw_json)
+    keys("Enter")
+    smoke.wait("38-research-report-in-reader", f"Research {session} · report, from dossier revision 1", timeout=90, forbid=raw_json)
     seen = ""
     for _ in range(30):
         seen += screen()
@@ -1258,7 +1256,7 @@ def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
         raise StepFailed(f"38-research-report-in-reader: not shown: {missing}")
     smoke.save("38b-research-report-coverage")
     keys("t")
-    smoke.wait("38c-research-dossier-beside-the-report", "dossier revision 1", timeout=30, forbid=raw_json)
+    smoke.wait("38c-research-dossier-beside-the-report", f"Research {session} · dossier revision 1", timeout=30, forbid=raw_json)
     keys("Escape")
     # The evaluator: a decision model's path is asked after its address (SystemOne's offered).
     keys("Escape")

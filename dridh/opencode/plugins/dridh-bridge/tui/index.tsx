@@ -2035,7 +2035,7 @@ export default Plugin.define({
                   </Show>
                 </Show>
                 <Show when={section() === 3}>
-                  <For each={view().budget ?? []}>{(b: Json) => <text><span style={{ fg: tone(b.tone) }}>{bar(b.share)}</span><span style={{ fg: c.text }}>{`${b.used}${b.limit != null ? ` of ${b.limit}` : ""} ${b.label}`}</span></text>}</For>
+                  <For each={view().budget ?? []}>{(b: Json) => b.text ? <text fg={c.muted}>{`  ${b.text}`}</text> : <text><span style={{ fg: tone(b.tone) }}>{bar(b.share)}</span><span style={{ fg: c.text }}>{`${b.used}${b.limit != null ? ` of ${b.limit}` : ""} ${b.label}`}</span></text>}</For>
                   <text fg={c.heading}>Recent activity</text>
                   <For each={view().activity ?? []}>{(a: Json) => <text><span style={{ fg: c.dim }}>{`${String(a.at).slice(11, 16)} `}</span><span style={{ fg: c.text }}>{a.text}</span></text>}</For>
                 </Show>

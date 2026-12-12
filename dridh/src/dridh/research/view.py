@@ -166,6 +166,10 @@ def _budget(status: dict[str, Any]) -> list[dict[str, Any]]:
         limit = value.get("limit")
         used = value.get("used") or 0
         share = (float(used) / float(limit)) if isinstance(limit, int | float) and limit else None
+        if value.get("reported") is False:  # the provider never reported it: unknown, not zero
+            out.append({"name": name, "label": labels.get(name, name), "used": None, "limit": limit, "share": None, "tone": None,
+                        "text": f"{labels.get(name, name)}: not reported by the model provider"})
+            continue
         out.append({"name": name, "label": labels.get(name, name), "used": used, "limit": limit,
                     "share": None if share is None else round(min(share, 1.0), 3),
                     "tone": None if share is None else "danger" if share >= 0.9 else "attention" if share >= 0.75 else "neutral"})

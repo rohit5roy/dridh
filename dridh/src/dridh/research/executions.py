@@ -33,6 +33,7 @@ from dridh.state.store import canonical_json, utc_now
 TERMINALS = {"session.execution.succeeded": "succeeded", "session.execution.failed": "failed",
              "session.execution.interrupted": "interrupted"}
 STARTED = "session.execution.started"
+STEP_ENDED = "session.step.ended"  # one model step, with the tokens and cost OpenCode reports for it
 HELD = "held: not bound yet"
 ACTOR = "dridh:executions"
 
@@ -105,6 +106,15 @@ def on_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_:
 
     if _seen(connection, opencode_session_id, seq):
         return {"applied": False, "conclusion": "ignored: already applied"}
+    if type_ == STEP_ENDED:
+        tokens, cost = step_usage(data)
+        if tokens is None and cost is None:
+            return done("ignored: the step reported no usage")
+        if tokens is not None:
+            sessions.record_usage(connection, session_id, "tokens", tokens, "model step")
+        if cost is not None:
+            sessions.record_usage(connection, session_id, "cost_usd", cost, "model step")
+        return done("usage recorded")
     if type_ == STARTED:
         previous = _active(connection, session_id, opencode_session_id)
         if previous is not None and previous["outcome"] is None and previous["started_seq"] is not None:
@@ -147,6 +157,21 @@ def on_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_:
         refined = sessions.refine(connection, session_id, execution["id"], reason, ACTOR, detail)
         return done(f"refined: {outcome}" + ("" if refined else " (history only; the session has moved on)"))
     return done("ignored: that execution already has an outcome")
+
+
+def step_usage(data: dict[str, Any]) -> tuple[float | None, float | None]:
+    """The tokens (input, output, reasoning and cache) and cost (USD) of one model step, as OpenCode reports them; None
+    for what is missing or not a plain non-negative number, so an absent figure is never taken for zero."""
+    def number(value: Any) -> float | None:
+        return float(value) if isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value < 1e12 else None
+
+    raw = data.get("tokens") if isinstance(data.get("tokens"), dict) else None
+    tokens = None
+    if raw is not None:
+        cache = raw.get("cache") if isinstance(raw.get("cache"), dict) else {}
+        parts = [number(raw.get(k)) for k in ("input", "output", "reasoning")] + [number(cache.get(k)) for k in ("read", "write")]
+        tokens = sum(p for p in parts if p is not None) if any(p is not None for p in parts) else None
+    return tokens, number(data.get("cost"))
 
 
 def on_tool_abort(connection: sqlite3.Connection, session_id: str, opencode_session_id: str | None) -> None:

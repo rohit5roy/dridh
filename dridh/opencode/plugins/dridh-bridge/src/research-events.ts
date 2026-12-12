@@ -13,6 +13,8 @@
 
 export const EXECUTION_EVENTS = ["session.execution.started", "session.execution.succeeded", "session.execution.failed",
   "session.execution.interrupted"] as const
+/** A model step's end, with the tokens and cost OpenCode reports for it: Dridh counts them against the research budget. */
+export const USAGE_EVENTS = ["session.step.ended"] as const
 export const MIN_SUPPORTED_OPENCODE = "2.2.5"
 
 export type Forward = {
@@ -73,7 +75,7 @@ export class ResearchEvents {
       cursor.last = seq
     }
     const type = typeof event.type === "string" ? event.type : ""
-    if (!(EXECUTION_EVENTS as readonly string[]).includes(type)) return gap ? { gap } : {}
+    if (!(EXECUTION_EVENTS as readonly string[]).includes(type) && !(USAGE_EVENTS as readonly string[]).includes(type)) return gap ? { gap } : {}
     const current = this.cursors.get(aggregate)!
     const data = (event.data && typeof event.data === "object" ? event.data : {}) as Record<string, unknown>
     return {
@@ -102,6 +104,13 @@ export class ResearchEvents {
 }
 
 function pick(type: string, data: Record<string, unknown>): Record<string, unknown> {
+  if (type === "session.step.ended") { // only the figures: never the model's text, files or snapshot
+    const tokens = (data.tokens && typeof data.tokens === "object" ? data.tokens : {}) as Record<string, unknown>
+    const cache = (tokens.cache && typeof tokens.cache === "object" ? tokens.cache : {}) as Record<string, unknown>
+    const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
+    return { tokens: { input: n(tokens.input), output: n(tokens.output), reasoning: n(tokens.reasoning), cache: { read: n(cache.read), write: n(cache.write) } },
+      cost: n(data.cost) }
+  }
   if (type === "session.execution.interrupted") return { reason: data.reason }
   if (type === "session.execution.failed") {
     const error = (data.error && typeof data.error === "object" ? data.error : {}) as Record<string, unknown>

@@ -435,6 +435,13 @@ def exceeded(connection: sqlite3.Connection, session_id: str, *, now: datetime |
             if limit in budget and used[name] >= budget[limit]]
 
 
+def reported(connection: sqlite3.Connection, session_id: str) -> dict[str, bool]:
+    """Whether the model provider reported tokens and cost for this session at all: a figure never reported is unknown,
+    not zero."""
+    kinds = {row[0] for row in connection.execute("SELECT DISTINCT kind FROM research_usage WHERE session_id=?", (session_id,))}
+    return {"total_tokens": "tokens" in kinds, "model_cost_usd": "cost_usd" in kinds}
+
+
 def record_usage(connection: sqlite3.Connection, session_id: str, kind: str, amount: float, detail: str = "") -> None:
     connection.execute("INSERT INTO research_usage (session_id, kind, amount, detail, recorded_at) VALUES (?, ?, ?, ?, ?)",
                        (session_id, kind, amount, detail, utc_now()))
@@ -530,6 +537,7 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
             counts["validation"] = "not checked"
     budget = json.loads(row["budget_json"])
     used = usage(connection, session_id)
+    was = reported(connection, session_id)
     bound = connection.execute("SELECT opencode_session_id FROM research_binding WHERE session_id=? ORDER BY id DESC LIMIT 1",
                                (session_id,)).fetchone()
     reason = row["pause_reason"]
@@ -555,7 +563,8 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "state": row["state"], "pause_reason": reason, "pause_detail": row["pause_detail"], "shown_as": shown,
         "next": (RESEARCHER_PAUSED_NEXT if by_researcher else NEXT_STEP.get(reason)) if row["state"] == "PAUSED" else None,
         "running": running,
-        "budget": {name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
+        "budget": {name: {"used": used[name], "limit": budget.get(limit), **({"reported": was[name]} if name in was else {})}
+                   for name, limit in _LIMITS},
         "model": json.loads(row["model_json"]), "counts": counts, "open_questions": open_questions,
         "step": step, "plan_revision": plan["revision"] if plan else None,
         # what the panels show beside the state: the step only while research runs or waits, where it adds something

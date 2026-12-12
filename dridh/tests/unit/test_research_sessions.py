@@ -698,3 +698,35 @@ def test_one_budget_shows_only_when_it_matters(used, running, state, reason, sho
     assert (result or {}).get("reason") == shown
     if result:
         assert result["name"] == "operations" and result["percent"] == round(used / 10)  # the one closest to its limit
+
+
+# ----------------------------------------------------------------------------------- tokens and cost, as reported
+
+
+def test_each_model_step_counts_its_tokens_and_cost_against_the_budget(project) -> None:
+    start(project)
+    bind(project)
+    step = {"tokens": {"input": 1200, "output": 300, "reasoning": 50, "cache": {"read": 4000, "write": 0}}, "cost": 0.0042}
+    assert event(project, "session.step.ended", 5, data=step)["conclusion"] == "usage recorded"
+    assert event(project, "session.step.ended", 5, data=step)["conclusion"] == "ignored: already applied"  # once per step
+    with tx(project) as connection:
+        used = sessions.usage(connection, "RS-001")
+        status = sessions.status(connection, "RS-001")
+    assert used["total_tokens"] == 5550 and used["model_cost_usd"] == pytest.approx(0.0042)
+    assert status["budget"]["total_tokens"]["reported"] is True and status["budget"]["model_cost_usd"]["reported"] is True
+
+
+def test_a_figure_the_provider_never_reported_is_shown_as_not_reported_not_as_zero(project) -> None:
+    from dridh.research import view
+
+    start(project)
+    bind(project)
+    assert event(project, "session.step.ended", 6, data={"tokens": {"input": "many"}, "cost": -1})["conclusion"] == \
+        "ignored: the step reported no usage"
+    with tx(project) as connection:
+        status = sessions.status(connection, "RS-001")
+    assert status["budget"]["total_tokens"]["reported"] is False and status["budget"]["model_cost_usd"]["reported"] is False
+    rows = {row["name"]: row for row in view._budget(status)}
+    assert rows["total_tokens"]["used"] is None and rows["total_tokens"]["text"] == "tokens: not reported by the model provider"
+    assert rows["model_cost_usd"]["text"] == "USD: not reported by the model provider"
+    assert rows["captures"]["used"] == 0 and "text" not in rows["captures"]  # what Dridh counts itself is always known

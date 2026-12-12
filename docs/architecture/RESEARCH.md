@@ -1247,6 +1247,11 @@ Duration is research time: the Researcher's turns, each from its first research 
 session is open. Time the session waits, for the person or with nothing running, is not counted, and a turn with no
 recorded end counts at most the turn time limit (`max_turn_minutes`).
 
+Tokens and cost come from OpenCode's own report of each model step (`session.step.ended`: input, output, reasoning
+and cache tokens, and its cost in USD), forwarded by the plugin with nothing else from the step. A figure the provider
+never reported is shown as not reported, never as 0; what Dridh counts itself (duration, captures, size, operations)
+is always known.
+
 ## 12. Order of work and first release
 
 | Increment | Delivers (no overlap) |

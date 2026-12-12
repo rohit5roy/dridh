@@ -623,7 +623,7 @@ function ResearchSessionView(props: { env: Env; project: string; session: string
         </section>
         <section class="dridh-stack dridh-stack--tight" aria-label="Budget">
           <h2 class="dridh-h2">Budget</h2>
-          <For each={(view().budget ?? []).filter((b: Json) => b.limit != null)}>{(b: Json) => <Meter done={Math.min(Number(b.used), Number(b.limit))} total={Number(b.limit)} unit={b.label} />}</For>
+          <For each={(view().budget ?? []).filter((b: Json) => b.limit != null)}>{(b: Json) => b.text ? <span class="dridh-muted dridh-small">{b.text}</span> : <Meter done={Math.min(Number(b.used), Number(b.limit))} total={Number(b.limit)} unit={b.label} />}</For>
         </section>
         <section class="dridh-stack dridh-stack--tight" aria-label="Activity">
           <h2 class="dridh-h2">Recent activity</h2>
