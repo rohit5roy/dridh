@@ -264,13 +264,53 @@ def test_a_pause_the_researcher_takes_itself_is_not_shown_as_a_limit_reached(pro
     assert measured["budget_shown"]["reason"] == "limit reached" and measured["budget_shown"]["percent"] == 100
 
 
+def _turn(connection, started: datetime, ended: datetime | None) -> None:
+    """A Researcher turn as the execution log records it: from its first research operation to its end."""
+    connection.execute("INSERT INTO research_execution (session_id, opencode_session_id, active, outcome, created_at, settled_at) "
+                       "VALUES ('RS-001', 'ses_r', ?, ?, ?, ?)", (0 if ended else 1, "succeeded" if ended else None,
+                                                                  started.isoformat(), ended.isoformat() if ended else None))
+
+
 def test_captures_and_captured_size_and_duration_count_towards_the_budget(project) -> None:
     start(project)
+    now = datetime.now(UTC)
     with tx(project) as connection:
         evidence.capture_code(connection, project, session_id="RS-001", repository="orders", root=project.project_root,
                               path="orders/payments.py", actor="a")
-        used = sessions.usage(connection, "RS-001", now=datetime.now(UTC) + timedelta(minutes=30))
-    assert used["captures"] == 1 and used["captured_bytes"] > 0 and used["duration_minutes"] >= 30
+        _turn(connection, now, None)  # the Researcher is working
+        used = sessions.usage(connection, "RS-001", now=now + timedelta(minutes=20))
+    assert used["captures"] == 1 and used["captured_bytes"] > 0 and 19.9 <= used["duration_minutes"] <= 20.1
+
+
+def test_research_time_counts_only_the_researchers_turns(project) -> None:
+    """An open session that waits (for the person, or with nothing running) does not use its time budget."""
+    start(project)
+    now = datetime.now(UTC)
+    with tx(project) as connection:
+        _turn(connection, now, now + timedelta(minutes=10))  # a ten-minute turn, then nothing for hours
+        later = sessions.usage(connection, "RS-001", now=now + timedelta(hours=9))
+        assert 9.9 <= later["duration_minutes"] <= 10.1
+        assert sessions.exceeded(connection, "RS-001", now=now + timedelta(hours=9)) == []
+
+
+def test_a_turn_without_a_recorded_end_counts_at_most_the_turn_time_limit(project) -> None:
+    start(project)
+    now = datetime.now(UTC)
+    with tx(project) as connection:
+        limit = json.loads(sessions.get(connection, "RS-001")["budget_json"])["max_turn_minutes"]
+        _turn(connection, now, None)
+        used = sessions.usage(connection, "RS-001", now=now + timedelta(hours=9))
+    assert used["duration_minutes"] == pytest.approx(limit, abs=0.2)
+
+
+def test_time_while_paused_is_not_research_time(project) -> None:
+    start(project)
+    now = datetime.now(UTC)
+    with tx(project) as connection:
+        sessions.stop(connection, "RS-001", "cli:person")  # paused from now on
+        _turn(connection, now + timedelta(minutes=1), now + timedelta(minutes=15))
+        used = sessions.usage(connection, "RS-001", now=now + timedelta(hours=1))
+    assert used["duration_minutes"] < 0.1
 
 
 def test_the_researcher_pauses_itself_at_a_budget_and_says_what_is_unanswered(project) -> None:

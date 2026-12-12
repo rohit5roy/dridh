@@ -1243,6 +1243,10 @@ Per session, configurable in `dridh.yaml`: model tokens, cost, duration, number 
 number of research operations. Usage is recorded the way agent runs are today. At a limit the session moves to
 `PAUSED` and reports which questions remain unanswered; it never continues silently.
 
+Duration is research time: the Researcher's turns, each from its first research operation to its end, while the
+session is open. Time the session waits, for the person or with nothing running, is not counted, and a turn with no
+recorded end counts at most the turn time limit (`max_turn_minutes`).
+
 ## 12. Order of work and first release
 
 | Increment | Delivers (no overlap) |

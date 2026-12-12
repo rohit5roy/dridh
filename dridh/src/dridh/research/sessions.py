@@ -24,7 +24,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
@@ -376,19 +376,39 @@ def current_plan(connection: sqlite3.Connection, session_id: str) -> dict[str, A
 # ------------------------------------------------------------------------------------------------- budgets
 
 
-def _open_seconds(connection: sqlite3.Connection, session_id: str, now: datetime) -> float:
-    """Time spent OPEN: from each opening or resume to the next pause or close."""
-    total, opened = 0.0, None
+def _open_spans(connection: sqlite3.Connection, session_id: str, now: datetime) -> list[tuple[datetime, datetime]]:
+    """When the session was OPEN: from each opening or resume to the next pause or close."""
+    spans, opened = [], None
     for row in connection.execute("SELECT event, created_at FROM research_session_event WHERE session_id=? ORDER BY id",
                                   (session_id,)):
         at = datetime.fromisoformat(row["created_at"])
         if row["event"] in ("opened", "resumed"):
             opened = at
         elif row["event"] in ("paused", "closed") and opened is not None:
-            total += (at - opened).total_seconds()
+            spans.append((opened, at))
             opened = None
     if opened is not None:
-        total += (now - opened).total_seconds()
+        spans.append((opened, now))
+    return spans
+
+
+def _research_seconds(connection: sqlite3.Connection, session_id: str, now: datetime) -> float:
+    """Time the Researcher spent working: each of its turns, from its first research operation to its end, while the
+    session was OPEN. Time the session waits (for the person, or with nothing running) is not research time. A turn
+    with no recorded end counts up to the turn time limit, so a lost end never runs the budget down by itself."""
+    budget = json.loads(get(connection, session_id)["budget_json"])
+    turn_limit = float(budget.get("max_turn_minutes") or 30) * 60
+    open_spans = _open_spans(connection, session_id, now)
+    total = 0.0
+    for row in connection.execute("SELECT created_at, settled_at FROM research_execution WHERE session_id=? ORDER BY id",
+                                  (session_id,)):
+        start = datetime.fromisoformat(row["created_at"])
+        end = datetime.fromisoformat(row["settled_at"]) if row["settled_at"] else now
+        end = min(end, start + timedelta(seconds=turn_limit))
+        for low, high in open_spans:
+            overlap = (min(end, high) - max(start, low)).total_seconds()
+            if overlap > 0:
+                total += overlap
     return total
 
 
@@ -399,7 +419,7 @@ def usage(connection: sqlite3.Connection, session_id: str, *, now: datetime | No
         "SELECT count(*), COALESCE(SUM(byte_size), 0) FROM research_evidence_revision WHERE session_id=?",
         (session_id,)).fetchone()
     return {"total_tokens": sums.get("tokens", 0), "model_cost_usd": round(sums.get("cost_usd", 0), 6),
-            "duration_minutes": round(_open_seconds(connection, session_id, now or datetime.now(UTC)) / 60, 2),
+            "duration_minutes": round(_research_seconds(connection, session_id, now or datetime.now(UTC)) / 60, 2),
             "captures": captures, "captured_bytes": captured, "operations": sums.get("operation", 0)}
 
 
