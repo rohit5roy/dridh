@@ -4,7 +4,9 @@ the report too. Synthetic data only."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 
@@ -300,3 +302,35 @@ def test_an_estimates_chart_data_must_make_an_honest_chart(generated) -> None:
         structure.estimate_detail(connection, session, "EST-009", {"years": [{"label": "Year 1", "calculation": "CAL-001"},
                                                                              {"label": "Year 2", "calculation": "CAL-002"}]},
                                   "USD/month", "agent:dridh/researcher", scenarios=scenarios)
+
+
+def test_a_new_dossier_revision_marks_the_old_report_stale_and_a_new_report_needs_no_new_research(generated, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The report belongs to one dossier revision. After changes are requested and a new revision is generated, the old
+    report says so on its first line and the reader shows no report, saying why; the Report Writer then writes the next
+    report from the new revision, with nothing researched again."""
+    project, session, _ = generated
+    first = ok(call(project, "research.report.write", {"session_id": session, "synthesis": synthesis(1)}, agent="dridh/reporter"))
+    monkeypatch.delenv("DRIDH_AGENT_SESSION", raising=False)
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        dossiers.decide(connection, project, session_id=session, decision="CHANGES_REQUESTED", reviewer="Sam", reason="Say more.")
+    ok(call(project, "research.generate", {"session_id": session, "sections": {
+        "brief": "Refund subtracts a fixed fee of 2.", "method": "Read the code again.", "analysis": "The fee is fixed.",
+        "conclusions": ["Keep the fee documented."], "code_locations": [{"path": "orders/payments.py", "lines": [2, 2],
+                                                                         "description": "the fee"}]}}))
+    old = (project.project_root / first["path"]).read_text()
+    assert old.startswith("> **Stale:** report revision 1 was written from dossier revision 1; the dossier is now at revision 2.")
+    shown = subprocess.run([sys.executable, "-m", "dridh", "ui", "research-dossier", session, "--project", str(project.project_root)],
+                           capture_output=True, text=True, check=True, env={**os.environ, "DRIDH_AGENT_SESSION": ""})
+    payload = json.loads(shown.stdout)
+    assert payload["report"] is None and payload["report_text"] == ""
+    assert payload["report_note"].startswith("The report was written from dossier revision 1; none has been written for revision 2")
+    researched = {table: count for table, count in (("research_finding", 0), ("research_evidence_revision", 0))}
+    with StateStore(project.state_db, project.workspace_id) as store:
+        for table in researched:
+            researched[table] = store.read().execute(f"SELECT count(*) FROM {table} WHERE session_id=?", (session,)).fetchone()[0]  # noqa: S608
+    second = ok(call(project, "research.report.write", {"session_id": session, "synthesis": synthesis(2)}, agent="dridh/reporter"))
+    assert (second["revision"], second["dossier_revision"], second["path"]) == (2, 2, first["path"])
+    assert not (project.project_root / second["path"]).read_text().startswith("> **Stale:**")
+    with StateStore(project.state_db, project.workspace_id) as store:
+        after = {t: store.read().execute(f"SELECT count(*) FROM {t} WHERE session_id=?", (session,)).fetchone()[0] for t in researched}  # noqa: S608
+    assert after == researched  # the report was rewritten from the record; nothing was researched again

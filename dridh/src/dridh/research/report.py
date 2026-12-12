@@ -1062,6 +1062,33 @@ def write(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
             "markdown_sha256": digest, "next": "The report is ready for the person, beside the dossier. Say so in one line."}
 
 
+STALE_MARK = "> **Stale:** "
+
+
+def stale_line(report_revision: int, written_for: int, dossier_revision: int) -> str:
+    return (f"{STALE_MARK}report revision {report_revision} was written from dossier revision {written_for}; the dossier is now at "
+            f"revision {dossier_revision}. A new report replaces this one; until then, read the dossier.")
+
+
+def mark_stale(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str, dossier_revision: int) -> bool:
+    """When a newer dossier revision is generated, the report beside it (written for an older one) says so on its first
+    line, in the file itself: whoever opens the folder sees it, in any reader. The reader in the panels shows only a
+    report written for the current revision; this record of the old report is kept as it was."""
+    from dridh.research import dossier as dossiers
+
+    previous = latest(connection, session_id)
+    if previous is None or previous["dossier_revision"] >= dossier_revision:
+        return False
+    path = Path(workspace.project_root) / previous["path"]
+    if not path.is_file():
+        return False
+    text = path.read_text(encoding="utf-8")
+    if text.startswith(STALE_MARK):
+        text = text.split("\n", 2)[2] if text.count("\n") >= 2 else ""
+    dossiers._atomic_write(path, stale_line(previous["revision"], previous["dossier_revision"], dossier_revision) + "\n\n" + text)
+    return True
+
+
 def verify_file(workspace: WorkspaceInfo, report: dict[str, Any]) -> bool:
     path = Path(workspace.project_root) / report["path"]
     return path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == report["markdown_sha256"]

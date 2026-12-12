@@ -1855,7 +1855,7 @@ function ResearchReader(props: { env: Env; project: string; session: string; clo
             <Show when={view().dossier.stale}>
               <div class="dridh-callout dridh-callout--attention" role="alert">Stale: {(view().dossier.stale_reasons ?? []).join("; ")}</div>
             </Show>
-            <Show when={view().report_text} fallback={<p class="dridh-muted dridh-small">No readable report yet: the Report Writer writes it from this dossier. The dossier below is the record.</p>}>
+            <Show when={view().report_text} fallback={<p class="dridh-muted dridh-small">{view().report_note || "No readable report yet: the Report Writer writes it from this dossier. The dossier below is the record."}</p>}>
               <div class="dridh-actions" role="tablist" aria-label="Report or dossier">
                 <ui.Button variant={reading() === "report" ? "contrast" : "ghost"} size="small" onClick={() => setShowDossier(false)}>Report</ui.Button>
                 <ui.Button variant={reading() === "dossier" ? "contrast" : "ghost"} size="small" onClick={() => setShowDossier(true)}>Dossier (the record)</ui.Button>

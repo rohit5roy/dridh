@@ -619,6 +619,9 @@ def generate(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, sessio
                     detail={"revision": revision, "sha256": digest})
     append_ledger(connection, "RESEARCH_DOSSIER_GENERATED", actor,
                   {"session_id": session_id, "revision": revision, "markdown_sha256": digest})
+    from dridh.research import report as _report
+
+    _report.mark_stale(connection, workspace, session_id, revision)  # an older report beside it must not pass for this one's
     return latest_dossier(connection, session_id) or {}
 
 

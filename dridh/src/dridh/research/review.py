@@ -565,6 +565,9 @@ def summary(connection: sqlite3.Connection, session_id: str, workspace: Workspac
     headline = ("Jev review unavailable: research continues without it" if review["status"] in ("UNAVAILABLE", "FAILED") else
                 f"{len(concerns)} concern{'s' if len(concerns) != 1 else ''} · {reviewed} checks" if concerns else
                 f"No concerns · {reviewed} checks")
+    if review["status"] == "PARTIAL":  # never read as a complete review: say how much was left out
+        missed = len(review.get("not_reviewed") or [])
+        headline += f" · partial: {missed} part{'s' if missed != 1 else ''} not reviewed" if missed else " · partial review"
     return {**base, "reviewed": True, **{k: review[k] for k in ("review_id", "status", "detail", "provider", "model",
                                                                 "confidence_basis", "fallback_used", "trigger", "created_at",
                                                                 "not_reviewed")},

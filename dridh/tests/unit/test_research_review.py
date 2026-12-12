@@ -341,6 +341,9 @@ def test_only_the_most_consequential_findings_up_to_the_cap_are_sent_and_the_res
     result = run(project, sid, Jev())
     assert result["status"] == "PARTIAL" and result["not_reviewed"] == ["F-003", "F-004"]
     assert {i["target"] for i in result["items"]} >= {"F-001", "F-002"} and not any(i["target"] in ("F-003", "F-004") for i in result["items"])
+    with StateStore(project.state_db, project.workspace_id) as store:
+        shown = review.summary(store.read(), sid, project)
+    assert shown["headline"].endswith("· partial: 2 parts not reviewed")  # never read as a complete review
 
 
 def test_findings_are_batched_within_jevs_limits(project) -> None:
