@@ -12,7 +12,7 @@ import pytest
 
 from dridh.research import sessions
 from dridh.research.schema import RESEARCH_STATEMENTS
-from dridh.state.store import StateStore, schema_version
+from dridh.state.store import STATE_SCHEMA_VERSION, StateStore, schema_version
 from dridh.workspace.layout import init_workspace
 
 NEW_TABLES = ("research_brief", "research_brief_decision", "research_finding_tag", "research_finding_link",
@@ -47,6 +47,7 @@ def make_schema_21(db: Path) -> None:
                     connection.execute(as_0_13(statement))
             connection.execute(f"INSERT INTO {table} ({', '.join(columns)}) SELECT {', '.join(columns)} FROM {table}_old")
             connection.execute(f"DROP TABLE {table}_old")
+        connection.execute("ALTER TABLE research_execution DROP COLUMN first_operation_at")  # added in 23
         connection.execute("UPDATE meta SET value='21' WHERE key='schema_version'")
         sql = connection.execute("SELECT sql FROM sqlite_master WHERE name='research_session'").fetchone()[0]
         assert "BRIEFING" not in sql
@@ -75,7 +76,7 @@ def test_a_0_13_database_upgrades_keeping_every_research_row(tmp_path: Path) -> 
         assert connection.execute("SELECT diagnostics_json FROM research_discovery WHERE id='D-001'").fetchone()[0] == "{}"
         names = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert set(NEW_TABLES) <= names
-    assert schema_version(info.state_db) == 22
+    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION  # through 22 to the current one
 
     fresh_root = tmp_path / "fresh"
     fresh_root.mkdir()

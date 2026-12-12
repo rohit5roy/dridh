@@ -2035,7 +2035,7 @@ export default Plugin.define({
                   </Show>
                 </Show>
                 <Show when={section() === 3}>
-                  <For each={view().budget ?? []}>{(b: Json) => <text><span style={{ fg: tone(b.tone) }}>{bar(b.share)}</span><span style={{ fg: c.text }}>{`${b.used}${b.limit != null ? ` of ${b.limit}` : ""} ${b.label}`}</span></text>}</For>
+                  <For each={view().budget ?? []}>{(b: Json) => b.text ? <text fg={c.muted}>{`  ${b.text}`}</text> : <text><span style={{ fg: tone(b.tone) }}>{bar(b.share)}</span><span style={{ fg: c.text }}>{`${b.used}${b.limit != null ? ` of ${b.limit}` : ""} ${b.label}`}</span></text>}</For>
                   <text fg={c.heading}>Recent activity</text>
                   <For each={view().activity ?? []}>{(a: Json) => <text><span style={{ fg: c.dim }}>{`${String(a.at).slice(11, 16)} `}</span><span style={{ fg: c.text }}>{a.text}</span></text>}</For>
                 </Show>
@@ -2129,6 +2129,7 @@ export default Plugin.define({
                 <span style={{ fg: c.warn }}>{view().dossier.stale ? "  · stale: its evidence changed" : ""}</span></text>
               <text fg={c.muted} flexShrink={0}>{`j/k scroll · ${view().report_text ? (reading() === "report" ? "t the dossier · " : "t the report · ") : ""}r refresh · b back to the session${inReview() ? `${view().dossier.stale ? "" : " · a approve…"} · c request changes… · x reject…` : ""} · ${mode()}`}</text>
               <Show when={inReview() && view().dossier.stale}><text fg={c.warn} flexShrink={0}>Approval is blocked while cited evidence is stale; request changes or reject.</text></Show>
+              <Show when={view().report_note}><text fg={c.muted} flexShrink={0}>{view().report_note}</text></Show>
               {/* fills the space left and scrolls inside it; without shrinking it grows to the dossier's height and cannot scroll */}
               <scrollbox ref={(r: Json) => (scroll = r)} flexGrow={1} flexShrink={1} minHeight={0} border borderColor={c.border} paddingLeft={1}>
                 <box flexDirection="column">
@@ -2165,6 +2166,8 @@ export default Plugin.define({
             useKeyboard((key) => {
               if (!input.focused) return
               if (key.name === "escape") return input.close()
+              // the research reader keeps t for itself: it turns between the report and the dossier
+              if (key.name === "t" && panelView().name === "research" && panelView().data?.reader) return
               const tab = { o: "overview", e: "research", ...(panelView().name === "document" ? {} : { d: "document" }), h: "checklist", ...(panelView().name === "lot" ? {} : { l: "lot" }), m: "metrics", v: "coverage", t: "files" }[key.name as "o"] as View["name"] | undefined
               if (tab && tab !== panelView().name) {
                 if (tab === "lot") return openLot()

@@ -286,7 +286,8 @@ def _where(item: dict[str, Any] | None, excerpt: dict[str, Any] | None) -> str:
     from dridh.research.web_capture import page_title
 
     title = page_title(source.get("title")) or source.get("final_url") or source.get("url", "")
-    return f"{title} ({source.get('registered_domain') or 'web page'})"
+    private = ", private: from your signed-in browser" if source.get("private") else ""
+    return f"{title} ({source.get('registered_domain') or 'web page'}{private})"
 
 
 def _quoted(item: dict[str, Any] | None, excerpt: dict[str, Any] | None) -> list[str]:
@@ -619,6 +620,9 @@ def generate(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, sessio
                     detail={"revision": revision, "sha256": digest})
     append_ledger(connection, "RESEARCH_DOSSIER_GENERATED", actor,
                   {"session_id": session_id, "revision": revision, "markdown_sha256": digest})
+    from dridh.research import report as _report
+
+    _report.mark_stale(connection, workspace, session_id, revision)  # an older report beside it must not pass for this one's
     return latest_dossier(connection, session_id) or {}
 
 

@@ -74,6 +74,10 @@ FULL_REQUIRED_SCREENSHOTS = (
     "36-research-rejected-dialog",
     "36-research-rejected-confirmation",
     "36-research-rejected",
+    "38-research-report-in-reader",
+    "38b-research-report-coverage",
+    "38c-research-dossier-beside-the-report",
+    "39-jev-decision-path",
 )
 
 MULTI_ONLY_REQUIRED_SCREENSHOTS = (
@@ -125,6 +129,10 @@ MULTI_ONLY_REQUIRED_SCREENSHOTS = (
     "36-research-rejected-dialog",
     "36-research-rejected-confirmation",
     "36-research-rejected",
+    "38-research-report-in-reader",
+    "38b-research-report-coverage",
+    "38c-research-dossier-beside-the-report",
+    "39-jev-decision-path",
 )
 
 FIRST_RUN_REQUIRED_SCREENSHOTS = (

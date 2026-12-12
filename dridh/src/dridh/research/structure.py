@@ -86,7 +86,7 @@ def estimate(connection: sqlite3.Connection, session_id: str, record: dict[str, 
                        (session_id, estimate_id, metric[:200], unit, canonical_json({k: str(v) for k, v in scenarios.items()}),
                         supersedes, str(record.get("reason") or "").strip() or None, actor, utc_now()))
     append_ledger(connection, "RESEARCH_ESTIMATE_RECORDED", actor, {"session_id": session_id, "estimate_id": estimate_id})
-    estimate_detail(connection, session_id, estimate_id, record, unit, actor)
+    estimate_detail(connection, session_id, estimate_id, record, unit, actor, scenarios=scenarios)
     return {"estimate_id": estimate_id, "metric": metric, "unit": unit, "scenarios": scenarios, "supersedes": supersedes,
             "parts": record.get("parts") or None, "years": record.get("years") or None}
 
@@ -282,9 +282,11 @@ def walkthrough(connection: sqlite3.Connection, session_id: str, record: dict[st
     return _store(connection, session_id, "walkthrough", {"title": str(record.get("title") or "Walk-through")[:80], "steps": out}, actor)
 
 
-def estimate_detail(connection: sqlite3.Connection, session_id: str, estimate_id: str, record: dict[str, Any], unit: str, actor: str) -> None:
+def estimate_detail(connection: sqlite3.Connection, session_id: str, estimate_id: str, record: dict[str, Any], unit: str, actor: str,
+                    *, scenarios: dict[str, Any] | None = None) -> None:
     """An estimate's parts (what its mid value is made of) and years (its value per year), each a calculation in its
-    unit. Drawn as stacked and cumulative cost."""
+    unit. Drawn as a pie and as bars with a running total, so each is checked to make an honest chart: no part or year
+    is negative, and the parts add up to the estimate's mid value (or its only one)."""
     from decimal import Decimal
 
     from dridh.research.calculator import get_calculation, parse_unit
@@ -302,12 +304,28 @@ def estimate_detail(connection: sqlite3.Connection, session_id: str, estimate_id
         return
     if parts and (not isinstance(parts, dict) or len(parts) < 2):
         raise _invalid("parts names two or more parts, each a calculation (CAL-NNN).")
-    for name, calculation_id in parts.items():
-        checked(calculation_id, f"parts.{name}")
+    shares = {name: checked(calculation_id, f"parts.{name}") for name, calculation_id in parts.items()}
+    for name, share in shares.items():
+        if share < 0:
+            raise _invalid(f"parts.{name} is negative: a pie shows shares of a whole.", f"{parts[name]} is {share}")
+    whole_name = "mid" if scenarios and "mid" in scenarios else (next(iter(scenarios)) if scenarios and len(scenarios) == 1 else None)
+    if shares and not whole_name:
+        raise _invalid("parts need a value to add up to: the estimate has no mid scenario (or one only).",
+                       f"scenarios: {', '.join(scenarios or {}) or 'none'}; add a mid scenario, or leave parts out")
+    if shares and whole_name:
+        whole = checked(scenarios[whole_name], f"scenarios.{whole_name}")
+        total = sum(shares.values(), Decimal(0))
+        if abs(total - whole) > max(Decimal("0.01"), abs(whole) * Decimal("0.005")):
+            raise _invalid(f"The parts add up to {total.normalize():f}, not the estimate's {whole_name} value {whole.normalize():f}.",
+                           "parts are what that value is made of: record them so they add up, or leave parts out")
     if years and (not isinstance(years, list) or len(years) < 2 or not all(isinstance(y, dict) and y.get("label") and y.get("calculation") for y in years)):
         raise _invalid("years lists two or more years, each {label, calculation}.")
+    labels = [str(y["label"]) for y in years]
+    if len(set(labels)) != len(labels):
+        raise _invalid("Each year has its own label.", ", ".join(labels))
     for index, year in enumerate(years):
-        checked(year["calculation"], f"years[{index}]")
+        if checked(year["calculation"], f"years[{index}]") < 0:
+            raise _invalid(f"years[{index}] is negative: record what is spent or earned each year as a positive amount.")
     _store(connection, session_id, "estimate_detail", {"parts": {str(k)[:30]: str(v) for k, v in parts.items()},
                                                        "years": [{"label": str(y["label"])[:20], "calculation": str(y["calculation"])} for y in years]},
            actor, subject=estimate_id)

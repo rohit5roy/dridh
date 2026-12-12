@@ -220,7 +220,10 @@ know it and it matters; the dossier lists the independence analysis that was use
 ## The report
 
 The dossier is the record; the report is what you read. Once the dossier is waiting for your decision, the Coordinator
-asks the **Report Writer** (`dridh/reporter`) to write `002-RESEARCH-REPORT.md` beside it. The Report Writer has one
+asks the **Report Writer** (`dridh/reporter`) to write `002-RESEARCH-REPORT.md` beside it. Each report revision is
+kept as written in `reports/002-RESEARCH-REPORT-revision-N.md` (the recorded file, bound to its hash); the file beside
+the dossier is a copy of the latest, and says on its first line when a newer dossier revision has made it out of date.
+The Report Writer has one
 tool, Dridh's research tool, and sees only the dossier at one revision (`research.report.context`): no web, no code, no
 conversation. It writes structured text per section and cites finding and evidence IDs; Dridh then checks it and refuses
 it, with the reasons, when:

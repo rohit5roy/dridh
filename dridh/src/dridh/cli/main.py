@@ -3377,6 +3377,10 @@ def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJE
         from dridh.research import report as _reports
 
         written = _reports.latest(connection, session, latest["revision"]) if latest else None
+        older = _reports.latest(connection, session) if latest and written is None else None
+    # A report written for an older dossier revision is never shown as this one's: the reader says so instead.
+    report_note = (f"The report was written from dossier revision {older['dossier_revision']}; none has been written for "
+                   f"revision {latest['revision']} yet, so read the dossier." if older else "")
     text = (info.project_root / latest["path"]).read_text(encoding="utf-8") if latest and (info.project_root / latest["path"]).is_file() else ""
     if text:  # Jev's advice follows the dossier as its own section; the decision still binds only the dossier file
         from dridh.research import review as _review
@@ -3403,4 +3407,4 @@ def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJE
     typer.echo(dump({"session": status, "dossier": latest, "text": text, "display": display,
                      "diagrams": {"drawn": drawn, "source_only": kept}, "sections": sections, "commands": commands,
                      "report": written, "report_text": report_text, "report_reader": report_reader, "report_display": report_display,
-                     "report_sections": report_sections}))
+                     "report_sections": report_sections, "report_note": report_note}))

@@ -29,7 +29,7 @@ def _digest(path: Path) -> str:
 
 def test_a_fresh_workspace_is_created_at_the_current_version(tmp_path):
     info = _workspace(tmp_path)
-    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION == 22
+    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION == 23
     with StateStore(info.state_db, info.workspace_id) as store:
         tables = {row[0] for row in store.read().execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"ledger", "sessions", "feature", "human_decision", "system_decision"} <= tables

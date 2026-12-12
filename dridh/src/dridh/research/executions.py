@@ -22,6 +22,7 @@ outcome. Timestamps, session summaries and uncorrelated tool calls are not subst
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import UTC, datetime
 from typing import Any
@@ -33,6 +34,7 @@ from dridh.state.store import canonical_json, utc_now
 TERMINALS = {"session.execution.succeeded": "succeeded", "session.execution.failed": "failed",
              "session.execution.interrupted": "interrupted"}
 STARTED = "session.execution.started"
+STEP_ENDED = "session.step.ended"  # one model step, with the tokens and cost OpenCode reports for it
 HELD = "held: not bound yet"
 ACTOR = "dridh:executions"
 
@@ -92,7 +94,9 @@ def on_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_:
     data = data or {}
     session_id = bound_session(connection, opencode_session_id)
     if session_id is None:
-        if type_ == STARTED or type_ in TERMINALS:  # the turn starts before its first research call binds it: held
+        # the turn starts (and its first model steps end) before its first research call binds it: held, and adopted
+        # when the binding comes
+        if type_ == STARTED or type_ in TERMINALS or type_ == STEP_ENDED:
             if not _seen(connection, opencode_session_id, seq):
                 _log(connection, session_id=None, opencode_session_id=opencode_session_id, type_=type_, source=source,
                      seq=seq, event_id=event_id, continuous_from=continuous_from, detail=data, conclusion=HELD)
@@ -105,6 +109,12 @@ def on_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_:
 
     if _seen(connection, opencode_session_id, seq):
         return {"applied": False, "conclusion": "ignored: already applied"}
+    if _lost_since_last(connection, opencode_session_id, continuous_from):
+        sessions.record_usage_gap(connection, session_id)  # a lost event may have been a model step
+    if type_ == STEP_ENDED:
+        tokens, cost = step_usage(data)
+        sessions.record_step_usage(connection, session_id, tokens, cost)
+        return done("usage recorded" if tokens is not None and tokens[1] and cost is not None else "usage recorded in part")
     if type_ == STARTED:
         previous = _active(connection, session_id, opencode_session_id)
         if previous is not None and previous["outcome"] is None and previous["started_seq"] is not None:
@@ -149,6 +159,31 @@ def on_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_:
     return done("ignored: that execution already has an outcome")
 
 
+def step_usage(data: dict[str, Any]) -> tuple[tuple[float, bool] | None, float | None]:
+    """The tokens and cost (USD) of one model step, as OpenCode reports them. Tokens are (the sum of the parts given,
+    whether all five were: input, output, reasoning, cache read and write), so a partial breakdown is never taken for
+    the whole; None for what is missing or not a plain non-negative number, so an absent figure is never taken for 0."""
+    def number(value: Any) -> float | None:
+        return float(value) if isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value < 1e12 else None
+
+    raw = data.get("tokens") if isinstance(data.get("tokens"), dict) else None
+    tokens = None
+    if raw is not None:
+        cache = raw.get("cache") if isinstance(raw.get("cache"), dict) else {}
+        parts = [number(raw.get(k)) for k in ("input", "output", "reasoning")] + [number(cache.get(k)) for k in ("read", "write")]
+        given = [p for p in parts if p is not None]
+        tokens = (sum(given), len(given) == len(parts)) if given else None
+    return tokens, number(data.get("cost"))
+
+
+def _lost_since_last(connection: sqlite3.Connection, opencode_session_id: str, continuous_from: int | None) -> bool:
+    """Whether events of this conversation may have been lost since the last one Dridh saw: the plugin saw every event
+    only from ``continuous_from``, which is past the next number after the last one recorded."""
+    last = connection.execute("SELECT MAX(seq) FROM research_signal WHERE opencode_session_id=? AND source IN ('live','replay')",
+                              (opencode_session_id,)).fetchone()[0]
+    return last is not None and (continuous_from is None or continuous_from > last + 1)
+
+
 def on_tool_abort(connection: sqlite3.Connection, session_id: str, opencode_session_id: str | None) -> None:
     """The abort signal of a dridh_research call: the operation was rolled back by its caller; pause as interrupted."""
     _log(connection, session_id=session_id, opencode_session_id=opencode_session_id or "", type_="tool.abort",
@@ -169,6 +204,15 @@ def _held_start(connection: sqlite3.Connection, opencode_session_id: str) -> tup
     return None
 
 
+def _held_steps(connection: sqlite3.Connection, opencode_session_id: str, started_seq: int | None) -> list[sqlite3.Row]:
+    """The model steps held before the binding that belong to the turn now running: after its held start, or, with no
+    start seen, after the last held end of a turn."""
+    rows = connection.execute("SELECT event_id, seq, type, detail_json FROM research_signal WHERE opencode_session_id=? AND "
+                              "session_id IS NULL AND conclusion=? AND seq IS NOT NULL ORDER BY seq", (opencode_session_id, HELD)).fetchall()
+    floor = started_seq if started_seq is not None else max((r["seq"] for r in rows if r["type"] in TERMINALS), default=-1)
+    return [r for r in rows if r["type"] == STEP_ENDED and r["seq"] > floor]
+
+
 def _same(first_state: str | None, first_value: int | None, state: str, value: int | None) -> bool | None:
     """True: the same execution; False: it ended; None: cannot be established (unavailable)."""
     if first_state == "unavailable" or state == "unavailable":
@@ -185,6 +229,7 @@ def on_operation(connection: sqlite3.Connection, *, session_id: str, opencode_se
     """Pair a research operation with the session's active execution, before the operation runs.
 
     Raises (and the caller writes nothing) when the recorded execution had ended without a paired success."""
+    was_bound = bound_session(connection, opencode_session_id) is not None
     bind(connection, session_id, opencode_session_id, agent)
     observation = idle or {"state": "unavailable"}
     state, value = observation.get("state"), observation.get("value")
@@ -192,15 +237,25 @@ def on_operation(connection: sqlite3.Connection, *, session_id: str, opencode_se
         state, value = "unavailable", None
     execution = _active(connection, session_id, opencode_session_id)
     if execution is None:
-        started = _held_start(connection, opencode_session_id)
+        # only at the binding: what was held before it belongs to this turn (later turns are bound from their start)
+        started = None if was_bound else _held_start(connection, opencode_session_id)
+        now = utc_now()
         connection.execute("INSERT INTO research_execution (session_id, opencode_session_id, started_event_id, started_seq, "
-                           "idle_first_state, idle_first_value, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           "idle_first_state, idle_first_value, created_at, first_operation_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                            (session_id, opencode_session_id, started[0] if started else None,
-                            started[1] if started else None, state, value, utc_now()))
+                            started[1] if started else None, state, value, now, now))
         if started:
             _log(connection, session_id=session_id, opencode_session_id=opencode_session_id, type_=STARTED,
                  source="operation", seq=started[1], event_id=started[0], conclusion="held start adopted at binding")
+        if not was_bound:
+            for held in _held_steps(connection, opencode_session_id, started[1] if started else None):
+                tokens, cost = step_usage(json.loads(held["detail_json"]))
+                sessions.record_step_usage(connection, session_id, tokens, cost)
+                _log(connection, session_id=session_id, opencode_session_id=opencode_session_id, type_=STEP_ENDED,
+                     source="operation", seq=held["seq"], event_id=held["event_id"], conclusion="held usage adopted at binding")
         return
+    if execution["first_operation_at"] is None:  # the turn's start arrived first; research time counts from here
+        connection.execute("UPDATE research_execution SET first_operation_at=? WHERE id=?", (utc_now(), execution["id"]))
     if execution["idle_first_state"] is None:
         connection.execute("UPDATE research_execution SET idle_first_state=?, idle_first_value=? WHERE id=?",
                            (state, value, execution["id"]))

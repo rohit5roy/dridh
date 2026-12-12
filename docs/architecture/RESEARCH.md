@@ -1243,6 +1243,31 @@ Per session, configurable in `dridh.yaml`: model tokens, cost, duration, number 
 number of research operations. Usage is recorded the way agent runs are today. At a limit the session moves to
 `PAUSED` and reports which questions remain unanswered; it never continues silently.
 
+Duration is research time: the Researcher's turns, each from its first research operation to its end, while the
+session is open. A turn's start before its first research operation is not counted (each turn records
+`first_operation_at`). Time the session waits, for the person or with nothing running, is not counted. A turn that
+ended counts in full, however long it ran; only a turn with no recorded end is capped, at the turn time limit
+(`max_turn_minutes`).
+
+Tokens and cost come from OpenCode's own report of each model step (`session.step.ended`: input, output, reasoning
+and cache tokens, and its cost in USD), forwarded by the plugin with nothing else from the step. Steps that end before
+the turn's first research call are held and counted once that call binds the conversation. Each total has a
+completeness state:
+
+| State | Meaning |
+|---|---|
+| `complete` | every step reported the figure in full |
+| `partial` | some steps reported it in part (for tokens, not all five parts) or not at all |
+| `unavailable` | a turn ran and ended, and no step reported it |
+| `gap` | the plugin's event history skipped numbers, so steps may have been lost |
+
+A total that is not complete is shown as "at least N" with why, or as not reported, never as 0. With a tokens or cost
+limit set, a total that is not complete never passes as within the limit: the session pauses at `budget`. When the
+person resumes it, it goes on with the figure as it stands; anything incomplete after that pauses it again. The budget
+is checked before each of the Researcher's model calls (the plugin's `model.request` hook), not only before the next
+research operation, so one step can go past a limit by at most itself. What Dridh counts itself (duration, captures,
+size, operations) is always known.
+
 ## 12. Order of work and first release
 
 | Increment | Delivers (no overlap) |

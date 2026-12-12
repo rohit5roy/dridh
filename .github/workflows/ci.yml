@@ -397,6 +397,8 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet "$RUNNER_TEMP"/dist/dridh-*.whl
+          # The runner image's Microsoft package source can refuse requests (403); nothing here comes from it
+          sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d/ 2>/dev/null | xargs -r sudo rm -f
           sudo apt-get update -q
           sudo apt-get install -y -q xvfb xdotool imagemagick tesseract-ocr ffmpeg libnss3 libgbm1 libasound2t64 libgtk-3-0t64 libxss1 >/dev/null
           release=$(gh api "repos/$DESKTOP_REPO/releases/latest")
@@ -457,6 +459,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The runner image's Microsoft package source can refuse requests (403); nothing here comes from it
+          sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d/ 2>/dev/null | xargs -r sudo rm -f
           sudo apt-get update -q
           sudo apt-get install --no-install-recommends -y -q tmux fonts-dejavu-core fonts-noto-color-emoji >/dev/null
 

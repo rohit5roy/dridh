@@ -230,8 +230,17 @@ def _research_model(request: Any, payload: dict[str, Any], session_id: str | Non
     info = _workspace(request)
     if info is None:
         return {"allowed": True, "reason": "no workspace"}
+    from dridh.research import executions, sessions
+
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        return disclosure.observe_model(connection, info, session_id, model)
+        seen = disclosure.observe_model(connection, info, session_id, model)
+        if not seen["allowed"]:
+            return seen
+        # the budget is checked before each model call too, not only before the next research operation: a session
+        # past a limit (or with a tokens or cost limit it cannot check) pauses, and its model calls are stopped
+        bound = executions.bound_session(connection, session_id)
+        refused = bound and sessions.check_before_model_call(connection, bound, "opencode:model.request")
+        return {**seen, "allowed": False, "message": refused} if refused else seen
 
 
 def _research_hook(request: Any, payload: dict[str, Any], session_id: str | None) -> dict[str, Any]:

@@ -139,3 +139,19 @@ test("the subscription loop reconciles at the start and after every re-subscript
     "gap ses_r", "wait 2000", "reconcile ses_r", "subscribe 3"])
   assert.deepEqual(forwarded, [["session.execution.started", 1, 1], ["session.execution.succeeded", 5, 5]])
 })
+
+test("a model step's end is forwarded with its tokens and cost only, never its text or files", () => {
+  const r = new ResearchEvents()
+  r.bind("A")
+  const step = r.onEvent(ev("A", 7, "session.step.ended", { finish: "stop", cost: 0.0042, files: ["secret.txt"], snapshot: "s1",
+    tokens: { input: 1200, output: 300, reasoning: 50, cache: { read: 4000, write: 0 } } }))
+  assert.equal(step.forward.type, "session.step.ended")
+  assert.deepEqual(step.forward.data, { tokens: { input: 1200, output: 300, reasoning: 50, cache: { read: 4000, write: 0 } }, cost: 0.0042 })
+})
+
+test("a step that reports no figures is forwarded without them, so they read as unknown rather than zero", () => {
+  const r = new ResearchEvents()
+  r.bind("A")
+  const step = r.onEvent(ev("A", 8, "session.step.ended", { finish: "stop" }))
+  assert.deepEqual(step.forward.data, { tokens: { input: undefined, output: undefined, reasoning: undefined, cache: { read: undefined, write: undefined } }, cost: undefined })
+})

@@ -343,7 +343,8 @@ class WorkflowConfig(BaseModel):
 
 class ResearchBudgetConfig(BaseModel):
     """Per research session (RESEARCH.md §11). At a limit the session pauses with reason ``budget`` and says which
-    questions remain unanswered; it never continues silently. Tokens and cost are as recorded in Dridh's usage log."""
+    questions remain unanswered; it never continues silently. Tokens and cost are as recorded in Dridh's usage log.
+    ``max_duration_minutes`` counts research time: the Researcher's turns while the session is open, never waiting."""
 
     model_config = ConfigDict(extra="forbid")
 

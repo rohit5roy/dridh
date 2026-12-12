@@ -1,7 +1,15 @@
 # Research report formats
 
-Status: proposal, for deciding what to build. Nothing here is built yet. It details the report-generation step proposed
-in [Research gaps](RESEARCH-GAPS.md) (items 5, 8 and 17).
+Status: mostly built. This began as the proposal for the report-generation step in [Research gaps](RESEARCH-GAPS.md)
+(items 5, 8 and 17).
+
+- **Built:** a report for each of the eight kinds of research with its required parts; the Report Writer and Dridh's
+  checks of its synthesis; question coverage computed by Dridh; charts drawn from recorded data; report revisions kept
+  as written, with out-of-date reports said to be so; private browser sources marked.
+- **Not built yet:** export to HTML or PDF; versions for different readers; following a claim to its evidence from
+  the panels; removing private sources from an exported report.
+
+Where this document describes something not built, read it as the proposal it was.
 
 The dossier Dridh writes today is a record: complete, checkable and bound to a hash, so a person can approve it. It is
 not a document anyone wants to read. Its headings are reasonable, but what sits under each heading is a register: rows

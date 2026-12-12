@@ -166,6 +166,19 @@ def _budget(status: dict[str, Any]) -> list[dict[str, Any]]:
         limit = value.get("limit")
         used = value.get("used") or 0
         share = (float(used) / float(limit)) if isinstance(limit, int | float) and limit else None
+        state = value.get("completeness")
+        if state == "unavailable":  # the provider never reported it: unknown, not zero
+            out.append({"name": name, "label": labels.get(name, name), "used": None, "limit": limit, "share": None, "tone": None,
+                        "completeness": state, "text": f"{labels.get(name, name)}: not reported by the model provider"})
+            continue
+        if state in ("partial", "gap"):  # a lower bound: shown as "at least", with why
+            from dridh.research.sessions import COMPLETENESS_TEXT, number
+
+            out.append({"name": name, "label": labels.get(name, name), "used": used, "limit": limit,
+                        "share": None if share is None else round(min(share, 1.0), 3), "tone": "attention",
+                        "completeness": state, "text": f"{labels.get(name, name)}: at least {number(used)}"
+                        f"{'' if limit is None else f' of {number(limit)}'} ({COMPLETENESS_TEXT[state]})"})
+            continue
         out.append({"name": name, "label": labels.get(name, name), "used": used, "limit": limit,
                     "share": None if share is None else round(min(share, 1.0), 3),
                     "tone": None if share is None else "danger" if share >= 0.9 else "attention" if share >= 0.75 else "neutral"})

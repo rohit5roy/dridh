@@ -132,6 +132,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The runner image's Microsoft package source can refuse requests (403); nothing here comes from it
+          sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d/ 2>/dev/null | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y tmux fonts-dejavu-core
 

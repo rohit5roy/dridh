@@ -245,11 +245,15 @@ class Smoke:
         self.steps: list[dict[str, str]] = []
         self.recorder: Recorder | None = None  # --record: each step also says when it happened in the recording
 
-    def save(self, name: str) -> None:
+    def save(self, name: str, saw: str | None = None) -> None:
+        """Save the screen as it is; with ``saw`` (what the caller checked it shows), the step is recorded too."""
         text, ansi = screen(), screen(ansi=True)
         if self.require_side_by_side:
             self._require_side_by_side(name, text)
         self._write(name, text, ansi)
+        if saw is not None:
+            self.steps.append({"step": name, "saw": saw, **self._when()})
+            print(f"ok  {name}: {saw}", flush=True)
 
     @staticmethod
     def _require_side_by_side(name: str, text: str) -> None:
@@ -903,6 +907,7 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
     capture_research_pauses(smoke, project.parent / f"{project.name}-pauses", dridh)
     capture_research_live_stop(smoke, project.parent / f"{project.name}-pauses", dridh)
     capture_research_decisions(smoke, project.parent / f"{project.name}-decisions", dridh)
+    capture_research_report(smoke, project.parent / f"{project.name}-report", dridh)
 
 
 def fixture(dridh: Path, kind: str, project: Path, step: str) -> dict:
@@ -1228,6 +1233,60 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         if (record["revision_id"], record["content_sha256"]) != dossiers[session]:
             raise StepFailed(f"37-decision-records-compared: {session}'s decision does not name its dossier revision and hash")
     (smoke.out / "37-decision-records-compared.json").write_text(json.dumps({"tui": tui, "cli": cli, "allowed_to_differ": sorted(differ)}, indent=2))
+
+
+def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
+    """The report in the panel's reader (RESEARCH-REPORT-FORMATS.md): written by the Report Writer and checked by Dridh,
+    it says how well each question is answered and why an empty part is empty; t shows the dossier beside it. Then the
+    evaluator asks where a decision model answers (its decision path)."""
+    raw_json = ('"ok"', '"error":')
+    seeded = fixture(dridh, "report", project, "38-research-report-in-reader")
+    session = seeded["session"]
+    open_panel(project)
+    research_tab()  # the panel takes keys only once it is open, as for the decisions
+    keys("Escape")
+    keys(f"/dridh-research-read {session}")
+    time.sleep(1)
+    keys("Enter")
+    smoke.wait("38-research-report-in-reader", f"Research {session} · report, from dossier revision 1", timeout=90, forbid=raw_json)
+    seen = ""
+    for _ in range(30):
+        seen += screen()
+        if all(part in seen for part in ("Not available", "How well it is answered", "Not answered")):
+            break
+        keys("NPage")
+    missing = [part for part in ("Refunds can repeat", "Not available", "How well it is answered", "Answered", "Not answered") if part not in seen]
+    if missing:
+        smoke.save_failure("38-research-report-in-reader-FAILED", seen)
+        raise StepFailed(f"38-research-report-in-reader: not shown: {missing}")
+    smoke.save("38b-research-report-coverage", saw="How well it is answered")
+    keys("t")
+    smoke.wait("38c-research-dossier-beside-the-report", f"Research {session} · dossier revision 1", timeout=30, forbid=raw_json)
+    keys("Escape")
+    # The evaluator: a decision model's path is asked after its address (SystemOne's offered).
+    keys("Escape")
+    tmux("send-keys", "-t", SESSION, "-l", "/dridh-evaluator")
+    time.sleep(1)
+    keys("Enter")
+    if not until(lambda: "Jev evaluator" in screen() or "Where should Jev's advice come from?" in screen(), 30):
+        keys("Enter")
+    if "Jev evaluator" in screen():
+        keys("Enter")  # its first choice always leads to the providers
+    if not until(lambda: "Where should Jev's advice come from?" in screen(), 30):
+        raise StepFailed(f"39-jev-decision-path: the providers were not offered; screen ends {screen()[-600:]!r}")
+    keys("Enter")  # OpenCode SystemOne, the first preset
+    smoke.wait("39a-jev-address", "OpenCode SystemOne: address", timeout=30, capture=False)
+    # typed, not kept: on a slow machine Enter can land before the dialog has its value, and an empty address ends the
+    # choice (the trailing slash tells the typed value from the placeholder, which shows the same address)
+    keys("C-u")
+    type_fully("https://opencode.ai/")
+    keys("Enter")
+    # a dialog over the conversation, with the Dridh panel closed: captured as it is, not as a side-by-side view
+    smoke.wait("39-jev-decision-path", "OpenCode SystemOne: decision path", timeout=30, capture=False)
+    smoke.save_plain("39-jev-decision-path")
+    if "/inference/systemone/v1/systemone" not in screen():
+        raise StepFailed("39-jev-decision-path: SystemOne's path is not offered")
+    keys("Escape")
 
 
 def type_fully(text: str) -> None:

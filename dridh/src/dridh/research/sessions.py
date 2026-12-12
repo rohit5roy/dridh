@@ -24,7 +24,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
@@ -331,6 +331,11 @@ def resume(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[
         raise _error("Only a paused session can be resumed.", f"{session_id} is {row['state']}",
                      code=ErrorCode.INVALID_TRANSITION)
     connection.execute("UPDATE research_execution SET active=0 WHERE session_id=? AND active=1", (session_id,))
+    # resuming goes on with the tokens and cost as they stand: what was incomplete so far no longer pauses it, while
+    # anything incomplete afterwards does again
+    for name, state in completeness(connection, session_id).items():
+        if state["unsettled"]:
+            record_usage(connection, session_id, _MODEL_METRICS[name], 0, USAGE_ACCEPTED)
     _transition(connection, session_id, to="OPEN", reason=None, actor=actor, allowed_from=("PAUSED",))
     return status(connection, session_id)
 
@@ -376,30 +381,118 @@ def current_plan(connection: sqlite3.Connection, session_id: str) -> dict[str, A
 # ------------------------------------------------------------------------------------------------- budgets
 
 
-def _open_seconds(connection: sqlite3.Connection, session_id: str, now: datetime) -> float:
-    """Time spent OPEN: from each opening or resume to the next pause or close."""
-    total, opened = 0.0, None
+def _open_spans(connection: sqlite3.Connection, session_id: str, now: datetime) -> list[tuple[datetime, datetime]]:
+    """When the session was OPEN: from each opening or resume to the next pause or close."""
+    spans, opened = [], None
     for row in connection.execute("SELECT event, created_at FROM research_session_event WHERE session_id=? ORDER BY id",
                                   (session_id,)):
         at = datetime.fromisoformat(row["created_at"])
         if row["event"] in ("opened", "resumed"):
             opened = at
         elif row["event"] in ("paused", "closed") and opened is not None:
-            total += (at - opened).total_seconds()
+            spans.append((opened, at))
             opened = None
     if opened is not None:
-        total += (now - opened).total_seconds()
+        spans.append((opened, now))
+    return spans
+
+
+def _research_seconds(connection: sqlite3.Connection, session_id: str, now: datetime) -> float:
+    """Time the Researcher spent working: each of its turns, from its first research operation to its end, while the
+    session was OPEN. Time the session waits (for the person, or with nothing running) is not research time. A turn
+    with no recorded end counts up to the turn time limit, so a lost end never runs the budget down by itself; a turn
+    that ended counts in full, however long it ran. A turn with no research operation yet counts nothing."""
+    budget = json.loads(get(connection, session_id)["budget_json"])
+    turn_limit = float(budget.get("max_turn_minutes") or 30) * 60
+    open_spans = _open_spans(connection, session_id, now)
+    total = 0.0
+    for row in connection.execute("SELECT first_operation_at, settled_at FROM research_execution WHERE session_id=? "
+                                  "AND first_operation_at IS NOT NULL ORDER BY id", (session_id,)):
+        start = datetime.fromisoformat(row["first_operation_at"])
+        end = (datetime.fromisoformat(row["settled_at"]) if row["settled_at"]
+               else min(now, start + timedelta(seconds=turn_limit)))
+        for low, high in open_spans:
+            overlap = (min(end, high) - max(start, low)).total_seconds()
+            if overlap > 0:
+                total += overlap
     return total
 
 
+# How each model step's usage was recorded (research_usage.detail): a step that reported a figure in full, in part, or
+# not at all; a possible loss of usage events; and the person resuming with the figure as it stands.
+STEP_COMPLETE = "model step"
+STEP_PARTIAL = "model step: partial"
+STEP_MISSING = "model step: not reported"
+USAGE_GAP = "usage events may have been lost"
+USAGE_ACCEPTED = "accepted as it stands by the person on resume"
+_MODEL_METRICS = {"total_tokens": "tokens", "model_cost_usd": "cost_usd"}
+COMPLETENESS_TEXT = {"partial": "some model steps reported only part of it",
+                     "unavailable": "not reported by the model provider",
+                     "gap": "usage events may have been lost"}
+
+
+def record_step_usage(connection: sqlite3.Connection, session_id: str, tokens: tuple[float, bool] | None,
+                      cost: float | None) -> None:
+    """One model step's usage. ``tokens`` is (the sum of the parts reported, whether every part was); a figure not
+    reported is recorded as missing (amount 0, never counted as zero use: completeness says so)."""
+    if tokens is None:
+        record_usage(connection, session_id, "tokens", 0, STEP_MISSING)
+    else:
+        record_usage(connection, session_id, "tokens", tokens[0], STEP_COMPLETE if tokens[1] else STEP_PARTIAL)
+    record_usage(connection, session_id, "cost_usd", 0 if cost is None else cost,
+                 STEP_MISSING if cost is None else STEP_COMPLETE)
+
+
+def record_usage_gap(connection: sqlite3.Connection, session_id: str) -> None:
+    for kind in _MODEL_METRICS.values():
+        record_usage(connection, session_id, kind, 0, USAGE_GAP)
+
+
+def completeness(connection: sqlite3.Connection, session_id: str) -> dict[str, dict[str, Any]]:
+    """Whether the tokens and cost totals account for all of the Researcher's model use: ``complete``; ``partial``
+    (some steps reported a figure in part or not at all); ``unavailable`` (the Researcher ran but no step reported
+    it); ``gap`` (usage events may have been lost). ``unsettled`` counts what is incomplete since the person last
+    resumed with the figure as it stands: with a limit set, that pauses the session (a figure that cannot be
+    established never passes as within budget)."""
+    out = {}
+    # turns that ran research and ended: their steps' usage has had time to arrive (it can trail the first operation)
+    ran = connection.execute("SELECT count(*), MAX(settled_at) FROM research_execution WHERE session_id=? AND "
+                             "first_operation_at IS NOT NULL AND settled_at IS NOT NULL", (session_id,)).fetchone()
+    for name, kind in _MODEL_METRICS.items():
+        rows = connection.execute("SELECT id, detail, recorded_at FROM research_usage WHERE session_id=? AND kind=? ORDER BY id",
+                                  (session_id, kind)).fetchall()
+        count = {detail: sum(1 for r in rows if r["detail"] == detail)
+                 for detail in (STEP_COMPLETE, STEP_PARTIAL, STEP_MISSING, USAGE_GAP)}
+        steps = count[STEP_COMPLETE] + count[STEP_PARTIAL] + count[STEP_MISSING]
+        accepted = [r for r in rows if r["detail"] == USAGE_ACCEPTED]
+        after_id = accepted[-1]["id"] if accepted else 0
+        after_at = accepted[-1]["recorded_at"] if accepted else ""
+        unsettled = sum(1 for r in rows if r["id"] > after_id and r["detail"] in (STEP_PARTIAL, STEP_MISSING, USAGE_GAP))
+        if count[USAGE_GAP]:
+            state = "gap"
+        elif steps == 0:
+            state = "unavailable" if ran[0] else "complete"  # a turn ran and ended with no step reported: unknown
+            if ran[0] and (ran[1] or "") > after_at:
+                unsettled += 1
+        elif count[STEP_MISSING] == steps:
+            state = "unavailable"
+        elif count[STEP_PARTIAL] or count[STEP_MISSING]:
+            state = "partial"
+        else:
+            state = "complete"
+        out[name] = {"state": state, "steps": steps, "unsettled": unsettled}
+    return out
+
+
 def usage(connection: sqlite3.Connection, session_id: str, *, now: datetime | None = None) -> dict[str, float]:
+    """What was used. Tokens and cost are the sums reported; whether they are the whole of it is ``completeness``."""
     sums = {kind: amount for kind, amount in connection.execute(
         "SELECT kind, COALESCE(SUM(amount), 0) FROM research_usage WHERE session_id=? GROUP BY kind", (session_id,))}
     captures, captured = connection.execute(
         "SELECT count(*), COALESCE(SUM(byte_size), 0) FROM research_evidence_revision WHERE session_id=?",
         (session_id,)).fetchone()
     return {"total_tokens": sums.get("tokens", 0), "model_cost_usd": round(sums.get("cost_usd", 0), 6),
-            "duration_minutes": round(_open_seconds(connection, session_id, now or datetime.now(UTC)) / 60, 2),
+            "duration_minutes": round(_research_seconds(connection, session_id, now or datetime.now(UTC)) / 60, 2),
             "captures": captures, "captured_bytes": captured, "operations": sums.get("operation", 0)}
 
 
@@ -409,10 +502,37 @@ _LIMITS = (("total_tokens", "max_total_tokens"), ("model_cost_usd", "max_model_c
 
 
 def exceeded(connection: sqlite3.Connection, session_id: str, *, now: datetime | None = None) -> list[str]:
+    """The limits reached, and the limits that cannot be checked: with a tokens or cost limit set, a total that does not
+    account for all the model use (see ``completeness``) is never taken as within the limit."""
     budget = json.loads(get(connection, session_id)["budget_json"])
     used = usage(connection, session_id, now=now)
-    return [f"{BUDGET_LABELS.get(name, name)} {number(used[name])} of {number(budget[limit])}" for name, limit in _LIMITS
-            if limit in budget and used[name] >= budget[limit]]
+    whole = completeness(connection, session_id)
+    out = []
+    for name, limit in _LIMITS:
+        if limit not in budget:
+            continue
+        label = BUDGET_LABELS.get(name, name)
+        if used[name] >= budget[limit]:
+            out.append(f"{label} {number(used[name])} of {number(budget[limit])}")
+        elif name in whole and whole[name]["unsettled"]:
+            out.append(f"{label} cannot be established ({COMPLETENESS_TEXT[whole[name]['state']]}); "
+                       f"at least {number(used[name])} of {number(budget[limit])}")
+    return out
+
+
+def check_before_model_call(connection: sqlite3.Connection, session_id: str, actor: str) -> str | None:
+    """Before each of the Researcher's model calls: an open session past a limit (or with a limit it cannot check)
+    pauses, and a session paused at its budget refuses the call. Returns why the call is refused, or None."""
+    row = get(connection, session_id)
+    if row["state"] == "OPEN":
+        over = exceeded(connection, session_id)
+        if over:
+            pause(connection, session_id, "budget", actor, detail="; ".join(over))
+            row = get(connection, session_id)
+    if row["state"] == "PAUSED" and row["pause_reason"] == "budget" and not paused_by_researcher(row["pause_reason"], row["pause_detail"]):
+        return (f"Research {session_id} is paused at its budget ({row['pause_detail']}), so its model calls are stopped. "
+                "Raise the limit in dridh.yaml (research.budget), or have the person resume it.")
+    return None
 
 
 def record_usage(connection: sqlite3.Connection, session_id: str, kind: str, amount: float, detail: str = "") -> None:
@@ -510,6 +630,7 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
             counts["validation"] = "not checked"
     budget = json.loads(row["budget_json"])
     used = usage(connection, session_id)
+    whole = completeness(connection, session_id)
     bound = connection.execute("SELECT opencode_session_id FROM research_binding WHERE session_id=? ORDER BY id DESC LIMIT 1",
                                (session_id,)).fetchone()
     reason = row["pause_reason"]
@@ -535,7 +656,9 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "state": row["state"], "pause_reason": reason, "pause_detail": row["pause_detail"], "shown_as": shown,
         "next": (RESEARCHER_PAUSED_NEXT if by_researcher else NEXT_STEP.get(reason)) if row["state"] == "PAUSED" else None,
         "running": running,
-        "budget": {name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
+        "budget": {name: {"used": used[name], "limit": budget.get(limit),
+                          **({"completeness": whole[name]["state"]} if name in whole else {})}
+                   for name, limit in _LIMITS},
         "model": json.loads(row["model_json"]), "counts": counts, "open_questions": open_questions,
         "step": step, "plan_revision": plan["revision"] if plan else None,
         # what the panels show beside the state: the step only while research runs or waits, where it adds something
@@ -549,7 +672,7 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "explanation": (RESEARCHER_PAUSED_EXPLANATION if by_researcher else EXPLANATION.get(reason)) if paused else None,
         "detail": None if measured_limit else row["pause_detail"],
         "overview": _overview(counts),
-        "disclosure": _disclosure_line(json.loads(row["model_json"] or "{}")),
+        "disclosure": _disclosure_line(json.loads(row["model_json"] or "{}"), current_brief),
         "budget_shown": shown_budget,
         "dossier": dossier, "review": _review(connection, session_id, workspace), "controls": controls,
         "brief": current_brief, "checkpoint": _brief.latest_checkpoint(connection, session_id),
@@ -622,15 +745,21 @@ def _overview(counts: dict[str, Any]) -> str:
     return " · ".join(parts)
 
 
-def _disclosure_line(model: dict[str, Any]) -> str:
-    """Who receives the research, in one line, shown before the Researcher runs (§3.1)."""
+BROWSER_DISCLOSURE = ("Pages from your signed-in browser are read with your logins, sent to the Researcher's model and kept "
+                      "as private evidence; the report marks them so you can check before sharing it.")
+
+
+def _disclosure_line(model: dict[str, Any], brief: dict[str, Any] | None = None) -> str:
+    """Who receives the research, in one line, shown before the Researcher runs (§3.1); when the brief names the
+    person's browser as a source, that its signed-in pages go to the model too."""
     recipients = model.get("recipients") or []
+    browser = any(s.get("kind") == "browser" for s in (brief or {}).get("sources") or [])
     if not recipients:
-        return ""
+        return BROWSER_DISCLOSURE if browser else ""
     roles = {"jev": "Jev (advice only)", "dridh/researcher": "Researcher", "dridh/reporter": "Report Writer"}
     parts = [f"{roles.get(str(r.get('role')), str(r.get('role') or 'Model'))}: {r.get('model') or 'unknown model'} via "
              f"{r.get('provider') or 'unknown provider'} ({r.get('label')})" for r in recipients]
-    return "Research goes to: " + "; ".join(parts)
+    return "Research goes to: " + "; ".join(parts) + (f". {BROWSER_DISCLOSURE}" if browser else "")
 
 
 def _warnings(counts: dict[str, Any], dossier: dict[str, Any] | None) -> list[str]:

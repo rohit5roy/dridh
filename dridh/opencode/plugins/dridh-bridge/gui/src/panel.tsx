@@ -3,6 +3,7 @@
  * checklist, Approve and Request changes. Built from the app's own components (ctx.ui) and theme colours, so it
  * matches OpenCode in light and dark mode. Diagrams in documents are drawn by the app's Markdown renderer.
  */
+import { addFlags as evaluatorFlags, baseFlags, shownPath as evaluatorPath, SYSTEMONE_PATH } from "./evaluator.ts"
 import type { IpcClient, MountedSession, Persisted, SessionScreen, SetupContext } from "@opencode/plugin/gui"
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js"
 import { besideAnchor, type Challenge, type Failure, failure, isRepositoryUrl, readReply } from "./commands.ts"
@@ -622,7 +623,7 @@ function ResearchSessionView(props: { env: Env; project: string; session: string
         </section>
         <section class="dridh-stack dridh-stack--tight" aria-label="Budget">
           <h2 class="dridh-h2">Budget</h2>
-          <For each={(view().budget ?? []).filter((b: Json) => b.limit != null)}>{(b: Json) => <Meter done={Math.min(Number(b.used), Number(b.limit))} total={Number(b.limit)} unit={b.label} />}</For>
+          <For each={(view().budget ?? []).filter((b: Json) => b.limit != null)}>{(b: Json) => b.text ? <span class="dridh-muted dridh-small">{b.text}</span> : <Meter done={Math.min(Number(b.used), Number(b.limit))} total={Number(b.limit)} unit={b.label} />}</For>
         </section>
         <section class="dridh-stack dridh-stack--tight" aria-label="Activity">
           <h2 class="dridh-h2">Recent activity</h2>
@@ -1226,21 +1227,12 @@ function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close
   })()
   const keyNote = (p: Json) => p.key === "found" ? "key found" : p.key === "missing" ? `key missing (${p.key_env})` : "no key needed"
   const first = () => (view()?.providers ?? []).find((p: Json) => p.base_url)
-  const flags = () => ["--preset", preset()!.id, "--base-url", address().trim(), ...(keyEnv().trim() ? ["--key-env", keyEnv().trim()] : []), ...(preset()!.id === "custom" && name().trim() ? ["--name", name().trim()] : [])]
-  // A decision model (Jev, or another one) answers at a path under the address: SystemOne's unless the person changes it.
-  const SYSTEMONE_PATH = "/inference/systemone/v1/systemone"
+  // evaluator.ts: a decision model (Jev, or another one) answers at a path under the address, SystemOne's unless changed.
+  const choice = () => ({ preset: preset()!, address: address(), keyEnv: keyEnv(), name: name(), path: path(), kind: kind() })
+  const flags = () => baseFlags(choice())
   const decides = () => preset()!.kind === "systemone" || (preset()!.kind === "auto" && kind() !== "chat")
-  const shownPath = () => "/" + (path().trim() || SYSTEMONE_PATH).replace(/^\/+|\/+$/g, "")
-  const kindFlags = (tested?: Json) => {
-    if (preset()!.kind !== "auto") return []
-    const said = tested?.detected_kind ? (tested.detected_kind === "systemone" ? "decision" : "chat") : kind()
-    return ["--kind", said]
-  }
-  const addFlags = (tested?: Json) => {
-    const k = kindFlags(tested)
-    const decision = preset()!.kind === "systemone" || (k.length ? k[1] !== "chat" : true)
-    return [...flags(), ...k, ...(decision && shownPath() !== SYSTEMONE_PATH ? ["--path", shownPath()] : [])]
-  }
+  const shownPath = () => evaluatorPath(path())
+  const addFlags = (tested?: Json) => evaluatorFlags(choice(), tested)
   const choose = async (p: Json) => {
     setPreset(p); setPath(p.path ?? ""); setKind("auto"); setAddress(p.base_url ?? ""); setKeyEnv(p.key_env ?? ""); setName(p.id === "custom" ? "custom" : ""); setModel(p.model ?? ""); setModels(undefined); setTest(undefined); setError(undefined)
     if (p.base_url) await loadModels()
@@ -1863,7 +1855,7 @@ function ResearchReader(props: { env: Env; project: string; session: string; clo
             <Show when={view().dossier.stale}>
               <div class="dridh-callout dridh-callout--attention" role="alert">Stale: {(view().dossier.stale_reasons ?? []).join("; ")}</div>
             </Show>
-            <Show when={view().report_text} fallback={<p class="dridh-muted dridh-small">No readable report yet: the Report Writer writes it from this dossier. The dossier below is the record.</p>}>
+            <Show when={view().report_text} fallback={<p class="dridh-muted dridh-small">{view().report_note || "No readable report yet: the Report Writer writes it from this dossier. The dossier below is the record."}</p>}>
               <div class="dridh-actions" role="tablist" aria-label="Report or dossier">
                 <ui.Button variant={reading() === "report" ? "contrast" : "ghost"} size="small" onClick={() => setShowDossier(false)}>Report</ui.Button>
                 <ui.Button variant={reading() === "dossier" ? "contrast" : "ghost"} size="small" onClick={() => setShowDossier(true)}>Dossier (the record)</ui.Button>

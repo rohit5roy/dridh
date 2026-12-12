@@ -293,7 +293,16 @@ def main() -> int:
         jev_listed = state().get("jev", {}).get("configured")
         step("1b-jev-first-run-asks", asked and dialog_open() and bool(recorded) and not jev_listed,
              f"picker shown {asked}; recorded {sorted(recorded)}; configured {jev_listed}")
+        # 1c: in the picker, a decision model's path is asked beside its address (SystemOne's offered).
+        systemone = sorted((x, y) for w, x, y in screen_words() if w.strip(".,:…") == "SystemOne")
+        if systemone:
+            click(systemone[0], 5)
+        picked = screen_text()
+        step("1c-jev-decision-path", "Decision path" in picked and "/inference/systemone/v1/systemone" in picked,
+             f"SystemOne chosen {bool(systemone)}; decision path shown {'Decision path' in picked}")
         keys("Escape", wait=2)  # Not now
+        if dialog_open():
+            keys("Escape", wait=2)
         step("2-dridh-tab-overview")
 
         click(REVIEW_BUTTON, 5)
@@ -978,6 +987,30 @@ def main() -> int:
         step("34-research-paused-cards", all(c["on screen"] for c in compared.values())
              and compared["failed"]["badge"] == "Needs attention",
              json.dumps(compared))
+
+        # 35: a report in the reader, as the Report Writer left it and Dridh checked it (RESEARCH-REPORT-FORMATS.md): the
+        # report first, the dossier beside it, how well each question is answered, and why an empty part is empty.
+        made = run([str(dridh.with_name("python")), str(repo / "tests" / "e2e" / "research_fixture.py"), "report", str(home)], env=env)
+        if made.returncode != 0:
+            raise Failed(f"report seeding failed: {made.stderr[-1200:]}")
+        reported = json.loads(made.stdout)["session"]
+        time.sleep(6)
+        text = open_reader(reported)
+        report_top = {"the report first": "Refunds can repeat" in text, "the dossier beside it": "Dossier" in text}
+        asked = sorted((x, y) for w, x, y in screen_words() if w.strip(".,:…") == "asked" and x < PANEL_BODY[0])
+        if asked:
+            click(asked[0], 3)
+        seen = screen_text()
+        for _ in range(4):
+            if "Not answered" in seen:
+                break
+            run(["xdotool", "mousemove", str(PANEL_BODY[0]), str(PANEL_BODY[1])], env=env)
+            for _ in range(3):
+                run(["xdotool", "click", "5"], env=env)
+            time.sleep(1)
+            seen += screen_text()
+        report_top["how well each question is answered"] = "Not answered" in seen and "Answered" in seen
+        step("35-research-report-in-reader", all(report_top.values()), json.dumps(report_top))
 
         code = 0
     except Failed as failure:

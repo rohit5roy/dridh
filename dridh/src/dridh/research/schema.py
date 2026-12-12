@@ -114,7 +114,8 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
       outcome_source TEXT,
       paired_seq INTEGER,
       created_at TEXT NOT NULL,
-      settled_at TEXT
+      settled_at TEXT,
+      first_operation_at TEXT
     )""",
     "CREATE TRIGGER IF NOT EXISTS research_execution_no_delete BEFORE DELETE ON research_execution "
     "BEGIN SELECT RAISE(ABORT,'executions are retained'); END",
