@@ -692,6 +692,7 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
             raise StepFailed(f"21-automation-waiting: {needle!r} is not shown")
 
     capture_run_controls(smoke, project, dridh)
+    capture_engineering(smoke, project, dridh)
 
     # Dridh's supervisor releases a lot on its own (tests/e2e/automation_fixture.py: model, container and Jev doubles;
     # a test-only qualification). The overview lists who decided what: the person's approvals and DRIDH-AUTO's.
@@ -803,6 +804,107 @@ def capture_run_controls(smoke: Smoke, project: Path, dridh: Path) -> None:
     command("/dridh-automation-resume")
     overview()
     smoke.wait("21f-automation-resumed", "Automation on", forbid=raw_json)
+
+
+SEED_ENGINEERING = """
+import json, sys
+from pathlib import Path
+from dridh.state.execution import ExecutionRepository
+from dridh.state.runs import RunRepository
+from dridh.state.store import StateStore
+from dridh.workspace.layout import open_workspace
+info = open_workspace(Path(sys.argv[1]))
+with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+    feature, session, digest = connection.execute(
+        "SELECT feature_id, planner_session_id, plan_digest FROM execution_run ORDER BY created_at DESC LIMIT 1").fetchone()
+    story = connection.execute("SELECT story_id FROM story WHERE workspace_id=? ORDER BY story_id LIMIT 1",
+                               (info.workspace_id,)).fetchone()[0]
+    repo = RunRepository(connection, info.workspace_id)
+    run = repo.create_run(feature_id=feature, planner_session_id=session, plan_digest=digest, max_parallel=1, max_repairs=0,
+                          confirmed_by="Dridh E2E Reviewer", actor="human:Dridh E2E Reviewer")
+    lot = repo.open_lot(run_id=run["id"], kind="PATHFINDER", story_ids=[story], threshold_percent=None, actor="t")
+    attempt = repo.start_attempt(run_id=run["id"], story_id=story, kind="IMPLEMENT", actor="t")
+    repo.finish_attempt(attempt["id"], status="FAILED", commit_sha=None, actor="t", evidence={"engineering": {
+        "architecture": {"state": "failed", "findings": ["ENG-0123456789 AR-01: CMP-02 depends on CMP-01, which AR-01 forbids (src/orders/sender.py:12)."]},
+        "duplicates": {"state": "passed", "findings": []},
+        "invariants": {"state": "passed", "findings": []},
+        "interfaces": {"state": "passed", "findings": []},
+        "measured": {"state": "warning", "findings": ["SRP-FUNCTION: placeOrder is 120 lines (limit 80)."]}}})
+    ExecutionRepository(connection, info.workspace_id).record_gate(
+        gate_id="feature-engineering-e2e", story_id=story, gate="FEATURE_ENGINEERING", status="FAIL",
+        evidence={"findings": [{"id": "ENG-0123456789", "check": "architecture", "rule": "AR-01",
+                                "message": "CMP-02 depends on CMP-01, which AR-01 forbids", "path": "src/orders/sender.py",
+                                "blocking": True}], "blocking": 1, "warnings": 0})
+print(json.dumps({"run": run["id"], "story": story}))
+"""
+
+
+def capture_engineering(smoke: Smoke, project: Path, dridh: Path) -> None:
+    """The engineering checks on a story card (ENGINEERING-STANDARDS.md): a failed architecture rule with its finding,
+    the measured warning, and an exception accepted by the person through the typed confirmation on the terminal."""
+    raw_json = ('"ok"', '"error":')
+    seeded = subprocess.run([str(dridh.with_name("python")), "-c", SEED_ENGINEERING, str(project)],
+                            capture_output=True, text=True, timeout=120, check=False)
+    if seeded.returncode != 0:
+        raise StepFailed(f"40-engineering-story-card: seeding failed: {seeded.stderr[-800:]}")
+    seeded_story = json.loads(seeded.stdout.strip().splitlines()[-1])["story"]
+    finding = "ENG-0123456789"
+    database = project / ".opencode" / "dridh" / "state" / "dridh.sqlite"
+    open_panel(project)
+
+    def open_lot() -> None:
+        # As in the run controls: the first Escape can dismiss the previous step's notice, so two, then the command.
+        keys("Escape")
+        time.sleep(0.5)
+        keys("Escape")
+        keys("/dridh-lot")
+        time.sleep(1)
+        keys("Enter")
+
+    open_lot()
+    smoke.wait("40-engineering-story-card", finding, forbid=raw_json)
+    shown = screen()
+    for needle in ("architecture", "failed", "measured", "warning", seeded_story):
+        if needle not in shown:
+            raise StepFailed(f"40-engineering-story-card: {needle!r} is not shown")
+    smoke.save("40-engineering-story-card", saw="a failed architecture rule and a measured warning")
+    keys("x")
+    smoke.wait("41-engineering-reviewer", "Accept " + finding + ": reviewer", capture=False)
+    time.sleep(1)
+    tmux("send-keys", "-t", SESSION, "C-u")
+    type_fully(REVIEWER)
+    keys("Enter")
+    smoke.wait("41-engineering-reason", "Accept " + finding + ": reason", capture=False)
+    time.sleep(1)
+    type_fully("The legacy adapter cannot be reused yet.")
+    keys("Enter")
+    smoke.wait("41-engineering-scope", "Accept " + finding + ": scope", capture=False)
+    keys("Enter")  # feature, the first choice
+    smoke.wait("41-engineering-expiry", "Accept " + finding + ": expiry", capture=False)
+    time.sleep(1)
+    type_fully("2027-01-31")
+    keys("Enter")
+    smoke.wait("41-engineering-dialog", "OpenCode steps aside", capture=False)
+    keys("Enter")
+    smoke.wait("41-engineering-confirmation", f"Type exactly: accept {finding} until 2027-01-31", timeout=90, capture=False)
+    smoke.save_plain("41-engineering-confirmation")
+    phrase = re.findall(r"Type exactly: (accept " + finding + r" until \d{4}-\d{2}-\d{2})", screen())[-1].strip()
+    tmux("send-keys", "-t", SESSION, "-l", phrase)
+    keys("Enter")
+    if not until(lambda: re.search(r"\[dridh exited 0\]", screen()) is not None, 120):
+        raise StepFailed(f"41-engineering-accepted: [dridh exited 0] was not shown; screen ends {screen()[-800:]!r}")
+    keys("Enter")
+    stored = query(database, "SELECT actor_name, reason FROM human_decision WHERE decision_type='EXCEPTION_APPROVAL' "
+                             "AND subject_id=? ORDER BY rowid DESC LIMIT 1", finding)
+    if not stored or stored[0][0] != REVIEWER or "scope=feature; expires=2027-01-31;" not in stored[0][1]:
+        raise StepFailed(f"41-engineering-accepted: Dridh stored {stored!r}")
+    # After the suspended terminal the panel redraws on the next navigation: open the lot again, then read the card.
+    open_lot()
+    # The card's column is narrow, so the exception wraps: match it in pieces, and the date which only it carries.
+    smoke.wait("41-engineering-accepted", "accepted", forbid=raw_json)
+    if "2027-01-31" not in screen() or "Reviewer until" not in screen():
+        raise StepFailed(f"41-engineering-accepted: the exception is not on the card; screen ends {screen()[-500:]!r}")
+    smoke.save("41-engineering-accepted", saw="the finding accepted by name until its date")
 
 
 def research_state(database: Path, session: str) -> tuple[str, str | None]:

@@ -78,6 +78,8 @@ FULL_REQUIRED_SCREENSHOTS = (
     "38b-research-report-coverage",
     "38c-research-dossier-beside-the-report",
     "39-jev-decision-path",
+    "40-engineering-story-card",
+    "41-engineering-accepted",
 )
 
 MULTI_ONLY_REQUIRED_SCREENSHOTS = (
@@ -133,6 +135,8 @@ MULTI_ONLY_REQUIRED_SCREENSHOTS = (
     "38b-research-report-coverage",
     "38c-research-dossier-beside-the-report",
     "39-jev-decision-path",
+    "40-engineering-story-card",
+    "41-engineering-accepted",
 )
 
 FIRST_RUN_REQUIRED_SCREENSHOTS = (

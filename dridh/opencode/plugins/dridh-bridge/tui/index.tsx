@@ -1531,6 +1531,7 @@ export default Plugin.define({
         if (!expires) return
         await onTerminal(`Accept ${id}`, [`Finding: ${findings[0].slice(0, 220)}`, `Scope ${scope} · expires ${expires}`, `Reason: ${reason}`],
           ["quality", "accept", id, "--reviewer", reviewer, "--reason", reason, "--scope", scope, "--expires", expires])
+        await load()  // the card shows the exception once Dridh recorded it
       }
       useKeyboard((key) => {
         if (!props.active()) return
@@ -1571,6 +1572,7 @@ export default Plugin.define({
                     <text>{`  ${item.check} `}<span style={{ fg: item.state === "failed" ? c.bad : item.state === "warning" ? c.warn : item.state === "passed" ? c.ok : c.muted }}>{checkLabel(String(item.state))}</span>{item.reason ? <span style={{ fg: c.muted }}>{` · ${String(item.reason).slice(0, 110)}`}</span> : null}</text>
                     <For each={shownFindings(item.findings ?? []).shown}>{(finding: string) => <text fg={c.muted}>{`    ${String(finding).slice(0, 130)}`}</text>}</For>
                     <Show when={shownFindings(item.findings ?? []).more}>{(more: () => number) => <text fg={c.muted}>{`    ${more()} more in the detail`}</text>}</Show>
+                    <For each={item.accepted ?? []}>{(a: Json) => <text fg={c.ok}>{`    ${a.id} ${String(a.line).slice(0, 110)}`}</text>}</For>
                   </>
                 )}</For>
               </>

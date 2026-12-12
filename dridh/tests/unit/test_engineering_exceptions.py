@@ -66,3 +66,16 @@ def test_the_reserved_system_name_cannot_accept_an_exception(project):
         with pytest.raises(DridhError):
             exceptions.accept(connection, project.workspace_id, finding_id=FINDING, reviewer="DRIDH-AUTO",
                               reason="why", scope="story", expires="2099-01-01")
+
+
+def test_a_card_shows_an_accepted_finding_and_says_when_an_exception_expired():
+    from dridh.ui.state import _engineering_card
+
+    checks = {"architecture": {"state": "failed", "findings": ["ENG-0123456789 AR-01: CMP-02 depends on CMP-01"]},
+              "measured": {"state": "warning", "findings": ["SRP-FUNCTION: too long"]}}
+    live = {"ENG-0123456789": {"reviewer": "Rohit", "expires": "2099-01-01", "reason": "Legacy adapter", "expired": False}}
+    card = _engineering_card(checks, live)
+    assert card["groups"]["enforced"][0]["accepted"] == [
+        {"id": "ENG-0123456789", "line": "accepted by Rohit until 2099-01-01: Legacy adapter"}]
+    expired = _engineering_card(checks, {**live, "ENG-0123456789": {**live["ENG-0123456789"], "expired": True}})
+    assert expired["groups"]["enforced"][0]["accepted"][0]["line"].startswith("exception expired on 2099-01-01")

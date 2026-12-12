@@ -41,7 +41,7 @@ def test_a_schema_22_database_gains_first_operation_and_its_turns_keep_counting_
     with StateStore(info.state_db, info.workspace_id) as store:  # opening it upgrades it
         row = store.read().execute("SELECT created_at, first_operation_at FROM research_execution").fetchone()
         assert row[1] == row[0] == "2026-12-01T10:00:00+00:00"  # as before: from the turn's start
-    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION == 23
+    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION
 
     fresh_root = tmp_path / "fresh"
     fresh_root.mkdir()

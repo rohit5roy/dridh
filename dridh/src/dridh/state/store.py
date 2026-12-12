@@ -27,7 +27,7 @@ from dridh.common.redaction import redact
 
 # The database version this Dridh writes. An older database from MIN_MIGRATABLE_SCHEMA onwards is upgraded the first
 # time it is opened (dridh.state.migrations); anything else is refused before anything writes to it.
-STATE_SCHEMA_VERSION = 23
+STATE_SCHEMA_VERSION = 24
 GENESIS_HASH = "0" * 64
 
 # execution/Git, Code Reacher and Jev canonical records.
@@ -36,7 +36,7 @@ _EXECUTION_STATEMENTS: tuple[str, ...] = (
 """CREATE TABLE IF NOT EXISTS worktree (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, story_id TEXT, branch_id TEXT REFERENCES git_branch(id), path TEXT NOT NULL, base_sha TEXT, head_sha TEXT, status TEXT NOT NULL CHECK(status IN ('CREATING','ACTIVE','DIRTY','INTEGRATED','CLEANED','FAILED')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, cleaned_at TEXT, UNIQUE(workspace_id,path))""",
 """CREATE TABLE IF NOT EXISTS pull_request (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, story_id TEXT, branch_id TEXT REFERENCES git_branch(id), number INTEGER, url TEXT, title TEXT NOT NULL, base_ref TEXT NOT NULL, head_ref TEXT NOT NULL, base_sha TEXT, head_sha TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('OPEN','CLOSED','MERGED')), draft INTEGER NOT NULL DEFAULT 0 CHECK(draft IN (0,1)), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, merged_at TEXT, UNIQUE(workspace_id,url))""",
 """CREATE TABLE IF NOT EXISTS pull_request_check (id TEXT PRIMARY KEY, pull_request_id TEXT NOT NULL REFERENCES pull_request(id) ON DELETE CASCADE, run_id TEXT, check_name TEXT NOT NULL, status TEXT NOT NULL, conclusion TEXT, url TEXT, head_sha TEXT NOT NULL, started_at TEXT, completed_at TEXT, updated_at TEXT NOT NULL, UNIQUE(pull_request_id,run_id,check_name))""",
-"""CREATE TABLE IF NOT EXISTS story_gate (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, story_id TEXT NOT NULL, gate TEXT NOT NULL CHECK(gate IN ('NOT_READY','TESTS_PASSED','PR_CREATED','GHA_PASSED','LOCALLY_INTEGRATED','INTEGRATION_PUSHED','INDEXED','DEPENDENTS_UNLOCKED','REMOTE_MERGED')), status TEXT NOT NULL CHECK(status IN ('PENDING','PASS','FAIL','BLOCKED')), evidence_json TEXT NOT NULL DEFAULT '{}', revision_sha TEXT, recorded_at TEXT NOT NULL, UNIQUE(workspace_id,story_id,gate))""",
+"""CREATE TABLE IF NOT EXISTS story_gate (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, story_id TEXT NOT NULL, gate TEXT NOT NULL CHECK(gate IN ('NOT_READY','TESTS_PASSED','PR_CREATED','GHA_PASSED','LOCALLY_INTEGRATED','INTEGRATION_PUSHED','INDEXED','DEPENDENTS_UNLOCKED','REMOTE_MERGED','FEATURE_ENGINEERING')), status TEXT NOT NULL CHECK(status IN ('PENDING','PASS','FAIL','BLOCKED')), evidence_json TEXT NOT NULL DEFAULT '{}', revision_sha TEXT, recorded_at TEXT NOT NULL, UNIQUE(workspace_id,story_id,gate))""",
 """CREATE TABLE IF NOT EXISTS integration_commit (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, feature_id TEXT, branch_name TEXT NOT NULL, commit_sha TEXT NOT NULL, remote_ref TEXT, source_pr_id TEXT REFERENCES pull_request(id), predecessor_story_ids TEXT NOT NULL DEFAULT '[]', verification_json TEXT NOT NULL DEFAULT '{}', index_revision TEXT, created_at TEXT NOT NULL, UNIQUE(workspace_id,commit_sha))""",
 """CREATE TABLE IF NOT EXISTS docker_test_environment (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, story_id TEXT, worktree_id TEXT REFERENCES worktree(id), compose_project TEXT NOT NULL, network_name TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('CREATED','RUNNING','PASSED','FAILED','STOPPED','CLEANED')), image_digest TEXT, evidence_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(workspace_id,compose_project))""",
 "CREATE INDEX IF NOT EXISTS worktree_story_status ON worktree(workspace_id,story_id,status)",
@@ -815,6 +815,15 @@ def _refuse_other_versions(path: Path) -> None:
         return
     if row is None or row[0] != str(STATE_SCHEMA_VERSION):
         raise unsupported_version(row[0] if row else None)
+
+
+
+def schema_statement(table: str) -> str:
+    """The CREATE TABLE statement a new workspace runs for ``table`` (migrations rebuild a table with it)."""
+    for statement in _EXECUTION_STATEMENTS:
+        if f"CREATE TABLE IF NOT EXISTS {table} " in statement:
+            return statement
+    raise DridhError(ErrorCode.STATE_CORRUPT, f"No base schema statement defines {table}.")
 
 
 class StateStore:

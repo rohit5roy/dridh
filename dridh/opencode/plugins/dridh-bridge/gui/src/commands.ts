@@ -81,6 +81,7 @@ export const CONFIRM: readonly (readonly string[])[] = [
   ["research", "request-changes"],
   ["research", "confirm"], // the comparison: options, criteria, weights and assumptions together
   ["research", "accept"], // findings of an approved dossier, for a feature (needs a terminal: run in the helper's)
+  ["quality", "accept"], // one engineering finding, with its reason, scope and expiry: the helper types the confirmation
   ["jev", "key"], // a provider's key, typed into a password field and passed to Dridh through its terminal only
 ]
 
