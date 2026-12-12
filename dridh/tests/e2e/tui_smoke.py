@@ -903,6 +903,7 @@ def capture_research(smoke: Smoke, project: Path, dridh: Path) -> None:
     capture_research_pauses(smoke, project.parent / f"{project.name}-pauses", dridh)
     capture_research_live_stop(smoke, project.parent / f"{project.name}-pauses", dridh)
     capture_research_decisions(smoke, project.parent / f"{project.name}-decisions", dridh)
+    capture_research_report(smoke, project.parent / f"{project.name}-report", dridh)
 
 
 def fixture(dridh: Path, kind: str, project: Path, step: str) -> dict:
@@ -1228,6 +1229,55 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         if (record["revision_id"], record["content_sha256"]) != dossiers[session]:
             raise StepFailed(f"37-decision-records-compared: {session}'s decision does not name its dossier revision and hash")
     (smoke.out / "37-decision-records-compared.json").write_text(json.dumps({"tui": tui, "cli": cli, "allowed_to_differ": sorted(differ)}, indent=2))
+
+
+def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
+    """The report in the panel's reader (RESEARCH-REPORT-FORMATS.md): written by the Report Writer and checked by Dridh,
+    it says how well each question is answered and why an empty part is empty; t shows the dossier beside it. Then the
+    evaluator asks where a decision model answers (its decision path)."""
+    raw_json = ('"ok"', '"error":')
+    seeded = fixture(dridh, "report", project, "38-research-report-in-reader")
+    open_panel(project)
+    keys("Escape")
+    tmux("send-keys", "-t", SESSION, "-l", f"/dridh-research-read {seeded['session']}")
+    time.sleep(1)
+    for _ in range(3):  # the first Enter may only pick the command from the list
+        keys("Enter")
+        if until(lambda: "report, from dossier revision 1" in screen(), 20):
+            break
+    smoke.wait("38-research-report-in-reader", "report, from dossier revision 1", timeout=60, forbid=raw_json)
+    seen = ""
+    for _ in range(30):
+        seen += screen()
+        if all(part in seen for part in ("Not available", "How well it is answered", "Not answered")):
+            break
+        keys("NPage")
+    missing = [part for part in ("Refunds can repeat", "Not available", "How well it is answered", "Answered", "Not answered") if part not in seen]
+    if missing:
+        smoke.save_failure("38-research-report-in-reader-FAILED", seen)
+        raise StepFailed(f"38-research-report-in-reader: not shown: {missing}")
+    smoke.save("38b-research-report-coverage")
+    keys("t")
+    smoke.wait("38c-research-dossier-beside-the-report", "dossier revision 1", timeout=30, forbid=raw_json)
+    keys("Escape")
+    # The evaluator: a decision model's path is asked after its address (SystemOne's offered).
+    keys("Escape")
+    tmux("send-keys", "-t", SESSION, "-l", "/dridh-evaluator")
+    time.sleep(1)
+    keys("Enter")
+    if not until(lambda: "Jev evaluator" in screen() or "Where should Jev's advice come from?" in screen(), 30):
+        keys("Enter")
+    if "Jev evaluator" in screen():
+        keys("Enter")  # its first choice always leads to the providers
+    if not until(lambda: "Where should Jev's advice come from?" in screen(), 30):
+        raise StepFailed(f"39-jev-decision-path: the providers were not offered; screen ends {screen()[-600:]!r}")
+    keys("Enter")  # OpenCode SystemOne, the first preset
+    smoke.wait("39a-jev-address", "OpenCode SystemOne: address", timeout=30, capture=False)
+    keys("Enter")  # keep the address
+    smoke.wait("39-jev-decision-path", "OpenCode SystemOne: decision path", timeout=30)
+    if "/inference/systemone/v1/systemone" not in screen():
+        raise StepFailed("39-jev-decision-path: SystemOne's path is not offered")
+    keys("Escape")
 
 
 def type_fully(text: str) -> None:

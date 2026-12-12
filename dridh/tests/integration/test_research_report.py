@@ -277,3 +277,26 @@ def test_further_charts_are_recorded_checked_and_drawn(project) -> None:
         agent="dridh/reporter"))
     text = (project.project_root / written["path"]).read_text()
     assert "## Step by step" in text and "sequenceDiagram" in text and "Webhook" in text
+
+
+def test_an_estimates_chart_data_must_make_an_honest_chart(generated) -> None:
+    """Parts are shares of the estimate they explain, so none is negative and they add up to it; years are amounts per
+    year, each labelled once (RESEARCH-REPORT-FORMATS.md: charts)."""
+    project, session, _ = generated
+    scenarios = {"mid": "CAL-001"}  # CAL-001 is 2000 USD/month, CAL-002 6000
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        from dridh.common.errors import DridhError
+        from dridh.research import structure
+
+        def refused(record: dict, said: str) -> None:
+            with pytest.raises(DridhError) as caught:
+                structure.estimate_detail(connection, session, "EST-009", record, "USD/month", "agent:dridh/researcher",
+                                          scenarios=scenarios)
+            assert said in str(caught.value), (said, str(caught.value))
+
+        refused({"parts": {"a": "CAL-001", "b": "CAL-002"}}, "add up to 8000, not the estimate's mid value 2000")
+        refused({"years": [{"label": "Year 1", "calculation": "CAL-001"}, {"label": "Year 1", "calculation": "CAL-002"}]},
+                "Each year has its own label")
+        structure.estimate_detail(connection, session, "EST-009", {"years": [{"label": "Year 1", "calculation": "CAL-001"},
+                                                                             {"label": "Year 2", "calculation": "CAL-002"}]},
+                                  "USD/month", "agent:dridh/researcher", scenarios=scenarios)

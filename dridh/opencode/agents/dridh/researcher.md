@@ -162,7 +162,8 @@ nothing.
    - `research.estimate {session_id, estimate: {metric, unit, scenarios: {low, mid, high}}}`: one estimate whose
      scenarios are calculations in the same unit. Never leave two estimates of the same thing current: a new one
      `supersedes` the old one with a `reason`. Add `parts` (what the mid value is made of: name → CAL-NNN, drawn as a
-     pie) and `years` (`[{label, calculation}]`, drawn as yearly bars and a running total) when you calculated them.
+     pie; none negative, and they add up to the mid value) and `years` (`[{label, calculation}]`, each label once and no
+     amount negative, drawn as yearly bars and a running total) when you calculated them.
    - `research.events {session_id, events: {title, events: [{date, text, findings}]}}`: dated events for a timeline.
      Each cites a finding whose claim states the year; a date you cannot cite is not drawn.
    - `research.phases {session_id, phases: {title, proposal, phases: [{id, name, start, end | days, after, findings}]}}`:

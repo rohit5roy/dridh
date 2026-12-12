@@ -10,6 +10,8 @@
 in (budget, interrupted, failed, outcome_unknown, awaiting_resume), each reached through the code that sets it in the
 product (the budget pause and the execution events the plugin forwards).
 
+`research_fixture.py report PROJECT` creates a dossier in review with its report, written and checked as in use.
+
 `research_fixture.py decisions PROJECT` creates four dossiers in review with fresh evidence: one each to approve,
 request changes to and reject from the terminal panel, and a twin approved on the command line, so the two decision
 records can be compared.
@@ -240,8 +242,51 @@ def seed(project: Path) -> dict[str, str]:
             "to_approve": fresh[0], "to_reject": fresh[1]}
 
 
+def report(project: Path) -> dict[str, str]:
+    """A dossier in review with the report the Report Writer wrote for it, checked by Dridh as in use: one question
+    answered and one not (with its open point), and parts that say why they are empty."""
+    from dridh.research import dossier, evidence, findings, sessions
+    from dridh.research import report as reports
+    from dridh.state.store import StateStore
+
+    info = _project(project)
+    root = Path(info.project_root)
+    path = "orders/payments.py" if (root / "orders" / "payments.py").is_file() else None
+    if path is None:
+        (root / "orders").mkdir(exist_ok=True)
+        (root / "orders" / "payments.py").write_text("def refund(order_id, amount):\n    return amount\n")
+        git(root, "add", ".")
+        git(root, "commit", "-q", "-m", "Refunds")
+        path = "orders/payments.py"
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as c:
+        sid = sessions.start(c, info, question="Does refund() guard against a repeated call?", mode="codebase", actor=ACTOR,
+                             new=True)["session_id"]
+        sessions.record_plan(c, sid, {"questions": ["Is refund() idempotent?", "How often do refunds repeat?"],
+                                      "method": "read the code"}, ACTOR)
+        ref = evidence.capture_code(c, info, session_id=sid, repository=root.name, root=root, path=path, lines=(1, 2), actor=ACTOR)
+        findings.record_finding(c, info, session_id=sid, claim="refund() takes no idempotency key.", classification="VERIFIED",
+                                evidence=[f"{ref['evidence_id']}.1"], question="Is refund() idempotent?", actor=ACTOR)
+        dossier.generate(c, info, session_id=sid, actor=ACTOR, sections={
+            "brief": "refund() has no idempotency key.", "method": "Read the code at HEAD.",
+            "analysis": "Nothing stops a repeated call.", "conclusions": ["Add an idempotency key."], "code_locations": [path]})
+        revision = c.execute("SELECT MAX(revision) FROM research_dossier WHERE session_id=?", (sid,)).fetchone()[0]
+        written = reports.write(c, info, sid, {
+            "dossier_revision": revision, "title": "Refunds can repeat",
+            "answer": {"text": "refund() takes no idempotency key, so a repeated call refunds again [F-001].", "sure": "medium",
+                       "why_sure": "The code shows it [F-001]; how often it happens was not measured."},
+            "actions": [{"text": "Add an idempotency key to refund().", "who": "payments team"}],
+            "parts": {"overview": {"paragraphs": ["refund() takes no idempotency key [F-001]."]},
+                      "architecture": {"state": "not_available", "why": "Only one component was read."},
+                      "flow": {"paragraphs": ["A refund request goes straight to refund() [F-001]."]},
+                      "change_points": {"paragraphs": ["The key belongs in refund() [F-001]."]},
+                      "surprises": {"state": "not_applicable", "why": "Nothing unexpected was found."}},
+            "open_points": [{"text": "How often refunds repeat.", "why": "No logs were read.", "who": "operations", "question": "Q2"}],
+        }, "agent:dridh/reporter")
+    return {"project": str(project), "session": sid, "report": written["path"]}
+
+
 def main(argv: list[str]) -> int:
-    run = {"prepare": prepare, "seed": seed, "lifecycle": lifecycle, "decisions": decisions}
+    run = {"prepare": prepare, "seed": seed, "lifecycle": lifecycle, "decisions": decisions, "report": report}
     if len(argv) != 3 or argv[1] not in run:
         print(__doc__, file=sys.stderr)
         return 2
