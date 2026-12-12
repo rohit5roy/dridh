@@ -1281,7 +1281,9 @@ def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
     keys("C-u")
     type_fully("https://opencode.ai/")
     keys("Enter")
-    smoke.wait("39-jev-decision-path", "OpenCode SystemOne: decision path", timeout=30)
+    # a dialog over the conversation, with the Dridh panel closed: captured as it is, not as a side-by-side view
+    smoke.wait("39-jev-decision-path", "OpenCode SystemOne: decision path", timeout=30, capture=False)
+    smoke.save_plain("39-jev-decision-path")
     if "/inference/systemone/v1/systemone" not in screen():
         raise StepFailed("39-jev-decision-path: SystemOne's path is not offered")
     keys("Escape")
