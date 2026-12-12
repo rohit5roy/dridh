@@ -4,13 +4,15 @@
 #      docs           links, anchors, site assets and the shared image folder: every pull request, docs-only too
 #   1  security       secret scan, install.sh shellcheck, workflow lint, version guard   } in parallel
 #      build          ruff, lock check, plugin build, packaged assets, wheel              }
-#   2  python-tests   the whole Category A suite, incl. real Docker container tests       } in parallel
-#      plugin-tests   TypeScript bridge client and TUI                                    }
-#      packaging      the built wheel installed into a clean environment                  }
-#   3  docker-e2e     full-system E2E, including real OpenCode TUI screenshots (Category C)        } in parallel
-#      desktop-e2e    the real OpenCode desktop app (newest release) with Dridh: review, approve, repositories, merge  }
-#      opencode-compat the oldest supported OpenCode (2.2.5, 2.2.6): OpenCode tests and the terminal panel     }
-#      gate           the one required check for branch protection
+#
+# Everything heavy starts once what it really needs is done, never after a whole stage:
+#   2  python-tests   the whole Category A suite, incl. real Docker container tests       } from changes
+#      plugin-tests   TypeScript bridge client and TUI                                    } from changes
+#      packaging      the built wheel installed into a clean environment                  } from build
+#   3  docker-e2e     full-system E2E, including real OpenCode TUI screenshots (Category C)        } from changes
+#      desktop-e2e    the real OpenCode desktop app (newest release) with Dridh: review, approve, repositories, merge  } from build (the wheel)
+#      opencode-compat the oldest supported OpenCode (2.2.5, 2.2.6): OpenCode tests and the terminal panel     } from changes
+#      gate           the one required check for branch protection: waits for every job
 #
 # Toolchain versions and caches live in .github/actions/setup. Third-party actions are pinned to commit SHAs (kept
 # current by Dependabot). OpenCode is always the newest release (CLI and plugin SDK from npm, desktop app from GitHub), resolved when a job runs;
@@ -172,7 +174,8 @@ jobs:
 
   python-tests:
     name: "2 · Python tests (Category A)"
-    needs: [security, build]
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -240,7 +243,8 @@ jobs:
 
   plugin-tests:
     name: "2 · Plugin tests (Category A)"
-    needs: [security, build]
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -280,7 +284,7 @@ jobs:
 
   packaging:
     name: "2 · Installed wheel (Category A)"
-    needs: [security, build]
+    needs: [build]  # build is skipped on a docs-only change, and a skipped need skips this job too
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -324,7 +328,8 @@ jobs:
 
   docker-e2e:
     name: "2 · Docker full-system E2E (Category C, including TUI screenshots)"
-    needs: [python-tests, plugin-tests, packaging]
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -366,7 +371,7 @@ jobs:
 
   desktop-e2e:
     name: "3 · OpenCode desktop app E2E (newest release, screenshots)"
-    needs: [python-tests, plugin-tests, packaging]
+    needs: [build]  # only the dridh-wheel artifact; build is skipped on a docs-only change, which skips this too
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -439,7 +444,8 @@ jobs:
 
   opencode-compat:
     name: "3 · Oldest supported OpenCode (${{ matrix.opencode }})"
-    needs: [python-tests, plugin-tests, packaging]
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
