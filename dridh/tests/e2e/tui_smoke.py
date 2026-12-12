@@ -245,11 +245,15 @@ class Smoke:
         self.steps: list[dict[str, str]] = []
         self.recorder: Recorder | None = None  # --record: each step also says when it happened in the recording
 
-    def save(self, name: str) -> None:
+    def save(self, name: str, saw: str | None = None) -> None:
+        """Save the screen as it is; with ``saw`` (what the caller checked it shows), the step is recorded too."""
         text, ansi = screen(), screen(ansi=True)
         if self.require_side_by_side:
             self._require_side_by_side(name, text)
         self._write(name, text, ansi)
+        if saw is not None:
+            self.steps.append({"step": name, "saw": saw, **self._when()})
+            print(f"ok  {name}: {saw}", flush=True)
 
     @staticmethod
     def _require_side_by_side(name: str, text: str) -> None:
@@ -1255,7 +1259,7 @@ def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
     if missing:
         smoke.save_failure("38-research-report-in-reader-FAILED", seen)
         raise StepFailed(f"38-research-report-in-reader: not shown: {missing}")
-    smoke.save("38b-research-report-coverage")
+    smoke.save("38b-research-report-coverage", saw="How well it is answered")
     keys("t")
     smoke.wait("38c-research-dossier-beside-the-report", f"Research {session} · dossier revision 1", timeout=30, forbid=raw_json)
     keys("Escape")
@@ -1272,7 +1276,11 @@ def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
         raise StepFailed(f"39-jev-decision-path: the providers were not offered; screen ends {screen()[-600:]!r}")
     keys("Enter")  # OpenCode SystemOne, the first preset
     smoke.wait("39a-jev-address", "OpenCode SystemOne: address", timeout=30, capture=False)
-    keys("Enter")  # keep the address
+    # typed, not kept: on a slow machine Enter can land before the dialog has its value, and an empty address ends the
+    # choice (the trailing slash tells the typed value from the placeholder, which shows the same address)
+    keys("C-u")
+    type_fully("https://opencode.ai/")
+    keys("Enter")
     smoke.wait("39-jev-decision-path", "OpenCode SystemOne: decision path", timeout=30)
     if "/inference/systemone/v1/systemone" not in screen():
         raise StepFailed("39-jev-decision-path: SystemOne's path is not offered")
