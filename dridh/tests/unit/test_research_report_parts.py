@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import pytest
+
 from dridh.research import report
 
 CARD = {
@@ -180,3 +182,43 @@ def test_pages_from_the_signed_in_browser_are_marked_private_in_the_report() -> 
     assert "- EV-001: [Docs](https://example.com)\n" in text + "\n"  # a public source is not marked
     public = {**dossier, "evidence": [web], "findings": [{**dossier["findings"][0], "evidence": dossier["findings"][0]["evidence"][:1]}]}
     assert "Private evidence" not in report.compose(public, {}, synthesis, revision=1, dossier_revision=1, generated_at="2026-01-01T00:00:00")
+
+
+
+def _kind_dossier(mode: str) -> dict:
+    return {"session": {"id": "RS-001", "mode": mode, "question": "q"}, "plan": {"questions": ["What happens?"], "question_ids": ["Q1"]},
+            "findings": [{"finding_id": "F-001", "claim": "It happens on retry.", "classification": "VERIFIED", "question": "Q1",
+                          "evidence": [], "numbers": []}], "evidence": [], "calculations": [], "sections": {}}
+
+
+def _kind_synthesis(mode: str, dossier: dict) -> dict:
+    parts = {}
+    for pid, _title, who in report.FORMATS[mode]:
+        if who == "agent":
+            parts[pid] = {"paragraphs": ["It happens on retry [F-001]."]}
+        elif pid not in report.OPTIONAL_PARTS.get(mode, set()) and not any(str(x).strip() for x in report._auto(pid, dossier, {})):
+            parts[pid] = {"state": "not_available", "why": "Nothing was recorded for it."}
+    return {"dossier_revision": 1, "title": "It happens on retry",
+            "answer": {"text": "It happens on retry [F-001].", "sure": "high", "why_sure": "The code shows it [F-001]."},
+            "actions": [{"text": "Guard the retry."}], "parts": parts}
+
+
+@pytest.mark.parametrize("mode", sorted(report.FORMATS))
+def test_every_kind_of_research_composes_a_report_with_each_required_part(mode: str) -> None:
+    dossier = _kind_dossier(mode)
+    synthesis = _kind_synthesis(mode, dossier)
+    assert report.check(dossier, {}, synthesis) == []
+    text = report.compose(dossier, {}, synthesis, revision=1, dossier_revision=1, generated_at="2026-01-01T00:00:00")
+    for pid, title, _who in report.FORMATS[mode]:
+        if pid not in report.OPTIONAL_PARTS.get(mode, set()):
+            assert f"## {title}\n" in text, (mode, title)
+    assert "| **Q1** | What happens? | Answered |" in text
+
+
+@pytest.mark.parametrize("mode", sorted(report.FORMATS))
+def test_every_kind_refuses_a_report_that_leaves_out_one_of_its_own_parts(mode: str) -> None:
+    dossier = _kind_dossier(mode)
+    synthesis = _kind_synthesis(mode, dossier)
+    first = next(pid for pid, _t, who in report.FORMATS[mode] if who == "agent")
+    del synthesis["parts"][first]
+    assert any(p.startswith(f"parts.{first}: write") for p in report.check(dossier, {}, synthesis))
