@@ -286,7 +286,8 @@ def _where(item: dict[str, Any] | None, excerpt: dict[str, Any] | None) -> str:
     from dridh.research.web_capture import page_title
 
     title = page_title(source.get("title")) or source.get("final_url") or source.get("url", "")
-    return f"{title} ({source.get('registered_domain') or 'web page'})"
+    private = ", private: from your signed-in browser" if source.get("private") else ""
+    return f"{title} ({source.get('registered_domain') or 'web page'}{private})"
 
 
 def _quoted(item: dict[str, Any] | None, excerpt: dict[str, Any] | None) -> list[str]:

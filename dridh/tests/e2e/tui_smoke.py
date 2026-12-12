@@ -1239,6 +1239,7 @@ def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
     seeded = fixture(dridh, "report", project, "38-research-report-in-reader")
     session = seeded["session"]
     open_panel(project)
+    research_tab()  # the panel takes keys only once it is open, as for the decisions
     keys("Escape")
     keys(f"/dridh-research-read {session}")
     time.sleep(1)

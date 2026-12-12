@@ -898,6 +898,10 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
     lines = [f"# {synthesis['title']}", "",
              f"*{KIND_NAMES.get(mode, mode)} · Research {session['id']} · report revision {revision}, from dossier revision "
              f"{dossier_revision} · {generated_at[:10]}. The dossier beside this report is the record it rests on.*", "",
+             *(["> **Private evidence:** some sources are pages from your signed-in browser, marked under Sources. Check them "
+                "before you share this report.", ""] if any((e.get("source") or {}).get("private") for e in dossier.get("evidence") or []
+                                                           if any(ev["evidence_id"] == e["evidence_id"] for f in dossier["findings"]
+                                                                  for ev in f["evidence"])) else []),
              "## The answer", "", f"> {_cites(answer['text'])}", ">",
              f"> **How sure:** {answer['sure']}. {_cites(str(answer.get('why_sure', '')))}"]
     if str(answer.get("would_change", "")).strip():
@@ -985,8 +989,9 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
             where = source.get("publisher") or source.get("registered_domain") or source.get("repository") or ""
             url = source.get("final_url") or source.get("url")
             label = f"[{title}]({url})" if url else f"`{title}`"
+            private = " · **private: from your signed-in browser**" if source.get("private") else ""
             grouped.setdefault(tiers.get(entry["evidence_id"]) or ("code" if entry["type"] == "CODE" else None), []).append(
-                f"- {entry['evidence_id']}: {label}{f' ({where})' if where else ''}")
+                f"- {entry['evidence_id']}: {label}{f' ({where})' if where else ''}{private}")
         for tier_name in ("owner", "standard", "third_party", "community", "code", "person", None):
             if grouped.get(tier_name):
                 lines += [f"**{TIER_NAMES[tier_name]}**", "", *grouped[tier_name], ""]

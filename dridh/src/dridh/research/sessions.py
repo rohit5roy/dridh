@@ -578,7 +578,7 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "explanation": (RESEARCHER_PAUSED_EXPLANATION if by_researcher else EXPLANATION.get(reason)) if paused else None,
         "detail": None if measured_limit else row["pause_detail"],
         "overview": _overview(counts),
-        "disclosure": _disclosure_line(json.loads(row["model_json"] or "{}")),
+        "disclosure": _disclosure_line(json.loads(row["model_json"] or "{}"), current_brief),
         "budget_shown": shown_budget,
         "dossier": dossier, "review": _review(connection, session_id, workspace), "controls": controls,
         "brief": current_brief, "checkpoint": _brief.latest_checkpoint(connection, session_id),
@@ -651,15 +651,21 @@ def _overview(counts: dict[str, Any]) -> str:
     return " · ".join(parts)
 
 
-def _disclosure_line(model: dict[str, Any]) -> str:
-    """Who receives the research, in one line, shown before the Researcher runs (§3.1)."""
+BROWSER_DISCLOSURE = ("Pages from your signed-in browser are read with your logins, sent to the Researcher's model and kept "
+                      "as private evidence; the report marks them so you can check before sharing it.")
+
+
+def _disclosure_line(model: dict[str, Any], brief: dict[str, Any] | None = None) -> str:
+    """Who receives the research, in one line, shown before the Researcher runs (§3.1); when the brief names the
+    person's browser as a source, that its signed-in pages go to the model too."""
     recipients = model.get("recipients") or []
+    browser = any(s.get("kind") == "browser" for s in (brief or {}).get("sources") or [])
     if not recipients:
-        return ""
+        return BROWSER_DISCLOSURE if browser else ""
     roles = {"jev": "Jev (advice only)", "dridh/researcher": "Researcher", "dridh/reporter": "Report Writer"}
     parts = [f"{roles.get(str(r.get('role')), str(r.get('role') or 'Model'))}: {r.get('model') or 'unknown model'} via "
              f"{r.get('provider') or 'unknown provider'} ({r.get('label')})" for r in recipients]
-    return "Research goes to: " + "; ".join(parts)
+    return "Research goes to: " + "; ".join(parts) + (f". {BROWSER_DISCLOSURE}" if browser else "")
 
 
 def _warnings(counts: dict[str, Any], dossier: dict[str, Any] | None) -> list[str]:

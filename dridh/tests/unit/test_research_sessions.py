@@ -730,3 +730,11 @@ def test_a_figure_the_provider_never_reported_is_shown_as_not_reported_not_as_ze
     assert rows["total_tokens"]["used"] is None and rows["total_tokens"]["text"] == "tokens: not reported by the model provider"
     assert rows["model_cost_usd"]["text"] == "USD: not reported by the model provider"
     assert rows["captures"]["used"] == 0 and "text" not in rows["captures"]  # what Dridh counts itself is always known
+
+
+def test_a_brief_that_names_the_browser_says_its_signed_in_pages_go_to_the_model() -> None:
+    model = {"recipients": [{"role": "dridh/researcher", "model": "m", "provider": "p", "label": "Remote"}]}
+    plain = sessions._disclosure_line(model, {"sources": [{"kind": "web"}]})
+    with_browser = sessions._disclosure_line(model, {"sources": [{"kind": "web"}, {"kind": "browser"}]})
+    assert "signed-in" not in plain
+    assert with_browser.startswith(plain) and "Pages from your signed-in browser are read with your logins, sent to the Researcher's model" in with_browser

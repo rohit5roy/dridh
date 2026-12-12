@@ -160,3 +160,23 @@ def test_a_walkthrough_is_a_sequence_diagram() -> None:
 def test_nothing_is_drawn_without_records() -> None:
     for part in ("timeline", "phases", "positions", "sequence"):
         assert report._auto(part, DOSSIER, {"charts": {}}) == []
+
+
+def test_pages_from_the_signed_in_browser_are_marked_private_in_the_report() -> None:
+    """Evidence read with the person's logins is theirs: the report says so above the answer and beside each source."""
+    browser = {"evidence_id": "EV-002", "revision": 1, "type": "BROWSER", "excerpts": [],
+               "source": {"title": "Team dashboard", "url": "https://intranet.example/dash", "private": True}}
+    web = {"evidence_id": "EV-001", "revision": 1, "type": "WEB", "excerpts": [], "source": {"title": "Docs", "url": "https://example.com"}}
+    dossier = {"session": {"id": "RS-001", "mode": "codebase", "question": "q"}, "plan": {},
+               "findings": [{"finding_id": "F-001", "claim": "Two teams use it.", "classification": "VERIFIED",
+                             "evidence": [{"evidence_id": "EV-001", "revision": 1, "ref": "EV-001.1@1"},
+                                          {"evidence_id": "EV-002", "revision": 1, "ref": "EV-002.1@1"}], "numbers": []}],
+               "evidence": [web, browser], "calculations": []}
+    synthesis = {"title": "Usage", "answer": {"text": "Two teams use it [F-001].", "sure": "high", "why_sure": "x [F-001]."},
+                 "actions": [{"text": "Keep it."}]}
+    text = report.compose(dossier, {}, synthesis, revision=1, dossier_revision=1, generated_at="2026-01-01T00:00:00")
+    assert "> **Private evidence:** some sources are pages from your signed-in browser" in text
+    assert "- EV-002: [Team dashboard](https://intranet.example/dash) · **private: from your signed-in browser**" in text
+    assert "- EV-001: [Docs](https://example.com)\n" in text + "\n"  # a public source is not marked
+    public = {**dossier, "evidence": [web], "findings": [{**dossier["findings"][0], "evidence": dossier["findings"][0]["evidence"][:1]}]}
+    assert "Private evidence" not in report.compose(public, {}, synthesis, revision=1, dossier_revision=1, generated_at="2026-01-01T00:00:00")
