@@ -81,6 +81,35 @@ def contract_section(contract: list[str]) -> str:
             f"if a todo or acceptance criterion disagrees, the contract wins):\n{listed}\n")
 
 
+def engineering_section(story: dict[str, Any]) -> str:
+    """The engineering rules the story is checked against, from the approved design (Standards 2.4.0)."""
+    engineering = story.get("engineering") or {}
+    if not engineering.get("defined"):
+        return ""
+    rules = engineering.get("rules") or {}
+    component = story.get("component_id")
+    lines = [f"Engineering rules from the approved design for {component} (a violation fails the story):",
+             f"- Layer: {engineering.get('layer') or 'not stated'} · Bounded context: {engineering.get('context') or 'not stated'}."]
+    for edge in rules.get("allowed") or []:
+        if component in (edge.get("source"), edge.get("target")):
+            lines.append(f"- Allowed dependency {edge.get('rule_id')}: {edge.get('source')} -> {edge.get('target')} "
+                         f"(contract {edge.get('contract')}); {edge.get('reason')}")
+    for edge in rules.get("forbidden") or []:
+        if component in (edge.get("source"), edge.get("target")):
+            lines.append(f"- Forbidden dependency {edge.get('rule_id')}: {edge.get('source')} -> {edge.get('target')}; {edge.get('reason')}")
+    if engineering.get("invariants"):
+        lines.append(f"- Prove each invariant with a passing test named for it: {', '.join(engineering['invariants'])}.")
+    if engineering.get("interfaces"):
+        lines.append(f"- Prove each interface's contract test for its implementation: {', '.join(engineering['interfaces'])}.")
+    thresholds = engineering.get("standards") or {}
+    if thresholds:
+        lines.append("- Measured (a warning, not a failure): " + ", ".join(f"{key} {value}" for key, value in sorted(thresholds.items())))
+    lines.append("- Search Code Reacher for an existing helper before writing a new one. Near-identical code fails the story above the "
+                 "blocking threshold unless you justify it: add \"duplicate_justifications\": [{\"symbol\": \"<matched symbol>\", "
+                 "\"reason\": \"<why it cannot be reused>\"}] to your reply.")
+    return "\n".join(lines) + "\n"
+
+
 def implementation_prompt(story: dict[str, Any], allowed: list[str], feedback: list[str]) -> str:
     def bullets(items: list[str]) -> str:
         return "\n".join(f"- {item}" for item in items) or "- (none)"
@@ -89,6 +118,7 @@ def implementation_prompt(story: dict[str, Any], allowed: list[str], feedback: l
         f"You are {AGENT}. Implement story {story['story_id']} of the approved plan inside this worktree.\n"
         f"Title: {story['title']}\nComponent: {story['component_id']}\nDescription: {story.get('description', '')}\n"
         + contract_section(story.get("approved_contract") or [])
+        + engineering_section(story)
         + f"Todos:\n{bullets(story['todos'])}\nAcceptance criteria:\n{bullets(story['acceptance_criteria'])}\n"
         f"Definition of done:\n{bullets(story['definition_of_done'])}\n"
         f"You may create or change files only under: {', '.join(allowed)}.\n"
@@ -181,7 +211,12 @@ class StoryRunner:
                 )
                 session_id = getattr(result, "session_id", None) or session_id
                 report = parse_worker_result(result.text)
-                flow_report, report_findings = check_report((extract_json_object(result.text) or {}).get("flows"), [f["id"] for f in story["flows"]])
+                document = extract_json_object(result.text) or {}
+                flow_report, report_findings = check_report(document.get("flows"), [f["id"] for f in story["flows"]])
+                justified = [{"symbol": str(item["symbol"])[:200], "reason": str(item["reason"])[:500]}
+                             for item in (document.get("duplicate_justifications") or [])[:20]
+                             if isinstance(item, dict) and str(item.get("symbol") or "").strip() and str(item.get("reason") or "").strip()]
+                story = {**story, "duplicate_justifications": justified}
             except AgentRunError as exc:
                 findings = [f"Agent run failed: {exc.message}"]
                 interrupted = {"interrupted": "the run was paused or stopped"} if exc.code == AgentErrorCode.CANCELLED else {}
@@ -341,6 +376,12 @@ class StoryRunner:
         quality = test_quality_warnings(diff)
         if quality:
             evidence.setdefault("warnings", []).extend(quality[:10])
+        # Engineering rules (Standards 2.4.0): architecture and duplicates before the tests; a design that defines
+        # none reports "not defined" and changes nothing.
+        engineering = await asyncio.to_thread(self._engineering, path, story, changed, diff, "pre")
+        evidence["engineering"] = engineering["checks"]
+        findings += engineering["findings"]
+        evidence.setdefault("warnings", []).extend(engineering["warnings"])
         if findings:
             return findings, None
         held = await asyncio.to_thread(self._dependency_hold, path, run_id, story_id, changed)
@@ -361,6 +402,13 @@ class StoryRunner:
         if not test["passed"]:
             reason = "timed out" if test["timed_out"] else f"exited {test['exit_code']}"
             return [f"Tests ({' '.join(command)}) {reason}: {str(test['output'])[-800:]}"], None
+        # Invariants, interface contracts (from the passing tests) and the measured proxies.
+        engineering = await asyncio.to_thread(self._engineering, path, story, changed, diff, "post", test)
+        evidence["engineering"] = {**evidence.get("engineering", {}), **engineering["checks"]}
+        findings += engineering["findings"]
+        evidence.setdefault("warnings", []).extend(engineering["warnings"])
+        if findings:
+            return findings, None
         if story.get("flows"):  # each flow reported IMPLEMENTED must be proven by a passing test named for it
             proof = prove([f["id"] for f in story["flows"]], test, path)
             evidence["flow_proof"] = proof
@@ -400,6 +448,17 @@ class StoryRunner:
                message=f"{story_id} needs {', '.join(paths[:3])}: {request['reason'][:200]}. Re-plan or rework the story.",
                details=request, idempotency_key=key)
         return request
+
+    def _engineering(self, path: Path, story: dict[str, Any], changed: list[str], diff: str, stage: str,
+                     test: dict[str, Any] | None = None) -> dict[str, Any]:
+        """One stage of the engineering checks, with the workspace connection the code index lives in."""
+        from dridh.executor.engineering_checks import run_checks
+
+        with self._store() as store:
+            outcome = run_checks(store.read(), workspace_id=self.workspace.workspace_id,
+                                 project_root=self.workspace.project_root, worktree=path, changed=changed,
+                                 diff_text=diff, story=story, stage=stage, test=test)
+        return {"findings": outcome.findings, "warnings": outcome.warnings, "checks": outcome.checks}
 
     def _wiremock_exceptions(self, story: dict[str, Any]) -> list[WireMockException]:
         """The approved Table 15 WIREMOCK_EXCEPTION phases that cover this story's component or use cases, with the
