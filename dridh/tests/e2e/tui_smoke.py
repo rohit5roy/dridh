@@ -1112,6 +1112,12 @@ def _live_stop(smoke: Smoke, database: Path, project: Path, dridh: Path) -> None
     keys("Enter")
     research_tab()
     smoke.wait("30-research-live-turn", f"● Research {live}")
+    # OpenCode's own step events reach the budget with their figures (tokens and cost), not as "not reported"
+    steps = lambda: query(database, f"SELECT detail FROM research_usage WHERE session_id='{live}' AND kind='tokens'")  # noqa: E731
+    if not until(lambda: bool(steps()), 60):
+        raise StepFailed(f"30-research-live-turn: no model step of {live} reached the budget")
+    if any(detail != "model step" for (detail,) in steps()):
+        raise StepFailed(f"30-research-live-turn: a model step of {live} reached the budget without its figures: {steps()}")
     keys("Escape")
     keys(f"/dridh-research-stop {live}")
     time.sleep(1)

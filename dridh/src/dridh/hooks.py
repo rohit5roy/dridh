@@ -243,6 +243,18 @@ def _research_model(request: Any, payload: dict[str, Any], session_id: str | Non
         return {**seen, "allowed": False, "message": refused} if refused else seen
 
 
+def _step_figures(data: dict[str, Any]) -> dict[str, Any]:
+    """Only the numbers of a model step (its tokens and cost), never anything else it carries: what the budget needs."""
+    def number(value: Any) -> int | float | None:
+        return value if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+    tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+    cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+    figures = {key: number(tokens.get(key)) for key in ("input", "output", "reasoning")}
+    figures["cache"] = {key: number(cache.get(key)) for key in ("read", "write")}
+    return {"tokens": figures, "cost": number(data.get("cost"))}
+
+
 def _research_hook(request: Any, payload: dict[str, Any], session_id: str | None) -> dict[str, Any]:
     """Execution events and reconciliation reads of OpenCode sessions bound to research sessions (§3.2)."""
     from dridh.research import executions
@@ -280,7 +292,8 @@ def _research_hook(request: Any, payload: dict[str, Any], session_id: str | None
         data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
         safe = {"reason": data.get("reason")} if event.endswith("interrupted") else (
             {"error": {"type": str((data.get("error") or {}).get("type", ""))[:80],
-                       "message": str((data.get("error") or {}).get("message", ""))[:500]}} if event.endswith("failed") else {})
+                       "message": str((data.get("error") or {}).get("message", ""))[:500]}} if event.endswith("failed") else
+            _step_figures(data) if event == executions.STEP_ENDED else {})
         return {"recorded": True, **executions.on_event(
             connection, opencode_session_id=session_id, type_=event, seq=seq, event_id=_name(payload.get("event_id"), "event_id"),
             continuous_from=continuous, source=source, data=safe)}

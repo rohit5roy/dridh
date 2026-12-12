@@ -274,3 +274,26 @@ def test_a_model_call_past_the_token_budget_is_stopped_before_it_reaches_the_mod
     assert stopped["allowed"] is False and f"Research {sid} is paused at its budget (tokens" in stopped["message"]
     status = ok(call(project, "research.status", {"session_id": sid}))
     assert (status["state"], status["pause_reason"]) == ("PAUSED", "budget")
+
+
+def test_a_model_steps_tokens_and_cost_reach_the_budget_through_the_hook_and_nothing_else_does(project) -> None:
+    """Through hook.research_event, as the plugin sends it: OpenCode's step event with its figures (and, as OpenCode
+    has them, other fields Dridh must not keep). The budget counts the step in full and the session stays open."""
+    sid = ok(call(project, "research.start", {"question": "Q", "mode": "codebase"}))["session_id"]
+    model_request(project, "opencode/m1")
+    ok(call(project, "research.plan", {"session_id": sid, "observation": {"state": "unset"},
+                                       "plan": {"questions": ["q"], "method": "m"}}))  # binds ses_researcher_0001
+    step = {"tokens": {"input": 1200, "output": 300, "reasoning": 50, "cache": {"read": 4000, "write": 0}}, "cost": 0.0042,
+            "snapshot": "private", "files": ["a.py"], "assistantMessageID": "msg_1"}
+    recorded = ok(call(project, "hook.research_event", {"agent": RESEARCHER, "session_id": "ses_researcher_0001",
+                                                        "type": "session.step.ended", "seq": 3, "event_id": "evt_3",
+                                                        "continuous_from": 0, "source": "live", "data": step},
+                       session="ses_researcher_0001"))
+    assert recorded["conclusion"] == "usage recorded"
+    status = ok(call(project, "research.status", {"session_id": sid}))
+    assert status["budget"]["total_tokens"]["used"] == 5550 and status["budget"]["model_cost_usd"]["used"] == 0.0042
+    assert status["budget"]["total_tokens"]["completeness"] == "complete" == status["budget"]["model_cost_usd"]["completeness"]
+    assert model_request(project, "opencode/m1")["allowed"] is True and status["state"] == "OPEN"
+    with StateStore(project.state_db, project.workspace_id) as store:
+        kept = store.read().execute("SELECT detail_json FROM research_signal WHERE seq=3").fetchone()[0]
+    assert "private" not in kept and "a.py" not in kept and "msg_1" not in kept  # only the figures are kept
