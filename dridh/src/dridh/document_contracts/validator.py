@@ -26,11 +26,14 @@ from dridh.document_contracts.markdown import (
 from dridh.document_contracts.records import record_findings
 from dridh.document_contracts.registry import ContractBundleError, load_contract_bundle
 
-STANDARDS_VERSION = "2.3.0"  # what new documents are generated with
+STANDARDS_VERSION = "2.4.0"  # what new documents are generated with
 # Documents of these versions are read and validated. 2.2.0 added Table 1C (the Journey Map), required from 2.2.0 on.
-SUPPORTED_STANDARDS_VERSIONS = ("2.1.0", "2.2.0", "2.3.0")
+SUPPORTED_STANDARDS_VERSIONS = ("2.1.0", "2.2.0", "2.3.0", "2.4.0")
 JOURNEY_MAP_SINCE = "2.2.0"
 RISK_CONTROLS_SINCE = "2.3.0"  # Table 16, Automation Risk Controls, in the Technical Design
+ENGINEERING_RULES_SINCE = "2.4.0"  # Architecture Rules, Bounded Contexts, Domain Model, Interfaces, Glossary, Engineering Standards
+ENGINEERING_TDD_SECTIONS = ("Architecture Rules", "Bounded Contexts", "Domain Model", "Interfaces", "Glossary",
+                            "Engineering Standards")
 
 UC_ID = re.compile(r"UC-\d{2}")
 ACT_ID = re.compile(r"ACT-\d{2}")
@@ -131,6 +134,12 @@ TDD_SECTIONS = (
     "API Design",
     "Events",
     "Data Model",
+    "Architecture Rules",
+    "Bounded Contexts",
+    "Domain Model",
+    "Interfaces",
+    "Glossary",
+    "Engineering Standards",
     "Quality Approach",
     "Well-Architected Considerations",
     "Expected Level of Effort",
@@ -1189,7 +1198,15 @@ def validate_tdd(content: str, file: str = "tdd.md") -> ValidationResult:
     level2 = [h for h in headings if h.level == 2]
     titles = [h.title for h in level2]
     positions: list[int] = []
-    for name in TDD_SECTIONS:
+    # The engineering-rule sections belong to Standards 2.4.0: an older design is complete without them.
+    declared = document_standards_version(content)
+    required = TDD_SECTIONS
+    try:
+        if tuple(int(p) for p in declared.split(".")) < tuple(int(p) for p in ENGINEERING_RULES_SINCE.split(".")):
+            required = tuple(name for name in TDD_SECTIONS if name not in ENGINEERING_TDD_SECTIONS)
+    except ValueError:
+        pass
+    for name in required:
         if name not in titles:
             report.error("TDD_MISSING_SECTION", f"Missing required section ## {name}", expected=f"## {name}", hint="Keep every template section; mark unused sections N/A")
             continue
