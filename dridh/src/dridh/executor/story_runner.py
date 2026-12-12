@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from dridh.common.errors import DridhError
 from dridh.config.dridh_yaml import ExecutionConfig
 from dridh.executor.flow_coverage import check_report, prove, unproven_claims
-from dridh.executor.policy import detect_test_command, new_mocks, run_test_command, skipped_tests, test_quality_warnings
+from dridh.executor.policy import WireMockException, detect_test_command, run_test_command, scan_new_mocks, skipped_tests, test_quality_warnings
 from dridh.integrations.opencode import AgentErrorCode, AgentRunError
 from dridh.orchestration.output import extract_json_object
 from dridh.orchestration.roster import parse_worker_result, paths_within
@@ -28,6 +28,12 @@ AGENT = "dridh/executor"
 TEST_DIRECTORIES = ("tests", "test", "src/test", "__tests__", "spec")
 PROTECTED = re.compile(r"(^|/)(\.opencode|\.git)(/|$)|(^|/)\.env[^/]*$")
 ACTOR = "executor"
+
+
+def _environment_value(text: str, name: str) -> str:
+    """One ``name: value`` item of a test phase's environment text (the planner writes dependency, contract, owner, expiry)."""
+    match = re.search(rf"(?im)\b{re.escape(name)}\s*:\s*([^\n,;]+)", text)
+    return match.group(1).strip() if match else ""
 
 
 def story_branch(run_id: str, story_id: str) -> str:
@@ -325,10 +331,13 @@ class StoryRunner:
         if outside:
             findings.append(f"Files outside the story's ownership were changed: {', '.join(outside[:5])}.")
         diff = await asyncio.to_thread(git, "diff", "--cached", "HEAD", cwd=path)
-        mocks = new_mocks(diff)
+        scan = scan_new_mocks(diff, wiremock_exceptions=self._wiremock_exceptions(story))
+        mocks = scan["findings"]
         if mocks:
             findings.append(f"New mocks are not allowed (use real dependencies): {mocks[0]}")
         evidence["new_mocks"] = mocks[:5]
+        if scan["wiremock_allowed"]:
+            evidence["wiremock_allowed"] = scan["wiremock_allowed"][:5]
         quality = test_quality_warnings(diff)
         if quality:
             evidence.setdefault("warnings", []).extend(quality[:10])
@@ -391,6 +400,31 @@ class StoryRunner:
                message=f"{story_id} needs {', '.join(paths[:3])}: {request['reason'][:200]}. Re-plan or rework the story.",
                details=request, idempotency_key=key)
         return request
+
+    def _wiremock_exceptions(self, story: dict[str, Any]) -> list[WireMockException]:
+        """The approved Table 15 WIREMOCK_EXCEPTION phases that cover this story's component or use cases, with the
+        dependency, expiry and owner their environment text documents. A line is allowed only by an unexpired one."""
+        component = str(story.get("component_id") or "")
+        use_cases = [str(item) for item in story.get("use_case_ids") or []]
+        sql = ("SELECT DISTINCT tp.test_phase_id, tp.environment FROM test_phase tp WHERE tp.workspace_id=? AND "
+               "tp.dependency_mode='WIREMOCK_EXCEPTION' AND tp.status<>'NOT_APPLICABLE' AND ("
+               "tp.test_phase_id IN (SELECT test_phase_id FROM test_phase_component WHERE workspace_id=? AND component_id=?)")
+        args: list[Any] = [self.workspace.workspace_id, self.workspace.workspace_id, component]
+        if use_cases:
+            sql += (f" OR tp.test_phase_id IN (SELECT test_phase_id FROM test_phase_use_case WHERE workspace_id=? AND "
+                    f"use_case_id IN ({', '.join('?' for _ in use_cases)}))")
+            args += [self.workspace.workspace_id, *use_cases]
+        sql += ")"
+        found = []
+        with self._store() as store:
+            for row in store.read().execute(sql, args):
+                environment = row["environment"] or ""
+                dependency = _environment_value(environment, "dependency")
+                if not dependency:
+                    continue  # the planner refuses this; an older record without one allows nothing
+                found.append(WireMockException(row["test_phase_id"], dependency, _environment_value(environment, "expires"),
+                                               _environment_value(environment, "owner"), _environment_value(environment, "contract")))
+        return found
 
     def _dependency_hold(self, path: Path, run_id: str, story_id: str, changed: list[str]) -> list[str]:
         """post_approval: a dependency change waits for a person before the tests install it (automation/dependencies.py)."""

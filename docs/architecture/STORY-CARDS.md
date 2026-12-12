@@ -61,3 +61,14 @@ Enforcement and the parallel-safety check read entries the same way. A path owns
 everything under it. A glob matches with `**` across directories and `*` and `?` within one; other characters are
 literal, so `app/[id]/page.tsx` owns that file. For deciding which stories may run in parallel, a glob counts as its
 literal base directory, which can only report more overlap, never less.
+
+## Mocks, and the WireMock exception
+
+A story fails when its diff adds a mock, stub or fake of the system under test or its dependencies. Only added code
+counts: comment lines, block comments and docstring text that mention a mock are not findings. `monkeypatch` may change
+the environment or the directory (`setenv`, `delenv`, `chdir`); patching code (`setattr`) still fails.
+
+WireMock is allowed only by an approved Table 15 phase with `WIREMOCK_EXCEPTION` that covers the story's component or
+use cases, names the same dependency in its `dependency:` item, and whose `expires:` date has not passed. The story's
+evidence names the exception (test phase, dependency, expiry). An expired or missing exception fails the story as any
+other mock does.

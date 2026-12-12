@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 
 import pytest
 
 from dridh.common.errors import DridhError
-from dridh.executor.policy import detect_test_command, new_mocks, parse_command, run_test_command, validate_command
+from dridh.executor.policy import WireMockException, detect_test_command, new_mocks, parse_command, run_test_command, scan_new_mocks, validate_command
 
 
 @pytest.mark.parametrize("argv", [["python3", "-m", "pytest", "-q", "tests/test_a.py"], ["npm", "test"], ["mvn", "-q", "test"], ["go", "test", "./..."]])
@@ -57,6 +58,55 @@ def test_new_mocks_are_found_only_on_added_lines():
     found = new_mocks(diff)
     assert len(found) == 2 and "MagicMock" in found[0]
     assert new_mocks("+++ b/y.py\n+plain = 1\n") == []
+
+
+def test_comments_and_docstrings_only_mentioning_a_mock_are_not_findings():
+    diff = "\n".join([
+        "--- a/x.py", "+++ b/x.py",
+        "+# we never use unittest.mock here",
+        "+// jest.mock is not used either",
+        '+"""This module does not call mock.patch.',
+        "+Inside the docstring: MagicMock is only a word.",
+        '+"""',
+        "+/* A block comment about Mockito",
+        "+   that runs over two lines */",
+        "+value = 1",
+    ])
+    assert new_mocks(diff) == []
+
+
+def test_monkeypatch_may_change_the_environment_but_not_patch_code():
+    diff = "\n".join(["+++ b/x.py", "+monkeypatch.setenv('MODE', 'test')", "+monkeypatch.delenv('MODE')",
+                      "+monkeypatch.chdir(tmp_path)", "+monkeypatch.setattr(module, 'call', fake)"])
+    found = new_mocks(diff)
+    assert len(found) == 1 and "setattr" in found[0]
+
+
+def test_wiremock_passes_only_with_an_approved_unexpired_exception_for_its_dependency():
+    diff = "+++ b/OrderTest.java\n+  stubFor(WireMock.get(urlEqualTo(\"/orders/1\")));\n"
+    today = date(2026, 12, 12)
+    live = WireMockException("X1", "orders-api", "2099-01-01", "team-orders")
+    scan = scan_new_mocks(diff, wiremock_exceptions=[live], today=today)
+    assert scan["findings"] == []
+    assert scan["wiremock_allowed"] == [{"line": 'stubFor(WireMock.get(urlEqualTo("/orders/1")));',
+                                         "test_phase_id": "X1", "dependency": "orders-api", "expires": "2099-01-01"}]
+
+    expired = WireMockException("X1", "orders-api", "2020-01-01", "team-orders")
+    scan = scan_new_mocks(diff, wiremock_exceptions=[expired], today=today)
+    assert len(scan["findings"]) == 1 and "expired on 2020-01-01" in scan["findings"][0]
+
+    elsewhere = WireMockException("X2", "payments-api", "2099-01-01", "team-payments")
+    scan = scan_new_mocks(diff, wiremock_exceptions=[elsewhere], today=today)
+    assert len(scan["findings"]) == 1 and "no approved WIREMOCK_EXCEPTION names this dependency" in scan["findings"][0]
+
+    scan = scan_new_mocks(diff, today=today)
+    assert len(scan["findings"]) == 1 and "approved: none" in scan["findings"][0]
+
+
+def test_an_exception_with_an_unreadable_expiry_allows_nothing():
+    diff = "+++ b/OrderTest.java\n+  WireMock.verify(request().withPath(\"/orders\"));\n"
+    odd = WireMockException("X1", "orders", "next spring", "")
+    assert scan_new_mocks(diff, wiremock_exceptions=[odd], today=date(2026, 12, 12))["findings"]
 
 
 def test_agents_cannot_start_approve_or_run_execution():

@@ -92,7 +92,10 @@ Your report is not proof. Dridh runs the project's tests afterwards and decides.
 
 ## Scope boundaries
 
-- Do not add mocks, stubs or fakes of the system under test or its dependencies. A new mock fails the story.
+- Do not add mocks, stubs or fakes of the system under test or its dependencies. A new mock fails the story. Comments and
+  docstrings that only mention one are not code; `monkeypatch.setenv`, `delenv` and `chdir` are allowed (environment, not
+  a fake dependency), while patching code still fails. WireMock is allowed only where an approved, unexpired
+  WIREMOCK_EXCEPTION test phase names the same dependency.
 - Do not change the plan, story statuses, approvals or the tests that define other stories.
 - Do not commit; Dridh commits to the story's local branch after the tests pass.
 - Do not add dependencies or change dependency manifests or lockfiles unless the story's todos name them. Dridh compares them after every attempt; in `post_approval` mode a change waits for a person before any test installs it.
