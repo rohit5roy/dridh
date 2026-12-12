@@ -264,11 +264,13 @@ def test_a_pause_the_researcher_takes_itself_is_not_shown_as_a_limit_reached(pro
     assert measured["budget_shown"]["reason"] == "limit reached" and measured["budget_shown"]["percent"] == 100
 
 
-def _turn(connection, started: datetime, ended: datetime | None) -> None:
-    """A Researcher turn as the execution log records it: from its first research operation to its end."""
-    connection.execute("INSERT INTO research_execution (session_id, opencode_session_id, active, outcome, created_at, settled_at) "
-                       "VALUES ('RS-001', 'ses_r', ?, ?, ?, ?)", (0 if ended else 1, "succeeded" if ended else None,
-                                                                  started.isoformat(), ended.isoformat() if ended else None))
+def _turn(connection, started: datetime, ended: datetime | None, *, first_operation: datetime | None = None) -> None:
+    """A Researcher turn as the execution log records it: its start, its first research operation (by default at its
+    start) and its end."""
+    connection.execute("INSERT INTO research_execution (session_id, opencode_session_id, active, outcome, created_at, settled_at, "
+                       "first_operation_at) VALUES ('RS-001', 'ses_r', ?, ?, ?, ?, ?)",
+                       (0 if ended else 1, "succeeded" if ended else None, started.isoformat(),
+                        ended.isoformat() if ended else None, (first_operation or started).isoformat()))
 
 
 def test_captures_and_captured_size_and_duration_count_towards_the_budget(project) -> None:
@@ -288,6 +290,7 @@ def test_research_time_counts_only_the_researchers_turns(project) -> None:
     now = datetime.now(UTC)
     with tx(project) as connection:
         _turn(connection, now, now + timedelta(minutes=10))  # a ten-minute turn, then nothing for hours
+        sessions.record_step_usage(connection, "RS-001", (1000, True), 0.01)  # its one model step, reported in full
         later = sessions.usage(connection, "RS-001", now=now + timedelta(hours=9))
         assert 9.9 <= later["duration_minutes"] <= 10.1
         assert sessions.exceeded(connection, "RS-001", now=now + timedelta(hours=9)) == []
@@ -301,6 +304,38 @@ def test_a_turn_without_a_recorded_end_counts_at_most_the_turn_time_limit(projec
         _turn(connection, now, None)
         used = sessions.usage(connection, "RS-001", now=now + timedelta(hours=9))
     assert used["duration_minutes"] == pytest.approx(limit, abs=0.2)
+
+
+def test_research_time_starts_at_the_first_research_operation_not_at_the_turns_start(project) -> None:
+    """The turn starts at 10:00, its first research operation comes at 10:05 and it ends at 10:15: 10 minutes."""
+    start(project)
+    at = datetime.now(UTC)
+    with tx(project) as connection:
+        _turn(connection, at, at + timedelta(minutes=15), first_operation=at + timedelta(minutes=5))
+        used = sessions.usage(connection, "RS-001", now=at + timedelta(hours=1))
+    assert used["duration_minutes"] == pytest.approx(10, abs=0.1)
+
+
+def test_a_turn_that_ended_counts_in_full_even_past_the_turn_time_limit(project) -> None:
+    start(project)
+    at = datetime.now(UTC)
+    with tx(project) as connection:
+        limit = json.loads(sessions.get(connection, "RS-001")["budget_json"])["max_turn_minutes"]
+        _turn(connection, at, at + timedelta(minutes=limit + 15))
+        used = sessions.usage(connection, "RS-001", now=at + timedelta(hours=9))
+    assert used["duration_minutes"] == pytest.approx(limit + 15, abs=0.1)
+
+
+def test_a_turn_with_no_research_operation_yet_counts_no_research_time(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.execution.started", 1)  # the turn started; it has not done research yet
+    with tx(project) as connection:
+        assert sessions.usage(connection, "RS-001", now=datetime.now(UTC) + timedelta(minutes=20))["duration_minutes"] == 0
+    operation(project, V(1))  # its first research operation: research time starts now
+    with tx(project) as connection:
+        used = sessions.usage(connection, "RS-001", now=datetime.now(UTC) + timedelta(minutes=5))
+    assert used["duration_minutes"] == pytest.approx(5, abs=0.1)
 
 
 def test_time_while_paused_is_not_research_time(project) -> None:
@@ -703,33 +738,129 @@ def test_one_budget_shows_only_when_it_matters(used, running, state, reason, sho
 # ----------------------------------------------------------------------------------- tokens and cost, as reported
 
 
+FULL_STEP = {"tokens": {"input": 1200, "output": 300, "reasoning": 50, "cache": {"read": 4000, "write": 0}}, "cost": 0.0042}
+
+
+def completeness(info, session_id: str = "RS-001") -> dict[str, str]:
+    with tx(info) as connection:
+        return {name: value["state"] for name, value in sessions.completeness(connection, session_id).items()}
+
+
 def test_each_model_step_counts_its_tokens_and_cost_against_the_budget(project) -> None:
     start(project)
     bind(project)
-    step = {"tokens": {"input": 1200, "output": 300, "reasoning": 50, "cache": {"read": 4000, "write": 0}}, "cost": 0.0042}
-    assert event(project, "session.step.ended", 5, data=step)["conclusion"] == "usage recorded"
-    assert event(project, "session.step.ended", 5, data=step)["conclusion"] == "ignored: already applied"  # once per step
+    assert event(project, "session.step.ended", 5, continuous_from=0, data=FULL_STEP)["conclusion"] == "usage recorded"
+    assert event(project, "session.step.ended", 5, data=FULL_STEP)["conclusion"] == "ignored: already applied"  # once per step
     with tx(project) as connection:
         used = sessions.usage(connection, "RS-001")
         status = sessions.status(connection, "RS-001")
     assert used["total_tokens"] == 5550 and used["model_cost_usd"] == pytest.approx(0.0042)
-    assert status["budget"]["total_tokens"]["reported"] is True and status["budget"]["model_cost_usd"]["reported"] is True
+    assert status["budget"]["total_tokens"]["completeness"] == "complete" == status["budget"]["model_cost_usd"]["completeness"]
 
 
-def test_a_figure_the_provider_never_reported_is_shown_as_not_reported_not_as_zero(project) -> None:
+def test_with_no_usage_events_after_a_turn_the_totals_are_unavailable_not_zero(project) -> None:
     from dridh.research import view
 
     start(project)
     bind(project)
-    assert event(project, "session.step.ended", 6, data={"tokens": {"input": "many"}, "cost": -1})["conclusion"] == \
-        "ignored: the step reported no usage"
+    event(project, "session.execution.started", 1)
+    operation(project, V(1))
+    assert completeness(project) == {"total_tokens": "complete", "model_cost_usd": "complete"}  # nothing ended yet
+    event(project, "session.execution.succeeded", 2)  # the turn ended and no step reported anything
+    assert completeness(project) == {"total_tokens": "unavailable", "model_cost_usd": "unavailable"}
     with tx(project) as connection:
-        status = sessions.status(connection, "RS-001")
-    assert status["budget"]["total_tokens"]["reported"] is False and status["budget"]["model_cost_usd"]["reported"] is False
-    rows = {row["name"]: row for row in view._budget(status)}
+        rows = {row["name"]: row for row in view._budget(sessions.status(connection, "RS-001"))}
     assert rows["total_tokens"]["used"] is None and rows["total_tokens"]["text"] == "tokens: not reported by the model provider"
     assert rows["model_cost_usd"]["text"] == "USD: not reported by the model provider"
     assert rows["captures"]["used"] == 0 and "text" not in rows["captures"]  # what Dridh counts itself is always known
+
+
+def test_a_partial_token_breakdown_is_never_taken_for_the_whole(project) -> None:
+    from dridh.research import view
+
+    start(project)
+    bind(project)
+    assert event(project, "session.step.ended", 6, data={"tokens": {"input": 100}, "cost": 0.001})["conclusion"] == \
+        "usage recorded in part"
+    assert completeness(project) == {"total_tokens": "partial", "model_cost_usd": "complete"}
+    with tx(project) as connection:
+        rows = {row["name"]: row for row in view._budget(sessions.status(connection, "RS-001"))}
+    assert rows["total_tokens"]["text"].startswith("tokens: at least 100 of ")
+    assert "some model steps reported only part of it" in rows["total_tokens"]["text"]
+
+
+def test_a_step_with_no_figure_after_a_complete_one_makes_the_total_partial(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.step.ended", 5, data=FULL_STEP)
+    event(project, "session.step.ended", 6, data={"tokens": {"input": "many"}, "cost": -1})  # nothing usable
+    assert completeness(project) == {"total_tokens": "partial", "model_cost_usd": "partial"}
+    with tx(project) as connection:
+        assert sessions.usage(connection, "RS-001")["total_tokens"] == 5550  # a lower bound, never more than reported
+
+
+def test_a_gap_in_the_event_history_marks_the_totals_as_possibly_incomplete(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.step.ended", 5, data=FULL_STEP)
+    assert completeness(project)["total_tokens"] == "complete"
+    event(project, "session.step.ended", 9, continuous_from=9, data=FULL_STEP)  # 6 to 8 were never seen
+    assert completeness(project) == {"total_tokens": "gap", "model_cost_usd": "gap"}
+
+
+def test_a_set_limit_never_passes_on_a_total_that_cannot_be_established(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.step.ended", 5, data={"tokens": {"input": 100}})  # tokens in part, no cost
+    with tx(project) as connection:
+        over = sessions.exceeded(connection, "RS-001")
+    assert any(o.startswith("tokens cannot be established (some model steps reported only part of it)") for o in over)
+    assert any(o.startswith("USD cannot be established (not reported by the model provider)") for o in over)
+
+
+def test_resuming_goes_on_with_the_figure_as_it_stands_and_a_later_incomplete_step_pauses_again(project) -> None:
+    start(project)
+    bind(project)
+    event(project, "session.step.ended", 5, data={"tokens": {"input": 100}, "cost": 0.001})
+    with tx(project) as connection:
+        assert sessions.check_before_model_call(connection, "RS-001", "opencode:model.request")
+        assert sessions.get(connection, "RS-001")["pause_reason"] == "budget"
+        sessions.resume(connection, "RS-001", "cli:person")
+        assert sessions.check_before_model_call(connection, "RS-001", "opencode:model.request") is None
+        assert sessions.get(connection, "RS-001")["state"] == "OPEN"
+    assert completeness(project)["total_tokens"] == "partial"  # still said: the person went on with it as it stands
+    event(project, "session.step.ended", 6, data={"tokens": {"input": 100}, "cost": 0.001})
+    with tx(project) as connection:
+        assert sessions.check_before_model_call(connection, "RS-001", "opencode:model.request")
+
+
+def test_the_budget_is_checked_before_each_model_call_not_only_before_the_next_research_operation(project) -> None:
+    start(project)
+    bind(project)
+    with tx(project) as connection:
+        limit = json.loads(sessions.get(connection, "RS-001")["budget_json"])["max_total_tokens"]
+    event(project, "session.step.ended", 5, data={"tokens": {"input": limit, "output": 0, "reasoning": 0,
+                                                             "cache": {"read": 0, "write": 0}}, "cost": 0.0})
+    assert state(project) == ("OPEN", None)  # nothing has asked yet
+    with tx(project) as connection:
+        refused = sessions.check_before_model_call(connection, "RS-001", "opencode:model.request")
+    assert refused and "paused at its budget" in refused and state(project) == ("PAUSED", "budget")
+    with tx(project) as connection:  # and the next call too, until the limit is raised or the person resumes
+        assert sessions.check_before_model_call(connection, "RS-001", "opencode:model.request")
+
+
+def test_model_steps_that_end_before_the_first_research_call_count_once_it_binds(project) -> None:
+    start(project)
+    assert event(project, "session.execution.started", 1)["conclusion"] == "not bound to a research session"
+    assert event(project, "session.step.ended", 2, data=FULL_STEP)["conclusion"] == "not bound to a research session"
+    operation(project, V(1))  # the first research call binds the conversation: the held step is this turn's
+    operation(project, V(1))
+    with tx(project) as connection:
+        assert sessions.usage(connection, "RS-001")["total_tokens"] == 5550  # once
+    event(project, "session.step.ended", 3, continuous_from=1, data=FULL_STEP)
+    with tx(project) as connection:
+        assert sessions.usage(connection, "RS-001")["total_tokens"] == 11100
+    assert completeness(project)["total_tokens"] == "complete"
 
 
 def test_a_brief_that_names_the_browser_says_its_signed_in_pages_go_to_the_model() -> None:

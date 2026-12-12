@@ -406,16 +406,13 @@ def _rebuild_human_decision(connection: sqlite3.Connection) -> None:
         raise DridhError(ErrorCode.STATE_CORRUPT, "Human decisions were not all carried over; nothing was changed.")
 
 
-def _rebuild_research_22(connection: sqlite3.Connection) -> None:
-    """21 → 22: research sessions gain the BRIEFING state, evidence the MCP and BROWSER types, and discovery records
-    their diagnostics; new tables hold briefs, finding tags and links, estimates, source tiers and reports. The new
-    tables come from the statements every new workspace runs (CREATE ... IF NOT EXISTS). Each changed table is rebuilt
-    with exactly the statement a new workspace runs, as in 20 → 21: rows copied aside, the table dropped and created
-    again with its triggers and indexes, the rows copied back (a new column takes its default)."""
-    from dridh.research.schema import REBUILT_IN_22, RESEARCH_STATEMENTS
+def _rebuild_research_tables(connection: sqlite3.Connection, tables: tuple[str, ...]) -> None:
+    """Rebuild each table with exactly the statement a new workspace runs: rows copied aside, the table dropped and
+    created again with its triggers and indexes, the rows copied back (a new column takes its default)."""
+    from dridh.research.schema import RESEARCH_STATEMENTS
 
     connection.execute("PRAGMA defer_foreign_keys = ON")
-    for table in REBUILT_IN_22:
+    for table in tables:
         before = connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: S608 - fixed table names
         old_columns = [row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')]
         connection.execute(f"CREATE TEMP TABLE {table}_copy AS SELECT * FROM {table}")  # noqa: S608
@@ -430,8 +427,27 @@ def _rebuild_research_22(connection: sqlite3.Connection) -> None:
         connection.execute(f"DROP TABLE {table}_copy")
         if connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != before:  # noqa: S608
             raise DridhError(ErrorCode.STATE_CORRUPT, f"{table} rows were not all carried over; nothing was changed.")
+
+
+def _rebuild_research_22(connection: sqlite3.Connection) -> None:
+    """21 → 22: research sessions gain the BRIEFING state, evidence the MCP and BROWSER types, and discovery records
+    their diagnostics; new tables hold briefs, finding tags and links, estimates, source tiers and reports. The new
+    tables come from the statements every new workspace runs (CREATE ... IF NOT EXISTS). Each changed table is rebuilt
+    with exactly the statement a new workspace runs, as in 20 → 21: rows copied aside, the table dropped and created
+    again with its triggers and indexes, the rows copied back (a new column takes its default)."""
+    from dridh.research.schema import REBUILT_IN_22, RESEARCH_STATEMENTS
+
+    _rebuild_research_tables(connection, REBUILT_IN_22)
     for statement in RESEARCH_STATEMENTS:  # the new tables, and anything else a new workspace has
         connection.execute(statement)
+
+
+def _add_first_operation_23(connection: sqlite3.Connection) -> None:
+    """22 → 23: a research turn records when its first research operation came, where its research time starts (the
+    turn may have started earlier). The table is rebuilt as in 21 → 22; turns recorded before count from their start,
+    as they did."""
+    _rebuild_research_tables(connection, ("research_execution",))
+    connection.execute("UPDATE research_execution SET first_operation_at=created_at WHERE first_operation_at IS NULL")
 
 
 def _register() -> None:
@@ -440,6 +456,7 @@ def _register() -> None:
     ADDITIVE[20] = (SCHEMA_MIGRATION_DDL, *RESEARCH_STATEMENTS)  # 20 → 21: the migration log and research
     STEPS[20] = _rebuild_human_decision
     STEPS[21] = _rebuild_research_22  # 21 → 22: the brief, MCP and browser evidence, reports
+    STEPS[22] = _add_first_operation_23  # 22 → 23: when each research turn's first operation came
 
 
 _register()

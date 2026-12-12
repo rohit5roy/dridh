@@ -253,3 +253,24 @@ def test_locality_is_never_overstated(endpoint, upstream, proxy, expected) -> No
     text = label(locality(endpoint), upstream, proxy)
     assert expected in text
     assert text == "Declared fully local — not independently verified" or "fully local" not in text.lower()
+
+
+def test_a_model_call_past_the_token_budget_is_stopped_before_it_reaches_the_model(project) -> None:
+    """The budget is checked in OpenCode's model.request hook, not only before the next research operation: a session
+    whose recorded steps reached its token limit pauses there and the call is refused."""
+    from dridh.research import executions
+
+    sid = ok(call(project, "research.start", {"question": "Q", "mode": "codebase"}))["session_id"]
+    model_request(project, "opencode/m1")  # disclosed
+    ok(call(project, "research.plan", {"session_id": sid, "observation": {"state": "unset"},
+                                       "plan": {"questions": ["q"], "method": "m"}}))  # binds ses_researcher_0001
+    assert model_request(project, "opencode/m1")["allowed"] is True
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        limit = json.loads(connection.execute("SELECT budget_json FROM research_session WHERE id=?", (sid,)).fetchone()[0])["max_total_tokens"]
+        executions.on_event(connection, opencode_session_id="ses_researcher_0001", type_="session.step.ended", seq=7,
+                            event_id="evt_7", continuous_from=0, data={"tokens": {"input": limit, "output": 0, "reasoning": 0,
+                                                                                  "cache": {"read": 0, "write": 0}}, "cost": 0.0})
+    stopped = model_request(project, "opencode/m1")
+    assert stopped["allowed"] is False and f"Research {sid} is paused at its budget (tokens" in stopped["message"]
+    status = ok(call(project, "research.status", {"session_id": sid}))
+    assert (status["state"], status["pause_reason"]) == ("PAUSED", "budget")
