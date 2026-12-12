@@ -596,7 +596,10 @@ class DeliveryEngine:
 
         with self._store() as store:
             run = RunRepository(store.read(), self.workspace.workspace_id).get_run(run_id)
-        stories = self.planner.planned_stories(run["planner_session_id"])
+        try:
+            stories = self.planner.planned_stories(run["planner_session_id"])
+        except (DridhError, AttributeError) as exc:  # a plan that cannot be read never blocks a merge by itself
+            return {"defined": False, "detail": f"The feature-wide scan could not read the plan: {exc}"}
         engineering = next((story.get("engineering") for story in stories if (story.get("engineering") or {}).get("defined")), None)
         if not engineering:
             return {"defined": False, "detail": "This design does not define engineering rules; the feature-wide scan did not run."}

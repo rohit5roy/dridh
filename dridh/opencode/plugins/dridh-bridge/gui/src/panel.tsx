@@ -4,6 +4,7 @@
  * matches OpenCode in light and dark mode. Diagrams in documents are drawn by the app's Markdown renderer.
  */
 import { addFlags as evaluatorFlags, baseFlags, shownPath as evaluatorPath, SYSTEMONE_PATH } from "./evaluator.ts"
+import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, exceptionLine, groupSummary, shownFindings } from "../../src/engineering-view.ts"
 import type { IpcClient, MountedSession, Persisted, SessionScreen, SetupContext } from "@opencode/plugin/gui"
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js"
 import { besideAnchor, type Challenge, type Failure, failure, isRepositoryUrl, readReply } from "./commands.ts"
@@ -272,6 +273,10 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
 
       <Show when={props.state.delivery}>
         <Delivery env={props.env} project={props.project} delivery={props.state.delivery} />
+      </Show>
+
+      <Show when={props.state.engineering}>
+        <Engineering engineering={props.state.engineering} />
       </Show>
 
       <Show when={props.state.automation && (props.state.automation.mode !== "manual" || props.state.automation.open > 0)}>
@@ -1598,6 +1603,59 @@ function Automation(props: { automation: Json }) {
     </section>
   )
 }
+
+/** The engineering checks of the latest run: the rules in force, the feature-wide findings, and each story's card
+ *  grouped as enforced, measured and reviewed (at most three findings each, the rest in the lot's detail view). */
+function Engineering(props: { engineering: Json }) {
+  const e = () => props.engineering
+  const [rulesOpen, setRulesOpen] = createSignal(false)
+  return (
+    <section class="dridh-card dridh-stack dridh-stack--tight" aria-labelledby="dridh-engineering">
+      <div class="dridh-card__head">
+        <h2 class="dridh-h2" id="dridh-engineering">Engineering</h2>
+        <button type="button" class="dridh-choice" onClick={() => setRulesOpen((v) => !v)}>{rulesOpen() ? "Hide rules" : "Rules in force"}</button>
+      </div>
+      <Show when={emptyState(e())}>{(line: () => string) => <p class="dridh-muted dridh-small">{line()}</p>}</Show>
+      <Show when={rulesOpen()}>
+        <div class="dridh-small">
+          <For each={Object.entries(e().thresholds ?? {})}>{([key, value]: [string, Json]) => (
+            <div class="dridh-mono">{key} {String(value.value)} <span class="dridh-muted">from {value.source}</span></div>)}</For>
+          <p class="dridh-muted">Layers: {(e().architecture?.layers ?? []).map((l: Json) => `${l.order} ${l.name}`).join(" → ") || "none defined"}
+            {" · contexts: "}{(e().architecture?.contexts ?? []).map((c: Json) => `${c.id}${c.contract ? ` (${c.contract})` : ""}`).join(", ") || "none"}</p>
+          <p class="dridh-muted">Change them in <code>dridh.yaml</code> (<code>standards:</code>) or the design's Engineering Standards; the panels do not edit them.</p>
+        </div>
+      </Show>
+      <Show when={e().delivery}>
+        <p class="dridh-small"><strong>Feature-wide:</strong> {e().delivery.blocking} blocking · {e().delivery.warnings} warnings</p>
+        <For each={blockingFirst(e().delivery.findings ?? []).slice(0, 5)}>{(f: Json) => (
+          <div class="dridh-small">
+            <span class={`dridh-pill dridh-pill--${f.blocking ? "danger" : "attention"}`}>{f.blocking ? "blocking" : "warning"}</span>
+            {" "}<code>{f.id}</code> {f.rule} · {String(f.message).slice(0, 160)} <span class="dridh-muted">{f.path}</span>
+            <Show when={f.exception}><div class="dridh-muted">{exceptionLine(f.exception)}</div></Show>
+          </div>)}</For>
+      </Show>
+      <For each={e().stories ?? []}>{(s: Json) => (
+        <div class="dridh-small">
+          <strong>{s.story_id}</strong>
+          <Show when={s.reuse}><span class="dridh-muted">{` · reuse ${s.reuse.decision}: ${s.reuse.capability}`}{s.reuse.symbol ? ` (${s.reuse.symbol})` : ""}{s.reuse.reason ? ` — ${s.reuse.reason}` : ""}</span></Show>
+          <Show when={s.reuse?.decision === "create" && s.reuse?.symbol}><span class="dridh-pill dridh-pill--attention">needs attention</span></Show>
+          <For each={[...GROUP_ORDER]}>{(group: string) => (
+            <Show when={group !== "reviewed" && (s.engineering?.groups?.[group] ?? []).length}>
+              <div class="dridh-muted">{groupSummary({ [group]: s.engineering?.counts?.[group] ?? "" })}</div>
+              <For each={s.engineering.groups[group]}>{(check: Json) => (
+                <>
+                  <div>{check.check} · {checkLabel(check.state)}{check.reason ? ` · ${String(check.reason).slice(0, 120)}` : ""}</div>
+                  <For each={shownFindings(check.findings ?? []).shown}>{(f: string) => <div class="dridh-muted dridh-mono">{String(f).slice(0, 140)}</div>}</For>
+                  <Show when={shownFindings(check.findings ?? []).more}>{(more: () => number) => <div class="dridh-muted">{more()} more in the lot detail</div>}</Show>
+                </>
+              )}</For>
+            </Show>
+          )}</For>
+        </div>)}</For>
+    </section>
+  )
+}
+
 
 function Delivery(props: { env: Env; project: string; delivery: Json }) {
   const { ctx } = props.env

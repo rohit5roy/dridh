@@ -132,6 +132,7 @@ modified, and the terminal UI is unchanged: the server, terminal and desktop par
   `reviews checklist` and `repo add|clone|move` (record), and the three approvals and `deliver merge` (typed confirmation,
   recorded with the source `DESKTOP`). It sets `--project` and `--json` itself. Agents have no tool that reaches the
   main process.
+- **Engineering.** When engineering rules exist, the panel shows a read-only Engineering card: the thresholds in force and where each comes from, the design's layers and contexts, the feature-wide findings (blocking first, each with its exception if any), and each story's checks grouped as enforced, measured and reviewed. At most three findings appear per check; the rest are counted. A design that predates the rules shows one plain line instead. The grouping and the limit are in `src/engineering-view.ts`, shared with the terminal panel and tested in `tests/engineering-view.test.mjs`.
 - **Automation.** The *Automation* card shows the same status, notifications and recent decisions (a person by name, or Dridh) as
   the terminal panel, read-only.
 - **Look.** Colours and fonts come from the app's theme variables, so the panel follows light and dark mode; status is

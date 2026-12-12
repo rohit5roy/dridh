@@ -187,6 +187,8 @@ Story tests run in containers, but the agents run as ordinary processes of your 
 observed from Dridh's usage log, not enforced by the provider; unattended runs across several repositories are not
 qualified. See [Post-approval automation](docs/architecture/POST-APPROVAL-AUTOMATION.md).
 
+Design rules can be checked too: Dridh enforces what a design states deterministically (layering and dependencies, bounded-context contracts, aggregate invariants, interface contracts, near-identical code), measures what can only be approximated (size, coupling, likely duplicates) and leaves the rest to review. A design written before Standards 2.4.0 defines no such rules, and the checks say so rather than passing. See [Engineering standards](docs/architecture/ENGINEERING-STANDARDS.md).
+
 ### Upgrading from 0.10
 
 Dridh 0.11 supports workspaces created by this version only. A workspace from an earlier version is refused, with no
