@@ -41,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 WIDTH, HEIGHT = 1280, 800
@@ -1021,6 +1022,7 @@ def main() -> int:
             raise Failed(f"engineering seeding failed: {made.stderr[-1200:]}")
         seeded = json.loads(made.stdout)
         finding = seeded["finding"]
+        expires = (date.today() + timedelta(days=365)).isoformat()  # never a fixed date: accept refuses one in the past
         time.sleep(6)  # the panel refreshes every 5 seconds
         tab = sorted((x, y) for w, x, y in screen_words() if w.strip(".,:…") == "Feature" and y < 95)
         if tab:
@@ -1047,7 +1049,7 @@ def main() -> int:
         keys("Tab")
         type_text("feature")
         keys("Tab")
-        type_text("2027-01-31")
+        type_text(expires)
         step("36b-engineering-accept-typed", dialog_open(), "name, reason, scope and expiry typed")
         keys("Return", wait=5)
         if "type exactly" not in screen_text().lower():  # the focus may still be in the field: Tab to Continue, then Return
@@ -1059,7 +1061,7 @@ def main() -> int:
                 click(cont, 3)
         asked = "type exactly" in screen_text().lower()
         step("36c-engineering-challenge", asked, "Dridh asks for the typed confirmation")
-        type_text(f"accept {finding} until 2027-01-31")
+        type_text(f"accept {finding} until {expires}")
         keys("Return", wait=8)
         recorded = run([str(dridh), "quality", "exceptions", "--project", str(home)], env=env).stdout
         accepted = "Rohit" in recorded or REVIEWER in recorded

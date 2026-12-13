@@ -83,3 +83,42 @@ def test_a_dependency_that_breaks_a_forbidden_rule_is_found_across_stories(proje
                               file_components=[["src/pricing.py", "CMP-01"], ["src/sender.py", "CMP-02"]],
                               standards={"duplicate_blocking": 2.0, "duplicate_warning": 1.0})
     assert any(f["rule"] == "AR-01" for f in result["findings"]), result
+
+
+def test_the_delivery_gate_is_pass_with_warnings_and_fail_only_when_blocking():
+    from dridh.delivery.engine import feature_gate_status
+
+    assert feature_gate_status({"blocking": 0, "warnings": 3}) == "PASS"  # a warning is not a gate status
+    assert feature_gate_status({"blocking": 1, "warnings": 0}) == "FAIL"
+
+
+def test_a_findings_id_does_not_change_when_its_lines_move(project):
+    info, root = project
+    copy = HELPER.replace("normalise_sku", "normalise_sku_shipping")
+    (root / "src" / "shipping.py").write_text(copy)
+
+    def ids() -> set[str]:
+        with StateStore(info.state_db, info.workspace_id) as store:
+            result = scan_feature(connection=store.read(), workspace_id=info.workspace_id, project_root=root, root=root,
+                                  changed=["src/pricing.py", "src/shipping.py"], rules=RULES,
+                                  file_components=[["src/pricing.py", "CMP-01"], ["src/shipping.py", "CMP-02"]],
+                                  standards={"duplicate_blocking": 0.95, "duplicate_warning": 0.9})
+        return {finding["id"] for finding in result["findings"]}
+
+    first = ids()
+    (root / "src" / "shipping.py").write_text("\n\n" + copy)  # the same code, two lines lower
+    assert first and ids() == first
+
+
+def test_old_duplication_in_a_touched_file_is_not_the_features(project):
+    info, root = project
+    (root / "src" / "legacy.py").write_text(HELPER)  # pre-existing copy, already indexed
+    # Both files are "changed" by the feature, but the diff adds only an unrelated line in pricing.py.
+    (root / "src" / "pricing.py").write_text(HELPER + "\nVERSION = 2\n")
+    diff = "+++ b/src/pricing.py\n@@ -9,0 +10,1 @@\n+VERSION = 2\n"
+    with StateStore(info.state_db, info.workspace_id) as store:
+        result = scan_feature(connection=store.read(), workspace_id=info.workspace_id, project_root=root, root=root,
+                              changed=["src/pricing.py", "src/legacy.py"], rules=RULES,
+                              file_components=[["src/pricing.py", "CMP-01"], ["src/legacy.py", "CMP-02"]],
+                              standards={"duplicate_blocking": 0.95, "duplicate_warning": 0.9}, diff_text=diff)
+    assert not [f for f in result["findings"] if f["check"] == "duplicate"], result

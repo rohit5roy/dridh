@@ -147,3 +147,22 @@ def test_skipped_tests_are_counted_for_the_reviewer():
     assert skipped_tests("===== 10 passed, 3 skipped in 0.12s =====") == 3
     assert skipped_tests("# tests 4\n# pass 3\n# skip 1") == 1
     assert skipped_tests("Ran 24 tests in 0.002s\n\nOK") == 0
+
+
+def test_a_monkeypatch_fixture_parameter_is_not_a_mock_but_patching_still_is():
+    diff = "\n".join(["+++ b/tests/test_x.py", "+def test_changes_the_environment(monkeypatch, tmp_path):",
+                      "+    monkeypatch.setenv('MODE', 'test')", "+    monkeypatch.setattr(module, 'call', fake)"])
+    found = new_mocks(diff)
+    assert len(found) == 1 and "setattr" in found[0]
+
+
+def test_wiremock_is_recognised_in_every_spelling():
+    diff = "\n".join(["+++ b/OrderTest.java", "+import com.github.tomakehurst.wiremock.WireMockServer;",
+                      "+@WireMockTest", "+WireMockServer server = new WireMockServer(0);"])
+    found = new_mocks(diff)
+    assert len(found) == 3
+    exception = WireMockException("X1", "orders-api", "2099-01-01", "team")
+    allowed = scan_new_mocks(diff + "\n+server.stubFor(WireMock.get(urlEqualTo(\"/orders\")));\n",
+                             wiremock_exceptions=[exception], today=date(2026, 12, 12))
+    assert len(allowed["wiremock_allowed"]) == 1  # the stub line names the orders dependency; the imports do not
+    assert len(allowed["findings"]) == 3

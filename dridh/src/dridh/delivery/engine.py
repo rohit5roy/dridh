@@ -40,6 +40,12 @@ ACTOR = "delivery"
 ELIGIBLE_STATUSES = ("IN_REVIEW", "COMPLETED")
 
 
+def feature_gate_status(result: dict[str, Any]) -> str:
+    """FAIL only for a blocking finding; warnings (and Jev's advice) are PASS with their evidence. The gate status is
+    PENDING, PASS, FAIL or BLOCKED only: a warning holds automatic release, it does not block a person."""
+    return "FAIL" if result.get("blocking") else "PASS"
+
+
 class DeliveryEngine:
     """Delivery for one repository. The engine for the project (the anchor) also routes each story to the engine of
     the repository it belongs to, so callers use one engine whatever the number of repositories."""
@@ -540,6 +546,17 @@ class DeliveryEngine:
             return {"run_id": run_id, "merged": merged, "stopped_at": story_id, "reason": reason, "complete": False,
                     "recovery": "Fix the cause on GitHub, then run `dridh deliver merge` again: it continues from here."}
 
+        # Every story is integrated before any PR merges: scan the whole feature once now, so a blocking finding
+        # stops delivery before anything is merged. Parallel stories never saw each other's unmerged code, so only
+        # this scan sees what they did together. Warnings and Jev's advice are recorded for the review.
+        engineering = self._feature_engineering(run_id, feature, order)
+        if engineering.get("blocking"):
+            first = next(f for f in engineering["findings"] if f["blocking"])
+            return {**stop(engineering.get("story_id") or "feature",
+                           f"The feature-wide engineering scan found {engineering['blocking']} blocking finding(s), "
+                           f"first {first['id']}: {first['message']}"),
+                    "engineering": engineering}
+
         for item in order:  # each PR on its own repository's GitHub, against that repository's target branch
             story_id, number, head = item["story_id"], int(item["number"]), item["head_sha"]
             engine = self.for_repository(item["repository"])
@@ -570,15 +587,6 @@ class DeliveryEngine:
                 connection.execute("UPDATE pull_request SET state='MERGED', merged_at=?, updated_at=? WHERE workspace_id=? AND story_id=? AND number=?",
                                    (utc_now(), utc_now(), self.workspace.workspace_id, story_id, number))
             merged.append({"story_id": story_id, "number": number, "sha": result.get("sha"), "repository": item["repository"]})
-        # Every story is merged: scan the whole feature once, before the documents merge and the review completes.
-        # Parallel stories never saw each other's unmerged code, so only this scan can see what they did together.
-        engineering = self._feature_engineering(run_id, feature, order)
-        if engineering.get("blocking"):
-            first = next(f for f in engineering["findings"] if f["blocking"])
-            return {**stop(engineering.get("story_id") or "feature",
-                           f"The feature-wide engineering scan found {engineering['blocking']} blocking finding(s), "
-                           f"first {first['id']}: {first['message']}"),
-                    "engineering": engineering}
         documents = self._merge_documents(run, feature, sleep=sleep)
         if documents.get("stopped"):
             return {**stop("documents", documents["stopped"]), "documents": documents, "engineering": engineering}
@@ -612,12 +620,13 @@ class DeliveryEngine:
             self._git("rev-parse", remote, cwd=worktree, check=False).stdout.strip()
         head = self._git("rev-parse", "HEAD", cwd=worktree).stdout.strip()
         changed = [line for line in self._git("diff", "--name-only", base, "HEAD", cwd=worktree, check=False).stdout.splitlines() if line] if base else []
+        diff_text = self._git("diff", "-U0", base, "HEAD", cwd=worktree, check=False).stdout if base else ""
         with self._store() as store:
             accepted = engineering_exceptions.accepted_map(store.read(), self.workspace.workspace_id)
             result = scan_feature(connection=store.read(), workspace_id=self.workspace.workspace_id,
                                   project_root=self.workspace.project_root, root=worktree, changed=changed, rules=rules,
                                   file_components=engineering.get("file_components") or [],
-                                  standards=engineering.get("standards") or {}, accepted=accepted)
+                                  standards=engineering.get("standards") or {}, accepted=accepted, diff_text=diff_text)
         # Jev may advise on possible semantic duplication and design concerns; it can hold work for a person
         # (a warning), never pass or fail anything. It is asked only when configured.
         try:
@@ -632,9 +641,7 @@ class DeliveryEngine:
         result = {**result, "jev": advisory}
         last = order[-1]["story_id"] if order else ""
         if last:
-            self._gate(last, "FEATURE_ENGINEERING",
-                       "FAIL" if result["blocking"] else ("WARN" if result["warnings"] or advisory.get("concerns") else "PASS"),
-                       result, head)
+            self._gate(last, "FEATURE_ENGINEERING", feature_gate_status(result), result, head)
         return {**result, "defined": True, "story_id": last, "head": head}
 
     def _merge_documents(self, run: dict[str, Any], feature: str, *, sleep=time.sleep) -> dict[str, Any]:  # type: ignore[no-untyped-def]

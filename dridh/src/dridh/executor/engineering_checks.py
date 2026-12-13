@@ -172,9 +172,10 @@ def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_roo
     outcome = Outcome()
     accepted = accepted or {}
 
-    def settle(check: str, rule: str, message: str, path: str = "") -> str | None:
-        """A blocking finding, or None when a person's unexpired exception covers it (then a warning says so)."""
-        identifier = finding_id(check, rule, message, path)
+    def settle(check: str, rule: str, stable: str, message: str) -> str | None:
+        """A blocking finding, or None when a person's unexpired exception covers it (then a warning says so).
+        The ID comes from ``stable`` (the match itself), so moving the code a few lines down keeps it."""
+        identifier = finding_id(check, rule, stable)
         found = accepted.get(identifier)
         if found:
             outcome.warnings.append(f"{identifier} accepted by {found['reviewer']} until {found['expires']}: {found['reason']} ({message})")
@@ -221,7 +222,8 @@ def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_roo
             unique = list(dict.fromkeys(edges))
             found = [item for item in edge_findings(rules, unique)]
             messages = [settled for item in found if item.blocking
-                        for settled in [settle("architecture", item.rule, f"{item.rule}: {item.message} ({item.path}; {item.evidence})", item.path)] if settled]
+                        for settled in [settle("architecture", item.rule, item.key or item.message,
+                                               f"{item.rule}: {item.message} ({item.path}; {item.evidence})")] if settled]
             warnings = [f"{item.rule}: {item.message} ({item.path})" for item in found if not item.blocking]
             warnings += [f"Architecture: the dependency could not be resolved: {item}" for item in sorted(set(unresolved))[:10]]
             outcome.findings += messages
@@ -250,6 +252,10 @@ def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_roo
             for relative, entity, body in spans:
                 for match in near_duplicates(connection, workspace_id, project_root, root, relative, body,
                                              threshold=warning, exclude_same_file=False, exclude_types=("module",)):
+                    # Its own earlier version, from the index: an edit is not a copy of itself.
+                    if match["path"] == relative and (match.get("qualified_name") == entity.qualified_name
+                                                      or match["lines"][0] == entity.start_line):
+                        continue
                     justified = any(str(j.get("symbol", "")).lower() in (str(match.get("qualified_name") or "") + " " + entity.name).lower()
                                     and str(j.get("reason") or "").strip() for j in justifications)
                     found = duplicate_finding(relative, (entity.start_line, entity.end_line), match,
@@ -262,6 +268,8 @@ def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_roo
                     one, two = spans[first], spans[second]
                     if one[0] == two[0] and one[1].start_line == two[1].start_line:
                         continue
+                    if one[1].qualified_name == two[1].qualified_name:
+                        continue  # the same entity read twice, never two copies
                     score = similarity(tokens(one[2]), tokens(two[2]))
                     if score < warning:
                         continue
@@ -274,7 +282,7 @@ def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_roo
                     if found is not None:
                         duplicates.append(found)
             messages = [settled for item in duplicates if item.blocking
-                        for settled in [settle("duplicate", item.rule, f"DRY: {item.message}", item.path)] if settled]
+                        for settled in [settle("duplicate", item.rule, item.key or item.message, f"DRY: {item.message}")] if settled]
             warnings = [f"DRY: {item.message}" for item in duplicates if not item.blocking]
             outcome.findings += messages
             outcome.warnings += warnings
@@ -289,7 +297,7 @@ def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_roo
     else:
         proof = _prove(invariants, test, worktree)
         unproven = [settled for key, value in proof.items() if not value["proven"]
-                    for settled in [settle("invariant", key, f"Invariant not proven: {key}: {value.get('reason', 'not proven')}")] if settled]
+                    for settled in [settle("invariant", key, key, f"Invariant not proven: {key}: {value.get('reason', 'not proven')}")] if settled]
         outcome.findings += unproven
         outcome.record("invariants", "failed" if unproven else "passed", unproven, detail=", ".join(invariants))
 
@@ -309,7 +317,7 @@ def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_roo
                 if not all(value["proven"] for value in proof.values()):
                     missing.append(f"{interface_id} on {implementation}: the contract test named for both did not pass")
         outcome.findings += [settled for item in missing
-                             for settled in [settle("interface", item.split(":", 1)[0], f"Interface contract not proven: {item}")] if settled]
+                             for settled in [settle("interface", item.split(":", 1)[0], item, f"Interface contract not proven: {item}")] if settled]
         outcome.record("interfaces", "failed" if missing else "passed", missing, detail=", ".join(interfaces))
 
     # 5. Measured proxies.

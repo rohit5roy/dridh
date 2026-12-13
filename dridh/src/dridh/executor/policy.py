@@ -104,13 +104,13 @@ def per_test_results(output: str, root: Path, since: float) -> list[dict[str, An
 
 
 MOCK_PATTERNS = (
-    re.compile(r"\bunittest\.mock\b|\bMagicMock\b|\bmock\.patch\b|\bmonkeypatch\b|\bpytest_mock\b|\bmocker\b"),
+    re.compile(r"\bunittest\.mock\b|\bMagicMock\b|\bmock\.patch\b|\bmonkeypatch\.\w+|\bpytest_mock\b|\bmocker\b"),
     re.compile(r"\bjest\.(?:mock|fn|spyOn)\b|\bsinon\.(?:stub|mock|spy)\b|\bvi\.(?:mock|fn)\b"),
     re.compile(r"\bMockito\b|@Mock\b|@MockBean\b|\bmock\("),
     re.compile(r"\bgomock\b|\bhttpmock\b"),
 )
 # WireMock is judged apart: an approved WIREMOCK_EXCEPTION test phase may allow it for a named dependency.
-WIREMOCK = re.compile(r"\bWireMock\b")
+WIREMOCK = re.compile(r"wiremock", re.IGNORECASE)  # WireMock, WireMockServer, @WireMockTest, the wiremock import
 # Changing the environment or the directory is not faking a dependency; patching code still is.
 ALLOWED_MONKEYPATCH = re.compile(r"\bmonkeypatch\.(?:setenv|delenv|chdir)\b")
 _COMMENT_ONLY = re.compile(r"^\s*(?:#|//|/\*|\*(?!/)|<!--)")

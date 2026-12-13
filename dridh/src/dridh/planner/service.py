@@ -661,6 +661,29 @@ class PlannerService:
             unknown_related = sorted(set((story.get("reuse") or {}).get("related_stories") or []) - keys)
             if unknown_related:
                 raise DridhError(ErrorCode.WORKER_FAILED, "Story reuse names an unknown related story.", details=(key, *unknown_related))
+
+        # The reuse assessment is checked against the code index, not taken on the model's word: a named symbol
+        # must exist, and "create" beside a strongly matching symbol needs a reason.
+        if baseline.get("code_index", {}).get("required"):
+            from dridh.code_reacher.search import CodeSearch
+
+            search = CodeSearch(self.workspace)
+            for story in normalised:
+                reuse = story.get("reuse")
+                if not reuse:
+                    continue
+                if reuse["decision"] in ("reuse", "extend"):
+                    if not reuse["symbol"] or not search.symbol(reuse["symbol"])["matches"]:
+                        raise DridhError(ErrorCode.WORKER_FAILED, "The reuse assessment names a symbol the code index does not have.",
+                                         details=(story["key"], reuse["symbol"] or "(none)"))
+                elif reuse["decision"] == "create" and not reuse["reason"]:
+                    words = {word for word in re.split(r"[\W_]+", reuse["capability"].lower()) if len(word) >= 4}
+                    for found in search.lookup(reuse["capability"], limit=3).get("results", []):
+                        text = " ".join(str(found.get(name, "")) for name in ("name", "summary", "doc")).lower()
+                        if words & {word for word in re.split(r"[\W_]+", text) if len(word) >= 4}:
+                            raise DridhError(ErrorCode.WORKER_FAILED,
+                                             "A strongly matching symbol exists in the code index; a create decision needs a reason.",
+                                             details=(story["key"], found.get("qualified_name") or found.get("name")))
         _assign_repositories(normalised, baseline["components"])
         journey.order_stories(normalised, baseline.get("journey", []))
         order, depths = _topological(normalised)

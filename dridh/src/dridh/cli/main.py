@@ -2916,7 +2916,7 @@ def _engineering_finding(connection: Any, workspace_id: str, finding_id: str) ->
                     return {"id": finding_id, "check": check, "message": str(item)[len(finding_id) + 1:],
                             "story_id": row["story_id"], "source": "story attempt"}
     for row in connection.execute("SELECT story_id, evidence_json FROM story_gate WHERE workspace_id=? AND gate='FEATURE_ENGINEERING' "
-                                  "ORDER BY created_at DESC LIMIT 5", (workspace_id,)):
+                                  "ORDER BY recorded_at DESC LIMIT 5", (workspace_id,)):
         evidence = json.loads(row["evidence_json"] or "{}")
         for item in evidence.get("findings") or []:
             if item.get("id") == finding_id:
@@ -2986,15 +2986,15 @@ def quality_findings(project: str = PROJECT_OPTION) -> None:
 
     workspace = _workspace(project)
     with StateStore(workspace.state_db, workspace.workspace_id) as store:
-        gate = store.read().execute("SELECT story_id, status, evidence_json, created_at FROM story_gate WHERE workspace_id=? "
-                                    "AND gate='FEATURE_ENGINEERING' ORDER BY created_at DESC LIMIT 1", (workspace.workspace_id,)).fetchone()
+        gate = store.read().execute("SELECT story_id, status, evidence_json, recorded_at FROM story_gate WHERE workspace_id=? "
+                                    "AND gate='FEATURE_ENGINEERING' ORDER BY recorded_at DESC LIMIT 1", (workspace.workspace_id,)).fetchone()
         stories: dict[str, list[str]] = {}
         for row in store.read().execute("SELECT story_id, evidence_json FROM story_attempt WHERE workspace_id=? ORDER BY started_at DESC LIMIT 50",
                                         (workspace.workspace_id,)):
             for check in (json.loads(row["evidence_json"] or "{}").get("engineering") or {}).values():
                 for item in (check or {}).get("findings") or []:
                     stories.setdefault(row["story_id"], []).append(str(item)[:300])
-    _emit({"feature": ({k: gate[k] for k in ("story_id", "status", "created_at")} | {"evidence": json.loads(gate["evidence_json"] or "{}")}) if gate else None,
+    _emit({"feature": ({k: gate[k] for k in ("story_id", "status", "recorded_at")} | {"evidence": json.loads(gate["evidence_json"] or "{}")}) if gate else None,
            "stories": {key: items[:20] for key, items in stories.items()}})
 
 

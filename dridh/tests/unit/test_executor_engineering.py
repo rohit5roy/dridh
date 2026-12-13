@@ -149,3 +149,25 @@ def test_a_copied_helper_is_a_blocking_duplicate_unless_justified(project):
                              changed=["src/copied.py"], diff_text=diff, story=justified, stage="pre")
     assert outcome.findings == []
     assert outcome.checks["duplicates"]["state"] == "warning"
+
+
+def test_editing_an_existing_function_is_not_a_duplicate_of_itself(project):
+    info, root = project
+    edited = ORIGINAL.replace("    raise last\n", "    raise last or OSError('retry')\n")
+    (root / "src" / "original.py").write_text(edited)
+    diff = _diff("src/original.py", 1, len(edited.splitlines()))
+    with StateStore(info.state_db, info.workspace_id) as store:
+        outcome = run_checks(store.read(), workspace_id=info.workspace_id, project_root=root, worktree=root,
+                             changed=["src/original.py"], diff_text=diff, story=_story(), stage="pre")
+    assert not any("DRY" in item for item in outcome.findings), outcome.checks
+
+
+def test_java_interfaces_are_measured_too(project):
+    _info, root = project
+    (root / "src" / "Notifier.java").write_text(
+        "public interface Notifier {\n  void send(String to);\n  void retry(String to);\n  void cancel(String to);\n}\n")
+    with StateStore(project[0].state_db, project[0].workspace_id) as store:
+        outcome = run_checks(store.read(), workspace_id=project[0].workspace_id, project_root=root, worktree=root,
+                             changed=["src/Notifier.java"], diff_text=_diff("src/Notifier.java", 1, 5),
+                             story=_story(standards={"max_methods_per_interface": 2}), stage="post", test={"passed": True})
+    assert any("ISP-INTERFACE" in item for item in outcome.warnings), outcome.warnings

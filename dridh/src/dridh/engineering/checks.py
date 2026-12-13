@@ -35,6 +35,7 @@ class Finding:
     evidence: str = ""
     blocking: bool = True
     weight: str = ENFORCED
+    key: str = ""     # what the finding is about (rule and match), independent of line numbers
 
     def to_json(self) -> dict[str, Any]:
         return {"check": self.check, "rule": self.rule, "message": self.message, "path": self.path,
@@ -174,7 +175,8 @@ def edge_findings(rules: EngineeringRules, edges: list[Edge]) -> list[Finding]:
             continue
         if (source, target) in forbidden:
             out.append(Finding("architecture", forbidden[(source, target)].rule_id,
-                               f"{source} depends on {target}, which {forbidden[(source, target)].rule_id} forbids.", path=where, evidence=evidence))
+                               f"{source} depends on {target}, which {forbidden[(source, target)].rule_id} forbids.", path=where, evidence=evidence,
+                               key=f"{source}->{target}:{edge.relation}"))
             continue
         source_layer, target_layer = rules.layer_of(source) or "", rules.layer_of(target) or ""
         source_order, target_order = rules.layer_order(source_layer), rules.layer_order(target_layer)
@@ -182,7 +184,7 @@ def edge_findings(rules: EngineeringRules, edges: list[Edge]) -> list[Finding]:
             if not any(e.reason.strip() for e in rules.exceptions_between(source_layer, target_layer)):
                 out.append(Finding("architecture", "design",
                                    f"{source} ({source_layer}) depends on {target} ({target_layer}), which points outward in the layer order.",
-                                   path=where, evidence=evidence))
+                                   path=where, evidence=evidence, key=f"{source}->{target}:{edge.relation}"))
         source_context, target_context = rules.context_of(source), rules.context_of(target)
         if source_context and target_context and source_context != target_context:
             rule = allowed.get((source, target))
@@ -190,11 +192,12 @@ def edge_findings(rules: EngineeringRules, edges: list[Edge]) -> list[Finding]:
             if rule is None:
                 out.append(Finding("context", "design",
                                    f"{source} ({source_context}) reaches {target} ({target_context}) without an approved contract edge.",
-                                   path=where, evidence=evidence))
+                                   path=where, evidence=evidence, key=f"{source}->{target}:{edge.relation}"))
             elif contract is None or rule.contract != contract.contract:
                 out.append(Finding("context", rule.rule_id,
                                    f"{source} reaches {target} as '{rule.contract}', not through {target_context}'s contract "
-                                   f"'{contract.contract if contract else 'none'}'.", path=where, evidence=evidence))
+                                   f"'{contract.contract if contract else 'none'}'.", path=where, evidence=evidence,
+                                   key=f"{source}->{target}:{edge.relation}"))
     return out
 
 
@@ -253,4 +256,5 @@ def duplicate_finding(path: str, lines: tuple[int, int], match: dict[str, Any], 
                f"at {match.get('path')}:{(match.get('lines') or [0])[0]}"
                + (" (justified by the Executor; a person decides)" if justified and similarity >= blocking_threshold else ""))
     return Finding("duplicate", "DRY", message, path=path, lines=lines, evidence=re.sub(r"\s+", " ", str(match))[:400],
-                   blocking=blocking, weight=ENFORCED if blocking else MEASURED)
+                   blocking=blocking, weight=ENFORCED if blocking else MEASURED,
+                   key=f"{match.get('path')}:{match.get('qualified_name') or ''}")

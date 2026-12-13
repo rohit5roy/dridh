@@ -548,3 +548,27 @@ def test_a_reuse_assessment_is_a_known_shape_and_reports_on_the_card() -> None:
     from dridh.planner.service import _reuse_line
     line = _reuse_line({"capability": "retry a request", "symbol": "retry()", "location": "src/net.py:10", "decision": "create", "reason": "HTTP only"})
     assert "create: retry a request" in line and "needs attention" in line
+
+
+def test_a_reuse_assessment_is_checked_against_the_code_index(tmp_path) -> None:
+    from dridh.code_reacher.indexer import CodeIndexer
+    from dridh.workspace.layout import init_workspace
+
+    root = tmp_path / "shipping"
+    root.mkdir()
+    (root / "net.py").write_text("def retry_request(call, attempts):\n    return call()\n")
+    info, _ = init_workspace(root, mode="existing")
+    CodeIndexer(info).index(embed=False)
+    service = PlannerService(info)
+    baseline = {"components": [{"id": "CMP-01"}], "flows": [{"id": "SF-01.1", "use_case_id": "UC-01"}],
+                "tdd_traceability": [{"flow_id": "SF-01.1", "component_id": "CMP-01"}], "code_index": {"required": True}}
+    reuse = {"capability": "retry a request", "symbol": "retry_request", "location": "net.py:1", "decision": "reuse"}
+    out = service._validate_indexer({"stories": [{**_story("api"), "reuse": reuse}]}, baseline)
+    assert out["stories"][0]["reuse"]["decision"] == "reuse"
+    with pytest.raises(DridhError) as exc_info:
+        service._validate_indexer({"stories": [{**_story("api"), "reuse": {**reuse, "symbol": "does_not_exist"}}]}, baseline)
+    assert "symbol the code index does not have" in exc_info.value.message
+    create = {"capability": "retry a request", "decision": "create"}
+    with pytest.raises(DridhError) as exc_info:
+        service._validate_indexer({"stories": [{**_story("api"), "reuse": create}]}, baseline)
+    assert "create decision needs a reason" in exc_info.value.message

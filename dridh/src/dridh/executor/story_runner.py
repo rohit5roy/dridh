@@ -452,12 +452,14 @@ class StoryRunner:
     def _engineering(self, path: Path, story: dict[str, Any], changed: list[str], diff: str, stage: str,
                      test: dict[str, Any] | None = None) -> dict[str, Any]:
         """One stage of the engineering checks, with the workspace connection the code index lives in."""
+        from dridh.engineering import exceptions as engineering_exceptions
         from dridh.executor.engineering_checks import run_checks
 
         with self._store() as store:
+            accepted = engineering_exceptions.accepted_map(store.read(), self.workspace.workspace_id)
             outcome = run_checks(store.read(), workspace_id=self.workspace.workspace_id,
                                  project_root=self.workspace.project_root, worktree=path, changed=changed,
-                                 diff_text=diff, story=story, stage=stage, test=test)
+                                 diff_text=diff, story=story, stage=stage, test=test, accepted=accepted)
         return {"findings": outcome.findings, "warnings": outcome.warnings, "checks": outcome.checks}
 
     def _wiremock_exceptions(self, story: dict[str, Any]) -> list[WireMockException]:
