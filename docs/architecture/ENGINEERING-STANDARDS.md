@@ -49,6 +49,11 @@ test-quality warnings and hold automatic release.
 Possible semantic duplication (the same idea written differently), open/closed design, naming, and whether the domain
 model is right. A person decides; Jev may advise and hold work for a person, never pass or fail it.
 
+Jev's advisory review of a feature asks a few typed questions about the integrated diff (are two spans the same
+idea; does an area hide a design concern), at most eight, each with the path it is about. Its answers are kept with the
+feature-wide findings: a raised concern makes the delivery review a warning, not a failure. If Jev is not configured
+or does not answer, delivery continues and says so. Jev can never accept a finding.
+
 ## IDs
 
 `LAY-NN` layer · `AR-NN` architecture rule · `BC-NN` bounded context · `AGG-NN` aggregate · `INV-NN` invariant ·

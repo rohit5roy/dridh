@@ -618,9 +618,22 @@ class DeliveryEngine:
                                   project_root=self.workspace.project_root, root=worktree, changed=changed, rules=rules,
                                   file_components=engineering.get("file_components") or [],
                                   standards=engineering.get("standards") or {}, accepted=accepted)
+        # Jev may advise on possible semantic duplication and design concerns; it can hold work for a person
+        # (a warning), never pass or fail anything. It is asked only when configured.
+        try:
+            from dridh.engineering import review as engineering_review
+            from dridh.jev import providers
+
+            advisory = (engineering_review.run(self.workspace, result, changed)
+                        if providers.status(self.workspace).get("configured") else
+                        {"status": "SKIPPED", "advisory": True, "detail": "Jev is not configured.", "concerns": [], "answers": []})
+        except Exception as exc:  # noqa: BLE001 - advice never stops delivery
+            advisory = {"status": "UNAVAILABLE", "advisory": True, "detail": str(exc)[:300], "concerns": [], "answers": []}
+        result = {**result, "jev": advisory}
         last = order[-1]["story_id"] if order else ""
         if last:
-            self._gate(last, "FEATURE_ENGINEERING", "FAIL" if result["blocking"] else ("WARN" if result["warnings"] else "PASS"),
+            self._gate(last, "FEATURE_ENGINEERING",
+                       "FAIL" if result["blocking"] else ("WARN" if result["warnings"] or advisory.get("concerns") else "PASS"),
                        result, head)
         return {**result, "defined": True, "story_id": last, "head": head}
 

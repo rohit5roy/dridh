@@ -96,7 +96,9 @@ diff once (`dridh/src/dridh/delivery/feature_scan.py`) against the design's engi
   the feature, at the `standards` thresholds.
 
 Each finding has a stable ID (`ENG-...`). A blocking finding without an unexpired exception stops delivery and says
-which one; warnings are recorded in the delivery review. The result is kept in the `FEATURE_ENGINEERING` gate of the
+which one; warnings are recorded in the delivery review. When Jev is configured, it is asked a few typed questions
+about the same diff (possible semantic duplication, design concerns); its answers are advice in that review and can
+hold work for a person, never pass or fail it. The result is kept in the `FEATURE_ENGINEERING` gate of the
 run's last story. A design that predates Standards 2.4.0 defines no rules: the scan reports that and neither passes
 nor blocks.
 
