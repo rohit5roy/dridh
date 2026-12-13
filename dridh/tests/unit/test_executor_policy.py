@@ -170,3 +170,27 @@ def test_wiremock_is_recognised_in_every_spelling():
                              wiremock_exceptions=[WireMockException("X1", "orders-api", "2020-01-01", "team")],
                              today=date(2026, 12, 12))
     assert len(expired["findings"]) == 4 and "expired on 2020-01-01" in expired["findings"][0]
+
+
+def test_an_approved_exception_reads_the_whole_file_not_only_the_edit():
+    """The exception is for a dependency, not for one line: a file that stubs payments-gateway far from the edit
+    allows a new WireMockServer there too."""
+    today = date(2026, 12, 12)
+    edit = "+++ b/src/test/java/OrderTest.java\n+  private WireMockServer server = new WireMockServer(8089);\n"
+    far = "\n".join(["public class OrderTest {", "  // setup", "  // ...", "  // ...", "  // ...",
+                     "  // it stubs payments-gateway", "}", "",
+                     "// eight lines later the edit still belongs to the same file",
+                     "// ...", "// ...", "// ...", "// ...", "// ...", "// ...", "// ..."])
+    exception = WireMockException("X1", "payments-gateway", "2099-01-01", "team-payments")
+    allowed = scan_new_mocks(edit, wiremock_exceptions=[exception], file_texts={"src/test/java/OrderTest.java": far}, today=today)
+    assert allowed["findings"] == []
+    assert allowed["wiremock_allowed"] == [{"line": "private WireMockServer server = new WireMockServer(8089);",
+                                             "test_phase_id": "X1", "dependency": "payments-gateway", "expires": "2099-01-01"}]
+
+    silent = scan_new_mocks(edit, wiremock_exceptions=[exception],
+                            file_texts={"src/test/java/OrderTest.java": "public class OrderTest {\n}\n"}, today=today)
+    assert len(silent["findings"]) == 1 and "no approved WIREMOCK_EXCEPTION" in silent["findings"][0]
+
+    expired = WireMockException("X1", "payments-gateway", "2020-01-01", "team-payments")
+    late = scan_new_mocks(edit, wiremock_exceptions=[expired], file_texts={"src/test/java/OrderTest.java": far}, today=today)
+    assert len(late["findings"]) == 1 and "expired on 2020-01-01" in late["findings"][0]

@@ -193,3 +193,47 @@ def test_java_dependencies_are_checked_against_the_rules(project):
         outcome = run_checks(store.read(), workspace_id=info.workspace_id, project_root=root, worktree=root,
                              changed=["src/Sender.java"], diff_text=_diff("src/Sender.java", 1, 4), story=story, stage="pre")
     assert any("AR-01" in item for item in outcome.findings), outcome.checks
+
+
+def test_an_interface_contract_is_one_test_naming_both(tmp_path):
+    from dridh.executor.engineering_checks import _prove_pair
+
+    both = {"passed": True, "test_results": [
+        {"name": "test_if_01_notifier_on_cmp_01", "passed": True, "skipped": False},
+        {"name": "test_if_01_contract", "passed": True, "skipped": False},
+        {"name": "test_notifier_on_cmp_01", "passed": True, "skipped": False}]}
+    assert _prove_pair("IF-01", "CMP-01", both, tmp_path)["proven"] is True
+
+    split = {"passed": True, "test_results": [
+        {"name": "test_if_01_contract", "passed": True, "skipped": False},
+        {"name": "test_notifier_on_cmp_01", "passed": True, "skipped": False}]}
+    proof = _prove_pair("IF-01", "CMP-01", split, tmp_path)
+    assert not proof["proven"] and proof["reason"] == "no single test names both"
+
+    for bad in ({"name": "test_if_01_cmp_01", "passed": False, "skipped": False},
+                {"name": "test_if_01_cmp_01", "passed": True, "skipped": True}):
+        proof = _prove_pair("IF-01", "CMP-01", {"passed": True, "test_results": [bad]}, tmp_path)
+        assert not proof["proven"] and proof["reason"] == "the test naming both failed or was skipped"
+
+    folder = tmp_path / "static"
+    (folder / "tests").mkdir(parents=True)
+    (folder / "tests" / "test_contract.py").write_text("def test_if_01_on_cmp_01():\n    assert True\n")
+    assert _prove_pair("IF-01", "CMP-01", {"passed": True}, folder)["proven"] is True
+    (folder / "tests" / "test_contract.py").write_text("def test_if_01():\n    assert True\n")
+    assert _prove_pair("IF-01", "CMP-01", {"passed": True}, folder)["reason"] == "no test file names both"
+    (folder / "tests" / "test_contract.py").write_text("def test_if_01_on_cmp_01():\n    assert True\n")
+    assert _prove_pair("IF-01", "CMP-01", {"passed": False}, folder)["reason"] == "the suite did not pass cleanly"
+
+
+def test_an_interface_finding_says_no_single_test_names_both(project):
+    info, root = project
+    (root / "src" / "plain.py").write_text("def add(a, b):\n    return a + b\n")
+    rules = _rules(interfaces=[{"interface_id": "IF-01", "port": "Notifier", "implementations": ["CMP-01"],
+                                "contract_suite": "tests/contract/test_notifier.py"}])
+    story = _story(rules=rules, interfaces=["IF-01"])
+    test = {"passed": True, "test_results": [{"name": "test_if_01_contract", "passed": True, "skipped": False},
+                                             {"name": "test_notifier_on_cmp_01", "passed": True, "skipped": False}]}
+    with StateStore(info.state_db, info.workspace_id) as store:
+        outcome = run_checks(store.read(), workspace_id=info.workspace_id, project_root=root, worktree=root,
+                             changed=["src/plain.py"], diff_text=_diff("src/plain.py", 1, 2), story=story, stage="post", test=test)
+    assert any("IF-01 on CMP-01: no single test names both" in item for item in outcome.findings), outcome.findings

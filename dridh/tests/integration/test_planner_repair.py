@@ -129,3 +129,27 @@ def test_a_wrong_confirmation_is_refused_and_the_digest_tracks_plan_definitions(
     payload["indexer"]["stories"][0]["title"] = "A different story"
     service._save(payload)
     assert service.plan_definition_digest(session_id) != first
+
+
+class MissingReuseRunner(ScriptedPlannerRunner):
+    """The first Indexer reply leaves out one story's reuse assessment; the repair asks for it."""
+
+    def run_sync(self, **kwargs):
+        self.calls.append(kwargs)
+        self.first_prompt = self.first_prompt or kwargs["prompt"]
+        reply = _valid_indexer_reply(self.first_prompt)
+        if len(self.calls) == 1:
+            reply["stories"][0].pop("reuse")
+        return SimpleNamespace(text=json.dumps(reply), session_id="ses_planner0001")
+
+
+def test_a_story_without_a_reuse_assessment_is_repaired_not_crashed(tmp_path):
+    """Reuse is a planning output, required whatever the design's version: this design predates Standards 2.4.0
+    (the fixture TDD has no engineering rules), and a missing assessment still goes through the repair path."""
+    runner = MissingReuseRunner(bad_replies=0)
+    service, designer_session = _service(tmp_path, runner)
+    started = service.start(designer_session, model="m")
+    assert started["status"] == "INQUIRY" and len(runner.calls) == 2
+    assert "Every story records a reuse assessment" in runner.calls[1]["prompt"]
+    history = service._load(started["session_id"])["repair_history"]
+    assert [entry["agent"] for entry in history] == ["dridh/workers/planner-indexer"]

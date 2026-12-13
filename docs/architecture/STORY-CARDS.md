@@ -64,7 +64,7 @@ literal base directory, which can only report more overlap, never less.
 
 ## The reuse assessment and the engineering rules
 
-A story card carries a reuse assessment made before its todos were written: the capability searched for in Code
+A story card carries a reuse assessment made before its todos were written (required whatever the design's Standards version: it is a planning output, independent of the design): the capability searched for in Code
 Reacher, the existing symbol and location, the decision (`reuse`, `extend` or `create`), the reason and any related
 stories. A `create` beside a strongly matching symbol is marked for attention, and it needs a reason. The card also
 carries its component's layer and bounded context, the allowed and forbidden dependency rules that touch it, and the

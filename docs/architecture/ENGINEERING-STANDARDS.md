@@ -23,6 +23,10 @@ rule naming existing components and layers, allowed edges not pointing outward w
 invariant owned by exactly one aggregate, every interface naming its suite. An inconsistent design is refused before a
 person approves it.
 
+The Planner's reuse assessment per story is required whatever the design's version: it is a planning output (what
+Code Reacher already has), not a design rule, so a feature whose design predates 2.4.0 still gets one per story. A
+missing assessment goes back to the Planner's worker through the repair path with a clear message.
+
 ## What each group checks
 
 ### Enforced (a story fails)

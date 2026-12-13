@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from dridh.common.errors import DridhError
 from dridh.config.dridh_yaml import ExecutionConfig
 from dridh.executor.flow_coverage import check_report, prove, unproven_claims
-from dridh.executor.policy import WireMockException, detect_test_command, run_test_command, scan_new_mocks, skipped_tests, test_quality_warnings
+from dridh.executor.policy import WireMockException, detect_test_command, run_test_command, scan_new_mocks, skipped_tests, test_quality_warnings, wiremock_added_files
 from dridh.integrations.opencode import AgentErrorCode, AgentRunError
 from dridh.orchestration.output import extract_json_object
 from dridh.orchestration.roster import parse_worker_result, paths_within
@@ -366,7 +366,15 @@ class StoryRunner:
         if outside:
             findings.append(f"Files outside the story's ownership were changed: {', '.join(outside[:5])}.")
         diff = await asyncio.to_thread(git, "diff", "--cached", "HEAD", cwd=path)
-        scan = scan_new_mocks(diff, wiremock_exceptions=self._wiremock_exceptions(story))
+        # A WireMock exception approves a dependency for the whole file, so the file's real text is read from the
+        # worktree (the diff only carries the context lines); a deleted or unreadable file falls back to the diff.
+        texts = {}
+        for relative in wiremock_added_files(diff):
+            try:
+                texts[relative] = (path / relative).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+        scan = scan_new_mocks(diff, wiremock_exceptions=self._wiremock_exceptions(story), file_texts=texts)
         mocks = scan["findings"]
         if mocks:
             findings.append(f"New mocks are not allowed (use real dependencies): {mocks[0]}")

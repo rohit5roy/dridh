@@ -175,10 +175,11 @@ def _added_code_lines(diff_text: str) -> Iterator[tuple[str | None, str]]:
 
 
 def scan_new_mocks(diff_text: str, *, wiremock_exceptions: Sequence[WireMockException] = (),
-                   today: date | None = None) -> dict[str, Any]:
+                   today: date | None = None, file_texts: dict[str, str] | None = None) -> dict[str, Any]:
     """Added code lines that introduce a mock, stub or fake dependency, and the WireMock lines an approved,
     unexpired exception allowed. An exception approves a dependency for a whole file: the import, the server setup
-    and the stubs all count, matched against everything the file shows (context and added lines)."""
+    and the stubs all count, matched against everything the file shows. ``file_texts`` is the file as it is in the
+    worktree (the diff only carries context lines); when a file cannot be read, the diff text is the fallback."""
     today = today or date.today()
     added = list(_added_code_lines(diff_text))
     whole: dict[str | None, list[str]] = {}
@@ -191,7 +192,8 @@ def scan_new_mocks(diff_text: str, *, wiremock_exceptions: Sequence[WireMockExce
             whole.setdefault(path, []).append(raw[1:])
     live_by_file = {}
     for name, lines in whole.items():
-        text = "\n".join(lines)
+        text = (file_texts or {}).get(name) if name is not None else None
+        text = text if text is not None else "\n".join(lines)
         named = [e for e in wiremock_exceptions if e.dependency and _names_line(text, e.dependency)]
         if named:
             live_by_file[name] = {"live": [e for e in named if e.active(today)], "named": named}
@@ -218,6 +220,11 @@ def scan_new_mocks(diff_text: str, *, wiremock_exceptions: Sequence[WireMockExce
         if any(p.search(cleaned) for p in MOCK_PATTERNS):
             findings.append(text.strip()[:160])
     return {"findings": findings, "wiremock_allowed": allowed}
+
+
+def wiremock_added_files(diff_text: str) -> list[str]:
+    """The files whose added code lines mention WireMock: the ones whose whole text an exception check must read."""
+    return sorted({path for path, text in _added_code_lines(diff_text) if path and WIREMOCK.search(text)})
 
 
 def new_mocks(diff_text: str) -> list[str]:
