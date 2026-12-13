@@ -10,6 +10,9 @@ from __future__ import annotations
 import re
 import shlex
 import time
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -101,20 +104,132 @@ def per_test_results(output: str, root: Path, since: float) -> list[dict[str, An
 
 
 MOCK_PATTERNS = (
-    re.compile(r"\bunittest\.mock\b|\bMagicMock\b|\bmock\.patch\b|\bmonkeypatch\b|\bpytest_mock\b|\bmocker\b"),
+    re.compile(r"\bunittest\.mock\b|\bMagicMock\b|\bmock\.patch\b|\bmonkeypatch\.\w+|\bpytest_mock\b|\bmocker\b"),
     re.compile(r"\bjest\.(?:mock|fn|spyOn)\b|\bsinon\.(?:stub|mock|spy)\b|\bvi\.(?:mock|fn)\b"),
     re.compile(r"\bMockito\b|@Mock\b|@MockBean\b|\bmock\("),
-    re.compile(r"\bWireMock\b|\bgomock\b|\bhttpmock\b"),
+    re.compile(r"\bgomock\b|\bhttpmock\b"),
 )
+# WireMock is judged apart: an approved WIREMOCK_EXCEPTION test phase may allow it for a named dependency.
+WIREMOCK = re.compile(r"wiremock", re.IGNORECASE)  # WireMock, WireMockServer, @WireMockTest, the wiremock import
+# Changing the environment or the directory is not faking a dependency; patching code still is.
+ALLOWED_MONKEYPATCH = re.compile(r"\bmonkeypatch\.(?:setenv|delenv|chdir)\b")
+_COMMENT_ONLY = re.compile(r"^\s*(?:#|//|/\*|\*(?!/)|<!--)")
+_TRIPLE = re.compile(r'"""|\'\'\'')
+_BLOCK_OPEN, _BLOCK_CLOSE = "/*", "*/"
+
+
+@dataclass(frozen=True)
+class WireMockException:
+    """An approved Table 15 WIREMOCK_EXCEPTION, as its environment text documents it."""
+    test_phase_id: str
+    dependency: str
+    expires: str  # ISO date (YYYY-MM-DD); anything else is treated as expired
+    owner: str = ""
+    contract: str = ""
+
+    def active(self, today: date) -> bool:
+        try:
+            return date.fromisoformat(self.expires[:10]) >= today
+        except ValueError:
+            return False
+
+
+def _names_line(line: str, dependency: str) -> bool:
+    """Whether a line is about ``dependency``: its most specific word (``orders-api`` -> ``orders``) appears in it."""
+    words = [w for w in re.split(r"[^a-z0-9]+", dependency.lower()) if w]
+    return bool(words) and max(words, key=len) in line.lower()
+
+
+def _added_code_lines(diff_text: str) -> Iterator[tuple[str | None, str]]:
+    """Added lines that are code: pure comments, block comments and docstrings are left out (per file), so a comment
+    that merely mentions a mock is never a finding."""
+    path: str | None = None
+    doc: str | None = None  # the open docstring marker, if any
+    block = False
+    for raw in diff_text.splitlines():
+        if raw.startswith("+++ "):
+            name = raw[4:].strip()
+            path, doc, block = (name[2:] if name.startswith("b/") else name), None, False
+            continue
+        if not raw.startswith("+") or raw.startswith("+++"):
+            continue
+        text = raw[1:]
+        stripped = text.strip()
+        if doc:
+            if stripped.count(doc) % 2 == 1:
+                doc = None
+            continue
+        if block:
+            if _BLOCK_CLOSE in stripped:
+                block = False
+            continue
+        if _COMMENT_ONLY.match(stripped):
+            continue
+        marker = next((m for m in ('"""', "'''") if stripped.count(m) % 2 == 1), None)
+        if marker:
+            doc = marker
+            continue
+        if _BLOCK_OPEN in stripped and _BLOCK_CLOSE not in stripped:
+            block = True
+        yield path, text
+
+
+def scan_new_mocks(diff_text: str, *, wiremock_exceptions: Sequence[WireMockException] = (),
+                   today: date | None = None, file_texts: dict[str, str] | None = None) -> dict[str, Any]:
+    """Added code lines that introduce a mock, stub or fake dependency, and the WireMock lines an approved,
+    unexpired exception allowed. An exception approves a dependency for a whole file: the import, the server setup
+    and the stubs all count, matched against everything the file shows. ``file_texts`` is the file as it is in the
+    worktree (the diff only carries context lines); when a file cannot be read, the diff text is the fallback."""
+    today = today or date.today()
+    added = list(_added_code_lines(diff_text))
+    whole: dict[str | None, list[str]] = {}
+    path: str | None = None
+    for raw in diff_text.splitlines():
+        if raw.startswith("+++ "):
+            name = raw[4:].strip()
+            path = name[2:] if name.startswith("b/") else name
+        elif path and raw[:1] in ("+", " "):
+            whole.setdefault(path, []).append(raw[1:])
+    live_by_file = {}
+    for name, lines in whole.items():
+        text = (file_texts or {}).get(name) if name is not None else None
+        text = text if text is not None else "\n".join(lines)
+        named = [e for e in wiremock_exceptions if e.dependency and _names_line(text, e.dependency)]
+        if named:
+            live_by_file[name] = {"live": [e for e in named if e.active(today)], "named": named}
+    findings: list[str] = []
+    allowed: list[dict[str, str]] = []
+    for name, text in added:
+        if WIREMOCK.search(text):
+            exceptions = live_by_file.get(name) or {"live": [], "named": []}
+            if exceptions["live"]:
+                chosen = exceptions["live"][0]
+                allowed.append({"line": text.strip()[:160], "test_phase_id": chosen.test_phase_id,
+                                "dependency": chosen.dependency, "expires": chosen.expires})
+                continue
+            if exceptions["named"]:
+                expired = exceptions["named"][0]
+                findings.append(f"{text.strip()[:120]} (WireMock: the WIREMOCK_EXCEPTION for {expired.dependency} "
+                                f"expired on {expired.expires})")
+            else:
+                known = ", ".join(sorted({e.dependency for e in wiremock_exceptions})) or "none"
+                findings.append(f"{text.strip()[:120]} (WireMock: no approved WIREMOCK_EXCEPTION names this file's "
+                                f"dependency; approved: {known})")
+            continue
+        cleaned = ALLOWED_MONKEYPATCH.sub("", text)
+        if any(p.search(cleaned) for p in MOCK_PATTERNS):
+            findings.append(text.strip()[:160])
+    return {"findings": findings, "wiremock_allowed": allowed}
+
+
+def wiremock_added_files(diff_text: str) -> list[str]:
+    """The files whose added code lines mention WireMock: the ones whose whole text an exception check must read."""
+    return sorted({path for path, text in _added_code_lines(diff_text) if path and WIREMOCK.search(text)})
 
 
 def new_mocks(diff_text: str) -> list[str]:
-    """Added lines in a unified diff that introduce a mock, stub or fake dependency."""
-    found: list[str] = []
-    for line in diff_text.splitlines():
-        if line.startswith("+") and not line.startswith("+++") and any(p.search(line) for p in MOCK_PATTERNS):
-            found.append(line[1:].strip()[:160])
-    return found
+    """Added lines in a unified diff that introduce a mock, stub or fake dependency (no WireMock exception)."""
+    return scan_new_mocks(diff_text)["findings"]
 
 
 _SKIPPED = (re.compile(r"\bOK \((?:[^)]*?)skipped=(\d+)"), re.compile(r"FAILED \((?:[^)]*?)skipped=(\d+)"),  # unittest

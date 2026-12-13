@@ -13,7 +13,7 @@ def _story(key: str, deps: list[str]) -> dict:
     return {"key": key, "component_id": "CMP-01", "phase": 1, "title": f"Story {key}", "description": "Do it.",
             "use_case_ids": ["UC-01"], "flow_ids": ["SF-01.1"], "todos": ["build"], "acceptance_criteria": ["works"],
             "definition_of_done": ["tests pass"], "dependencies": deps, "dependency_rationale": {d: "needs it" for d in deps},
-            "file_ownership": [f"src/{key}.py"], "resource_ownership": [], "infrastructure": False, "infrastructure_rationale": ""}
+            "file_ownership": [f"src/{key}.py"], "resource_ownership": [], "reuse": {"capability": "the story's own new behaviour", "decision": "create", "reason": "No existing symbol implements it."}, "infrastructure": False, "infrastructure_rationale": ""}
 
 
 def test_a_story_that_unlocks_another_renders_a_valid_phase_file(tmp_path: Path) -> None:

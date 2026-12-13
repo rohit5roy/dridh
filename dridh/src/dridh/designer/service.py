@@ -89,6 +89,13 @@ DEFAULT_SECTIONS = {
     "api_design": "N/A — no API design was evidenced. Confirm this with the relevant owner before approval.",
     "events": "N/A — no event change was evidenced. Confirm this with the relevant owner before approval.",
     "data_model": "OPEN — document the persistence model, identifiers, constraints, indexes, retention and recovery.",
+    # Standards 2.4.0: when these are not defined, every check that needs them says so; none passes silently.
+    "architecture_rules": "N/A — no layers or component dependencies were stated; the architecture checks report 'not defined in the design'.",
+    "bounded_contexts": "N/A — no bounded contexts were stated; the context checks report 'not defined in the design'.",
+    "domain_model": "N/A — no aggregates or invariants were stated; the invariant checks report 'not defined in the design'.",
+    "interfaces": "N/A — no interface with several implementations was stated; the contract checks report 'not defined in the design'.",
+    "glossary": "N/A — no domain terms needed defining.",
+    "engineering_standards": "N/A — the project defaults in `dridh.yaml` (`standards:`) are used.",
     "quality_approach": "OPEN — align the QA strategy to each approved success, alternate, exception and boundary flow.",
     "cost": "OPEN — estimate material infrastructure/vendor/operating cost and state all assumptions.",
     "security_privacy": "OPEN — record trust boundaries, authentication, authorisation, secret handling, encryption, privacy and threat controls.",
@@ -898,6 +905,12 @@ class DesignerService:
             "API Design": ["api_design"],
             "Events": ["events"],
             "Data Model": ["data_model"],
+            "Architecture Rules": ["architecture_rules"],
+            "Bounded Contexts": ["bounded_contexts"],
+            "Domain Model": ["domain_model"],
+            "Interfaces": ["interfaces"],
+            "Glossary": ["glossary"],
+            "Engineering Standards": ["engineering_standards"],
             "Quality Approach": ["quality_approach"],
             "Well-Architected Considerations": ["cost", "security_privacy"],
             "Expected Level of Effort": ["effort"],
@@ -944,6 +957,9 @@ class DesignerService:
             "dridh/workers/designer-doc-generator",
             "Generate a complete technical design proposal from the approved Use Case baseline and technical inquiry. "
             "Return JSON only with sections (object mapping section keys to concise Markdown text), components, decisions, risks and traceability. "
+            "When they matter, the sections Architecture Rules, Bounded Contexts, Domain Model, Interfaces, Glossary and Engineering Standards hold the "
+            "engineering rules in the exact table shapes of TABLE-STANDARDS.md section 7.1; for an existing codebase describe layers and dependencies "
+            "from code_reacher evidence, and never invent them (mark OPEN and ask instead). "
             "Never invent codebase facts: mark missing evidence OPEN and request confirmation. Preserve every approved Use Case and flow. "
             "Component items: key,name,status(EXISTING/NEW),responsibility,owner,inputs_outputs,dependencies,use_case_ids,flow_ids. "
             "Decision items: key,title,context,decision,alternatives,rationale,consequences,reversibility,evidence,component_keys,related_ids. "
@@ -996,8 +1012,15 @@ class DesignerService:
                 validation = validate_tdd(document, file=target.name)
                 if not validation.ok:
                     raise DridhError(ErrorCode.VALIDATION_FAILED, "Generated TDD failed deterministic validation.", details=tuple(validation.errors[:20]))
-                # Verify Table 13 covers every approved Use Case/flow before recording the revision.
+                # Verify Table 13 covers every approved Use Case/flow before recording the revision, and that the
+                # engineering rules (Standards 2.4.0) agree with each other and with the design's components.
                 tdd_model = validated_tdd_model(document, target.name)
+                from dridh.engineering import design_findings, parse_rules
+
+                engineering = design_findings(parse_rules(document), {item.component_id for item in tdd_model.components})
+                if engineering:
+                    raise DridhError(ErrorCode.VALIDATION_FAILED, "Generated TDD failed deterministic validation.",
+                                     details=tuple(f"{finding.rule}: {finding.message}" for finding in engineering[:20]))
                 revision, _ = DocumentRepository(connection, self.workspace.workspace_id).record_revision(
                     relative_path=target_rel,
                     document_type="tdd",

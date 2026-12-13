@@ -440,6 +440,33 @@ class ResearchConfig(BaseModel):
     mcp: ResearchMcpConfig = Field(default_factory=ResearchMcpConfig)
 
 
+class StandardsConfig(BaseModel):
+    """The project's engineering standards (ENGINEERING-STANDARDS.md): thresholds for what Dridh measures, and the
+    style the project writes in. The Technical Design may override them per feature; a panel shows which is in force."""
+    model_config = ConfigDict(extra="forbid")
+
+    style: Literal["object_oriented", "functional", "mixed"] = "mixed"
+    duplicate_blocking: float = Field(default=0.95, ge=0.9, le=1.0)   # token similarity that fails a story
+    duplicate_warning: float = Field(default=0.9, ge=0.5, le=0.99)     # below it, nothing is reported
+    max_function_lines: int = Field(default=80, ge=10, le=2000)
+    max_class_lines: int = Field(default=400, ge=20, le=10_000)
+    max_methods_per_class: int = Field(default=15, ge=1, le=200)
+    max_methods_per_interface: int = Field(default=10, ge=1, le=100)
+    max_outgoing_calls: int = Field(default=25, ge=1, le=500)
+
+    @model_validator(mode="after")
+    def _warning_below_blocking(self) -> StandardsConfig:
+        if self.duplicate_warning >= self.duplicate_blocking:
+            raise ValueError("standards.duplicate_warning must be below standards.duplicate_blocking")
+        return self
+
+    def thresholds(self) -> dict[str, float]:
+        return {"max_function_lines": self.max_function_lines, "max_class_lines": self.max_class_lines,
+                "max_methods_per_class": self.max_methods_per_class,
+                "max_methods_per_interface": self.max_methods_per_interface,
+                "max_outgoing_calls": self.max_outgoing_calls}
+
+
 class DridhConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -454,6 +481,7 @@ class DridhConfig(BaseModel):
     workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
     repositories: list[RepositoryConfig] = Field(default_factory=list)
     research: ResearchConfig = Field(default_factory=ResearchConfig)
+    standards: StandardsConfig = Field(default_factory=StandardsConfig)
 
     @model_validator(mode="after")
     def _automation_requirements(self) -> DridhConfig:

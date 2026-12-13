@@ -450,6 +450,23 @@ def _add_first_operation_23(connection: sqlite3.Connection) -> None:
     connection.execute("UPDATE research_execution SET first_operation_at=created_at WHERE first_operation_at IS NULL")
 
 
+def _rebuild_story_gate_24(connection: sqlite3.Connection) -> None:
+    """23 → 24: ``story_gate`` may record the feature-wide engineering scan (FEATURE_ENGINEERING). SQLite cannot
+    change a CHECK in place, so the table is rebuilt with exactly the statement a new workspace runs: rows copied
+    aside, the table dropped and created again, the rows copied back unchanged."""
+    from dridh.state.store import schema_statement
+
+    table = schema_statement("story_gate")
+    before = connection.execute("SELECT count(*) FROM story_gate").fetchone()[0]
+    connection.execute("CREATE TEMP TABLE story_gate_copy AS SELECT * FROM story_gate")
+    connection.execute("DROP TABLE story_gate")
+    connection.execute(table)
+    connection.execute("INSERT INTO story_gate SELECT * FROM story_gate_copy")
+    connection.execute("DROP TABLE story_gate_copy")
+    if connection.execute("SELECT count(*) FROM story_gate").fetchone()[0] != before:
+        raise DridhError(ErrorCode.STATE_CORRUPT, "Story gates were not all carried over; nothing was changed.")
+
+
 def _register() -> None:
     from dridh.research.schema import RESEARCH_STATEMENTS
 
@@ -457,6 +474,7 @@ def _register() -> None:
     STEPS[20] = _rebuild_human_decision
     STEPS[21] = _rebuild_research_22  # 21 → 22: the brief, MCP and browser evidence, reports
     STEPS[22] = _add_first_operation_23  # 22 → 23: when each research turn's first operation came
+    STEPS[23] = _rebuild_story_gate_24  # 23 → 24: the feature-wide engineering gate
 
 
 _register()

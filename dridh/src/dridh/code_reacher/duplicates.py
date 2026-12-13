@@ -66,8 +66,12 @@ def code_graph(connection: sqlite3.Connection, workspace_id: str, project_root: 
 
 
 def near_duplicates(connection: sqlite3.Connection, workspace_id: str, project_root: Path, root: Path, path: str, text: str,
-                    *, threshold: float = THRESHOLD, limit: int = 10) -> list[dict[str, Any]]:
-    """Indexed entities elsewhere whose code is near-identical to ``text`` (a captured span of ``path``)."""
+                    *, threshold: float = THRESHOLD, limit: int = 10, exclude_same_file: bool = True,
+                    exclude_types: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """Indexed entities whose code is near-identical to ``text`` (a span of ``path``).
+
+    ``exclude_same_file`` is on for research (a copy in the same file is not a second source). The Executor's
+    duplicate check turns it off: a helper copied twice into one file is exactly what it must find."""
     run_id = _run(connection, workspace_id, project_root, root)
     wanted = tokens(text)
     if run_id is None or len(wanted) < _MIN_TOKENS:
@@ -77,8 +81,9 @@ def near_duplicates(connection: sqlite3.Connection, workspace_id: str, project_r
     cache: dict[str, list[str]] = {}
     for file_path, qualified, first, last in connection.execute(
             "SELECT f.path, e.qualified_name, e.start_line, e.end_line FROM code_entity e JOIN code_file f ON f.id = e.file_id "
-            "WHERE f.index_run_id=? AND f.path<>? AND (e.end_line - e.start_line + 1) BETWEEN ? AND ?",
-            (run_id, path, max(1, int(span * 0.6)), int(span * 1.6) + 1)):
+            "WHERE f.index_run_id=? AND (? OR f.path<>?) AND (e.end_line - e.start_line + 1) BETWEEN ? AND ?"
+            + (f" AND e.entity_type NOT IN ({', '.join('?' for _ in exclude_types)})" if exclude_types else ""),
+            (run_id, 0 if exclude_same_file else 1, path, max(1, int(span * 0.6)), int(span * 1.6) + 1, *exclude_types)):
         if file_path not in cache:
             try:
                 cache[file_path] = (Path(root) / file_path).read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)

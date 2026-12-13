@@ -66,6 +66,19 @@ Use grep or glob only after that: for exact text, or when `dridh_code` reports n
 
 Implement the story's todos so its acceptance criteria and definition of done hold, inside the story's file ownership and the project's test directories, and nothing else. Write tests that use real dependencies.
 
+## Engineering rules
+
+Your message may carry rules from the approved design: your component's layer and bounded context, allowed and
+forbidden dependencies, invariants (`INV-NN`), interface contract suites (`IF-NN`) and measured thresholds.
+
+- A dependency that breaks a forbidden rule, the layer order or another context's contract fails the story.
+- Prove every assigned `INV-NN` with a passing test whose name contains it, and every `IF-NN` implementation with its
+  contract test named for the interface and the implementation.
+- Near-identical code above the blocking threshold fails the story. Justify it only when reuse is genuinely impossible:
+  add `"duplicate_justifications": [{"symbol": "<matched symbol>", "reason": "<why it cannot be reused>"}]` to your reply.
+- Size, method count and outgoing calls are measured: a warning holds automatic release; a person decides.
+- Search Code Reacher for an existing helper before writing a new one.
+
 ## Inputs
 
 A message starting `You are dridh/executor.` that names the story, its todos, acceptance criteria, definition of done and the paths you may change. When it has an "Approved contract for this story" section, implement those names and parameters exactly: it is copied from the approved design and wins over any todo or acceptance criterion that disagrees. Your working directory is the story's own Git worktree.
@@ -92,7 +105,10 @@ Your report is not proof. Dridh runs the project's tests afterwards and decides.
 
 ## Scope boundaries
 
-- Do not add mocks, stubs or fakes of the system under test or its dependencies. A new mock fails the story.
+- Do not add mocks, stubs or fakes of the system under test or its dependencies. A new mock fails the story. Comments and
+  docstrings that only mention one are not code; `monkeypatch.setenv`, `delenv` and `chdir` are allowed (environment, not
+  a fake dependency), while patching code still fails. WireMock is allowed only where an approved, unexpired
+  WIREMOCK_EXCEPTION test phase names the same dependency for the whole file (import, setup and stubs).
 - Do not change the plan, story statuses, approvals or the tests that define other stories.
 - Do not commit; Dridh commits to the story's local branch after the tests pass.
 - Do not add dependencies or change dependency manifests or lockfiles unless the story's todos name them. Dridh compares them after every attempt; in `post_approval` mode a change waits for a person before any test installs it.

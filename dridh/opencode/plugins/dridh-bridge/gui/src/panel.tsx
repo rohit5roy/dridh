@@ -4,6 +4,7 @@
  * matches OpenCode in light and dark mode. Diagrams in documents are drawn by the app's Markdown renderer.
  */
 import { addFlags as evaluatorFlags, baseFlags, shownPath as evaluatorPath, SYSTEMONE_PATH } from "./evaluator.ts"
+import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, exceptionLine, groupSummary, shownFindings } from "../../src/engineering-view.ts"
 import type { IpcClient, MountedSession, Persisted, SessionScreen, SetupContext } from "@opencode/plugin/gui"
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js"
 import { besideAnchor, type Challenge, type Failure, failure, isRepositoryUrl, readReply } from "./commands.ts"
@@ -272,6 +273,10 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
 
       <Show when={props.state.delivery}>
         <Delivery env={props.env} project={props.project} delivery={props.state.delivery} />
+      </Show>
+
+      <Show when={props.state.engineering}>
+        <Engineering env={props.env} project={props.project} engineering={props.state.engineering} />
       </Show>
 
       <Show when={props.state.automation && (props.state.automation.mode !== "manual" || props.state.automation.open > 0)}>
@@ -1598,6 +1603,146 @@ function Automation(props: { automation: Json }) {
     </section>
   )
 }
+
+/** The engineering checks of the latest run: the rules in force, the feature-wide findings, and each story's card
+ *  grouped as enforced, measured and reviewed (at most three findings each, the rest in the lot's detail view). */
+function Engineering(props: { env: Env; project: string; engineering: Json }) {
+  const e = () => props.engineering
+  const [rulesOpen, setRulesOpen] = createSignal(false)
+  const accept = (finding: Json) => props.env.ctx.dialogs.open((dialog) => (
+    <EngineeringExceptionDialog env={props.env} project={props.project} finding={finding} close={() => dialog.close()} done={async () => {}} />
+  ))
+  return (
+    <section class="dridh-card dridh-stack dridh-stack--tight" aria-labelledby="dridh-engineering">
+      <div class="dridh-card__head">
+        <h2 class="dridh-h2" id="dridh-engineering">Engineering</h2>
+        <button type="button" class="dridh-choice" onClick={() => setRulesOpen((v) => !v)}>{rulesOpen() ? "Hide rules" : "Rules in force"}</button>
+      </div>
+      <Show when={emptyState(e())}>{(line: () => string) => <p class="dridh-muted dridh-small">{line()}</p>}</Show>
+      <Show when={rulesOpen()}>
+        <div class="dridh-small">
+          <For each={Object.entries(e().thresholds ?? {})}>{([key, value]: [string, Json]) => (
+            <div class="dridh-mono">{key} {String(value.value)} <span class="dridh-muted">from {value.source}</span></div>)}</For>
+          <p class="dridh-muted">Layers: {(e().architecture?.layers ?? []).map((l: Json) => `${l.order} ${l.name}`).join(" → ") || "none defined"}
+            {" · contexts: "}{(e().architecture?.contexts ?? []).map((c: Json) => `${c.id}${c.contract ? ` (${c.contract})` : ""}`).join(", ") || "none"}</p>
+          <p class="dridh-muted">Change them in <code>dridh.yaml</code> (<code>standards:</code>) or the design's Engineering Standards; the panels do not edit them.</p>
+        </div>
+      </Show>
+      <Show when={e().delivery}>
+        <p class="dridh-small"><strong>Feature-wide:</strong> {e().delivery.blocking} blocking · {e().delivery.warnings} warnings</p>
+        <For each={blockingFirst(e().delivery.findings ?? []).slice(0, 5)}>{(f: Json) => (
+          <div class="dridh-small">
+            <span class={`dridh-pill dridh-pill--${f.blocking ? "danger" : "attention"}`}>{f.blocking ? "blocking" : "warning"}</span>
+            {" "}<code>{f.id}</code> {f.rule} · {String(f.message).slice(0, 160)} <span class="dridh-muted">{f.path}</span>
+            <Show when={f.exception} fallback={<Show when={f.blocking}><button type="button" class="dridh-choice" onClick={() => accept(f)}>Accept…</button></Show>}>
+              <div class="dridh-muted">{exceptionLine(f.exception)}</div>
+            </Show>
+          </div>)}</For>
+      </Show>
+      <For each={e().stories ?? []}>{(s: Json) => (
+        <div class="dridh-small">
+          <strong>{s.story_id}</strong>
+          <Show when={s.reuse}><span class="dridh-muted">{` · reuse ${s.reuse.decision}: ${s.reuse.capability}`}{s.reuse.symbol ? ` (${s.reuse.symbol})` : ""}{s.reuse.reason ? ` — ${s.reuse.reason}` : ""}</span></Show>
+          <Show when={s.reuse?.decision === "create" && s.reuse?.symbol}><span class="dridh-pill dridh-pill--attention">needs attention</span></Show>
+          <For each={[...GROUP_ORDER]}>{(group: string) => (
+            <Show when={group !== "reviewed" && (s.engineering?.groups?.[group] ?? []).length}>
+              <div class="dridh-muted">{groupSummary({ [group]: s.engineering?.counts?.[group] ?? "" })}</div>
+              <For each={s.engineering.groups[group]}>{(check: Json) => (
+                <>
+                  <div>{check.check} · {checkLabel(check.state)}{check.reason ? ` · ${String(check.reason).slice(0, 120)}` : ""}</div>
+                  <For each={shownFindings(check.findings ?? []).shown}>{(f: string) => <div class="dridh-muted dridh-mono">{String(f).slice(0, 140)}</div>}</For>
+                  <Show when={shownFindings(check.findings ?? []).more}>{(more: () => number) => <div class="dridh-muted">{more()} more in the lot detail</div>}</Show>
+                  <For each={check.accepted ?? []}>{(a: Json) => <div class="dridh-small">{a.id} {String(a.line)}</div>}</For>
+                </>
+              )}</For>
+            </Show>
+          )}</For>
+        </div>)}</For>
+    </section>
+  )
+}
+
+
+/** Accepting one engineering finding: the fields, then the same typed confirmation as every human decision. The panel
+ *  never records it; the helper terminal runs `dridh quality accept` and Dridh checks the typed text. */
+function EngineeringExceptionDialog(props: { env: Env; project: string; finding: Json; close: () => void; done: () => Promise<void> }) {
+  const { ctx, desk, reviewer } = props.env
+  const ui = ctx.ui
+  const [name, setName] = createSignal(reviewer.value?.name ?? "")
+  const [reason, setReason] = createSignal("")
+  const [scope, setScope] = createSignal("feature")
+  const [expires, setExpires] = createSignal("")
+  const [step, setStep] = createSignal<"who" | "starting" | "type" | "saving">("who")
+  const [challenge, setChallenge] = createSignal<Challenge>()
+  const [typed, setTyped] = createSignal("")
+  const [error, setError] = createSignal<Failure>()
+  let finished = false
+  onCleanup(() => { const c = challenge(); if (c && !finished) void desk.cancel(c.id) })
+  const start = async () => {
+    const who = name().trim()
+    if (!who || !reason().trim() || !expires().trim()) return
+    reviewer.set({ name: who })
+    setError(undefined)
+    setStep("starting")
+    const args = ["quality", "accept", String(props.finding.id), "--reviewer", who, "--reason", reason().trim(), "--scope", scope(), "--expires", expires().trim()]
+    const reply = readReply<Json>(await desk.begin({ project: props.project, args }).catch((e: unknown) => failure(e)))
+    if (!reply.ok) { setError(reply.error); return setStep("who") }
+    if (reply.data.done) { finished = true; await props.done(); return props.close() }
+    setChallenge(reply.data as Challenge)
+    setStep("type")
+  }
+  const confirm = async () => {
+    const c = challenge()
+    if (!c || typed() !== c.expected) return  // only the exact text is sent; Dridh checks it again
+    setStep("saving")
+    finished = true
+    const reply = readReply(await desk.finish({ id: c.id, typed: typed() }).catch((e: unknown) => failure(e)))
+    if (!reply.ok) {
+      setChallenge(undefined)
+      setTyped("")
+      setError(reply.error.code === "APPROVAL_REQUIRED" ? { ...reply.error, recovery: "Press Continue and type the confirmation exactly as shown." } : reply.error)
+      return setStep("who")
+    }
+    ctx.toast.show({ title: `Finding ${props.finding.id} accepted`, description: `Recorded under ${name().trim()} until ${expires()}.`, variant: "success" })
+    await props.done()
+    props.close()
+  }
+  return (
+    <ui.Dialog title={`Accept ${props.finding.id}`}
+      description="Recorded under your name. Agents cannot accept a finding; only you can, by typing the confirmation." size="fit"
+      footer={<><ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
+        <Show when={step() === "who" || step() === "starting"} fallback={
+          <ui.Button variant="contrast" busy={step() === "saving"} disabled={typed() !== challenge()?.expected} onClick={() => void confirm()}>Accept</ui.Button>
+        }>
+          <ui.Button variant="contrast" busy={step() === "starting"} disabled={!name().trim() || !reason().trim() || !expires().trim()} onClick={() => void start()}>Continue</ui.Button>
+        </Show></>}>
+      <div class="dridh-dialog dridh-stack">
+        <Show when={error()}><Problem error={error()!} /></Show>
+        <dl class="dridh-facts">
+          <dt>Finding</dt><dd class="dridh-mono">{props.finding.id} · {props.finding.rule}</dd>
+          <dt>What it matched</dt><dd>{String(props.finding.message).slice(0, 300)}</dd>
+          <dt>Where</dt><dd class="dridh-mono">{props.finding.path ?? ""}</dd>
+        </dl>
+        <Show when={step() === "who" || step() === "starting"}>
+          <label class="dridh-field"><span class="dridh-field__label">Your name</span>
+            <ui.TextInput value={name()} onInput={setName} label="Your name" placeholder="Recorded with the decision" size="large" class="dridh-wide" autofocus /></label>
+          <label class="dridh-field"><span class="dridh-field__label">Reason</span>
+            <ui.TextInput value={reason()} onInput={setReason} label="Reason" placeholder="Why the finding is accepted" size="large" class="dridh-wide" /></label>
+          <label class="dridh-field"><span class="dridh-field__label">Scope</span>
+            <ui.TextInput value={scope()} onInput={setScope} label="Scope" placeholder="story or feature" size="large" class="dridh-wide dridh-mono" /></label>
+          <label class="dridh-field"><span class="dridh-field__label">Expires</span>
+            <ui.TextInput value={expires()} onInput={setExpires} onSubmit={() => void start()} label="Expires" placeholder="YYYY-MM-DD" size="large" class="dridh-wide dridh-mono" /></label>
+        </Show>
+        <Show when={step() === "type" || step() === "saving"}>
+          <p class="dridh-small">Dridh asks you to type exactly:</p>
+          <p class="dridh-mono">{challenge()?.expected}</p>
+          <ui.TextInput value={typed()} onInput={setTyped} onSubmit={() => void confirm()} label="Confirmation" placeholder="the exact text" size="large" class="dridh-wide dridh-mono" autofocus />
+        </Show>
+      </div>
+    </ui.Dialog>
+  )
+}
+
 
 function Delivery(props: { env: Env; project: string; delivery: Json }) {
   const { ctx } = props.env

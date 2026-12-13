@@ -2897,6 +2897,107 @@ jev_app = typer.Typer(
 app.add_typer(jev_app, name="jev")
 
 
+quality_app = typer.Typer(
+    help="The engineering checks: what the Executor enforced, what it measured, and the exceptions a person accepts.",
+    no_args_is_help=True)
+app.add_typer(quality_app, name="quality")
+
+
+def _engineering_finding(connection: Any, workspace_id: str, finding_id: str) -> dict[str, Any] | None:
+    """One finding by its stable ID, from the recorded evidence: a story attempt's checks or the feature-wide gate."""
+    import json
+
+    for row in connection.execute("SELECT story_id, evidence_json FROM story_attempt WHERE workspace_id=? AND evidence_json LIKE ? "
+                                  "ORDER BY started_at DESC LIMIT 20", (workspace_id, f"%{finding_id}%")):
+        evidence = json.loads(row["evidence_json"] or "{}")
+        for check, value in (evidence.get("engineering") or {}).items():
+            for item in (value or {}).get("findings") or []:
+                if str(item).startswith(f"{finding_id} "):
+                    return {"id": finding_id, "check": check, "message": str(item)[len(finding_id) + 1:],
+                            "story_id": row["story_id"], "source": "story attempt"}
+    for row in connection.execute("SELECT story_id, evidence_json FROM story_gate WHERE workspace_id=? AND gate='FEATURE_ENGINEERING' "
+                                  "ORDER BY recorded_at DESC LIMIT 5", (workspace_id,)):
+        evidence = json.loads(row["evidence_json"] or "{}")
+        for item in evidence.get("findings") or []:
+            if item.get("id") == finding_id:
+                return {**item, "story_id": row["story_id"], "source": "feature-wide scan"}
+    return None
+
+
+@quality_app.command("accept")
+def quality_accept(
+    finding_id: str = typer.Argument(..., help="The finding's ID (ENG-...), as the panels or `dridh quality findings` show it."),
+    reviewer: str = typer.Option(..., "--reviewer", help="Your name, recorded as attribution."),
+    reason: str = typer.Option(..., "--reason", help="Why this finding is accepted."),
+    scope: str = typer.Option("feature", "--scope", help="story or feature: what the exception covers."),
+    expires: str = typer.Option(..., "--expires", help="The date it ends (YYYY-MM-DD); after it, the finding fails again."),
+    project: str = PROJECT_OPTION,
+) -> None:
+    """Accept one engineering finding until a date. Human only: asks for a typed confirmation naming it."""
+    from datetime import date
+
+    from dridh.approvals.human_approval import refuse_agent_session
+
+    refuse_agent_session()
+    if scope not in ("story", "feature"):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "The scope is story or feature.", details=(scope,))
+    try:
+        until = date.fromisoformat(expires)
+    except ValueError:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "The expiry is a date (YYYY-MM-DD).", details=(expires,)) from None
+    if until <= date.today() or not reason.strip():
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "The exception needs a reason and a future expiry.")
+    workspace = _workspace(project)
+    with StateStore(workspace.state_db, workspace.workspace_id) as store:
+        finding = _engineering_finding(store.read(), workspace.workspace_id, finding_id)
+    if finding is None:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"No recorded finding has the ID {finding_id}.",
+                         recovery="Run the engineering checks first, or read the ID from the panels.")
+    _confirm(f"accept {finding_id} until {expires}",
+             f"Accepting {finding_id} ({finding.get('check', 'engineering')}) until {expires} · scope {scope}\n"
+             f"What is accepted: {str(finding.get('message'))[:400]}\nReason: {reason.strip()}\n"
+             "Other people will see this exception on the finding, and it fails again after the date.")
+    with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
+        from dridh.engineering import exceptions
+
+        recorded = exceptions.accept(connection, workspace.workspace_id, finding_id=finding_id, reviewer=reviewer,
+                                     reason=reason, scope=scope, expires=expires, evidence_sha256=finding.get("evidence_sha256"))
+    _emit(recorded)
+
+
+@quality_app.command("exceptions")
+def quality_exceptions(project: str = PROJECT_OPTION) -> None:
+    """Every engineering exception recorded, with whether it is still in force."""
+    from dridh.engineering import exceptions
+
+    workspace = _workspace(project)
+    with StateStore(workspace.state_db, workspace.workspace_id) as store:
+        subjects = [row[0] for row in store.read().execute(
+            "SELECT DISTINCT subject_id FROM human_decision WHERE workspace_id=? AND decision_type=? AND subject_kind=?",
+            (workspace.workspace_id, exceptions.DECISION_TYPE, exceptions.SUBJECT_KIND))]
+        found = [exceptions.state(store.read(), workspace.workspace_id, subject) for subject in subjects]
+    _emit([item for item in found if item is not None])
+
+
+@quality_app.command("findings")
+def quality_findings(project: str = PROJECT_OPTION) -> None:
+    """The latest feature-wide findings and the per-story findings in the recorded evidence."""
+    import json
+
+    workspace = _workspace(project)
+    with StateStore(workspace.state_db, workspace.workspace_id) as store:
+        gate = store.read().execute("SELECT story_id, status, evidence_json, recorded_at FROM story_gate WHERE workspace_id=? "
+                                    "AND gate='FEATURE_ENGINEERING' ORDER BY recorded_at DESC LIMIT 1", (workspace.workspace_id,)).fetchone()
+        stories: dict[str, list[str]] = {}
+        for row in store.read().execute("SELECT story_id, evidence_json FROM story_attempt WHERE workspace_id=? ORDER BY started_at DESC LIMIT 50",
+                                        (workspace.workspace_id,)):
+            for check in (json.loads(row["evidence_json"] or "{}").get("engineering") or {}).values():
+                for item in (check or {}).get("findings") or []:
+                    stories.setdefault(row["story_id"], []).append(str(item)[:300])
+    _emit({"feature": ({k: gate[k] for k in ("story_id", "status", "recorded_at")} | {"evidence": json.loads(gate["evidence_json"] or "{}")}) if gate else None,
+           "stories": {key: items[:20] for key, items in stories.items()}})
+
+
 searxng_app = typer.Typer(help="Dridh's own SearXNG: web search without setup (127.0.0.1 only; Docker, or a native install).",
                           no_args_is_help=True)
 app.add_typer(searxng_app, name="searxng")

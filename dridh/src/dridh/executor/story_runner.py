@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from dridh.common.errors import DridhError
 from dridh.config.dridh_yaml import ExecutionConfig
 from dridh.executor.flow_coverage import check_report, prove, unproven_claims
-from dridh.executor.policy import detect_test_command, new_mocks, run_test_command, skipped_tests, test_quality_warnings
+from dridh.executor.policy import WireMockException, detect_test_command, run_test_command, scan_new_mocks, skipped_tests, test_quality_warnings, wiremock_added_files
 from dridh.integrations.opencode import AgentErrorCode, AgentRunError
 from dridh.orchestration.output import extract_json_object
 from dridh.orchestration.roster import parse_worker_result, paths_within
@@ -28,6 +28,12 @@ AGENT = "dridh/executor"
 TEST_DIRECTORIES = ("tests", "test", "src/test", "__tests__", "spec")
 PROTECTED = re.compile(r"(^|/)(\.opencode|\.git)(/|$)|(^|/)\.env[^/]*$")
 ACTOR = "executor"
+
+
+def _environment_value(text: str, name: str) -> str:
+    """One ``name: value`` item of a test phase's environment text (the planner writes dependency, contract, owner, expiry)."""
+    match = re.search(rf"(?im)\b{re.escape(name)}\s*:\s*([^\n,;]+)", text)
+    return match.group(1).strip() if match else ""
 
 
 def story_branch(run_id: str, story_id: str) -> str:
@@ -75,6 +81,35 @@ def contract_section(contract: list[str]) -> str:
             f"if a todo or acceptance criterion disagrees, the contract wins):\n{listed}\n")
 
 
+def engineering_section(story: dict[str, Any]) -> str:
+    """The engineering rules the story is checked against, from the approved design (Standards 2.4.0)."""
+    engineering = story.get("engineering") or {}
+    if not engineering.get("defined"):
+        return ""
+    rules = engineering.get("rules") or {}
+    component = story.get("component_id")
+    lines = [f"Engineering rules from the approved design for {component} (a violation fails the story):",
+             f"- Layer: {engineering.get('layer') or 'not stated'} · Bounded context: {engineering.get('context') or 'not stated'}."]
+    for edge in rules.get("allowed") or []:
+        if component in (edge.get("source"), edge.get("target")):
+            lines.append(f"- Allowed dependency {edge.get('rule_id')}: {edge.get('source')} -> {edge.get('target')} "
+                         f"(contract {edge.get('contract')}); {edge.get('reason')}")
+    for edge in rules.get("forbidden") or []:
+        if component in (edge.get("source"), edge.get("target")):
+            lines.append(f"- Forbidden dependency {edge.get('rule_id')}: {edge.get('source')} -> {edge.get('target')}; {edge.get('reason')}")
+    if engineering.get("invariants"):
+        lines.append(f"- Prove each invariant with a passing test named for it: {', '.join(engineering['invariants'])}.")
+    if engineering.get("interfaces"):
+        lines.append(f"- Prove each interface's contract test for its implementation: {', '.join(engineering['interfaces'])}.")
+    thresholds = engineering.get("standards") or {}
+    if thresholds:
+        lines.append("- Measured (a warning, not a failure): " + ", ".join(f"{key} {value}" for key, value in sorted(thresholds.items())))
+    lines.append("- Search Code Reacher for an existing helper before writing a new one. Near-identical code fails the story above the "
+                 "blocking threshold unless you justify it: add \"duplicate_justifications\": [{\"symbol\": \"<matched symbol>\", "
+                 "\"reason\": \"<why it cannot be reused>\"}] to your reply.")
+    return "\n".join(lines) + "\n"
+
+
 def implementation_prompt(story: dict[str, Any], allowed: list[str], feedback: list[str]) -> str:
     def bullets(items: list[str]) -> str:
         return "\n".join(f"- {item}" for item in items) or "- (none)"
@@ -83,6 +118,7 @@ def implementation_prompt(story: dict[str, Any], allowed: list[str], feedback: l
         f"You are {AGENT}. Implement story {story['story_id']} of the approved plan inside this worktree.\n"
         f"Title: {story['title']}\nComponent: {story['component_id']}\nDescription: {story.get('description', '')}\n"
         + contract_section(story.get("approved_contract") or [])
+        + engineering_section(story)
         + f"Todos:\n{bullets(story['todos'])}\nAcceptance criteria:\n{bullets(story['acceptance_criteria'])}\n"
         f"Definition of done:\n{bullets(story['definition_of_done'])}\n"
         f"You may create or change files only under: {', '.join(allowed)}.\n"
@@ -175,7 +211,12 @@ class StoryRunner:
                 )
                 session_id = getattr(result, "session_id", None) or session_id
                 report = parse_worker_result(result.text)
-                flow_report, report_findings = check_report((extract_json_object(result.text) or {}).get("flows"), [f["id"] for f in story["flows"]])
+                document = extract_json_object(result.text) or {}
+                flow_report, report_findings = check_report(document.get("flows"), [f["id"] for f in story["flows"]])
+                justified = [{"symbol": str(item["symbol"])[:200], "reason": str(item["reason"])[:500]}
+                             for item in (document.get("duplicate_justifications") or [])[:20]
+                             if isinstance(item, dict) and str(item.get("symbol") or "").strip() and str(item.get("reason") or "").strip()]
+                story = {**story, "duplicate_justifications": justified}
             except AgentRunError as exc:
                 findings = [f"Agent run failed: {exc.message}"]
                 interrupted = {"interrupted": "the run was paused or stopped"} if exc.code == AgentErrorCode.CANCELLED else {}
@@ -325,13 +366,30 @@ class StoryRunner:
         if outside:
             findings.append(f"Files outside the story's ownership were changed: {', '.join(outside[:5])}.")
         diff = await asyncio.to_thread(git, "diff", "--cached", "HEAD", cwd=path)
-        mocks = new_mocks(diff)
+        # A WireMock exception approves a dependency for the whole file, so the file's real text is read from the
+        # worktree (the diff only carries the context lines); a deleted or unreadable file falls back to the diff.
+        texts = {}
+        for relative in wiremock_added_files(diff):
+            try:
+                texts[relative] = (path / relative).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+        scan = scan_new_mocks(diff, wiremock_exceptions=self._wiremock_exceptions(story), file_texts=texts)
+        mocks = scan["findings"]
         if mocks:
             findings.append(f"New mocks are not allowed (use real dependencies): {mocks[0]}")
         evidence["new_mocks"] = mocks[:5]
+        if scan["wiremock_allowed"]:
+            evidence["wiremock_allowed"] = scan["wiremock_allowed"][:5]
         quality = test_quality_warnings(diff)
         if quality:
             evidence.setdefault("warnings", []).extend(quality[:10])
+        # Engineering rules (Standards 2.4.0): architecture and duplicates before the tests; a design that defines
+        # none reports "not defined" and changes nothing.
+        engineering = await asyncio.to_thread(self._engineering, path, story, changed, diff, "pre")
+        evidence["engineering"] = engineering["checks"]
+        findings += engineering["findings"]
+        evidence.setdefault("warnings", []).extend(engineering["warnings"])
         if findings:
             return findings, None
         held = await asyncio.to_thread(self._dependency_hold, path, run_id, story_id, changed)
@@ -352,6 +410,13 @@ class StoryRunner:
         if not test["passed"]:
             reason = "timed out" if test["timed_out"] else f"exited {test['exit_code']}"
             return [f"Tests ({' '.join(command)}) {reason}: {str(test['output'])[-800:]}"], None
+        # Invariants, interface contracts (from the passing tests) and the measured proxies.
+        engineering = await asyncio.to_thread(self._engineering, path, story, changed, diff, "post", test)
+        evidence["engineering"] = {**evidence.get("engineering", {}), **engineering["checks"]}
+        findings += engineering["findings"]
+        evidence.setdefault("warnings", []).extend(engineering["warnings"])
+        if findings:
+            return findings, None
         if story.get("flows"):  # each flow reported IMPLEMENTED must be proven by a passing test named for it
             proof = prove([f["id"] for f in story["flows"]], test, path)
             evidence["flow_proof"] = proof
@@ -391,6 +456,44 @@ class StoryRunner:
                message=f"{story_id} needs {', '.join(paths[:3])}: {request['reason'][:200]}. Re-plan or rework the story.",
                details=request, idempotency_key=key)
         return request
+
+    def _engineering(self, path: Path, story: dict[str, Any], changed: list[str], diff: str, stage: str,
+                     test: dict[str, Any] | None = None) -> dict[str, Any]:
+        """One stage of the engineering checks, with the workspace connection the code index lives in."""
+        from dridh.engineering import exceptions as engineering_exceptions
+        from dridh.executor.engineering_checks import run_checks
+
+        with self._store() as store:
+            accepted = engineering_exceptions.accepted_map(store.read(), self.workspace.workspace_id)
+            outcome = run_checks(store.read(), workspace_id=self.workspace.workspace_id,
+                                 project_root=self.workspace.project_root, worktree=path, changed=changed,
+                                 diff_text=diff, story=story, stage=stage, test=test, accepted=accepted)
+        return {"findings": outcome.findings, "warnings": outcome.warnings, "checks": outcome.checks}
+
+    def _wiremock_exceptions(self, story: dict[str, Any]) -> list[WireMockException]:
+        """The approved Table 15 WIREMOCK_EXCEPTION phases that cover this story's component or use cases, with the
+        dependency, expiry and owner their environment text documents. A line is allowed only by an unexpired one."""
+        component = str(story.get("component_id") or "")
+        use_cases = [str(item) for item in story.get("use_case_ids") or []]
+        sql = ("SELECT DISTINCT tp.test_phase_id, tp.environment FROM test_phase tp WHERE tp.workspace_id=? AND "
+               "tp.dependency_mode='WIREMOCK_EXCEPTION' AND tp.status<>'NOT_APPLICABLE' AND ("
+               "tp.test_phase_id IN (SELECT test_phase_id FROM test_phase_component WHERE workspace_id=? AND component_id=?)")
+        args: list[Any] = [self.workspace.workspace_id, self.workspace.workspace_id, component]
+        if use_cases:
+            sql += (f" OR tp.test_phase_id IN (SELECT test_phase_id FROM test_phase_use_case WHERE workspace_id=? AND "
+                    f"use_case_id IN ({', '.join('?' for _ in use_cases)}))")
+            args += [self.workspace.workspace_id, *use_cases]
+        sql += ")"
+        found = []
+        with self._store() as store:
+            for row in store.read().execute(sql, args):
+                environment = row["environment"] or ""
+                dependency = _environment_value(environment, "dependency")
+                if not dependency:
+                    continue  # the planner refuses this; an older record without one allows nothing
+                found.append(WireMockException(row["test_phase_id"], dependency, _environment_value(environment, "expires"),
+                                               _environment_value(environment, "owner"), _environment_value(environment, "contract")))
+        return found
 
     def _dependency_hold(self, path: Path, run_id: str, story_id: str, changed: list[str]) -> list[str]:
         """post_approval: a dependency change waits for a person before the tests install it (automation/dependencies.py)."""

@@ -31,7 +31,7 @@ class Workers:
                 "key": "scaffold", "component_id": component, "title": "Scaffold the package", "description": "Create the package layout.",
                 "use_case_ids": [], "flow_ids": [], "todos": ["Create the package."], "acceptance_criteria": ["The package imports."],
                 "definition_of_done": ["Reviewed."], "dependencies": [], "dependency_rationale": {}, "file_ownership": ["pyproject.toml"],
-                "resource_ownership": [], "infrastructure": True, "infrastructure_rationale": "Every feature story needs the package to exist.",
+                "resource_ownership": [], "reuse": {"capability": "the story's own new behaviour", "decision": "create", "reason": "No existing symbol implements it."}, "infrastructure": True, "infrastructure_rationale": "Every feature story needs the package to exist.",
             }
             for story in reply["stories"]:
                 story["dependencies"] = ["scaffold"]

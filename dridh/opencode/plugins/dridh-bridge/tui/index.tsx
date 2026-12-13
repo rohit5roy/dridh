@@ -19,6 +19,7 @@ import { useKeyboard as useKeyboardAlways } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { execFile, spawn } from "node:child_process"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
+import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, groupSummary, shownFindings } from "../dist/engineering-view.js"
 import { missingExecutableMessage, panelOpencode, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
 import { readCliResult, WORKSPACE_NOT_FOUND } from "../dist/cli-result.js"
 
@@ -1247,6 +1248,16 @@ export default Plugin.define({
                         <span style={{ fg: c.muted }}>{state().delivery.merge_enabled ? (state().delivery.to_merge ? "   /dridh-merge merges them in order" : "") : "   merging is yours (delivery.merge: false)"}</span></text>
                     </box>
                   </Show>
+                  <Show when={state()?.engineering?.delivery}>
+                    <box flexDirection="column">
+                      <text fg={c.muted}>ENGINEERING (feature-wide)</text>
+                      <For each={blockingFirst(state().engineering.delivery.findings ?? [])}>
+                        {(f: Json) => <text>{`${f.blocking ? "✗" : "•"} ${f.id} `}<span style={{ fg: f.blocking ? c.bad : c.warn }}>{String(f.rule)}</span><span style={{ fg: c.muted }}>{`  ${String(f.message).slice(0, 140)}`}</span></text>}
+                      </For>
+                      <text fg={c.muted}>{`${state().engineering.delivery.blocking} blocking · ${state().engineering.delivery.warnings} warnings · x in a story accepts a finding`}</text>
+                      <text fg={c.muted}>{Object.entries(state().engineering.thresholds ?? {}).map(([k, v]: [string, Json]) => `${k} ${v.value} (${v.source})`).join(" · ")}</text>
+                    </box>
+                  </Show>
                   <Show when={state()?.automation && (state().automation.mode !== "manual" || state().automation.open > 0)}>
                     <box flexDirection="column">
                       <text fg={c.muted}>AUTOMATION</text>
@@ -1499,6 +1510,29 @@ export default Plugin.define({
       let scroll: Json
       const story = () => view()?.stories?.[index()]
       const awaiting = () => view()?.lot?.status === "AWAITING_REVIEW" && view()?.run?.status === "PAUSED"
+      // Accept one blocking finding: the panel collects the fields and hands over to the CLI's typed confirmation.
+      // The panel never records the decision itself, and the Executor can never accept anything.
+      const acceptFinding = async () => {
+        const findings = (story()?.engineering?.groups?.enforced ?? []).flatMap((item: Json) => item.findings ?? [])
+          .map(String).filter((text: string) => /^ENG-[0-9a-f]{10}\b/.test(text))
+        if (!findings.length) {
+          return ctx.ui.toast.show({ title: "Dridh", message: "No blocking finding is recorded for this story.", variant: "default" })
+        }
+        const id = findings[0].slice(0, 14)
+        const reviewer = (await dialogs.prompt({ title: `Accept ${id}: reviewer`, description: "Recorded as attribution, not an authenticated identity.", placeholder: "Your name", value: settings.reviewer }))?.trim()
+        if (!reviewer) return
+        const reason = (await dialogs.prompt({ title: `Accept ${id}: reason`, description: "Why it is accepted; it shows on the finding, with your name and the expiry." }))?.trim()
+        if (!reason) return
+        const scope = await dialogs.select<string>({ title: `Accept ${id}: scope`, options: [
+          { title: "feature", value: "feature", description: "Any story of the feature" },
+          { title: "story", value: "story", description: "This story only" }] })
+        if (!scope) return
+        const expires = (await dialogs.prompt({ title: `Accept ${id}: expiry`, description: "A date (YYYY-MM-DD). After it, the finding fails again.", placeholder: "2027-01-31" }))?.trim()
+        if (!expires) return
+        await onTerminal(`Accept ${id}`, [`Finding: ${findings[0].slice(0, 220)}`, `Scope ${scope} · expires ${expires}`, `Reason: ${reason}`],
+          ["quality", "accept", id, "--reviewer", reviewer, "--reason", reason, "--scope", scope, "--expires", expires])
+        await load()  // the card shows the exception once Dridh recorded it
+      }
       useKeyboard((key) => {
         if (!props.active()) return
         const lots = (state()?.runs ?? []).find((r: Json) => r.id === props.run)?.lots ?? []
@@ -1513,6 +1547,7 @@ export default Plugin.define({
         if (scroll && key.name === "pageup") return scroll.scrollBy(-20)
         if (awaiting() && key.name === "a") return void lotVerdict(props.run, props.lot, "approved").then(load)
         if (awaiting() && key.name === "w") return void lotVerdict(props.run, props.lot, "rework").then(load)
+        if (key.name === "x") return void acceptFinding()
       })
       const diffColour = (line: string) => line.startsWith("+++") || line.startsWith("---") ? c.muted : line.startsWith("+") ? c.add : line.startsWith("-") ? c.del : line.startsWith("@@") ? c.accent : c.text
       const Evidence = () => (
@@ -1523,6 +1558,32 @@ export default Plugin.define({
             {" · new mocks "}<span style={{ fg: story().new_mocks.length ? c.bad : c.ok }}>{String(story().new_mocks.length)}</span>{` · files ${story().changed_files.length}`}</text>
           <Show when={story().findings.length}><text fg={c.warn}>findings {story().findings.length}</text></Show>
           <Show when={story().summary}><text fg={c.muted}>{String(story().summary).slice(0, 200)}</text></Show>
+          <Show when={story().reuse}>{(reuse: () => Json) => (
+            <text>reuse <span style={{ fg: reuse().decision === "create" && reuse().symbol ? c.warn : c.accent }}>{String(reuse().decision)}</span>
+              {reuse().symbol ? ` · ${String(reuse().symbol).slice(0, 60)}${reuse().location ? ` at ${String(reuse().location).slice(0, 60)}` : ""}` : ""}
+              {reuse().reason ? <span style={{ fg: c.muted }}>{` · ${String(reuse().reason).slice(0, 100)}`}</span> : null}</text>
+          )}</Show>
+          <Show when={story().engineering?.defined}>
+            <For each={[...GROUP_ORDER]}>{(group: string) => (
+              <>
+                <text fg={c.muted}>{groupSummary({ [group]: story().engineering.counts[group] ?? "" })}</text>
+                <For each={story().engineering.groups[group]}>{(item: Json) => (
+                  <>
+                    <text>{`  ${item.check} `}<span style={{ fg: item.state === "failed" ? c.bad : item.state === "warning" ? c.warn : item.state === "passed" ? c.ok : c.muted }}>{checkLabel(String(item.state))}</span>{item.reason ? <span style={{ fg: c.muted }}>{` · ${String(item.reason).slice(0, 110)}`}</span> : null}</text>
+                    <For each={shownFindings(item.findings ?? []).shown}>{(finding: string) => <text fg={c.muted}>{`    ${String(finding).slice(0, 130)}`}</text>}</For>
+                    <Show when={shownFindings(item.findings ?? []).more}>{(more: () => number) => <text fg={c.muted}>{`    ${more()} more in the detail`}</text>}</Show>
+                    <For each={item.accepted ?? []}>{(a: Json) => <text fg={c.ok}>{`    ${a.id} ${String(a.line).slice(0, 110)}`}</text>}</For>
+                  </>
+                )}</For>
+              </>
+            )}</For>
+          </Show>
+          <Show when={story().engineering && !story().engineering.defined}><text fg={c.muted}>{emptyState({ defined: false })}</text></Show>
+          <Show when={story().engineering_rules?.defined}>
+            <text fg={c.muted}>rules: {`layer ${story().engineering_rules.layer ?? "?"} · context ${story().engineering_rules.context ?? "?"}`}
+              {` · allowed ${story().engineering_rules.allowed.length} · forbidden ${story().engineering_rules.forbidden.length}`}</text>
+            <text fg={c.muted}>{Object.entries(story().engineering_rules.thresholds ?? {}).map(([k, v]: [string, Json]) => `${k} ${v.value} (${v.source})`).join(" · ")}</text>
+          </Show>
         </Show>
       )
       return (
@@ -1546,7 +1607,7 @@ export default Plugin.define({
               </scrollbox>
             </box>
             <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
-              <text fg={c.muted}>tab story · ]/[ lot · j/k scroll</text>
+              <text fg={c.muted}>tab story · ]/[ lot · j/k scroll · x accept finding</text>
               <Show when={awaiting()} fallback={<text fg={c.muted}>no verdict needed</text>}>
                 <text><span style={{ fg: c.text }}>{"w rework…   "}</span><span style={{ fg: c.accent }}><b>a approve lot…</b></span></text>
               </Show>

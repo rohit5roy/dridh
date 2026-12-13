@@ -61,3 +61,23 @@ Enforcement and the parallel-safety check read entries the same way. A path owns
 everything under it. A glob matches with `**` across directories and `*` and `?` within one; other characters are
 literal, so `app/[id]/page.tsx` owns that file. For deciding which stories may run in parallel, a glob counts as its
 literal base directory, which can only report more overlap, never less.
+
+## The reuse assessment and the engineering rules
+
+A story card carries a reuse assessment made before its todos were written (required whatever the design's Standards version: it is a planning output, independent of the design): the capability searched for in Code
+Reacher, the existing symbol and location, the decision (`reuse`, `extend` or `create`), the reason and any related
+stories. A `create` beside a strongly matching symbol is marked for attention, and it needs a reason. The card also
+carries its component's layer and bounded context, the allowed and forbidden dependency rules that touch it, and the
+contracts it may use, so the Executor sees the rules it is checked against without reading the design.
+
+## Mocks, and the WireMock exception
+
+A story fails when its diff adds a mock, stub or fake of the system under test or its dependencies. Only added code
+counts: comment lines, block comments and docstring text that mention a mock are not findings. `monkeypatch` may change
+the environment or the directory (`setenv`, `delenv`, `chdir`); patching code (`setattr`) still fails.
+
+WireMock is allowed only by an approved Table 15 phase with `WIREMOCK_EXCEPTION` that covers the story's component or
+use cases, names the same dependency in its `dependency:` item, and whose `expires:` date has not passed. The exception
+approves that dependency for the whole file: its import, server setup and stubs all pass when the file names the
+dependency anywhere (context or added lines). The story's evidence names the exception (test phase, dependency,
+expiry). An expired or missing exception fails the story as any other mock does.

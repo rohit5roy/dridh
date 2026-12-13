@@ -82,3 +82,36 @@ In the panel, `j`/`k` selects a flow and its detail opens above the matrix: the 
 proving tests, the code, the story's execution lot and the ledger entry. `enter` opens the story's lot, with its diff,
 in the Lots tab. `g` shows the whole ledger entry: the original requirement, the actual behaviour, the reason, and the
 decision with its reviewer. `a` approves a waiting deviation through the typed confirmation in a real terminal.
+
+## The feature-wide engineering scan
+
+Stories run in parallel worktrees and never see each other's unmerged code, so the per-story checks
+(`dridh/src/dridh/executor/engineering_checks.py`) cannot see what two stories did together. After every story of
+the run is merged, and before the documents merge and the review completes, delivery scans the integrated feature
+diff once (`dridh/src/dridh/delivery/feature_scan.py`) against the design's engineering rules:
+
+- **Architecture:** every dependency edge between components is checked against the forbidden rules, the layer order
+  and each bounded context's contract, exactly as a story is checked.
+- **Duplicates:** each entity of the feature is compared with the integration index and with every other entity of
+  the feature, at the `standards` thresholds.
+
+Each finding has a stable ID (`ENG-...`). A blocking finding without an unexpired exception stops delivery and says
+which one; warnings are recorded in the delivery review. When Jev is configured, it is asked a few typed questions
+about the same diff (possible semantic duplication, design concerns); its answers are advice in that review and can
+hold work for a person, never pass or fail it. The result is kept in the `FEATURE_ENGINEERING` gate of the
+run's last story. A design that predates Standards 2.4.0 defines no rules: the scan reports that and neither passes
+nor blocks.
+
+## Accepting an exception
+
+A person may accept one finding, with a reason, a scope (`story` or `feature`) and an expiry:
+
+```bash
+dridh quality accept ENG-1a2b3c4d5e --reviewer "Your Name" --reason "..." --scope feature --expires 2027-01-31
+```
+
+It shows what is being accepted and asks for the exact typed confirmation, like the other decision commands. The
+exception is an `EXCEPTION_APPROVAL` human decision (attribution is the reviewer name, not an authenticated
+identity); the Executor and Jev can never record one, and it is refused in an agent session or without a terminal.
+`dridh quality findings` lists the recorded findings and `dridh quality exceptions` lists the exceptions and whether
+each is still in force. After the expiry the finding is a failure again.

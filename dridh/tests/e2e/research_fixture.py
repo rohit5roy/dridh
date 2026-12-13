@@ -285,8 +285,45 @@ def report(project: Path) -> dict[str, str]:
     return {"project": str(project), "session": sid, "report": written["path"]}
 
 
+def engineering(project: Path) -> dict[str, str]:
+    """A story attempt carrying the engineering checks and a feature-wide gate: the panel shows a failed architecture
+    rule with its finding, a measured warning and a blocking delivery finding to accept."""
+    from dridh.state.execution import ExecutionRepository
+    from dridh.state.runs import RunRepository
+    from dridh.state.store import StateStore
+
+    info = _project(project)
+    finding = "ENG-0123456789"
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        source = connection.execute("SELECT feature_id, planner_session_id, plan_digest FROM execution_run "
+                                    "ORDER BY created_at DESC LIMIT 1").fetchone()
+        if source is None:
+            raise SystemExit("the engineering fixture needs an execution run")
+        story = connection.execute("SELECT story_id FROM story WHERE workspace_id=? ORDER BY story_id LIMIT 1",
+                                   (info.workspace_id,)).fetchone()[0]
+        repo = RunRepository(connection, info.workspace_id)
+        run = repo.create_run(feature_id=source["feature_id"], planner_session_id=source["planner_session_id"],
+                              plan_digest=source["plan_digest"], max_parallel=1, max_repairs=0,
+                              confirmed_by="Dridh E2E Reviewer", actor="human:Dridh E2E Reviewer")
+        repo.open_lot(run_id=run["id"], kind="PATHFINDER", story_ids=[story], threshold_percent=None, actor="t")
+        attempt = repo.start_attempt(run_id=run["id"], story_id=story, kind="IMPLEMENT", actor="t")
+        repo.finish_attempt(attempt["id"], status="FAILED", commit_sha=None, actor="t", evidence={"engineering": {
+            "architecture": {"state": "failed", "findings": [f"{finding} AR-01: CMP-02 depends on CMP-01, which AR-01 forbids (src/orders/sender.py:12)."]},
+            "duplicates": {"state": "passed", "findings": []},
+            "invariants": {"state": "passed", "findings": []},
+            "interfaces": {"state": "passed", "findings": []},
+            "measured": {"state": "warning", "findings": ["SRP-FUNCTION: placeOrder is 120 lines (limit 80)."]}}})
+        ExecutionRepository(connection, info.workspace_id).record_gate(
+            gate_id="feature-engineering-desktop", story_id=story, gate="FEATURE_ENGINEERING", status="FAIL",
+            evidence={"findings": [{"id": finding, "check": "architecture", "rule": "AR-01",
+                                    "message": "CMP-02 depends on CMP-01, which AR-01 forbids",
+                                    "path": "src/orders/sender.py", "blocking": True}], "blocking": 1, "warnings": 0})
+    return {"run": run["id"], "story": story, "finding": finding}
+
+
 def main(argv: list[str]) -> int:
-    run = {"prepare": prepare, "seed": seed, "lifecycle": lifecycle, "decisions": decisions, "report": report}
+    run = {"prepare": prepare, "seed": seed, "lifecycle": lifecycle, "decisions": decisions, "report": report,
+           "engineering": engineering}
     if len(argv) != 3 or argv[1] not in run:
         print(__doc__, file=sys.stderr)
         return 2

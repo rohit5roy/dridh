@@ -349,6 +349,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
         "discovery": found,
         "trigger": trigger(info, feature, found, ready, why_not),
         "research": research_summary(info),
+        "engineering": _guarded(lambda: _engineering_summary(info)),
     }
 
 
@@ -544,6 +545,15 @@ def lot_view(info: WorkspaceInfo, run_id: str, ordinal: int) -> dict[str, Any]:
             raise DridhError(ErrorCode.VALIDATION_FAILED, f"Run {run_id} has no lot {ordinal}.")
         stories = []
         owners = story_repositories(store.read(), info.workspace_id)
+        from dridh.engineering import exceptions as _exceptions
+
+        accepted = _exceptions.accepted_map(store.read(), info.workspace_id)  # the exceptions in force, shown on each finding
+        try:
+            from dridh.planner.service import PlannerService
+
+            planned_stories = PlannerService(info).planned_stories(run["planner_session_id"])
+        except DridhError:
+            planned_stories = []
         for story_id in lot["story_ids"]:
             attempts = repo.attempts(run_id, story_id)
             last = attempts[-1] if attempts else None
@@ -562,6 +572,7 @@ def lot_view(info: WorkspaceInfo, run_id: str, ordinal: int) -> dict[str, Any]:
                                        capture_output=True, text=True, timeout=30, check=False)
                 diff = shown.stdout[:MAX_DIFF_CHARS]
             tests = evidence.get("tests") or {}
+            planned = next((item for item in planned_stories if item["story_id"] == story_id), None) if planned_stories else None
             stories.append({
                 "story_id": story_id, "repository": repository, "attempts": len(attempts), "status": (last or {}).get("status"), "kind": (last or {}).get("kind"),
                 "commit": commit, "summary": evidence.get("summary"), "changed_files": evidence.get("changed_files") or [],
@@ -569,9 +580,142 @@ def lot_view(info: WorkspaceInfo, run_id: str, ordinal: int) -> dict[str, Any]:
                           "tail": str(tests.get("output") or tests.get("stdout") or "")[-1500:]},
                 "new_mocks": evidence.get("new_mocks") or [], "findings": evidence.get("findings") or [],
                 "jev": evidence.get("jev"), "diff": diff,
+                "engineering": _engineering_card(evidence.get("engineering") or {}, accepted),
+                "reuse": (planned or {}).get("reuse"),
+                "engineering_rules": _engineering_rules_view(planned or {}),
             })
     return {"run": {"id": run["id"], "status": run["status"], "pause_reason": run.get("pause_reason")},
             "lot": {"ordinal": lot["ordinal"], "kind": lot["kind"], "status": lot["status"]}, "stories": stories}
+
+
+ENGINEERING_CHECKS = (("architecture", "enforced"), ("duplicates", "enforced"), ("invariants", "enforced"),
+                      ("interfaces", "enforced"), ("measured", "measured"))
+ENGINEERING_STATES = {"passed": "passed", "failed": "failed", "warning": "warning", "not_defined": "not defined in the design",
+                      "not_run": "not run yet"}
+
+
+def _exception_line(exception: dict[str, Any]) -> str:
+    """An accepted exception in words, or that it expired (the finding fails again)."""
+    if exception.get("expired"):
+        return f"exception expired on {exception.get('expires')}: {exception.get('reason')}"
+    return f"accepted by {exception.get('reviewer')} until {exception.get('expires')}: {exception.get('reason')}"
+
+
+def _engineering_card(checks: dict[str, Any], accepted: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The story card's engineering section, grouped as enforced, measured and reviewed, each check one line.
+    Every list is complete here; the panels show at most three findings and count the rest. A finding with an
+    unexpired exception shows it; an expired one shows that it expired (the finding fails again)."""
+    accepted = accepted or {}
+    groups: dict[str, list[dict[str, Any]]] = {"enforced": [], "measured": [], "reviewed": []}
+    for check, group in ENGINEERING_CHECKS:
+        value = checks.get(check) or {"state": "not_run"}
+        state = str(value.get("state") or "not_run")
+        findings = [str(item) for item in value.get("findings") or []]
+        taken = [{"id": identifier, "line": _exception_line(accepted[identifier])}
+                 for item in findings for identifier in re.findall(r"^(ENG-[0-9a-f]{10})", item) if identifier in accepted]
+        groups[group].append({"check": check, "state": state, "label": ENGINEERING_STATES.get(state, state),
+                              "reason": (findings[0] if findings else value.get("detail") or ""), "findings": findings,
+                              "accepted": taken})
+    groups["reviewed"] = [{"check": "design", "state": "advisory", "label": "advised by a person and Jev",
+                           "reason": "Naming, open/closed design, possible semantic duplication and whether the domain model is right stay with the person.",
+                           "findings": []}]
+    counts = {group: " · ".join(f"{sum(1 for c in items if c['state'] == state)} {ENGINEERING_STATES.get(state, state)}"
+                               for state in ("failed", "warning", "passed") if any(c["state"] == state for c in items))
+              for group, items in groups.items()}
+    counts = {group: text for group, text in counts.items() if text}
+    return {"defined": bool(checks), "groups": groups, "counts": counts}
+
+
+def _engineering_rules_view(planned: dict[str, Any]) -> dict[str, Any]:
+    """The rules a story is checked against, read-only: its layer and context, the edges that touch it, and the
+    thresholds in force with where each comes from (dridh.yaml or the design's override)."""
+    engineering = planned.get("engineering") or {}
+    if not engineering.get("defined"):
+        return {"defined": False}
+    rules = engineering.get("rules") or {}
+    overrides = set((rules.get("standards") or {}).keys())
+    thresholds = {key: {"value": value, "source": "design" if key in overrides else "dridh.yaml"}
+                  for key, value in (engineering.get("standards") or {}).items()}
+    return {"defined": True, "layer": engineering.get("layer"), "context": engineering.get("context"),
+            "allowed": [{"rule": e.get("rule_id"), "from": e.get("source"), "to": e.get("target")} for e in rules.get("allowed") or []],
+            "forbidden": [{"rule": e.get("rule_id"), "from": e.get("source"), "to": e.get("target")} for e in rules.get("forbidden") or []],
+            "thresholds": thresholds}
+
+
+def _engineering_summary(info: WorkspaceInfo) -> dict[str, Any] | None:
+    """The engineering rules in force (thresholds and where each comes from, the design's architecture rules) and
+    the latest feature-wide findings. None when the project has no engineering data at all."""
+    import json
+
+    from dridh.config.dridh_yaml import load_config
+    from dridh.document_contracts.registry import load_contract_bundle
+    from dridh.engineering import EngineeringRules, parse_rules
+
+    try:
+        config = load_config(info.root / "dridh.yaml")
+    except (OSError, ValueError):
+        return None
+    rules = EngineeringRules()
+    with StateStore(info.state_db, info.workspace_id) as store:
+        revision = store.read().execute(
+            "SELECT r.id FROM document_revision r JOIN document d ON d.id=r.document_id WHERE d.workspace_id=? AND "
+            "d.document_type='tdd' ORDER BY r.created_at DESC LIMIT 1", (info.workspace_id,)).fetchone()
+        if revision is not None:
+            try:
+                from dridh.state.documents import DocumentRepository
+
+                rules = parse_rules(DocumentRepository(store.read(), info.workspace_id).stored_content(revision[0]) or "")
+            except Exception:  # noqa: BLE001 - the view never fails because a design could not be read
+                rules = EngineeringRules()
+        gate = store.read().execute("SELECT evidence_json FROM story_gate WHERE workspace_id=? AND gate='FEATURE_ENGINEERING' "
+                                    "ORDER BY recorded_at DESC LIMIT 1", (info.workspace_id,)).fetchone()
+        # Each story's latest attempt, as the card shows it, plus its reuse decision from the plan.
+        latest: dict[str, str] = {}
+        run = store.read().execute("SELECT id, planner_session_id FROM execution_run WHERE workspace_id=? "
+                                   "ORDER BY created_at DESC LIMIT 1", (info.workspace_id,)).fetchone()
+        if run is not None:
+            for attempt in store.read().execute("SELECT story_id, evidence_json FROM story_attempt WHERE workspace_id=? AND run_id=? "
+                                                "ORDER BY attempt_no", (info.workspace_id, run["id"])):
+                latest[attempt["story_id"]] = attempt["evidence_json"]
+        reuse: dict[str, Any] = {}
+        if run is not None:
+            try:
+                from dridh.planner.service import PlannerService
+
+                reuse = {item["story_id"]: item.get("reuse") for item in PlannerService(info).planned_stories(run["planner_session_id"])}
+            except Exception:  # noqa: BLE001 - the reuse line is extra; a plan that cannot be read never hides the card
+                reuse = {}
+    from dridh.engineering import exceptions as _exceptions
+
+    with StateStore(info.state_db, info.workspace_id) as store:
+        accepted = _exceptions.accepted_map(store.read(), info.workspace_id)
+    stories = [{"story_id": story_id, "engineering": _engineering_card((json.loads(raw or "{}")).get("engineering") or {}, accepted),
+                "reuse": reuse.get(story_id)} for story_id, raw in sorted(latest.items())]
+    base = config.standards
+    thresholds = {**base.thresholds(), "duplicate_blocking": base.duplicate_blocking,
+                  "duplicate_warning": base.duplicate_warning, "style": base.style}
+    sources = {key: ("design" if key in rules.standards else "dridh.yaml") for key in thresholds}
+    for key, value in rules.standards.items():
+        if key in thresholds:
+            try:
+                thresholds[key] = str(value) if key == "style" else float(value)
+            except ValueError:
+                sources[key] = "dridh.yaml"
+    delivery = json.loads(gate[0]) if gate else None
+    if delivery is not None:  # an accepted exception is shown on the finding it covers
+        delivery = {**delivery, "findings": [{**item, "exception": accepted.get(str(item.get("id")))}
+                                             for item in delivery.get("findings") or []]}
+    if not rules.defined and delivery is None and not any(sources[key] == "design" for key in sources):
+        return None
+    return {"defined": rules.defined, "standards_version": load_contract_bundle().version,
+            "thresholds": {key: {"value": value, "source": sources[key]} for key, value in sorted(thresholds.items())},
+            "architecture": {"layers": [{"id": layer.layer_id, "order": layer.order, "name": layer.name} for layer in rules.layers],
+                             "allowed": [{"rule": e.rule_id, "from": e.source, "to": e.target, "contract": e.contract} for e in rules.allowed],
+                             "forbidden": [{"rule": e.rule_id, "from": e.source, "to": e.target} for e in rules.forbidden],
+                             "contexts": [{"id": c.context_id, "name": c.name, "contract": c.contract} for c in rules.contexts]},
+            "delivery": None if delivery is None else {"findings": delivery.get("findings") or [],
+                                                       "blocking": delivery.get("blocking", 0), "warnings": delivery.get("warnings", 0)},
+            "stories": stories}
 
 
 def dump(document: Any) -> str:

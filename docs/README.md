@@ -9,6 +9,7 @@ Design notes and reference for the parts of Dridh that are not obvious from the 
 - [TypeScript plugin](architecture/TYPESCRIPT-PLUGIN.md): the OpenCode plugin and terminal UI: tool input, how `dridh` is found, hooks, and tests.
 - [Agent runner](architecture/AGENT-RUNNER.md): how Dridh runs OpenCode agents: invocation, which model a run uses, failure categories, timeouts, and the live tests.
 - [Flow coverage and the deviation ledger](architecture/DELIVERY-COVERAGE.md): how every approved use-case flow is proven by a passing test or explained by an approved ledger entry before a feature leaves execution.
+- [Engineering standards](architecture/ENGINEERING-STANDARDS.md): what Dridh enforces (a story fails), measures (a warning holds automatic release) and leaves to review (never pass or fail), the IDs, thresholds and exceptions, and what it does not check.
 - [Story cards](architecture/STORY-CARDS.md): the approved contract Python attaches to each story, the check that cards do not contradict it, and what a file ownership entry may be.
 - [Code summaries](architecture/CODE-SUMMARIES.md): `dridh code summarize`, model-written one-sentence summaries that make code with few doc comments findable by what it does.
 - [Features across several repositories](architecture/MULTI-REPOSITORY.md): the repository list, per-repository planning, execution and delivery, and the ordered merge.

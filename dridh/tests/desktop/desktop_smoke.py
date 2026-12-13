@@ -41,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 WIDTH, HEIGHT = 1280, 800
@@ -1011,6 +1012,66 @@ def main() -> int:
             seen += screen_text()
         report_top["how well each question is answered"] = "Not answered" in seen and "Answered" in seen
         step("35-research-report-in-reader", all(report_top.values()), json.dumps(report_top))
+
+        # 36: the engineering checks on the Feature tab and an exception accepted through the typed confirmation
+        # (ENGINEERING-STANDARDS.md): a failed architecture rule with its finding, a measured warning, then the same
+        # finding shown as accepted, recorded as a human decision the Executor could never make.
+        keys("Escape", wait=2)  # the reader closes
+        made = run([str(dridh.with_name("python")), str(repo / "tests" / "e2e" / "research_fixture.py"), "engineering", str(home)], env=env)
+        if made.returncode != 0:
+            raise Failed(f"engineering seeding failed: {made.stderr[-1200:]}")
+        seeded = json.loads(made.stdout)
+        finding = seeded["finding"]
+        expires = (date.today() + timedelta(days=365)).isoformat()  # never a fixed date: accept refuses one in the past
+        time.sleep(6)  # the panel refreshes every 5 seconds
+        tab = sorted((x, y) for w, x, y in screen_words() if w.strip(".,:…") == "Feature" and y < 95)
+        if tab:
+            click(tab[0], 3)
+        # The card's words, not the strong ENG ID: OCR reads the hex badly, and the rule is what matters here.
+        card = bring_into_view("Engineering", r"Feature-wide")
+        if not card:
+            raise Failed("the Engineering card is not shown on the Feature tab")
+        shown = {"heading": "Engineering" in card, "delivery findings": re.search(r"Feature-wide", card) is not None}
+        step("36-engineering-card", all(shown.values()), json.dumps(shown))
+        checks = bring_into_view(r"architecture", r"failed", r"measured")
+        step("36a-engineering-story-checks", bool(checks) and "warning" in checks.lower(), "the story's failed architecture rule and measured warning")
+        area = bring_into_view("Engineering", r"Feature-wide", r"Accept")
+        heading = word_at("Feature-wide", words=screen_words()) or word_at("Engineering", words=screen_words())
+        accept = word_at("Accept", below=heading[1] if heading else 0) if area else None
+        if accept is None:
+            raise Failed("no Accept… button beside a blocking finding")
+        click(accept, 3)
+        step("36a-engineering-accept-dialog", dialog_open() and "Your name" in screen_text(), "the accept dialog is open")
+        keys("ctrl+a")
+        type_text(REVIEWER)
+        keys("Tab")
+        type_text("The legacy adapter cannot be reused yet.")
+        keys("Tab")
+        type_text("feature")
+        keys("Tab")
+        type_text(expires)
+        step("36b-engineering-accept-typed", dialog_open(), "name, reason, scope and expiry typed")
+        keys("Return", wait=5)
+        if "type exactly" not in screen_text().lower():  # the focus may still be in the field: Tab to Continue, then Return
+            keys("Tab")
+            keys("Return", wait=5)
+        if "type exactly" not in screen_text().lower():
+            cont = word_at("Continue")
+            if cont:
+                click(cont, 3)
+        asked = "type exactly" in screen_text().lower()
+        step("36c-engineering-challenge", asked, "Dridh asks for the typed confirmation")
+        type_text(f"accept {finding} until {expires}")
+        keys("Return", wait=8)
+        recorded = run([str(dridh), "quality", "exceptions", "--project", str(home)], env=env).stdout
+        accepted = "Rohit" in recorded or REVIEWER in recorded
+        step("36d-engineering-accepted", accepted and not dialog_open(), f"the exception is recorded ({accepted})")
+        time.sleep(6)  # the panel refreshes every 5 seconds
+        keys("Escape", wait=1)  # nothing modal is left; closes anything the terminal left open
+        found = bring_into_view("accepted")
+        in_data = bool(((state().get("engineering") or {}).get("delivery") or {}).get("findings", [{}])[0].get("exception"))
+        step("36e-engineering-accepted-on-card", bool(found) and in_data,
+             f"the finding shows its accepted exception: on screen {bool(found)}, in the panel data {in_data}")
 
         code = 0
     except Failed as failure:

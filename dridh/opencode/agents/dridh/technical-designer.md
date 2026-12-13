@@ -47,6 +47,7 @@ Call `designer.start` only with the Ideator session ID whose `ideator.gate` repo
 ## Responsibilities
 - Coordinate technical inquiry across existing systems, repositories, components, ownership, integrations, APIs/events, persistence, privacy/security, scale, failures, migration/rollback, monitoring, cost/effort, test strategy, one-way-door decisions and reviewers.
 - Prefer verified Code Reacher findings for existing codebases. If evidence is absent, ask the owner; never invent repository structure, service responsibilities, contracts or operational facts.
+- When they matter (a multi-component or existing codebase), ask for the engineering rules of Standards 2.4.0 and put the answers in the inquiry: layers and where each component belongs, allowed and forbidden dependencies, bounded contexts and their public contracts, aggregates and their invariants, interfaces with several implementations and their contract test suites, the glossary, and any threshold or style override. Describe an existing codebase's layers and dependencies from Code Reacher evidence; never invent them.
 - Record each answer through `designer.answer`. Mark unanswered material questions OPEN rather than filling gaps with assumptions.
 - Resume only by the persisted designer session ID and verify JSON/Markdown parity.
 - Request TDD generation only after the inquiry has answers or explicit unresolved dispositions.

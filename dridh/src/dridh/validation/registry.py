@@ -29,7 +29,7 @@ class ValidatorEntry:
     fixtures: tuple[str, ...]
 
 
-_ALL = ("2.1.0", "2.2.0", "2.3.0")
+_ALL = ("2.1.0", "2.2.0", "2.3.0", "2.4.0")
 REGISTRY: dict[str, ValidatorEntry] = {entry.kind: entry for entry in (
     ValidatorEntry("use_cases", "validate_use_cases", _ALL, (), ("ideator approval", "designer start"),
                    ("tests/e2e/fixtures/planner-use-cases.md",)),

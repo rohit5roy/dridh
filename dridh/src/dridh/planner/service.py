@@ -84,6 +84,16 @@ REVIEW_CHECKLIST = (
     "All planning documents pass deterministic validation and match their SQLite projections.",
 )
 
+def _reuse_line(reuse: dict[str, Any]) -> str:
+    """The story card's one line about existing capability: the decision, what it found and why."""
+    where = f" at {reuse['location']}" if reuse.get("location") else ""
+    symbol = f" · {reuse['symbol']}{where}" if reuse.get("symbol") else ""
+    reason = f" · {reuse['reason']}" if reuse.get("reason") else ""
+    attention = " · needs attention: create beside an existing symbol" if reuse.get("decision") == "create" and reuse.get("symbol") else ""
+    related = f" · related: {', '.join(reuse['related_stories'])}" if reuse.get("related_stories") else ""
+    return f"{reuse['decision']}: {reuse['capability']}{symbol}{reason}{related}{attention}"
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -294,6 +304,7 @@ class PlannerService:
             f"- Story proposals: {counts['stories']}",
             f"- Component plans: {counts['components']}",
             f"- Test phases: {counts['test_phases']}",
+            *([f"- Engineering findings: {'; '.join(payload['engineering_findings'])}"] if payload.get("engineering_findings") else []),
             f"- Code index run: {payload.get('code_index', {}).get('run_id', 'not required for a new codebase')}",
         ]
         for name, key in (("Indexer", "indexer"), ("Component Planner", "components"), ("Testing Planner", "testing")):
@@ -587,9 +598,36 @@ class PlannerService:
                 raise DridhError(ErrorCode.WORKER_FAILED, "Every dependency needs a specific rationale and no extra rationale keys.", details=(key,))
             if any(not isinstance(value, str) or not value.strip() for value in rationale_map.values()):
                 raise DridhError(ErrorCode.WORKER_FAILED, "Dependency rationale values must be non-empty.", details=(key,))
+            reuse = raw.get("reuse")
+            reuse_decision = None
+            if reuse is None:
+                raise DridhError(ErrorCode.WORKER_FAILED,
+                                 "Every story records a reuse assessment: search Code Reacher for the capability before "
+                                 "writing its todos (reuse, extend or create, with a reason).", details=(key,))
+            if reuse is not None:
+                if not isinstance(reuse, dict):
+                    raise DridhError(ErrorCode.WORKER_FAILED, "Story reuse assessment must be an object.", details=(key,))
+                capability = str(reuse.get("capability") or "").strip()
+                decision = reuse.get("decision")
+                reason = str(reuse.get("reason") or "").strip()
+                related = reuse.get("related_stories") or []
+                if not capability or decision not in ("reuse", "extend", "create"):
+                    raise DridhError(ErrorCode.WORKER_FAILED, "Story reuse needs a capability and a decision (reuse, extend or create).", details=(key,))
+                if not isinstance(related, list) or any(not isinstance(v, str) for v in related):
+                    raise DridhError(ErrorCode.WORKER_FAILED, "Story reuse related_stories must be a string array.", details=(key,))
+                # A create decision beside an existing symbol is exactly the case that needs a reason: without one,
+                # the story would reimplement what the codebase already has.
+                if decision == "create" and str(reuse.get("symbol") or "").strip() and not reason:
+                    raise DridhError(ErrorCode.WORKER_FAILED,
+                                     "A story that creates new code beside a strongly matching existing symbol needs a reason.",
+                                     details=(key, str(reuse.get("symbol"))[:200]))
+                reuse_decision = {"capability": capability[:300], "symbol": str(reuse.get("symbol") or "").strip()[:200],
+                                  "location": str(reuse.get("location") or "").strip()[:300], "decision": str(decision),
+                                  "reason": reason[:1000], "related_stories": sorted(set(related))}
             normalised.append({
                 **raw,
                 "key": key,
+                **({"reuse": reuse_decision} if reuse_decision else {}),
                 "component_id": component,
                 "title": title.strip(),
                 "description": description.strip(),
@@ -624,6 +662,33 @@ class PlannerService:
             unknown = sorted(set(story["dependencies"]) - keys)
             if unknown:
                 raise DridhError(ErrorCode.WORKER_FAILED, "Story references an unknown dependency key.", details=(key, *unknown))
+            unknown_related = sorted(set((story.get("reuse") or {}).get("related_stories") or []) - keys)
+            if unknown_related:
+                raise DridhError(ErrorCode.WORKER_FAILED, "Story reuse names an unknown related story.", details=(key, *unknown_related))
+
+        # The reuse assessment is checked against the code index, not taken on the model's word: a named symbol
+        # must exist, and "create" beside a strongly matching symbol needs a reason.
+        if baseline.get("code_index", {}).get("required"):
+            from dridh.code_reacher.search import CodeSearch
+
+            search = CodeSearch(self.workspace)
+            for story in normalised:
+                reuse = story.get("reuse")
+                if not reuse:
+                    continue
+                if reuse["decision"] in ("reuse", "extend"):
+                    if not reuse["symbol"] or not search.symbol(reuse["symbol"])["matches"]:
+                        raise DridhError(ErrorCode.WORKER_FAILED, "The reuse assessment names a symbol the code index does not have.",
+                                         details=(story["key"], reuse["symbol"] or "(none)"))
+                elif reuse["decision"] == "create" and not reuse["reason"]:
+                    words = {word for word in re.split(r"[\W_]+", reuse["capability"].lower()) if len(word) >= 4}
+                    for found in search.lookup(reuse["capability"], limit=3).get("results", []):
+                        text = " ".join(str(found.get(name, "")) for name in ("name", "summary", "doc")).lower()
+                        shared = words & {word for word in re.split(r"[\W_]+", text) if len(word) >= 4}
+                        if len(shared) >= (1 if len(words) == 1 else 2):  # most of a short capability, not one word
+                            raise DridhError(ErrorCode.WORKER_FAILED,
+                                             "A strongly matching symbol exists in the code index; a create decision needs a reason.",
+                                             details=(story["key"], found.get("qualified_name") or found.get("name")))
         _assign_repositories(normalised, baseline["components"])
         journey.order_stories(normalised, baseline.get("journey", []))
         order, depths = _topological(normalised)
@@ -689,6 +754,8 @@ class PlannerService:
             "by every dependency key), file_ownership (project-relative paths or globs only, such as src/app/orders.py or tests/**, with no "
             "notes, spaces, parentheses or commas; ownership is per file, so to limit a story to part of a file say which part in its todos "
             "or definition_of_done), resource_ownership (shared contracts, schemas, migrations, DBs or environments), infrastructure (boolean) and infrastructure_rationale. "
+            "Every story also returns reuse {capability, symbol, location, decision: reuse|extend|create, reason, related_stories} (it is required): search Code Reacher for the existing capability "
+            "before writing the todos; a create decision beside a strongly matching existing symbol needs a reason. "
             "Every story, including infrastructure stories, MUST set component_id to exactly one supplied CMP ID; it is never null or omitted. For cross-cutting infrastructure work choose the supplied component that owns or is most affected by it. "
             "Use infrastructure=true only for genuine cross-cutting setup/operations with no UC/flow mapping. Also return summary, blockers "
             "and project_structure {summary, recommendations}. Do not silently resolve ambiguities; list genuine blockers explicitly. "
@@ -1167,6 +1234,7 @@ class PlannerService:
                     ["What Will Be Done", _items(item["todos"])],
                     ["Acceptance Criteria", _items(item["acceptance_criteria"])],
                     ["Definition of Done", _items(item["definition_of_done"])],
+                    *([["Reuse assessment", _reuse_line(item["reuse"])]] if item.get("reuse") else []),  # Standards 2.4.0, optional
                 ]),
                 "",
                 "### File Ownership",
@@ -1532,6 +1600,7 @@ class PlannerService:
             if testing is None:
                 return self.status(session_id)
             payload["testing"] = testing
+            payload["engineering_findings"] = self._engineering_findings(payload)
             payload.pop("worker_error", None)
             self._save(payload)
         if payload["testing"].get("blockers"):
@@ -2014,6 +2083,7 @@ class PlannerService:
             rows = {r["story_id"]: r["status"] for r in store.connection.execute(
                 "SELECT story_id, status FROM story WHERE workspace_id=?", (self.workspace.workspace_id,))}
             api_events = self._approved_api_events(store.connection, payload)
+            engineering = self._engineering_for_stories(store.connection, payload)
         by_key = {item["key"]: item for item in payload["indexer"]["stories"]}
         result = []
         for key in payload["indexer"]["order"]:
@@ -2026,8 +2096,89 @@ class PlannerService:
                 "definition_of_done": item["definition_of_done"], "file_ownership": item["file_ownership"],
                 "infrastructure": bool(item.get("infrastructure")), "repository": item.get("repository"),
                 "dependencies": [ids[dep] for dep in item["dependencies"]], "status": rows.get(ids[key], "NOT_STARTED"),
+                "reuse": item.get("reuse"),
+                "engineering": engineering.get(key, {}),
             })
         return result
+
+    def _stored_tdd_text(self, payload: dict[str, Any]) -> str | None:
+        """The approved TDD revision's content, when it is stored; None for an older plan whose revision is not."""
+        revision_id = (payload.get("source") or {}).get("tdd_revision_id")
+        if not revision_id:
+            return None
+        try:
+            with StateStore(self.workspace.state_db, self.workspace.workspace_id) as store:
+                return DocumentRepository(store.connection, self.workspace.workspace_id).stored_content(str(revision_id))
+        except DridhError:
+            return None
+
+    def _standards(self, rules: Any) -> dict[str, Any]:
+        """The thresholds in force: dridh.yaml's standards, overridden by the design's Engineering Standards rows."""
+        from dridh.config.dridh_yaml import StandardsConfig, load_config
+
+        path = self.workspace.root / "dridh.yaml"
+        base = load_config(path).standards if path.is_file() else StandardsConfig()
+        values: dict[str, Any] = {"style": base.style, "duplicate_blocking": base.duplicate_blocking,
+                                  "duplicate_warning": base.duplicate_warning, **base.thresholds()}
+        for key, value in rules.standards.items():
+            if key not in values:
+                continue
+            try:
+                values[key] = str(value) if key == "style" else (float(value) if key.startswith("duplicate") else int(float(value)))
+            except ValueError:
+                continue  # the design check reports an unreadable override elsewhere; the project default stands
+        return values
+
+    def _engineering_for_stories(self, connection: Any, payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """Each story's engineering rules from the approved design: its layer and context, the edges that touch it,
+        the invariants its test phases name and the interfaces it implements. Older designs define none."""
+        from dridh.engineering import EngineeringRules, parse_rules
+
+        content = self._stored_tdd_text(payload)
+        rules = parse_rules(content) if content else EngineeringRules()
+        standards = self._standards(rules)
+        stories = payload["indexer"]["stories"]
+        file_components = [[path, item["component_id"]] for item in stories for path in item["file_ownership"]]
+        phases = []
+        for row in connection.execute("SELECT test_phase_id, test_scope, execution_command, environment FROM test_phase WHERE workspace_id=?",
+                                      (self.workspace.workspace_id,)):
+            phases.append({"id": row[0], "text": " ".join(str(value or "") for value in row),
+                           "components": {r[0] for r in connection.execute(
+                               "SELECT component_id FROM test_phase_component WHERE workspace_id=? AND test_phase_id=?",
+                               (self.workspace.workspace_id, row[0]))},
+                           "flows": {r[0] for r in connection.execute(
+                               "SELECT flow_id FROM test_phase_flow WHERE workspace_id=? AND test_phase_id=?",
+                               (self.workspace.workspace_id, row[0]))}})
+        out: dict[str, dict[str, Any]] = {}
+        for item in stories:
+            component = item["component_id"]
+            covering = [phase for phase in phases if component in phase["components"] or set(item["flow_ids"]) & phase["flows"]]
+            invariants = sorted({found for phase in covering for found in re.findall(r"INV-\d{2}", phase["text"])})
+            interfaces = [i.interface_id for i in rules.interfaces if component in i.implementations]
+            out[item["key"]] = {
+                "defined": rules.defined, "layer": rules.layer_of(component), "context": rules.context_of(component),
+                "invariants": invariants, "interfaces": interfaces, "standards": standards,
+                "file_components": file_components, "rules": rules.to_json(),
+            }
+        return out
+
+    def _engineering_findings(self, payload: dict[str, Any]) -> list[str]:
+        """What the design asks for but no test phase names yet: an unassigned invariant or interface is a planning
+        finding, shown in the plan (never a silent pass)."""
+        from dridh.engineering import EngineeringRules, parse_rules
+
+        content = self._stored_tdd_text(payload)
+        rules = parse_rules(content) if content else EngineeringRules()
+        if not rules.defined:
+            return []
+        text = " ".join(" ".join(str(value or "") for value in (phase.get("test_scope"), phase.get("execution_command"),
+                                                              phase.get("environment"), phase.get("evidence")))
+                        for phase in (payload.get("testing") or {}).get("phases") or [])
+        findings = [f"{invariant.invariant_id} is not named by any test phase" for invariant in rules.invariants
+                    if invariant.invariant_id not in text]
+        findings += [f"{interface.interface_id} has no contract test phase" for interface in rules.interfaces
+                     if interface.interface_id not in text]
+        return findings
 
     def _approved_api_events(self, connection: Any, payload: dict[str, Any]) -> tuple[Any, ...]:
         """The API/event references of the TDD revision this plan is bound to (not the latest revision), read from the
