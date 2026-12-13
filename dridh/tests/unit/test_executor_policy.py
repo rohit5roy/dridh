@@ -97,7 +97,7 @@ def test_wiremock_passes_only_with_an_approved_unexpired_exception_for_its_depen
 
     elsewhere = WireMockException("X2", "payments-api", "2099-01-01", "team-payments")
     scan = scan_new_mocks(diff, wiremock_exceptions=[elsewhere], today=today)
-    assert len(scan["findings"]) == 1 and "no approved WIREMOCK_EXCEPTION names this dependency" in scan["findings"][0]
+    assert len(scan["findings"]) == 1 and "no approved WIREMOCK_EXCEPTION names this file's dependency" in scan["findings"][0]
 
     scan = scan_new_mocks(diff, today=today)
     assert len(scan["findings"]) == 1 and "approved: none" in scan["findings"][0]
@@ -164,5 +164,9 @@ def test_wiremock_is_recognised_in_every_spelling():
     exception = WireMockException("X1", "orders-api", "2099-01-01", "team")
     allowed = scan_new_mocks(diff + "\n+server.stubFor(WireMock.get(urlEqualTo(\"/orders\")));\n",
                              wiremock_exceptions=[exception], today=date(2026, 12, 12))
-    assert len(allowed["wiremock_allowed"]) == 1  # the stub line names the orders dependency; the imports do not
-    assert len(allowed["findings"]) == 3
+    # The exception approves the dependency for the whole file: the import, the annotation, the server and the stub.
+    assert len(allowed["wiremock_allowed"]) == 4 and allowed["findings"] == []
+    expired = scan_new_mocks(diff + "\n+server.stubFor(WireMock.get(urlEqualTo(\"/orders\")));\n",
+                             wiremock_exceptions=[WireMockException("X1", "orders-api", "2020-01-01", "team")],
+                             today=date(2026, 12, 12))
+    assert len(expired["findings"]) == 4 and "expired on 2020-01-01" in expired["findings"][0]

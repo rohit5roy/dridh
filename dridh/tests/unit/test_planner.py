@@ -50,6 +50,7 @@ def _story(key: str, *, resources: list[str] | None = None) -> dict[str, object]
         "todos": ["Implement the contract."], "acceptance_criteria": ["The contract is verified."],
         "definition_of_done": ["Tests pass."], "dependencies": [], "dependency_rationale": {},
         "file_ownership": [f"src/{key}.py"], "resource_ownership": resources or [],
+        "reuse": {"capability": f"what {key} does", "decision": "create", "reason": "Nothing existing does this."},
     }
 
 

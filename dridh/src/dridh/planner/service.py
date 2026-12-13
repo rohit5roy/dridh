@@ -600,6 +600,10 @@ class PlannerService:
                 raise DridhError(ErrorCode.WORKER_FAILED, "Dependency rationale values must be non-empty.", details=(key,))
             reuse = raw.get("reuse")
             reuse_decision = None
+            if reuse is None:
+                raise DridhError(ErrorCode.WORKER_FAILED,
+                                 "Every story records a reuse assessment: search Code Reacher for the capability before "
+                                 "writing its todos (reuse, extend or create, with a reason).", details=(key,))
             if reuse is not None:
                 if not isinstance(reuse, dict):
                     raise DridhError(ErrorCode.WORKER_FAILED, "Story reuse assessment must be an object.", details=(key,))
@@ -680,7 +684,8 @@ class PlannerService:
                     words = {word for word in re.split(r"[\W_]+", reuse["capability"].lower()) if len(word) >= 4}
                     for found in search.lookup(reuse["capability"], limit=3).get("results", []):
                         text = " ".join(str(found.get(name, "")) for name in ("name", "summary", "doc")).lower()
-                        if words & {word for word in re.split(r"[\W_]+", text) if len(word) >= 4}:
+                        shared = words & {word for word in re.split(r"[\W_]+", text) if len(word) >= 4}
+                        if len(shared) >= (1 if len(words) == 1 else 2):  # most of a short capability, not one word
                             raise DridhError(ErrorCode.WORKER_FAILED,
                                              "A strongly matching symbol exists in the code index; a create decision needs a reason.",
                                              details=(story["key"], found.get("qualified_name") or found.get("name")))
@@ -749,7 +754,7 @@ class PlannerService:
             "by every dependency key), file_ownership (project-relative paths or globs only, such as src/app/orders.py or tests/**, with no "
             "notes, spaces, parentheses or commas; ownership is per file, so to limit a story to part of a file say which part in its todos "
             "or definition_of_done), resource_ownership (shared contracts, schemas, migrations, DBs or environments), infrastructure (boolean) and infrastructure_rationale. "
-            "Also return reuse {capability, symbol, location, decision: reuse|extend|create, reason, related_stories}: search Code Reacher for the existing capability "
+            "Every story also returns reuse {capability, symbol, location, decision: reuse|extend|create, reason, related_stories} (it is required): search Code Reacher for the existing capability "
             "before writing the todos; a create decision beside a strongly matching existing symbol needs a reason. "
             "Every story, including infrastructure stories, MUST set component_id to exactly one supplied CMP ID; it is never null or omitted. For cross-cutting infrastructure work choose the supplied component that owns or is most affected by it. "
             "Use infrastructure=true only for genuine cross-cutting setup/operations with no UC/flow mapping. Also return summary, blockers "
@@ -1226,10 +1231,10 @@ class PlannerService:
                     ["Status", statuses.get(item["key"], "NOT_STARTED")],
                     ["Dependencies", ", ".join(deps) if deps else "None"],
                     ["Unlocks", ", ".join(sorted(story_ids[key] for key in unlocks[item["key"]])) or "—"],  # IDs, never model keys
-                    *([["Reuse assessment", _reuse_line(item["reuse"])]] if item.get("reuse") else []),
                     ["What Will Be Done", _items(item["todos"])],
                     ["Acceptance Criteria", _items(item["acceptance_criteria"])],
                     ["Definition of Done", _items(item["definition_of_done"])],
+                    *([["Reuse assessment", _reuse_line(item["reuse"])]] if item.get("reuse") else []),  # Standards 2.4.0, optional
                 ]),
                 "",
                 "### File Ownership",

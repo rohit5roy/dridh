@@ -512,6 +512,7 @@ Examples:
 - `Definition of Done` must state implementation, validation, integration testing, documentation, and evidence expectations relevant to the story.
 - The story's ID must occur in exactly one phase story heading and one component story index row.
 - A story must be small enough for one Executor worker to own without conflicting with another concurrently executing story. Shared-file overlap must be called out in dependencies or a planning note.
+- Standards 2.4.0 adds one **optional** row after `Definition of Done`: `| **Reuse assessment** | <decision>: <capability> · <symbol> at <location> · <reason> |`. It records the Code Reacher search made before the todos were written (`reuse`, `extend` or `create`, with the reason). The ten mandatory rows keep their exact order.
 
 ### 6.5 Component design decisions
 

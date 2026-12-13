@@ -142,6 +142,30 @@ def component_for(path: str, mapping: list[list[str]], story_component: str, sto
     return None
 
 
+def _named(identifier: str) -> re.Pattern[str]:
+    """A test name that carries an ID, with "-" written as "-", "_" or a space (test names vary)."""
+    return re.compile(r"(?<![A-Za-z0-9])" + r"[-_ ]?".join(re.escape(part) for part in identifier.split("-")) + r"(?![0-9])",
+                      re.IGNORECASE)
+
+
+def _prove_pair(interface_id: str, implementation: str, test: dict[str, Any] | None, root: Path) -> dict[str, Any]:
+    """One passing test that names both the interface and the implementation (a contract test, not two
+    unrelated tests that happen to mention each)."""
+    one, two = _named(interface_id), _named(implementation)
+    results = None if test is None or test.get("test_results") is None else test["test_results"]
+    if results is not None:
+        named = [r for r in results if one.search(str(r.get("name", ""))) and two.search(str(r.get("name", "")))]
+        ran = [r for r in named if not r.get("skipped")]
+        proven = bool(ran) and all(r.get("passed") for r in ran)
+        return {"proven": proven, "tests": [r["name"] for r in named][:5],
+                **({} if proven else {"reason": "no single test names both" if not named else "the test naming both failed or was skipped"})}
+    tagged = sorted(str(p.relative_to(root)) for p in root.rglob("test*")
+                    if p.is_file() and one.search(p.read_text(errors="replace")) and two.search(p.read_text(errors="replace"))) if root.is_dir() else []
+    clean = bool(test and test.get("passed")) and not (test or {}).get("skipped")
+    return {"proven": bool(tagged) and clean, "tests": tagged[:5],
+            **({} if tagged and clean else {"reason": "no test file names both" if not tagged else "the suite did not pass cleanly"})}
+
+
 def _prove(ids: list[str], test: dict[str, Any] | None, root: Path) -> dict[str, dict[str, Any]]:
     """Like flow_coverage.prove, for any ID (INV-NN, IF-NN): a passing, non-skipped test whose name contains it."""
     results = None if test is None or test.get("test_results") is None else test["test_results"]
@@ -313,9 +337,9 @@ def run_checks(connection: sqlite3.Connection, *, workspace_id: str, project_roo
             if rule is None:
                 continue
             for implementation in rule.implementations:
-                proof = _prove([f"{interface_id}", implementation], test, worktree)
-                if not all(value["proven"] for value in proof.values()):
-                    missing.append(f"{interface_id} on {implementation}: the contract test named for both did not pass")
+                proof = _prove_pair(interface_id, implementation, test, worktree)
+                if not proof["proven"]:
+                    missing.append(f"{interface_id} on {implementation}: {proof.get('reason', 'the contract test named for both did not pass')}")
         outcome.findings += [settled for item in missing
                              for settled in [settle("interface", item.split(":", 1)[0], item, f"Interface contract not proven: {item}")] if settled]
         outcome.record("interfaces", "failed" if missing else "passed", missing, detail=", ".join(interfaces))

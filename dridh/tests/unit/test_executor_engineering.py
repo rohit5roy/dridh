@@ -171,3 +171,25 @@ def test_java_interfaces_are_measured_too(project):
                              changed=["src/Notifier.java"], diff_text=_diff("src/Notifier.java", 1, 5),
                              story=_story(standards={"max_methods_per_interface": 2}), stage="post", test={"passed": True})
     assert any("ISP-INTERFACE" in item for item in outcome.warnings), outcome.warnings
+
+
+def test_java_dependencies_are_checked_against_the_rules(project):
+    info, root = project
+    from dridh.code_reacher.indexer import CodeIndexer
+    from dridh.engineering import EngineeringRules
+
+    (root / "src" / "Order.java").write_text("package orders;\npublic class Order {\n  public int total() { return 1; }\n}\n")
+    (root / "src" / "Sender.java").write_text("package shipping;\nimport orders.Order;\npublic class Sender {\n  private Order order;\n}\n")
+    CodeIndexer(info).index(embed=False)
+    rules = EngineeringRules.from_json({
+        "layers": [{"layer_id": "LAY-01", "order": 1, "name": "domain", "purpose": ""}],
+        "placements": [{"component_id": "CMP-01", "layer": "domain", "context": "BC-01"},
+                       {"component_id": "CMP-02", "layer": "domain", "context": "BC-01"}],
+        "contexts": [{"context_id": "BC-01", "name": "Orders", "components": ["CMP-01", "CMP-02"],
+                      "contract_kind": "API", "contract": "orders-api"}],
+        "forbidden": [{"rule_id": "AR-01", "source": "CMP-02", "target": "CMP-01", "reason": "The sender never reaches into orders"}]})
+    story = _story(rules=rules.to_json(), file_components=[["src/Sender.java", "CMP-02"], ["src/Order.java", "CMP-01"]])
+    with StateStore(info.state_db, info.workspace_id) as store:
+        outcome = run_checks(store.read(), workspace_id=info.workspace_id, project_root=root, worktree=root,
+                             changed=["src/Sender.java"], diff_text=_diff("src/Sender.java", 1, 4), story=story, stage="pre")
+    assert any("AR-01" in item for item in outcome.findings), outcome.checks

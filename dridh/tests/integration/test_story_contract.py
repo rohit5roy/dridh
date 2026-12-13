@@ -106,7 +106,7 @@ def _card(**changes: object) -> dict[str, object]:
              "use_case_ids": ["UC-01"], "flow_ids": ["SF-01.1"], "infrastructure": False, "infrastructure_rationale": "",
              "todos": ["Implement renew."], "acceptance_criteria": ["Renewing extends the due date by 14 days."],
              "definition_of_done": ["Tests pass."], "dependencies": [], "dependency_rationale": {},
-             "file_ownership": ["lendlib/library.py"], "resource_ownership": []}
+             "file_ownership": ["lendlib/library.py"], "resource_ownership": [], "reuse": {"capability": "the story's own new behaviour", "decision": "create", "reason": "No existing symbol implements it."}}
     story.update(changes)
     return story
 

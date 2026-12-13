@@ -77,6 +77,7 @@ counts: comment lines, block comments and docstring text that mention a mock are
 the environment or the directory (`setenv`, `delenv`, `chdir`); patching code (`setattr`) still fails.
 
 WireMock is allowed only by an approved Table 15 phase with `WIREMOCK_EXCEPTION` that covers the story's component or
-use cases, names the same dependency in its `dependency:` item, and whose `expires:` date has not passed. The story's
-evidence names the exception (test phase, dependency, expiry). An expired or missing exception fails the story as any
-other mock does.
+use cases, names the same dependency in its `dependency:` item, and whose `expires:` date has not passed. The exception
+approves that dependency for the whole file: its import, server setup and stubs all pass when the file names the
+dependency anywhere (context or added lines). The story's evidence names the exception (test phase, dependency,
+expiry). An expired or missing exception fails the story as any other mock does.

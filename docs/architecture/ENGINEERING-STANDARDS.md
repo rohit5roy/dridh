@@ -87,7 +87,19 @@ dridh quality accept ENG-1a2b3c4d5e --reviewer "Your Name" --reason "..." --scop
 ```
 
 It shows what is being accepted and asks for the exact typed confirmation. The exception is an `EXCEPTION_APPROVAL`
-human decision: the reviewer name is attribution, not an authenticated identity. The Executor and Jev can never
+human decision: the reviewer name is attribution, not an authenticated identity.
+
+What an exception covers, exactly:
+
+- **Architecture findings** are identified by the source component, the target component and the relation type. One
+  accepted forbidden import therefore covers every later dependency of that kind between those two components, not a
+  single line. Accept narrowly, with a short expiry.
+- **Duplicate findings** are identified by the new span and the existing symbol it matches; moving the code does not
+  change the ID.
+- **Invariant and interface findings** are identified by the ID and (for an interface) the implementation.
+
+An interface contract is proven by **one** passing test whose name carries both the interface ID and the
+implementation (`IF-01` and `CMP-02`), not by two separate tests that each mention one. The Executor and Jev can never
 record one, and it is refused in an agent session or without a terminal. `dridh quality findings` lists the recorded
 findings; `dridh quality exceptions` lists the exceptions and whether each is still in force. After the expiry the
 finding is a failure again.

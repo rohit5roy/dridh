@@ -28,7 +28,7 @@ def _valid_indexer_reply(prompt: str) -> dict:
                 "description": f"Implement {flow['action']}.", "use_case_ids": [flow["use_case_id"]], "flow_ids": [flow["id"]],
                 "todos": ["Implement."], "acceptance_criteria": ["Verified."], "definition_of_done": ["Tests pass."],
                 "dependencies": [], "dependency_rationale": {}, "file_ownership": [f"src/{key}.py"],
-                "resource_ownership": [], "infrastructure": False, "infrastructure_rationale": "",
+                "resource_ownership": [], "reuse": {"capability": "the story's own new behaviour", "decision": "create", "reason": "No existing symbol implements it."}, "infrastructure": False, "infrastructure_rationale": "",
             })
     return {"summary": "Plan.", "blockers": [], "stories": stories, "project_structure": {"summary": "s", "recommendations": []}}
 

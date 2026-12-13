@@ -737,3 +737,41 @@ def test_a_stop_also_takes_effect_while_an_agent_is_working(env, monkeypatch):
     assert asyncio.run(drive_then_stop())["run"]["status"] == "STOPPED"
     with pytest.raises(DridhError):
         controller.resume(run["id"], actor="human:h")  # stopped is final, as before
+
+
+def _engineering_story() -> dict:
+    from dridh.engineering import EngineeringRules
+
+    return {**_story("ST-001"), "engineering": {
+        "defined": True, "rules": EngineeringRules().to_json(), "invariants": ["INV-01"], "interfaces": [],
+        "standards": {}, "file_components": []}}
+
+
+def test_an_unproven_invariant_fails_the_story(env):
+    info, feature = env
+    controller = _controller(info, FakePlanner([_engineering_story()]), ScriptedAgent(_good))
+    run = _run(info, feature)
+    asyncio.run(controller.drive(run["id"]))
+    with StateStore(info.state_db, info.workspace_id) as store:
+        evidence = RunRepository(store.connection, info.workspace_id).attempts(run["id"], "ST-001")[-1]["evidence"]
+    assert evidence["engineering"]["invariants"]["state"] == "failed"
+    assert any("ENG-" in item and "INV-01" in item for item in evidence.get("findings") or [])
+
+
+def test_an_accepted_exception_lets_the_invariant_through(env):
+    info, feature = env
+    from dridh.engineering import exceptions
+    from dridh.executor.engineering_checks import finding_id
+
+    identifier = finding_id("invariant", "INV-01", "INV-01")
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        exceptions.accept(connection, info.workspace_id, finding_id=identifier, reviewer="Rohit Roy",
+                          reason="The aggregate's own test covers it.", scope="story", expires="2099-01-01")
+    controller = _controller(info, FakePlanner([_engineering_story()]), ScriptedAgent(_good))
+    run = _run(info, feature)
+    asyncio.run(controller.drive(run["id"]))
+    with StateStore(info.state_db, info.workspace_id) as store:
+        last = RunRepository(store.connection, info.workspace_id).attempts(run["id"], "ST-001")[-1]
+    assert last["status"] == "PASSED", last["evidence"].get("findings")
+    assert not any("Invariant not proven" in item for item in last["evidence"].get("findings") or [])
+    assert any(identifier in item and "accepted by Rohit Roy" in item for item in last["evidence"].get("warnings") or [])

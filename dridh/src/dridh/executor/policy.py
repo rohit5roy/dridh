@@ -177,25 +177,42 @@ def _added_code_lines(diff_text: str) -> Iterator[tuple[str | None, str]]:
 def scan_new_mocks(diff_text: str, *, wiremock_exceptions: Sequence[WireMockException] = (),
                    today: date | None = None) -> dict[str, Any]:
     """Added code lines that introduce a mock, stub or fake dependency, and the WireMock lines an approved,
-    unexpired exception allowed. A WireMock line without one is a finding, as any other mock is."""
+    unexpired exception allowed. An exception approves a dependency for a whole file: the import, the server setup
+    and the stubs all count, matched against everything the file shows (context and added lines)."""
     today = today or date.today()
+    added = list(_added_code_lines(diff_text))
+    whole: dict[str | None, list[str]] = {}
+    path: str | None = None
+    for raw in diff_text.splitlines():
+        if raw.startswith("+++ "):
+            name = raw[4:].strip()
+            path = name[2:] if name.startswith("b/") else name
+        elif path and raw[:1] in ("+", " "):
+            whole.setdefault(path, []).append(raw[1:])
+    live_by_file = {}
+    for name, lines in whole.items():
+        text = "\n".join(lines)
+        named = [e for e in wiremock_exceptions if e.dependency and _names_line(text, e.dependency)]
+        if named:
+            live_by_file[name] = {"live": [e for e in named if e.active(today)], "named": named}
     findings: list[str] = []
     allowed: list[dict[str, str]] = []
-    for _path, text in _added_code_lines(diff_text):
+    for name, text in added:
         if WIREMOCK.search(text):
-            named = [e for e in wiremock_exceptions if e.dependency and _names_line(text, e.dependency)]
-            live = [e for e in named if e.active(today)]
-            if live:
-                allowed.append({"line": text.strip()[:160], "test_phase_id": live[0].test_phase_id,
-                                "dependency": live[0].dependency, "expires": live[0].expires})
+            exceptions = live_by_file.get(name) or {"live": [], "named": []}
+            if exceptions["live"]:
+                chosen = exceptions["live"][0]
+                allowed.append({"line": text.strip()[:160], "test_phase_id": chosen.test_phase_id,
+                                "dependency": chosen.dependency, "expires": chosen.expires})
                 continue
-            if named:
-                findings.append(f"{text.strip()[:120]} (WireMock: the WIREMOCK_EXCEPTION for {named[0].dependency} "
-                                f"expired on {named[0].expires})")
+            if exceptions["named"]:
+                expired = exceptions["named"][0]
+                findings.append(f"{text.strip()[:120]} (WireMock: the WIREMOCK_EXCEPTION for {expired.dependency} "
+                                f"expired on {expired.expires})")
             else:
                 known = ", ".join(sorted({e.dependency for e in wiremock_exceptions})) or "none"
-                findings.append(f"{text.strip()[:120]} (WireMock: no approved WIREMOCK_EXCEPTION names this dependency; "
-                                f"approved: {known})")
+                findings.append(f"{text.strip()[:120]} (WireMock: no approved WIREMOCK_EXCEPTION names this file's "
+                                f"dependency; approved: {known})")
             continue
         cleaned = ALLOWED_MONKEYPATCH.sub("", text)
         if any(p.search(cleaned) for p in MOCK_PATTERNS):

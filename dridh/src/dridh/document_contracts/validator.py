@@ -845,13 +845,16 @@ def _validate_card(report: _Report, story_id: str, title: str, table: Table) -> 
         name = plain(row.cells[0])
         fields.append(name)
         values[name] = (plain(row.cells[1]), row.line)
-    if fields != list(STORY_CARD_FIELDS):
+    # Standards 2.4.0 adds at most one optional row after the ten mandatory ones (the reuse assessment).
+    mandatory = list(STORY_CARD_FIELDS)
+    optional = ["Reuse assessment"]
+    if fields[:len(mandatory)] != mandatory or any(name not in optional for name in fields[len(mandatory):]):
         report.error(
             "STORY_CARD_FIELDS",
-            f"Story card {story_id} must contain exactly the ten mandatory rows in order",
+            f"Story card {story_id} must contain the ten mandatory rows in order, then at most the optional Reuse assessment",
             line=table.line,
             entity=story_id,
-            expected=", ".join(STORY_CARD_FIELDS),
+            expected=", ".join(mandatory + optional),
             actual=", ".join(fields),
         )
 

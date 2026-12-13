@@ -153,7 +153,7 @@ def _planner_indexer(user_text: str) -> dict:
                 "dependencies": [],
                 "dependency_rationale": {},
                 "file_ownership": [f"src/order_intake/{key}.py"],
-                "resource_ownership": [],
+                "resource_ownership": [], "reuse": {"capability": "the story's own new behaviour", "decision": "create", "reason": "No existing symbol implements it."},
                 "infrastructure": False,
                 "infrastructure_rationale": "",
             })

@@ -574,3 +574,46 @@ def test_a_pr_merged_on_github_by_hand_is_recorded_and_skipped(world):
     result = engine.merge_in_order(rid, sleep=lambda s: None)
     assert engine.gates("ST-001")["REMOTE_MERGED"]["status"] == "PASS"
     assert "ST-001" not in [item["story_id"] for item in result["merged"]]
+
+
+HELPER = '''def normalise_sku(raw):
+    text = raw.strip().upper()
+    text = text.replace(" ", "-")
+    if not text:
+        return "UNKNOWN"
+    return text
+'''
+
+
+def test_the_feature_scan_runs_before_any_merge_and_a_blocking_finding_stops_it(world):
+    """The scan is before the merge loop, not after it: a duplicate two parallel stories each wrote stops delivery
+    with no PR merged at all."""
+    info, root, remote, planner, github, engine, controller, run = world
+    rid = _delivered(world)
+    with StateStore(info.state_db, info.workspace_id) as store:
+        feature = store.read().execute("SELECT slug FROM feature WHERE id=?", (run["feature_id"],)).fetchone()[0]
+    name = engine.integration_branch(feature)
+    worktree = engine._integration_worktree(feature, name)
+    for target in ("src/dupe_a.py", "src/dupe_b.py"):
+        (worktree / "src" / target.split("/")[-1]).write_text(HELPER)
+    git(worktree, "add", ".")
+    git(worktree, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "two stories wrote the same helper")
+    git(worktree, "push", "-q", "origin", name)
+
+    from dridh.engineering import EngineeringRules
+
+    rules = EngineeringRules.from_json({
+        "placements": [{"component_id": "CMP-01", "layer": "domain", "context": "BC-01"},
+                       {"component_id": "CMP-02", "layer": "domain", "context": "BC-01"}],
+        "contexts": [{"context_id": "BC-01", "name": "Catalog", "components": ["CMP-01", "CMP-02"],
+                      "contract_kind": "API", "contract": "catalog-api"}]})
+    planner.planned_stories = lambda session_id: [{"story_id": "ST-001", "component_id": "CMP-01", "engineering": {
+        "defined": True, "rules": rules.to_json(), "standards": {"duplicate_blocking": 0.95, "duplicate_warning": 0.9},
+        "file_components": [["src/dupe_a.py", "CMP-01"], ["src/dupe_b.py", "CMP-02"]]}}]
+    result = engine.merge_in_order(rid, sleep=lambda s: None)
+    assert not result["complete"] and "feature-wide engineering scan" in result["reason"], result
+    assert not getattr(github, "merged_order", [])
+    with StateStore(info.state_db, info.workspace_id) as store:
+        recorded = store.read().execute("SELECT story_id, status FROM story_gate WHERE workspace_id=? AND gate='FEATURE_ENGINEERING'",
+                                        (info.workspace_id,)).fetchall()
+    assert recorded and recorded[0][1] == "FAIL", recorded
