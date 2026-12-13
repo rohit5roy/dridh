@@ -867,13 +867,11 @@ def capture_engineering(smoke: Smoke, project: Path, dridh: Path) -> None:
     open_panel(project)
 
     def open_lot() -> None:
-        # As in the run controls: the first Escape can dismiss the previous step's notice, so two, then the command.
-        keys("Escape")
-        time.sleep(0.5)
-        keys("Escape")
-        keys("/dridh-lot")
-        time.sleep(1)
-        keys("Enter")
+        # The panel's own Execution-tab key (o overview, e research, l lot), not a slash command: it opens the last
+        # run's last lot directly, and cannot be swallowed by the command palette still loading.
+        keys("l")
+        if not until(lambda: "tab story" in screen(), 20):
+            raise StepFailed(f"the lot view did not open; screen ends {screen()[-400:]!r}")
 
     open_lot()
     smoke.wait("40-engineering-story-card", finding, forbid=raw_json)
