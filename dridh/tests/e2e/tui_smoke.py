@@ -867,11 +867,18 @@ def capture_engineering(smoke: Smoke, project: Path, dridh: Path) -> None:
     open_panel(project)
 
     def open_lot() -> None:
-        # The panel's own Execution-tab key (o overview, e research, l lot), not a slash command: it opens the last
-        # run's last lot directly, and cannot be swallowed by the command palette still loading.
-        keys("l")
-        if not until(lambda: "tab story" in screen(), 20):
-            raise StepFailed(f"the lot view did not open; screen ends {screen()[-400:]!r}")
+        # The slash command, retried: the command palette can still be loading when Enter arrives (then nothing
+        # runs), and the panel's l key needs panel focus, which the panel does not always have. The footer of the
+        # lot view ("tab story") is what proves it opened.
+        for _ in range(3):
+            keys("Escape")
+            time.sleep(0.5)
+            keys("/dridh-lot")
+            time.sleep(1.5)
+            keys("Enter")
+            if until(lambda: "tab story" in screen(), 10):
+                return
+        raise StepFailed(f"the lot view did not open; screen ends {screen()[-400:]!r}")
 
     open_lot()
     smoke.wait("40-engineering-story-card", finding, forbid=raw_json)
