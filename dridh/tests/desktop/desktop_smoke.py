@@ -467,7 +467,18 @@ def main() -> int:
             run(["xdotool", "click", "4"], env=env)  # back to the top of the overview
         time.sleep(2)
         hold("journeys")
-        click(VISUALISE, 5)
+        # Found on screen, not a fixed point (which missed in the newest release without failing anything):
+        # "Visualise" on the Use Cases item opens the journey.
+        click(word_at("Visualise") or VISUALISE, 5)
+        opened_journey = False
+        for _ in range(12):  # the journey's own toolbar words, which the overview does not have
+            words = screen_words()
+            if any(w.strip(".,:…") == "Fit" for w, _x, _y in words) and any(w.strip(".,:…") == "Across" for w, _x, _y in words):
+                opened_journey = True
+                break
+            time.sleep(1)
+        if not opened_journey:
+            raise Failed("the journey view did not open (no Fit/Across toolbar)")
         journeys = json.loads(run([str(dridh), "ui", "journeys", "--project", str(home)], env=env).stdout)
         flows = sum(len(uc["path"]) + sum(len(s["branches"]) for s in uc["path"]) for uc in journeys["use_cases"])
         states = {n["state"]["state"] for uc in journeys["use_cases"] for s in uc["path"] for n in [s, *s["branches"]] if "state" in n}
@@ -486,7 +497,10 @@ def main() -> int:
         click(JOURNEY_BRANCH, 3)
         step("20-journey-branch-details")
         before_words = screen_words()
-        click(JOURNEY_FULL_SCREEN, 3)
+        # "Full screen" in the journey toolbar, found by its words (the fixed point missed it in the newest release).
+        full = next(((x, y) for w, x, y in before_words if difflib.SequenceMatcher(None, w.strip(".,:…").lower(), "fullscreen").ratio() >= 0.7
+                     or w.strip(".,:…").lower() in ("full", "screen")), None) or JOURNEY_FULL_SCREEN
+        click(full, 3)
         after_words = screen_words()
         # OCR, not a fixed point: the journey's own title moves to the top of the window, and the panel's normal
         # heading (its tab row) is covered. The send button's position changes between releases, so it is not used.
