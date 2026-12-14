@@ -20,6 +20,7 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { execFile, spawn } from "node:child_process"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, groupSummary, shownFindings } from "../dist/engineering-view.js"
+import { terminalArgs } from "../dist/terminal-commands.js"
 import { missingExecutableMessage, panelOpencode, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
 import { readCliResult, WORKSPACE_NOT_FOUND } from "../dist/cli-result.js"
 
@@ -486,17 +487,24 @@ export default Plugin.define({
       else show({ name: "overview" })
     }
 
-    /** Suspend OpenCode's screen and let the human run a Dridh confirmation command on the real terminal. */
-    async function onTerminal(title: string, lines: string[], args: string[]): Promise<void> {
+    /** Suspend OpenCode's screen and let the human run a Dridh confirmation command on the real terminal. `--project`
+     *  is passed only when the command takes it (src/terminal-commands.ts). Returns the command's exit code. */
+    async function onTerminal(title: string, lines: string[], args: string[]): Promise<number | null> {
       await keySettled()
       const go = await dialogs.confirm({
         title,
         message: [...lines, "", "OpenCode steps aside and Dridh asks for the typed confirmation in this terminal. You type it; nothing is typed for you."].join("\n"),
         label: { confirm: "Continue in terminal", cancel: "Cancel" },
       })
-      if (!go) return
+      if (!go) return null
+      let argv: string[]
+      try {
+        argv = terminalArgs(args, root())
+      } catch (error) {  // a command the table does not know: say so, never run it with guessed arguments
+        ctx.ui.toast.show({ message: (error as Error).message, variant: "error" })
+        return null
+      }
       quiet()
-      const argv = [...args, "--project", root()]
       await ctx.renderer.suspend()
       let code: number | null = null
       try {
@@ -517,6 +525,7 @@ export default Plugin.define({
       ctx.ui.toast.show(code === 0
         ? { title, message: "Recorded by Dridh.", variant: "success" }
         : { title, message: "Nothing was changed. Dridh reported a problem in the terminal.", variant: "error" })
+      return code
     }
 
     /** Merge the latest run's pull requests in dependency order: Dridh shows the order and asks for the typed confirmation. */
@@ -678,16 +687,20 @@ export default Plugin.define({
         ].filter((o, i, all) => all.findIndex((x) => x.value === o.value) === i),
       })
       if (!choice) return
-      if (choice === "check") {
+      const checkJev = async () => {
         try {
           const result = await busyWith("testing Jev", () => dridhJson(["jev", "check"], root()))
           for (const r of result.results ?? []) ctx.ui.toast.show({ title: `${r.name} · ${r.model}`, message: r.ok ? `answered in ${(r.latency_ms / 1000).toFixed(1)} s` : r.detail, variant: r.ok ? "success" : "warning" })
         } catch (e) { fail(e) }
+      }
+      if (choice === "check") {
+        await checkJev()
         return
       }
       if (choice.startsWith("key:")) {
         // The key is typed into Dridh's own hidden prompt on the real terminal; it never appears here or in a command.
-        await onTerminal(`Key for ${choice.slice(4)}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", choice.slice(4)])
+        const code = await onTerminal(`Key for ${choice.slice(4)}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", choice.slice(4)])
+        if (code === 0) await checkJev()  // does the saved key work? answered, refused, or unreachable
         return void refresh()
       }
       if (choice.startsWith("remove:")) {
@@ -746,7 +759,8 @@ export default Plugin.define({
       }
       if (keySource === "type" || keySource === "none") keyEnv = undefined
       if (keySource === "type") {
-        await onTerminal(`Key for ${preset.id}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", preset.id])
+        const code = await onTerminal(`Key for ${preset.id}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", preset.id])
+        if (code === 0) await checkJev()
       }
       if (keyEnv && !process.env[keyEnv]) ctx.ui.toast.show({ title: "Dridh", message: `${keyEnv} is not set in this terminal. Export it and restart OpenCode, or set the key from /dridh-evaluator.`, variant: "warning" })
       const base = ["--preset", preset.id, "--base-url", address, ...(keyEnv ? ["--key-env", keyEnv] : []), ...(kind ? ["--kind", kind] : [])]

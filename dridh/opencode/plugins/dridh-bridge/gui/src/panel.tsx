@@ -1159,6 +1159,15 @@ function JevKeyDialog(props: { env: Env; project: string; provider: string; clos
       if (!reply.ok) return setError(reply.error)
     }
     ctx.toast.show({ title: "Dridh", description: `Key for ${props.provider} saved. Testing it now.`, variant: "success" })
+    // The result, not just "saved": does the key work, is it refused, or is the service unreachable?
+    const tested = readReply<Json>(await desk.read({ project: props.project, args: ["jev", "check"] }).catch((e: unknown) => failure(e)))
+    if (!tested.ok) {
+      ctx.toast.show({ title: "Dridh", description: `The saved key could not be checked: ${tested.error.message}`, variant: "default" })
+    } else {
+      for (const r of tested.data.results ?? []) {
+        ctx.toast.show({ title: `${r.name} · ${r.model}`, description: r.ok ? `answered in ${(Number(r.latency_ms) / 1000).toFixed(1)} s` : String(r.detail), variant: r.ok ? "success" : "default" })
+      }
+    }
     await props.done()
     props.close()
   }
