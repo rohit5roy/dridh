@@ -304,6 +304,9 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
     health = _health_summary(info)
     ready = bool(health and health["discovery_ready"])
     why_not = None if ready else "Index the code first." if info.mode == "existing" else "Dridh is not ready yet: see the health checks."
+    # One status calculation for both paths: the setup state (no feature yet) shows the same row as later ones.
+    # (Not named `status`: the feature path uses that name for the lifecycle status.)
+    status_row = _guarded(lambda: status_view(info))
     if not features:
         setup = _setup(info)
         current = next((step for step in setup["steps"] if step["state"] == "current"), None)
@@ -313,7 +316,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
                 "setup": setup, "human_action": action, "code_index": _code_index(info), "metrics": _metrics_summary(info), "models": _models_headline(info),
                 "repositories": _repositories_summary(info), "automation": _automation_summary(info), "jev": _jev_summary(info),
                 "health": health, "activity": activity(info), "discovery": None, "trigger": trigger(info, None, None, ready, why_not),
-                "research": research_summary(info)}
+                "research": research_summary(info), "status": status_row}
     active = [f for f in features if f["stage"] != "COMPLETED"]
     chosen = next((f for f in features if f["slug"] == feature_ref), None) if feature_ref else (active or features)[-1]
     if chosen is None:
@@ -351,7 +354,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
         "trigger": trigger(info, feature, found, ready, why_not),
         "research": research_summary(info),
         "engineering": _guarded(lambda: _engineering_summary(info)),
-        "status": _guarded(lambda: status_view(info)),
+        "status": status_row,
     }
 
 
@@ -700,11 +703,15 @@ def status_view(info: WorkspaceInfo) -> dict[str, Any]:
     else:
         item("search", "Search", "ok", f"Web search through {listed[0].name} ({listed[0].kind}).")
 
-    # Browse: optional. It is used only in research, after the brief is agreed.
+    # Browse: optional. A configured server is not a connected one: its connection lives in OpenCode's runtime, which
+    # this read-only view does not reach, so a configured browser is "unknown" (configured, not checked) - never "ok".
+    # It is used only in research, after the brief is agreed.
     servers = [s for s in mcp.servers(info.project_root) if s.get("enabled")]
     browser = [s for s in servers if s.get("browser")]
     if browser:
-        item("browse", "Browse", "ok", f"OpenCode Browse is available ({', '.join(s['name'] for s in browser)}); the Researcher uses it only in research, after the brief is agreed.")
+        item("browse", "Browse", "unknown",
+             f"A browser MCP server is configured ({', '.join(s['name'] for s in browser)}); whether it is connected is "
+             "not checked here. The Researcher uses it only in research, after the brief is agreed.")
     else:
         item("browse", "Browse", "off", "No browser MCP server is configured; the Researcher still reads public pages itself." +
              (f" {len(servers)} other MCP server(s) are available." if servers else ""))

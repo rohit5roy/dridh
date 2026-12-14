@@ -7,6 +7,7 @@ import { addFlags as evaluatorFlags, baseFlags, shownPath as evaluatorPath, SYST
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, exceptionLine, groupSummary, shownFindings } from "../../src/engineering-view.ts"
 import { checkedLine, firstAction, statusAttention, statusEntries, statusRow, statusTone } from "../../src/status-view.ts"
 import { readingHint, readingKey } from "./reading-keys.ts"
+import { statusAction } from "./status-actions.ts"
 import type { IpcClient, MountedSession, Persisted, SessionScreen, SetupContext } from "@opencode/plugin/gui"
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js"
 import { besideAnchor, type Challenge, type Failure, failure, isRepositoryUrl, readReply } from "./commands.ts"
@@ -202,7 +203,7 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
       </header>
 
       <Show when={props.state.status}>
-        <StatusRow env={props.env} project={props.project} status={props.state.status} />
+        <StatusRow env={props.env} project={props.project} status={props.state.status} refresh={props.refresh} />
       </Show>
 
       <Show when={timeline().length}>
@@ -1619,7 +1620,7 @@ function Automation(props: { automation: Json }) {
 
 /** The compact status row (Jev, Search, Browse, Docker, Workspace) and its detail view: each item's reason, its
  *  fix and its action, from the one payload the terminal panel reads too. */
-function StatusRow(props: { env: Env; project: string; status: Json }) {
+function StatusRow(props: { env: Env; project: string; status: Json; refresh: () => Promise<void> }) {
   const { ctx, desk } = props.env
   const [open, setOpen] = createSignal(false)
   const entries = () => statusEntries(props.status)
@@ -1628,14 +1629,29 @@ function StatusRow(props: { env: Env; project: string; status: Json }) {
   const act = async () => {
     const action = runnable()
     if (!action) return
-    if (action.command[0] === "searxng") {
-      const reply = readReply<Json>(await desk.record({ project: props.project, args: action.command }).catch((e: unknown) => failure(e)))
+    const what = statusAction(action.command)  // the backend's command decides, never a fixed one
+    if (what.kind === "searxng") {
+      const reply = readReply<Json>(await desk.record({ project: props.project, args: what.command }).catch((e: unknown) => failure(e)))
       ctx.toast.show(reply.ok ? { title: "Dridh", description: "Web search is prepared.", variant: "success" }
         : { title: "Dridh", description: reply.error.message, variant: "error" })
-    } else if (action.command[0] === "jev") {
+      if (reply.ok) await props.refresh()
+    } else if (what.kind === "setup") {
+      // The same provider/setup workflow the Evaluator section uses (no second implementation).
+      ctx.dialogs.open((dialog) => <EvaluatorDialog env={props.env} project={props.project} close={() => dialog.close()} done={props.refresh} />)
+    } else if (what.kind === "key") {
+      // The same secure key entry the evaluator row uses; it checks Jev after saving and refreshes the panel.
+      ctx.dialogs.open((dialog) => <JevKeyDialog env={props.env} project={props.project} provider={what.provider}
+        close={() => dialog.close()} done={async () => { await props.refresh() }} />)
+    } else if (what.kind === "check") {
       const reply = readReply<Json>(await desk.read({ project: props.project, args: ["jev", "check"] }).catch((e: unknown) => failure(e)))
-      ctx.toast.show(reply.ok ? { title: "Dridh", description: "Jev was tested: see the evaluator's line.", variant: "default" }
-        : { title: "Dridh", description: reply.error.message, variant: "error" })
+      const results: Json[] = reply.ok ? (reply.data.results ?? []) : []
+      if (!reply.ok) ctx.toast.show({ title: "Dridh", description: reply.error.message, variant: "error" })
+      else if (!results.length) ctx.toast.show({ title: "Dridh", description: "Jev answered nothing; see the evaluator's line.", variant: "default" })
+      else for (const r of results) {
+        ctx.toast.show({ title: `${r.name} · ${r.model}`, description: r.ok ? `answered in ${(Number(r.latency_ms) / 1000).toFixed(1)} s` : String(r.detail),
+          variant: r.ok ? "success" : "default" })
+      }
+      await props.refresh()
     }
   }
   return (

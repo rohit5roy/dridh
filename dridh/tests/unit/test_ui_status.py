@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from dridh.ui.state import STATUS_SYMBOLS, status_view
+from dridh.ui.state import STATUS_SYMBOLS, status_view, workspace_state
 from dridh.workspace.layout import init_workspace
 
 
@@ -58,8 +58,11 @@ def test_a_listed_browser_mcp_server_makes_browse_ok_and_says_when_it_is_used(tm
     config.write_text(json.dumps({"mcp": {"browse": {"type": "remote", "url": "https://browse.example/mcp"},
                                           "docs": {"type": "local", "command": ["docs-mcp"]}}}))
     items = _items(info)
-    assert items["browse"]["state"] == "ok"
-    assert "browse" in items["browse"]["reason"] and "only in research, after the brief is agreed" in items["browse"]["reason"]
+    # Configured is not connected: the connection lives in OpenCode's runtime, which this read-only view does not
+    # reach, so it says configured-and-unchecked, never ok.
+    assert items["browse"]["state"] == "unknown"
+    assert "browse" in items["browse"]["reason"] and "whether it is connected is not checked" in items["browse"]["reason"]
+    assert "only in research, after the brief is agreed" in items["browse"]["reason"]
 
 
 def test_a_listed_search_provider_is_ok_and_search_off_when_switched_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -88,3 +91,49 @@ def test_jev_missing_a_key_says_which_variable_and_offers_it(tmp_path: Path, mon
     assert items["jev"]["state"] == "attention"
     assert "OPENCODE_PROVIDER_CREDENTIAL" in items["jev"]["reason"]
     assert items["jev"]["action"] == {"label": "Set the key", "command": ["jev", "key", "opencode"]}
+
+
+def test_a_new_workspace_with_no_feature_has_the_status_row_too(tmp_path: Path) -> None:
+    """Setup is a state the row must be in: the original screenshots were exactly this, before any feature."""
+    from dridh.coordinator.lifecycle import FeatureLifecycle
+
+    info, _root = _project(tmp_path)
+    state = workspace_state(info)
+    assert state["feature"] is None
+    assert [item["id"] for item in state["status"]["items"]] == ["jev", "search", "browse", "docker", "workspace"]
+    assert state["status"]["summary"]
+
+    FeatureLifecycle(info).create_feature("Add farewell", actor="test")
+    after = workspace_state(info)
+    assert after["feature"] is not None
+    assert [item["id"] for item in after["status"]["items"]] == ["jev", "search", "browse", "docker", "workspace"]
+
+
+def test_the_search_states_without_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """off / not prepared / prepared but stopped / running, from controlled local state: no Docker, no search,
+    no network (the suite's DRIDH_SEARXNG=off stays)."""
+    from dridh.research import searxng_local
+
+    info, _root = _project(tmp_path)
+    monkeypatch.delenv("DRIDH_SEARXNG", raising=False)  # on, but the runtime is controlled below
+    monkeypatch.setattr(searxng_local, "docker_usable", lambda run=None: True)
+    monkeypatch.setattr(searxng_local, "native_installed", lambda: False)
+    monkeypatch.setattr(searxng_local, "_healthy", lambda url, timeout=3.0: False)
+    monkeypatch.setattr(searxng_local, "_image_present", lambda run=None: False)  # this machine may have the image
+
+    monkeypatch.setattr(searxng_local, "_read_state", lambda: {})  # enabled, nothing prepared yet
+    items = {item["id"]: item for item in status_view(info)["items"]}
+    assert items["search"]["state"] == "attention" and "not prepared" in items["search"]["reason"]
+
+    monkeypatch.setattr(searxng_local, "_read_state", lambda: {"image": searxng_local.IMAGE})  # prepared, stopped
+    items = {item["id"]: item for item in status_view(info)["items"]}
+    assert items["search"]["state"] == "ok" and "prepared" in items["search"]["reason"] and "stopped" in items["search"]["reason"]
+
+    monkeypatch.setattr(searxng_local, "_healthy", lambda url, timeout=3.0: True)  # running
+    monkeypatch.setattr(searxng_local, "_read_state", lambda: {"image": searxng_local.IMAGE, "url": "http://127.0.0.1:8080"})
+    items = {item["id"]: item for item in status_view(info)["items"]}
+    assert items["search"]["state"] == "ok" and "running" in items["search"]["reason"]
+
+    monkeypatch.setenv("DRIDH_SEARXNG", "off")  # deliberately disabled wins over everything
+    items = {item["id"]: item for item in status_view(info)["items"]}
+    assert items["search"]["state"] == "off"

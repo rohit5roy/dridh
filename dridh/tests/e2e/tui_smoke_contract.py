@@ -143,6 +143,7 @@ MULTI_ONLY_REQUIRED_SCREENSHOTS = (
 
 FIRST_RUN_REQUIRED_SCREENSHOTS = (
     "1-first-run",
+    "4a-status-row-before-feature",
     "3-set-up",
     "4-ready",
     "7-indexed",

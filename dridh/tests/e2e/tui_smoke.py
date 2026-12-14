@@ -460,6 +460,9 @@ def main() -> int:
                 smoke.wait("3-set-up", "Setup · step 2 of 2")
                 keys("Escape")
                 smoke.wait("4-ready", "dridh · setup 2/2", forbid=raw_json)
+                # The status row is there before the first feature (the setup state of the original screenshots).
+                smoke.wait("4a-status-row-before-feature", "Jev", forbid=raw_json)
+                smoke.save("4a-status-row-before-feature", saw="the status row in the setup state")
                 keys("Escape")
                 keys(f"/cd {other}")
                 time.sleep(1)

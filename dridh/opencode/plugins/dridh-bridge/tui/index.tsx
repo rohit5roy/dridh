@@ -2345,7 +2345,7 @@ export default Plugin.define({
                     <span style={{ fg: c.accent, attributes: 1 }}>{"Dridh  "}</span>
                     <For each={TABS}>{([name, label]) => <span style={{ fg: panelView().name === name ? c.accent : c.muted, attributes: panelView().name === name ? 1 : 0 }}>{` ${label} `}</span>}</For>
                   </text>
-                  <text fg={c.muted}>{`${input.presentation === "fullscreen" ? "f panel" : "f full screen"} · esc close`}</text>
+                  <text fg={c.muted}>{`alt+s status · ${input.presentation === "fullscreen" ? "f panel" : "f full screen"} · esc close`}</text>
                 </box>
                 {/* One line under the tabs, across the panel: each item's state in its own colour and symbol
                     (off = optional and not used; attention = something a feature needs is missing; unknown = not
@@ -2458,8 +2458,9 @@ export default Plugin.define({
         { id: "dridh.checklist", title: "Dridh: review checklist", group: "Dridh", palette: true, slash: { name: "dridh-checklist" }, run: () => void checklist() },
         { id: "dridh.approve", title: "Dridh: approve the document under review", group: "Dridh", palette: true, slash: { name: "dridh-approve" }, run: () => void approveDocument() },
         { id: "dridh.lot", title: "Dridh: execution lot review", group: "Dridh", palette: true, slash: { name: "dridh-lot" }, run: () => openLot() },
+        // alt+s works wherever the keyboard is (the panel does not always keep focus), and never types a letter.
         { id: "dridh.status", title: "Dridh: status", description: "Jev, Search, Browse, Docker and Workspace, with each reason and fix",
-          group: "Dridh", palette: true, slash: { name: "dridh-status" }, run: () => show({ name: "status" }) },
+          group: "Dridh", palette: true, bind: "alt+s", slash: { name: "dridh-status" }, run: () => show({ name: "status" }) },
         { id: "dridh.research.this", title: "Dridh: start research on this", description: "Research the last message that asked for it (you agree the brief next)",
           group: "Dridh", palette: true, slash: { name: "dridh-research-this" }, enabled: () => Boolean(researchOffer()),
           run: () => { const question = researchOffer(); setResearchOffer(undefined); if (question) void startResearch(question) } },
