@@ -18,6 +18,9 @@ export interface StatusPayload {
   items?: StatusItem[]
   summary?: string
   symbols?: Record<string, string>
+  words?: Record<string, string>
+  rule?: string
+  legend?: { state: string; symbol: string; word: string; meaning: string }[]
 }
 
 const TONES: Record<string, string> = { ok: "success", attention: "attention", off: "muted", unknown: "muted" }
@@ -40,11 +43,12 @@ export function statusRow(payload?: StatusPayload | null): string {
 
 /** The items as a panel reads them: known entries only, each with its symbol, tone and the text after it. */
 export function statusEntries(payload?: StatusPayload | null): { id: string; label: string; state: string; symbol: string; tone: string; reason: string; action?: string }[] {
+  const words = payload?.words ?? {}
   return (payload?.items ?? [])
     .filter((item) => item && typeof item.id === "string" && item.state in TONES)
     .map((item) => ({
       id: item.id, label: item.label, state: item.state, symbol: statusSymbol(item.state, payload?.symbols),
-      tone: statusTone(item.state), reason: String(item.reason ?? ""),
+      word: words[item.state] ?? item.state, tone: statusTone(item.state), reason: String(item.reason ?? ""),
       ...(item.action ? { action: item.action.label } : {}),
     }))
 }

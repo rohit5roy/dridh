@@ -6,8 +6,9 @@
 import { addFlags as evaluatorFlags, baseFlags, shownPath as evaluatorPath, SYSTEMONE_PATH } from "./evaluator.ts"
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, exceptionLine, groupSummary, shownFindings } from "../../src/engineering-view.ts"
 import { checkedLine, firstAction, statusAttention, statusEntries, statusRow, statusTone } from "../../src/status-view.ts"
+import { readingHint, readingKey } from "./reading-keys.ts"
 import type { IpcClient, MountedSession, Persisted, SessionScreen, SetupContext } from "@opencode/plugin/gui"
-import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js"
 import { besideAnchor, type Challenge, type Failure, failure, isRepositoryUrl, readReply } from "./commands.ts"
 import type { DridhDesktop } from "./contract.ts"
 
@@ -363,7 +364,8 @@ function StatusCard(props: { env: Env; project: string; state: Json; refresh: ()
   const health = () => full() ?? props.state.health
   const found = () => props.state.discovery
   const trigger = () => props.state.trigger
-  const problems = (): Json[] => (health()?.checks ?? []).filter((x: Json) => x.state === "warn" || x.state === "fail")
+  // Jev and Docker are in the status row at the top, with their fix: not repeated here.
+  const problems = (): Json[] => (health()?.checks ?? []).filter((x: Json) => (x.state === "warn" || x.state === "fail") && !["jev", "docker"].includes(x.id))
   const ago = (s: number) => (s < 5 ? "just now" : s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`)
   const check = async () => {
     setChecking(true)
@@ -1103,9 +1105,6 @@ function Evaluator(props: { env: Env; project: string; jev: Json; refresh: () =>
           <div><ui.Button variant="contrast" size="small" onClick={choose}>Choose another evaluator</ui.Button></div>
         </div>
       </Show>
-      <Show when={!jev().configured}>
-        <p class="dridh-muted dridh-small">Not set up, so reviews use the fixed fallback. Choose an evaluator to get Jev's advice.</p>
-      </Show>
       <ul class="dridh-repos">
         <For each={jev().providers}>
           {(p: Json) => (
@@ -1642,11 +1641,17 @@ function StatusRow(props: { env: Env; project: string; status: Json }) {
   return (
     <section class="dridh-stack dridh-stack--tight" aria-label="Status">
       <div class="dridh-card__head">
-        <p class="dridh-mono dridh-small" aria-label="Jev, Search, Browse, Docker, Workspace">{statusRow(props.status)}</p>
+        <p class="dridh-small" aria-label="Jev, Search, Browse, Docker, Workspace">
+          <For each={entries()}>{(entry: Json) => (
+            <span class={`dridh-status-word dridh-status-word--${entry.state}`}>{`${entry.label} ${entry.symbol} ${entry.word}`} </span>
+          )}</For>
+        </p>
         <button type="button" class="dridh-choice" onClick={() => setOpen((v) => !v)}>{open() ? "Hide details" : "Details"}</button>
       </div>
       <Show when={open()}>
         <div class="dridh-small dridh-stack dridh-stack--tight">
+          {/* the key: what each symbol and colour means (the same rule the terminal panel shows) */}
+          <p class="dridh-muted">{props.status.rule}</p>
           <For each={entries()}>{(item: Json) => (
             <div>
               <span class={`dridh-pill dridh-pill--${statusTone(item.state) === "success" ? "success" : statusTone(item.state) === "attention" ? "attention" : "neutral"}`}>{item.label} {item.symbol}</span>
@@ -2210,13 +2215,40 @@ function DocumentView(props: {
     <ApproveDialog env={props.env} project={props.project} noun={noun()} doc={doc()} approve={summary().approve}
       close={() => dialog.close()} done={async () => { await props.refresh(); await load() }} />
   ))
+  let page: HTMLDivElement | undefined
+  onMount(() => page?.focus())  // the reading view takes focus, so a letter is a shortcut, not a message
 
   const requestChanges = () => ctx.dialogs.open((dialog) => (
     <ChangesDialog env={props.env} noun={noun()} file={String(doc()?.path ?? summary()?.document ?? "")} screen={props.screen} close={() => dialog.close()} />
   ))
 
+  // The terminal panel's reader shortcuts (a approve, c request changes), through the one tested rule: only while
+  // this view is open, no dialog is open and no input has focus. The app's own shortcuts are leader/ctrl based.
+  createEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      const active = document.activeElement as HTMLElement | null
+      const tag = (active?.tagName ?? "").toLowerCase()
+      // Focus in the reading view (or nowhere) means no dialog and no input; anything else is left alone.
+      const focusInView = !active || active === document.body || tag === "html" || Boolean(page?.contains(active))
+      const action = readingKey(event.key.toLowerCase(), {
+        readingViewOpen: true,
+        dialogOpen: Boolean(active?.closest?.('[role="dialog"], [aria-modal="true"], .dridh-dialog')),
+        inputFocused: Boolean(active?.isContentEditable) || ["input", "textarea", "select"].includes(tag) || !focusInView,
+        reviewOpen: Boolean(reviewOpen()),
+        canApprove: remaining() === 0,
+      })
+      if (!action) return
+      event.preventDefault()
+      if (action === "approve") approve()
+      else requestChanges()
+    }
+    document.addEventListener("keydown", onKey)
+    onCleanup(() => document.removeEventListener("keydown", onKey))
+  })
+
   return (
-    <div class="dridh-doc">
+    <div class="dridh-doc" tabindex="-1" ref={page}>
       <div class="dridh-doc__bar">
         <ui.IconButton icon="arrow-left" label="Back to the overview" onClick={props.onBack} />
         <div class="dridh-doc__heading">
@@ -2301,8 +2333,11 @@ function DocumentView(props: {
               {remaining() > 0 ? `${remaining()} checklist item${remaining() === 1 ? "" : "s"} left to check` : "Checklist complete"}
               <ui.Icon name="chevron-down" size="small" />
             </button>
-            <ui.Button variant="neutral" icon="pencil-line" onClick={requestChanges}>Request changes</ui.Button>
-            <ui.Tooltip value={remaining() > 0 ? "Check every item on the review checklist first" : `Approve this ${noun()} under your name`}>
+            <span class="dridh-muted dridh-small">{readingHint({ reviewOpen: Boolean(reviewOpen()), canApprove: remaining() === 0 })}</span>
+            <ui.Tooltip value="c">
+              <ui.Button variant="neutral" icon="pencil-line" onClick={requestChanges}>Request changes</ui.Button>
+            </ui.Tooltip>
+            <ui.Tooltip value={(remaining() > 0 ? "Check every item on the review checklist first" : `Approve this ${noun()} under your name`) + " (a)"}>
               <ui.Button variant="contrast" icon="check" disabled={remaining() > 0} onClick={approve}>Approve</ui.Button>
             </ui.Tooltip>
           </div>

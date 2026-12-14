@@ -306,17 +306,48 @@ def main() -> int:
             keys("Escape", wait=2)
         step("2-dridh-tab-overview")
 
-        click(REVIEW_BUTTON, 5)
-        step("3-design-reading-view")
+        # "Review the technical design" found by its words (a fixed point missed it in the newest release, and the
+        # step passed anyway because it asserted nothing): both words on one row, the second right of the first.
+        def like(word: str, wanted: str) -> bool:
+            """OCR may misread a letter: close enough counts."""
+            return difflib.SequenceMatcher(None, word.strip(".,:…").lower(), wanted).ratio() >= 0.75
+
+        def matching(first: str, second: str) -> list[tuple[int, int]]:
+            """Every row where ``first`` and ``second`` appear side by side, top to bottom."""
+            words = screen_words()
+            found = []
+            for w, x, y in sorted(words, key=lambda item: (item[2], item[1])):
+                if like(w, first) and any(like(w2, second) and abs(y2 - y) <= 6 and 0 < x2 - x < 260 for w2, x2, y2 in words):
+                    found.append((x, y))
+            return found
+
+        # The technical design opened by its row in the Documents list, found by its words: the toolbar's
+        # "Review the technical design" is not read by the smoke's sparse OCR, and a fixed point missed it.
+        # The last "Technical design" on screen is that row, and it opens the reading view.
+        rows = matching("technical", "design")
+        if not rows:
+            raise Failed("no 'Technical design' row on the overview")
+        click(rows[-1], 5)
+        opened = ""
+        for _ in range(20):  # the reading view shows the document itself: a heading or the path, not the overview
+            opened = screen_text()
+            if re.search(r"System Context|TECHNICAL[- ]DESIGN\.md", opened, re.IGNORECASE):
+                break
+            time.sleep(1)
+        shown = bool(re.search(r"System Context|TECHNICAL[- ]DESIGN\.md", opened, re.IGNORECASE))
+        step("3-design-reading-view", shown, f"the reading view of the technical design is open: {shown}")
         click(OUTLINE_ARCHITECTURE, 3)
         step("3a-diagram-drawn")
         click(DIAGRAM, 3)
         step("3b-diagram-enlarged")
         keys("Escape", wait=1)
 
-        # Found by its words, not a fixed coordinate: the desktop app's layout moves between releases
-        # (a fixed point missed "Request changes" when the newest release changed it).
-        click(word_at("Request") or REQUEST_CHANGES, 2)
+        # The reading view's own shortcuts (gui/src/reading-keys.ts, tested): a approve, c request changes. A click
+        # in the document text focuses the view; no input has focus there, so the letter is a shortcut, not typing.
+        click((PANEL_BODY[0], 420), 2)
+        keys("c", wait=2)
+        if not dialog_open() or "What should change?" not in screen_text():
+            raise Failed("4-request-changes: c did not open the request-changes dialog")
         into_dialog("4-request-changes")
         type_text("Payment retries are not covered. Add what happens when the payment provider times out.")
         click(PUT_IN_MESSAGE_BOX, 3)

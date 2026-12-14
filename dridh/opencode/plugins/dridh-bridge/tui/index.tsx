@@ -400,6 +400,9 @@ export default Plugin.define({
       <Show when={panelWorkText()}><text fg={c.warn}>{`${SPINNER[frame()]} ${panelWorkText()}…`}</text></Show>
     )
 
+    /** A status state's colour: ok, attention, off (optional) and unknown each have their own. */
+    const statusColour = (state: string) => state === "ok" ? c.ok : state === "attention" ? c.warn : state === "off" ? c.muted : c.dim
+
     /** Runs a panel action with the spinner and LABEL showing until it settles. */
     async function busyWith<T>(label: string, work: () => Promise<T>): Promise<T> {
       setPanelWork(label)
@@ -1013,7 +1016,8 @@ export default Plugin.define({
           </Show>
           <Show when={state()?.health}>
             <Show when={(state().health.problems ?? []).length} fallback={<text fg={c.ok}>✓ Dridh is ready</text>}>
-              <For each={(state().health.checks ?? []).filter((x: Json) => x.state === "warn" || x.state === "fail")}>
+              {/* Jev and Docker are in the status row under the tabs, with their fix: not repeated here. */}
+              <For each={(state().health.checks ?? []).filter((x: Json) => (x.state === "warn" || x.state === "fail") && !["jev", "docker"].includes(x.id))}>
                 {(x: Json) => <text><span style={{ fg: x.state === "fail" ? c.bad : c.warn }}>{`⚠ ${x.label}  `}</span>{String(x.detail).slice(0, 100)}<span style={{ fg: c.muted }}>{x.fix ? `  → ${String(x.fix).slice(0, 60)}` : ""}</span></text>}
               </For>
             </Show>
@@ -1232,9 +1236,11 @@ export default Plugin.define({
       return (
         <box flexDirection="column" gap={1}>
           <text fg={c.muted}>{statusRow(payload())}</text>
+          <text fg={c.dim}>{(payload()?.legend ?? []).map((entry: Json) => `${entry.symbol} ${entry.meaning}`).join("   ")}</text>
+          <text fg={c.dim}>{payload()?.rule ?? ""}</text>
           <For each={entries()}>{(item: Json) => (
             <box flexDirection="column">
-              <text><span style={{ fg: statusTone(item.state) === "success" ? c.ok : statusTone(item.state) === "attention" ? c.warn : c.muted }}>{`${item.label} ${item.symbol}`}</span>
+              <text><span style={{ fg: statusColour(item.state) }}>{`${item.label} ${item.symbol}`}</span>
                 <span style={{ fg: c.muted }}>{`  ${item.reason}`}</span></text>
               <Show when={item.id === "jev"}><text fg={c.muted}>{`    ${checked(item.id)}`}</text></Show>
               <Show when={item.action}><text fg={c.accent}>{`    → ${item.action}${item.id === runnable()?.id ? " · enter runs it" : ""}`}</text></Show>
@@ -1251,8 +1257,6 @@ export default Plugin.define({
     }
 
     function OverviewBody(props: { active: () => boolean; narrow?: boolean }) {
-      // The compact status row (Jev, Search, Browse, Docker, Workspace), from the one payload: s opens its detail.
-      const status = () => state()?.status
       useKeyboard((key) => {
         if (!props.active()) return
         if (key.name === "n") return void next()
@@ -1272,8 +1276,6 @@ export default Plugin.define({
         <Show when={feature()} fallback={<SetupSteps />}>
           <box flexDirection={props.narrow ? "column" : "row"} gap={props.narrow ? 1 : 4} flexGrow={1}>
             <box flexDirection="column" width={props.narrow ? undefined : 30} flexShrink={0}>
-              <text fg={c.muted}>{statusRow(status())}</text>
-              <Show when={status()}><text fg={c.dim}>s for details</text></Show>
               <text fg={c.muted}>STAGES</text>
               <Timeline />
             </box>
@@ -1389,7 +1391,6 @@ export default Plugin.define({
                         )}
                       </For>
                       <Show when={state().jev.needs_choice}><text fg={c.warn}>{`⚠ ${state().jev.reason} Choose another: /dridh-evaluator`}</text></Show>
-                      <Show when={!state().jev.configured}><text fg={c.muted}>{"Jev, the evaluator, is not set up: reviews use the fixed fallback. Choose one: /dridh-evaluator"}</text></Show>
                     </box>
                   </Show>
                   <Show when={state()?.coverage}>
@@ -2331,12 +2332,25 @@ export default Plugin.define({
             })
             return (
               <box flexDirection="column" flexGrow={1} paddingLeft={1} paddingRight={1} gap={1}>
-                <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
+                <box flexDirection="column" flexShrink={0}>
+                <box flexDirection="row" justifyContent="space-between">
                   <text>
                     <span style={{ fg: c.accent, attributes: 1 }}>{"Dridh  "}</span>
                     <For each={TABS}>{([name, label]) => <span style={{ fg: panelView().name === name ? c.accent : c.muted, attributes: panelView().name === name ? 1 : 0 }}>{` ${label} `}</span>}</For>
                   </text>
                   <text fg={c.muted}>{`${input.presentation === "fullscreen" ? "f panel" : "f full screen"} · esc close`}</text>
+                </box>
+                {/* One line under the tabs, across the panel: each item's state in its own colour and symbol
+                    (off = optional and not used; attention = something a feature needs is missing; unknown = not
+                    checked yet), with a short word when there is room. s opens the details and the key. */}
+                <Show when={state()?.status}>{(status: () => Json) => (
+                  <text>
+                    <For each={statusEntries(status())}>{(entry: Json, at: () => number) => (
+                      <span style={{ fg: statusColour(entry.state) }}>{(at() ? "  " : "") + `${entry.label} ${entry.symbol}${input.width >= 110 ? ` ${entry.word}` : ""}`}</span>
+                    )}</For>
+                    <span style={{ fg: c.dim }}>{"   s: details"}</span>
+                  </text>
+                )}</Show>
                 </box>
                 <Show when={panelView().name === "overview"}><OverviewBody active={active} narrow={input.width < 110} /></Show>
                 <Show when={panelView().name === "checklist"}><ChecklistBody stage={panelView().data?.stage} active={active} /></Show>

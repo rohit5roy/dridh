@@ -33,13 +33,21 @@ def _items(info) -> dict[str, dict]:
 
 
 def test_every_item_has_a_state_a_reason_and_its_fix(tmp_path: Path) -> None:
+    """The state rule: off = optional and not used; attention = something a feature needs is missing; unknown =
+    not checked yet. Nothing is ok without having been checked."""
     info, _root = _project(tmp_path)
-    items = _items(info)
+    view = status_view(info)
+    items = {item["id"]: item for item in view["items"]}
     assert list(items) == ["jev", "search", "browse", "docker", "workspace"]
-    assert items["docker"]["state"] in ("ok", "off")
     assert all(item["state"] in ("ok", "attention", "off", "unknown") for item in items.values())
-    assert all(item["reason"] for item in items.values())
+    assert all(item["reason"] and item["word"] for item in items.values())
     assert items["workspace"]["state"] == "ok"
+    assert items["jev"]["state"] == "off"  # Jev is optional: reviews use the fixed fallback
+    assert items["browse"]["state"] == "off"
+    assert items["search"]["state"] == "attention"  # the tests run with SearXNG off: web research cannot run
+    assert view["rule"].startswith("off: optional and not used")
+    assert [entry["state"] for entry in view["legend"]] == ["ok", "attention", "off", "unknown"]
+    assert "Jev ▲" not in view["summary"].replace("Jev ○", "")
 
 
 def test_a_listed_browser_mcp_server_makes_browse_ok_and_says_when_it_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -62,7 +70,7 @@ def test_a_listed_search_provider_is_ok_and_search_off_when_switched_off(tmp_pat
     settings.setdefault("research", {}).setdefault("search", {})["dridh_searxng"] = False
     path.write_text(yaml.safe_dump(settings))
     items = _items(info)
-    assert items["search"]["state"] == "off"
+    assert items["search"]["state"] == "off"  # switched off by choice: optional, not used
     assert "dridh_searxng is false" in items["search"]["reason"]
     assert items["search"]["action"]["command"] == ["searxng", "install"]
 
