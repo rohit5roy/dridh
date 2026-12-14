@@ -1135,6 +1135,20 @@ def main() -> int:
         step("36e-engineering-accepted-on-card", bool(found) and in_data,
              f"the finding shows its accepted exception: on screen {bool(found)}, in the panel data {in_data}")
 
+        # 37: the status row (Jev, Search, Browse, Docker, Workspace) and its detail view, from the one payload both
+        # panels read: the row names every item, and Details expands each one's reason.
+        row = bring_into_view(r"Jev", r"Workspace", r"Details")
+        shown = {item: re.search(item, row) is not None for item in ("Jev", "Search", "Browse", "Docker", "Workspace")}
+        step("37-status-row", all(shown.values()) and bool(row), json.dumps(shown))
+        details = word_at("Details")
+        if details is None:
+            raise Failed("no Details button beside the status row")
+        click(details, 3)
+        expanded = bring_into_view(r"Hide details")
+        payload = (state().get("status") or {}).get("items") or []
+        first_reason = str(payload[0].get("reason") or "")[:40] if payload else ""
+        step("37a-status-detail", bool(expanded), f"the detail view opened ({bool(expanded)}); first item: {first_reason}")
+
         code = 0
     except Failed as failure:
         print(f"FAIL {failure}", file=sys.stderr)
