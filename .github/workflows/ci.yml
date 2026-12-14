@@ -373,7 +373,7 @@ jobs:
     name: "3 · OpenCode desktop app E2E (newest release, screenshots)"
     needs: [build]  # only the dridh-wheel artifact; build is skipped on a docs-only change, which skips this too
     runs-on: ubuntu-24.04
-    timeout-minutes: 45  # the real app, driven through the whole lifecycle; raised as the smoke grew
+    timeout-minutes: 60  # the real app, driven through the whole lifecycle: it reached its last step at 45 minutes on CI
     env:
       # Always the newest desktop app release, verified against the SHA-256 digest GitHub publishes for the asset.
       DESKTOP_REPO: anomalyco/opencode
