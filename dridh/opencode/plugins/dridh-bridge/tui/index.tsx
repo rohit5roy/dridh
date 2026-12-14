@@ -22,6 +22,7 @@ import { execFile, spawn } from "node:child_process"
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, groupSummary, shownFindings } from "../dist/engineering-view.js"
 import { terminalArgs } from "../dist/terminal-commands.js"
 import { inboxText, offerFor } from "../dist/research-offer.js"
+import { checkedLine, firstAction, statusAttention, statusEntries, statusRow, statusSymbol, statusTone } from "../dist/status-view.js"
 import { missingExecutableMessage, panelOpencode, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
 import { readCliResult, WORKSPACE_NOT_FOUND } from "../dist/cli-result.js"
 
@@ -949,7 +950,7 @@ export default Plugin.define({
 
     // ------------------------------------------------------------------ where a view opens
 
-    type View = { name: "overview" | "document" | "checklist" | "lot" | "metrics" | "coverage" | "files" | "research"; data?: Record<string, any> }
+    type View = { name: "overview" | "document" | "checklist" | "lot" | "metrics" | "coverage" | "files" | "research" | "status"; data?: Record<string, any> }
     const [panelView, setPanelView] = createSignal<View>({ name: "overview" })
 
     /**
@@ -1207,7 +1208,51 @@ export default Plugin.define({
 
     // ------------------------------------------------------------------ views (used by the session panel and the full pages)
 
+    /** The status row's detail (Jev, Search, Browse, Docker, Workspace): each reason, its fix and its action. */
+    function StatusBody(props: { active: () => boolean }) {
+      const payload = () => state()?.status
+      const entries = () => statusEntries(payload())
+      const runnable = () => firstAction(payload())
+      const checked = (id: string) => checkedLine((payload()?.items ?? []).find((item: Json) => item.id === id))
+      const act = async () => {
+        const action = runnable()
+        if (!action) return
+        if (action.command[0] === "jev") return void chooseEvaluator()  // the evaluator dialog asks for a key or a setup properly
+        if (action.command[0] === "searxng") {
+          try {
+            await busyWith("preparing search", () => dridhJson(action.command, root(), 20 * 60_000))
+            await refresh()
+            ctx.ui.toast.show({ title: "Dridh", message: "Web search is prepared.", variant: "success" })
+          } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+        }
+      }
+      useKeyboard((key) => {
+        if (props.active() && key.name === "enter") return void act()
+      })
+      return (
+        <box flexDirection="column" gap={1}>
+          <text fg={c.muted}>{statusRow(payload())}</text>
+          <For each={entries()}>{(item: Json) => (
+            <box flexDirection="column">
+              <text><span style={{ fg: statusTone(item.state) === "success" ? c.ok : statusTone(item.state) === "attention" ? c.warn : c.muted }}>{`${item.label} ${item.symbol}`}</span>
+                <span style={{ fg: c.muted }}>{`  ${item.reason}`}</span></text>
+              <Show when={item.id === "jev"}><text fg={c.muted}>{`    ${checked(item.id)}`}</text></Show>
+              <Show when={item.action}><text fg={c.accent}>{`    → ${item.action}${item.id === runnable()?.id ? " · enter runs it" : ""}`}</text></Show>
+            </box>
+          )}</For>
+          <Show when={statusAttention(payload()).length}>
+            <text fg={c.warn}>{`${statusAttention(payload()).length} item(s) need attention. Each action hands the decision to Dridh; nothing changes without you.`}</text>
+          </Show>
+          <Show when={!statusAttention(payload()).length}>
+            <text fg={c.muted}>Nothing needs attention. Each action hands the decision to Dridh; nothing changes without you.</text>
+          </Show>
+        </box>
+      )
+    }
+
     function OverviewBody(props: { active: () => boolean; narrow?: boolean }) {
+      // The compact status row (Jev, Search, Browse, Docker, Workspace), from the one payload: s opens its detail.
+      const status = () => state()?.status
       useKeyboard((key) => {
         if (!props.active()) return
         if (key.name === "n") return void next()
@@ -1227,6 +1272,8 @@ export default Plugin.define({
         <Show when={feature()} fallback={<SetupSteps />}>
           <box flexDirection={props.narrow ? "column" : "row"} gap={props.narrow ? 1 : 4} flexGrow={1}>
             <box flexDirection="column" width={props.narrow ? undefined : 30} flexShrink={0}>
+              <text fg={c.muted}>{statusRow(status())}</text>
+              <Show when={status()}><text fg={c.dim}>s for details</text></Show>
               <text fg={c.muted}>STAGES</text>
               <Timeline />
             </box>
@@ -2274,7 +2321,7 @@ export default Plugin.define({
               if (key.name === "escape") return input.close()
               // the research reader keeps t for itself: it turns between the report and the dossier
               if (key.name === "t" && panelView().name === "research" && panelView().data?.reader) return
-              const tab = { o: "overview", e: "research", ...(panelView().name === "document" ? {} : { d: "document" }), h: "checklist", ...(panelView().name === "lot" ? {} : { l: "lot" }), m: "metrics", v: "coverage", t: "files" }[key.name as "o"] as View["name"] | undefined
+              const tab = { o: "overview", e: "research", s: "status", ...(panelView().name === "document" ? {} : { d: "document" }), h: "checklist", ...(panelView().name === "lot" ? {} : { l: "lot" }), m: "metrics", v: "coverage", t: "files" }[key.name as "o"] as View["name"] | undefined
               if (tab && tab !== panelView().name) {
                 if (tab === "lot") return openLot()
                 if (tab === "document") return show({ name: "document", data: { stage: openReviewKey() ?? action()?.stage_key ?? "design" } })
@@ -2336,6 +2383,7 @@ export default Plugin.define({
     }
     const always = () => true
     ctx.ui.router.register({ name: "overview", render: () => <Page title="overview"><OverviewBody active={always} /></Page> })
+    ctx.ui.router.register({ name: "status", render: () => <Page title="status"><StatusBody active={always} /></Page> })
     ctx.ui.router.register({ name: "checklist", render: (input) => <Page title="checklist"><ChecklistBody stage={input.data?.stage} active={always} /></Page> })
     ctx.ui.router.register({ name: "document", render: (input) => <Page title="document"><DocumentBody stage={input.data?.stage ?? "use_cases"} active={always} width={() => (ctx.renderer.width ?? 160) - 4} /></Page> })
     ctx.ui.router.register({ name: "lot", render: (input) => <Page title="execution"><LotBody run={input.data?.run} lot={input.data?.lot} active={always} /></Page> })
@@ -2389,6 +2437,8 @@ export default Plugin.define({
         { id: "dridh.checklist", title: "Dridh: review checklist", group: "Dridh", palette: true, slash: { name: "dridh-checklist" }, run: () => void checklist() },
         { id: "dridh.approve", title: "Dridh: approve the document under review", group: "Dridh", palette: true, slash: { name: "dridh-approve" }, run: () => void approveDocument() },
         { id: "dridh.lot", title: "Dridh: execution lot review", group: "Dridh", palette: true, slash: { name: "dridh-lot" }, run: () => openLot() },
+        { id: "dridh.status", title: "Dridh: status", description: "Jev, Search, Browse, Docker and Workspace, with each reason and fix",
+          group: "Dridh", palette: true, slash: { name: "dridh-status" }, run: () => show({ name: "status" }) },
         { id: "dridh.coverage", title: "Dridh: coverage", description: "Every approved flow with its story, state, proof or deviation, and code",
           group: "Dridh", palette: true, slash: { name: "dridh-coverage" }, run: () => show({ name: "coverage" }) },
         { id: "dridh.files", title: "Dridh: all documents", description: "Every document Dridh wrote, as a tree per feature folder, with its status",

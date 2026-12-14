@@ -880,6 +880,9 @@ def capture_engineering(smoke: Smoke, project: Path, dridh: Path) -> None:
                 return
         raise StepFailed(f"the lot view did not open; screen ends {screen()[-400:]!r}")
 
+    # The status row (Jev, Search, Browse, Docker, Workspace) and its detail view, from the same payload
+    smoke.wait("40a-status-row", "Jev", forbid=raw_json)
+
     open_lot()
     smoke.wait("40-engineering-story-card", finding, forbid=raw_json)
     shown = screen()

@@ -314,7 +314,9 @@ def main() -> int:
         step("3b-diagram-enlarged")
         keys("Escape", wait=1)
 
-        click(REQUEST_CHANGES, 2)
+        # Found by its words, not a fixed coordinate: the desktop app's layout moves between releases
+        # (a fixed point missed "Request changes" when the newest release changed it).
+        click(word_at("Request") or REQUEST_CHANGES, 2)
         into_dialog("4-request-changes")
         type_text("Payment retries are not covered. Add what happens when the payment provider times out.")
         click(PUT_IN_MESSAGE_BOX, 3)

@@ -79,6 +79,7 @@ FULL_REQUIRED_SCREENSHOTS = (
     "38c-research-dossier-beside-the-report",
     "39-jev-decision-path",
     "40-engineering-story-card",
+    "40a-status-row",
     "41-engineering-accepted",
 )
 
@@ -136,6 +137,7 @@ MULTI_ONLY_REQUIRED_SCREENSHOTS = (
     "38c-research-dossier-beside-the-report",
     "39-jev-decision-path",
     "40-engineering-story-card",
+    "40a-status-row",
     "41-engineering-accepted",
 )
 

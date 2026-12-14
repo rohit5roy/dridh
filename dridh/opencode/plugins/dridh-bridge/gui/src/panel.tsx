@@ -5,6 +5,7 @@
  */
 import { addFlags as evaluatorFlags, baseFlags, shownPath as evaluatorPath, SYSTEMONE_PATH } from "./evaluator.ts"
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, exceptionLine, groupSummary, shownFindings } from "../../src/engineering-view.ts"
+import { checkedLine, firstAction, statusAttention, statusEntries, statusRow, statusTone } from "../../src/status-view.ts"
 import type { IpcClient, MountedSession, Persisted, SessionScreen, SetupContext } from "@opencode/plugin/gui"
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js"
 import { besideAnchor, type Challenge, type Failure, failure, isRepositoryUrl, readReply } from "./commands.ts"
@@ -198,6 +199,10 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
           <p class="dridh-muted">{feature().stage_label} · stage {current() + 1} of {timeline().length}</p>
         </Show>
       </header>
+
+      <Show when={props.state.status}>
+        <StatusRow env={props.env} project={props.project} status={props.state.status} />
+      </Show>
 
       <Show when={timeline().length}>
         <ol class="dridh-track" aria-label="Feature stages">
@@ -1612,6 +1617,54 @@ function Automation(props: { automation: Json }) {
     </section>
   )
 }
+
+/** The compact status row (Jev, Search, Browse, Docker, Workspace) and its detail view: each item's reason, its
+ *  fix and its action, from the one payload the terminal panel reads too. */
+function StatusRow(props: { env: Env; project: string; status: Json }) {
+  const { ctx, desk } = props.env
+  const [open, setOpen] = createSignal(false)
+  const entries = () => statusEntries(props.status)
+  const runnable = () => firstAction(props.status)
+  const checked = (id: string) => checkedLine((props.status.items ?? []).find((item: Json) => item.id === id))
+  const act = async () => {
+    const action = runnable()
+    if (!action) return
+    if (action.command[0] === "searxng") {
+      const reply = readReply<Json>(await desk.record({ project: props.project, args: action.command }).catch((e: unknown) => failure(e)))
+      ctx.toast.show(reply.ok ? { title: "Dridh", description: "Web search is prepared.", variant: "success" }
+        : { title: "Dridh", description: reply.error.message, variant: "error" })
+    } else if (action.command[0] === "jev") {
+      const reply = readReply<Json>(await desk.read({ project: props.project, args: ["jev", "check"] }).catch((e: unknown) => failure(e)))
+      ctx.toast.show(reply.ok ? { title: "Dridh", description: "Jev was tested: see the evaluator's line.", variant: "default" }
+        : { title: "Dridh", description: reply.error.message, variant: "error" })
+    }
+  }
+  return (
+    <section class="dridh-stack dridh-stack--tight" aria-label="Status">
+      <div class="dridh-card__head">
+        <p class="dridh-mono dridh-small" aria-label="Jev, Search, Browse, Docker, Workspace">{statusRow(props.status)}</p>
+        <button type="button" class="dridh-choice" onClick={() => setOpen((v) => !v)}>{open() ? "Hide details" : "Details"}</button>
+      </div>
+      <Show when={open()}>
+        <div class="dridh-small dridh-stack dridh-stack--tight">
+          <For each={entries()}>{(item: Json) => (
+            <div>
+              <span class={`dridh-pill dridh-pill--${statusTone(item.state) === "success" ? "success" : statusTone(item.state) === "attention" ? "attention" : "neutral"}`}>{item.label} {item.symbol}</span>
+              {" "}{item.reason}
+              <Show when={item.id === "jev"}><span class="dridh-muted"> · {checked(item.id)}</span></Show>
+              <Show when={item.action}><span class="dridh-muted"> · {item.action}{item.id === runnable()?.id ? "" : ""}</span></Show>
+            </div>)}</For>
+          <Show when={runnable()}>
+            <div><button type="button" class="dridh-choice" onClick={() => void act()}>{runnable()!.label}</button>
+              <span class="dridh-muted"> Nothing changes without you.</span></div>
+          </Show>
+          <Show when={!statusAttention(props.status).length}><div class="dridh-muted">Nothing needs attention.</div></Show>
+        </div>
+      </Show>
+    </section>
+  )
+}
+
 
 /** The engineering checks of the latest run: the rules in force, the feature-wide findings, and each story's card
  *  grouped as enforced, measured and reviewed (at most three findings each, the rest in the lot's detail view). */

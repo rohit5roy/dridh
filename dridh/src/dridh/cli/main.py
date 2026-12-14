@@ -2845,6 +2845,14 @@ def ui_coverage(project: str = PROJECT_OPTION) -> None:
     typer.echo(dump({**report, "widths": widths(report)}))
 
 
+@ui_app.command("status")
+def ui_status(project: str = PROJECT_OPTION) -> None:
+    """The compact status both panels show: Jev, Search, Browse, Docker and Workspace, each with its reason and fix."""
+    from dridh.ui.state import dump, status_view
+
+    typer.echo(dump(status_view(_workspace(project))))
+
+
 @ui_app.command("lot")
 def ui_lot(run_id: str, lot: int, project: str = PROJECT_OPTION) -> None:
     """A checkpoint lot: each story's latest attempt, evidence and diff."""
