@@ -57,7 +57,25 @@ def _workspace(request: Any):  # type: ignore[no-untyped-def]
     return open_workspace(root) if workspace_exists(root) else None
 
 
-def context_text(state: dict[str, Any]) -> str:
+def research_line(capabilities: dict[str, Any] | None) -> str:
+    """What this installation can research and how it searches, in one line (from research.capabilities, read-only,
+    no network): so the Coordinator never has to guess, or claim research is unavailable when it is not."""
+    if not capabilities:
+        return ""
+    if not capabilities.get("available"):
+        return ("Research: not available here (" + (capabilities.get("reason") or "the installed Dridh has no Researcher agent")
+                + "). Do not offer it; say this reason.")
+    web = capabilities.get("web") or {}
+    if web.get("available"):
+        providers = ", ".join(str(p.get("name")) for p in web.get("providers") or []) or "its own search"
+        search = f"web search through {providers}"
+    else:
+        search = "no web search: " + (web.get("reason") or "none is configured")
+    return ("Research: available (" + search + "). Pages and the person's browser (OpenCode Browse) are read by the "
+            "Researcher inside a research session, after the brief is agreed; the Coordinator never browses.")
+
+
+def context_text(state: dict[str, Any], capabilities: dict[str, Any] | None = None) -> str:
     """The compact context block a Dridh agent sees at the top of its request."""
 
     lines: list[str] = []
@@ -81,6 +99,9 @@ def context_text(state: dict[str, Any]) -> str:
     problems = (state.get("health") or {}).get("problems") or []
     if problems:
         lines.append("Dridh health: " + " | ".join(p[:110] for p in problems[:3]) + ". Mention this to the person once, briefly.")
+    line = research_line(capabilities)
+    if line:
+        lines.append(line)
     lines.append("Dridh's state is authoritative: read it with coordinator.get_context before acting. Approvals, checklist "
                  "ticks, starting execution and completing a feature are human-only; never claim them.")
     return "\n".join(lines)[:MAX_CONTEXT_CHARS]
@@ -118,7 +139,13 @@ def dispatch_hook(request: Any) -> dict[str, Any]:
                 return {"text": SETUP_CONTEXT}
             from dridh.ui.state import workspace_state
 
-            return {"text": context_text(workspace_state(info))}
+            try:
+                from dridh.research import sessions
+
+                capabilities = sessions.capabilities(info)
+            except Exception:  # noqa: BLE001 - the context is never lost because research could not be read
+                capabilities = None
+            return {"text": context_text(workspace_state(info), capabilities)}
         if request.operation == "hook.tool_call":
             tool = _name(payload.get("tool"), "tool")
             status = payload.get("status")

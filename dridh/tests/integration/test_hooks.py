@@ -104,3 +104,33 @@ def test_a_code_search_records_its_operation_and_a_refused_grep_is_recorded_as_r
     with pytest.raises(DridhError, match="operation must be a Dridh operation name"):
         _call(project, "hook.tool_call", {"agent": "dridh/executor", "session_id": "ses_3", "tool": "dridh_code", "status": "completed",
                                           "operation": "lookup; drop table", "input_keys": [], "input_sha256": "d" * 64})
+
+
+def test_the_context_says_what_research_can_use_here(project: Path) -> None:
+    """One line from research.capabilities (the tests run with Dridh's SearXNG off, so web search is exactly why it
+    is not available here), and that pages and the browser are read by the Researcher inside a research session
+    after the brief is agreed."""
+    text = _call(project, "hook.context", {"agent": "dridh/coordinator", "session_id": "ses_1"})["text"]
+    assert "Research: available (" in text and "no web search:" in text
+    assert "Researcher inside a research session, after the brief is agreed" in text
+    assert "the Coordinator never browses" in text
+    assert len(text) <= 1400
+
+
+def test_the_context_quotes_the_reason_when_research_cannot_run(project: Path, monkeypatch) -> None:
+    from dridh.research import sessions
+
+    monkeypatch.setattr(sessions, "capabilities", lambda workspace: {"available": False, "reason": "the installed Dridh has no Researcher agent",
+                                                                     "web": {"available": False, "reason": ""}, "modes": []})
+    text = _call(project, "hook.context", {"agent": "dridh/coordinator", "session_id": "ses_1"})["text"]
+    assert "Research: not available here (the installed Dridh has no Researcher agent)" in text
+    assert "Do not offer it" in text
+
+
+def test_the_context_says_when_there_is_no_web_search(project: Path) -> None:
+    from dridh.hooks import research_line
+
+    line = research_line({"available": True, "reason": "", "web": {"available": False, "reason": "no search provider is configured"},
+                          "modes": []})
+    assert "no web search: no search provider is configured" in line
+    assert research_line(None) == ""

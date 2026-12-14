@@ -21,6 +21,7 @@ import { execFile, spawn } from "node:child_process"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, groupSummary, shownFindings } from "../dist/engineering-view.js"
 import { terminalArgs } from "../dist/terminal-commands.js"
+import { inboxText, offerFor } from "../dist/research-offer.js"
 import { missingExecutableMessage, panelOpencode, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
 import { readCliResult, WORKSPACE_NOT_FOUND } from "../dist/cli-result.js"
 
@@ -429,7 +430,37 @@ export default Plugin.define({
       }),
       ctx.data.on("session.tool.success", (event: Json) => forget(event?.data?.id)),
       ctx.data.on("session.tool.failed", (event: Json) => forget(event?.data?.id)),
+      // The "Start research on this?" offer (src/research-offer.ts): after the Coordinator answers a message that
+      // explicitly asked for research and none ran, one dialog, once per message. Nothing starts without the click.
+      ctx.data.on("session.inbox.enqueued", (event: Json) => {
+        const sessionID = String(event?.data?.sessionID ?? "")
+        const text = inboxText(event?.data?.item)
+        if (sessionID && text) offerState.set(sessionID, { text, researchCalled: false, offered: false, agent: offerState.get(sessionID)?.agent })
+      }),
+      ctx.data.on("session.agent.selected", (event: Json) => {
+        const sessionID = String(event?.data?.sessionID ?? "")
+        const agent = String(event?.data?.agent ?? event?.data?.agentID ?? "")
+        if (sessionID && agent) offerState.set(sessionID, { ...(offerState.get(sessionID) ?? { text: "", researchCalled: false, offered: false }), agent })
+      }),
+      ctx.data.on("session.tool.called", (event: Json) => {
+        const turn = offerState.get(String(event?.data?.sessionID ?? ""))
+        const tool = toolNames.get(event?.data?.id) ?? ""
+        if (turn && (tool.startsWith("dridh_research") || String(event?.data?.input?.operation ?? "").startsWith("research."))) turn.researchCalled = true
+      }),
+      ctx.data.on("session.idle", (event: Json) => {
+        const sessionID = String(event?.data?.sessionID ?? "")
+        const turn = offerState.get(sessionID)
+        if (!turn || turn.offered) return
+        turn.offered = true
+        const line = offerFor({ text: turn.text, researchCalled: turn.researchCalled, turnEnded: true, offered: false, agent: turn.agent })
+        if (!line) return
+        void dialogs.confirm({ title: "Start research on this?", message: `${line}\n\nNothing starts unless you say so; you agree the brief next.`,
+          label: { confirm: "Start research", cancel: "Not now" } })
+          .then((yes) => { if (yes) void startResearch(turn.text) })
+      }),
     ]
+    // Per session: the person's last message, whether a research operation ran since it, and what was already offered.
+    const offerState = new Map<string, { text: string; researchCalled: boolean; offered: boolean; agent?: string }>()
 
     /** Runs `dridh index` beside OpenCode; its progress (JSON lines on stderr) feeds the status line and the overview. */
     function startIndex(why: "setup" | "upgrade" | "changes" = "setup", fingerprint = ""): void {
