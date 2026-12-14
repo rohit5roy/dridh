@@ -8,6 +8,7 @@ written, and nothing here approves, ticks or starts anything: those stay human C
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -679,9 +680,11 @@ def status_view(info: WorkspaceInfo) -> dict[str, Any]:
     # Search: what web research needs. Dridh's SearXNG is prepared, or still missing what the first search needs.
     listed, why = sessions.search_providers(info)
     config = sessions.research_config(info)
+    deliberately_off = os.environ.get("DRIDH_SEARXNG", "").strip().lower() in ("off", "0", "false", "no")
     if not listed:
-        item("search", "Search", "off" if not config.search.dridh_searxng else "attention", f"No search provider: {why}.",
-             {"label": "Prepare search", "command": ["searxng", "install"]})
+        # A choice is "off" (this process turned it off, or the project did); only a missing setup is "attention".
+        item("search", "Search", "off" if deliberately_off or not config.search.dridh_searxng else "attention",
+             f"No search provider: {why}.", {"label": "Prepare search", "command": ["searxng", "install"]})
     elif searxng_local.is_managed(listed[0]):
         try:
             state = searxng_local.status()

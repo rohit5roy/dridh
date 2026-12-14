@@ -1642,8 +1642,8 @@ function StatusRow(props: { env: Env; project: string; status: Json }) {
     <section class="dridh-stack dridh-stack--tight" aria-label="Status">
       <div class="dridh-card__head">
         <p class="dridh-small" aria-label="Jev, Search, Browse, Docker, Workspace">
-          <For each={entries()}>{(entry: Json) => (
-            <span class={`dridh-status-word dridh-status-word--${entry.state}`}>{`${entry.label} ${entry.symbol} ${entry.word}`} </span>
+          <For each={entries()}>{(entry: Json, at: () => number) => (
+            <span class={`dridh-status-word dridh-status-word--${entry.state}`}>{(at() ? "  ·  " : "") + `${entry.label} ${entry.symbol} ${entry.word}`}</span>
           )}</For>
         </p>
         <button type="button" class="dridh-choice" onClick={() => setOpen((v) => !v)}>{open() ? "Hide details" : "Details"}</button>

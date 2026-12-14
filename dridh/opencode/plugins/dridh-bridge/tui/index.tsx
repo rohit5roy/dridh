@@ -1246,7 +1246,7 @@ export default Plugin.define({
             <box flexDirection="column">
               <text><span style={{ fg: statusColour(item.state) }}>{`${item.label} ${item.symbol}`}</span>
                 <span style={{ fg: c.muted }}>{`  ${item.reason}`}</span></text>
-              <Show when={item.id === "jev"}><text fg={c.muted}>{`    ${checked(item.id)}`}</text></Show>
+              <Show when={item.id === "jev" && checked(item.id)}><text fg={c.muted}>{`    ${checked(item.id)}`}</text></Show>
               <Show when={item.action}><text fg={c.accent}>{`    → ${item.action}${item.id === runnable()?.id ? " · enter runs it" : ""}`}</text></Show>
             </box>
           )}</For>
@@ -1388,6 +1388,9 @@ export default Plugin.define({
                   <Show when={state()?.jev}>{/* always: an evaluator that is not set up says so, and how to choose one */}
                     <box flexDirection="column">
                       <text fg={c.muted}>EVALUATOR (JEV)</text>
+                      <Show when={!(state().jev.providers ?? []).some((p: Json) => p.base_url) && !state().jev.needs_choice}>
+                        <text fg={c.muted}>{"See the Status row under the tabs (s): Jev, search, Browse, Docker and the workspace."}</text>
+                      </Show>
                       <For each={state().jev.providers.filter((p: Json) => p.base_url)}>
                         {(p: Json) => (
                           <text>{`${p.priority}  `}{String(p.name).padEnd(14)}{String(p.model).slice(0, 26).padEnd(28)}

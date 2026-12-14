@@ -64,8 +64,10 @@ export function firstAction(payload?: StatusPayload | null): { id: string; label
   return found ? { id: found.id, label: found.action!.label, command: found.action!.command } : undefined
 }
 
-/** When Jev was last checked, in words (the payload keeps the time; the panels show it short). */
+/** When Jev was last checked, in words (the payload keeps the time; the panels show it short). Empty when there is
+ *  nothing to check yet (not configured): "not checked yet" after "Not configured" says nothing. */
 export function checkedLine(item?: StatusItem | null): string {
   const at = item?.checked_at
-  return at ? `last checked ${String(at).slice(0, 16).replace("T", " ")}` : "not checked yet"
+  if (at) return `last checked ${String(at).slice(0, 16).replace("T", " ")}`
+  return item?.state === "unknown" ? "not checked yet" : ""
 }

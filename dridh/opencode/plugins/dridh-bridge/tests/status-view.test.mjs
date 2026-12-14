@@ -45,6 +45,7 @@ test("what needs a person, and the first action, come from the payload", () => {
 
 test("the last check is said in words, or said to be missing", () => {
   assert.equal(view.checkedLine(payload.items[0]), "last checked 2026-12-14 09:30")
-  assert.equal(view.checkedLine(payload.items[1]), "not checked yet")
-  assert.equal(view.checkedLine(undefined), "not checked yet")
+  assert.equal(view.checkedLine(payload.items[1]), "")  // ok, never checked: nothing to say
+  assert.equal(view.checkedLine({ ...payload.items[1], state: "unknown" }), "not checked yet")
+  assert.equal(view.checkedLine(undefined), "")  // no item, nothing to say
 })

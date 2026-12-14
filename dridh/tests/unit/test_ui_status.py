@@ -44,7 +44,8 @@ def test_every_item_has_a_state_a_reason_and_its_fix(tmp_path: Path) -> None:
     assert items["workspace"]["state"] == "ok"
     assert items["jev"]["state"] == "off"  # Jev is optional: reviews use the fixed fallback
     assert items["browse"]["state"] == "off"
-    assert items["search"]["state"] == "attention"  # the tests run with SearXNG off: web research cannot run
+    assert items["search"]["state"] == "off"  # DRIDH_SEARXNG=off is a deliberate choice in this test run, not a fault
+    assert "DRIDH_SEARXNG" in items["search"]["reason"] or "turned off" in items["search"]["reason"]
     assert view["rule"].startswith("off: optional and not used")
     assert [entry["state"] for entry in view["legend"]] == ["ok", "attention", "off", "unknown"]
     assert "Jev ▲" not in view["summary"].replace("Jev ○", "")
