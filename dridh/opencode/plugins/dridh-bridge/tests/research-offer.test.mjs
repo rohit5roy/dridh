@@ -4,17 +4,29 @@ import assert from "node:assert/strict"
 
 const { inboxText, isResearchRequest, offerFor } = await import(new URL("../dist/research-offer.js", import.meta.url))
 
-test("an explicit research request is recognised, a plain question is not", () => {
+test("an explicit research or browsing request is recognised, a plain question is not", () => {
   for (const text of ["Research which job queue libraries suit a small Python service.",
     "Please investigate why refunds post twice.",
+    "Deep dive into how our retries work.",
     "Do a market analysis of review widgets.",
     "Compare vendors for email sending.",
-    "Use Browse to check what people say about Celery.",
-    "Search the web for Reddit opinions on SQS."]) {
+    "Browse the Celery documentation.",
+    "Use the Browse MCP to read the SQS page.",
+    "Search the web for SQS pricing.",
+    "Check Reddit for what people say about RabbitMQ."]) {
     assert.equal(isResearchRequest(text), true, text)
   }
   for (const text of ["What is a message queue?", "I want to understand rate limiting.", "Should we add caching?",
     "/dridh-research something", ""]) {
+    assert.equal(isResearchRequest(text), false, text)
+  }
+})
+
+test("a message that asks to build or change something is never offered research", () => {
+  // Even when it mentions research, search or the web: it is work, not research.
+  for (const text of ["Add a search box for orders.", "Build a web form for signups.", "Fix the search docs for the API page.",
+    "Add a research tab to the admin page.", "Check the docs on pagination.", "Implement the research button.",
+    "Change the Browse settings.", "Update the status row."]) {
     assert.equal(isResearchRequest(text), false, text)
   }
 })

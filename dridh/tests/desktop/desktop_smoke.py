@@ -140,6 +140,14 @@ def main() -> int:
         pixels = [tuple(int(v) for v in m.groups()) for m in re.finditer(r"\((\d+),(\d+),(\d+)", text)]
         return max(pixels, key=lambda rgb: rgb[1] - max(rgb[0], rgb[2]), default=(0, 0, 0))  # type: ignore[return-value]
 
+    def greenest_in(box: tuple[int, int, int, int]) -> tuple[int, int, int]:
+        """The most success-green pixel in a whole region (the journey), so a marker that moves with the layout is
+        still found: no fixed point to go stale."""
+        x, y, width, height = box
+        text = run(["import", "-window", "root", "-crop", f"{width}x{height}+{x}+{y}", "-depth", "8", "txt:-"], env=env).stdout
+        pixels = [tuple(int(v) for v in m.groups()) for m in re.finditer(r"\((\d+),(\d+),(\d+)", text)]
+        return max(pixels, key=lambda rgb: rgb[1] - max(rgb[0], rgb[2]), default=(0, 0, 0))  # type: ignore[return-value]
+
     def colour(point: tuple[int, int]) -> tuple[int, int, int]:
         pixel = run(["import", "-window", "root", "-crop", f"1x1+{point[0]}+{point[1]}", "-depth", "8", "txt:-"], env=env).stdout
         found = re.search(r"\((\d+),(\d+),(\d+)", pixel)
@@ -342,13 +350,16 @@ def main() -> int:
         step("3b-diagram-enlarged")
         keys("Escape", wait=1)
 
-        # The reading view's own shortcuts (gui/src/reading-keys.ts, tested): a approve, c request changes. A click
-        # in the document text focuses the view; no input has focus there, so the letter is a shortcut, not typing.
-        click((PANEL_BODY[0], 420), 2)
+        # The reading view's own shortcuts (gui/src/reading-keys.ts, tested): a approve, c request changes. The click
+        # goes on a heading found on screen (not a fixed point), so the view, not the composer, has focus; if the key
+        # is declined, the hint line says what had focus, and the failure screenshot carries it.
+        target = word_at("Context") or word_at("System") or (PANEL_BODY[0], 420)
+        click(target, 2)
         keys("c", wait=2)
-        if not dialog_open() or "What should change?" not in screen_text():
-            raise Failed("4-request-changes: c did not open the request-changes dialog")
-        into_dialog("4-request-changes")
+        # By its own words, not a dialog heuristic: the title and the field it shows.
+        said = screen_text()
+        if "Request changes" not in said or not re.search(r"What should change", said):
+            raise Failed(f"4-request-changes: c did not open the request-changes dialog; the screen says: {said[-300:]}")
         type_text("Payment retries are not covered. Add what happens when the payment provider times out.")
         click(PUT_IN_MESSAGE_BOX, 3)
         step("4-request-changes-in-message-box")
@@ -461,7 +472,8 @@ def main() -> int:
         flows = sum(len(uc["path"]) + sum(len(s["branches"]) for s in uc["path"]) for uc in journeys["use_cases"])
         states = {n["state"]["state"] for uc in journeys["use_cases"] for s in uc["path"] for n in [s, *s["branches"]] if "state" in n}
         for _ in range(8):  # the journey is on screen once SF-01.1's step marker shows the success green (Fit settles after load)
-            red, green, blue = greenest(STEP_MARKER)
+            # the whole journey region, not one point: the layout moves between app releases
+            red, green, blue = greenest_in((max(0, PANEL_BODY[0] - 320), 180, 760, 520))
             if green > red + 40 and green > blue + 20:
                 break
             time.sleep(1)
@@ -473,13 +485,16 @@ def main() -> int:
         hold("journey-node")
         click(JOURNEY_BRANCH, 3)
         step("20-journey-branch-details")
-        before = colour(SEND_BUTTON)
+        before_words = screen_words()
         click(JOURNEY_FULL_SCREEN, 3)
-        after = colour(SEND_BUTTON)
-        # the send button, then the full-screen page over it: a marked change of colour (white in the light theme, near
-        # black in the dark one)
-        step("21-journey-full-screen", sum(abs(a - b) for a, b in zip(before, after, strict=True)) > 150,
-             f"the journey covers the whole window: send button rgb {before} before, {after} while full screen")
+        after_words = screen_words()
+        # OCR, not a fixed point: the journey's own title moves to the top of the window, and the panel's normal
+        # heading (its tab row) is covered. The send button's position changes between releases, so it is not used.
+        title_after = next((y for w, _x, y in after_words if w.strip(".,:…") == "journey"), None)
+        tabs_before = any(w.strip(".,:…") == "Research" for w, _x, _y in before_words)
+        tabs_after = any(w.strip(".,:…") == "Research" for w, _x, _y in after_words)
+        step("21-journey-full-screen", title_after is not None and title_after < 60 and tabs_before and not tabs_after,
+             f"the journey covers the whole window: title at y {title_after}, panel tabs before {tabs_before} after {tabs_after}")
         keys("Escape", wait=2)
         # The step-4 note was the person's to send (its text also kept the send button dark for step 21); cleared now
         # so the research screens do not carry it.

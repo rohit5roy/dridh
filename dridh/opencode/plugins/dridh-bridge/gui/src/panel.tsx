@@ -2224,27 +2224,35 @@ function DocumentView(props: {
 
   // The terminal panel's reader shortcuts (a approve, c request changes), through the one tested rule: only while
   // this view is open, no dialog is open and no input has focus. The app's own shortcuts are leader/ctrl based.
+  // Captured on window (as the journey view does), so the listener sees the key before the app's keymap; when it
+  // declines, the hint says what had focus, so the reason is visible instead of silent.
+  const [keyNote, setKeyNote] = createSignal("")
   createEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
       const active = document.activeElement as HTMLElement | null
       const tag = (active?.tagName ?? "").toLowerCase()
-      // Focus in the reading view (or nowhere) means no dialog and no input; anything else is left alone.
-      const focusInView = !active || active === document.body || tag === "html" || Boolean(page?.contains(active))
+      const inDialog = Boolean(active?.closest?.('[role="dialog"], [aria-modal="true"], .dridh-dialog'))
+      const inView = !active || active === document.body || tag === "html" || Boolean(page?.contains(active))
+      const inputFocused = Boolean(active?.isContentEditable) || ["input", "textarea", "select"].includes(tag) || !inView
       const action = readingKey(event.key.toLowerCase(), {
-        readingViewOpen: true,
-        dialogOpen: Boolean(active?.closest?.('[role="dialog"], [aria-modal="true"], .dridh-dialog')),
-        inputFocused: Boolean(active?.isContentEditable) || ["input", "textarea", "select"].includes(tag) || !focusInView,
-        reviewOpen: Boolean(reviewOpen()),
-        canApprove: remaining() === 0,
+        readingViewOpen: true, dialogOpen: inDialog, inputFocused,
+        reviewOpen: Boolean(reviewOpen()), canApprove: remaining() === 0,
       })
-      if (!action) return
+      if (!action) {
+        if (["a", "c"].includes(event.key.toLowerCase())) {
+          setKeyNote(`${event.key} did nothing: ${inDialog ? "a dialog has focus" : `focus is ${tag || "nowhere"}${active?.isContentEditable ? " (editable)" : ""}`}`)
+        }
+        return
+      }
       event.preventDefault()
+      event.stopPropagation()
+      setKeyNote("")
       if (action === "approve") approve()
       else requestChanges()
     }
-    document.addEventListener("keydown", onKey)
-    onCleanup(() => document.removeEventListener("keydown", onKey))
+    window.addEventListener("keydown", onKey, true)
+    onCleanup(() => window.removeEventListener("keydown", onKey, true))
   })
 
   return (
@@ -2333,7 +2341,8 @@ function DocumentView(props: {
               {remaining() > 0 ? `${remaining()} checklist item${remaining() === 1 ? "" : "s"} left to check` : "Checklist complete"}
               <ui.Icon name="chevron-down" size="small" />
             </button>
-            <span class="dridh-muted dridh-small">{readingHint({ reviewOpen: Boolean(reviewOpen()), canApprove: remaining() === 0 })}</span>
+            <span class="dridh-muted dridh-small">{readingHint({ reviewOpen: Boolean(reviewOpen()), canApprove: remaining() === 0 })}
+              {keyNote() ? ` · ${keyNote()}` : ""}</span>
             <ui.Tooltip value="c">
               <ui.Button variant="neutral" icon="pencil-line" onClick={requestChanges}>Request changes</ui.Button>
             </ui.Tooltip>

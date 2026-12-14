@@ -439,7 +439,10 @@ export default Plugin.define({
       ctx.data.on("session.inbox.enqueued", (event: Json) => {
         const sessionID = String(event?.data?.sessionID ?? "")
         const text = inboxText(event?.data?.item)
-        if (sessionID && text) offerState.set(sessionID, { text, researchCalled: false, offered: false, agent: offerState.get(sessionID)?.agent })
+        if (sessionID && text) {
+          offerState.set(sessionID, { text, researchCalled: false, offered: false, agent: offerState.get(sessionID)?.agent })
+          setResearchOffer(undefined)
+        }
       }),
       ctx.data.on("session.agent.selected", (event: Json) => {
         const sessionID = String(event?.data?.sessionID ?? "")
@@ -456,15 +459,16 @@ export default Plugin.define({
         const turn = offerState.get(sessionID)
         if (!turn || turn.offered) return
         turn.offered = true
-        const line = offerFor({ text: turn.text, researchCalled: turn.researchCalled, turnEnded: true, offered: false, agent: turn.agent })
-        if (!line) return
-        void dialogs.confirm({ title: "Start research on this?", message: `${line}\n\nNothing starts unless you say so; you agree the brief next.`,
-          label: { confirm: "Start research", cancel: "Not now" } })
-          .then((yes) => { if (yes) void startResearch(turn.text) })
+        // Non-modal: one line and a chat command, never a dialog over the conversation.
+        if (!offerFor({ text: turn.text, researchCalled: turn.researchCalled, turnEnded: true, offered: false, agent: turn.agent })) return
+        setResearchOffer(turn.text)
+        ctx.ui.toast.show({ title: "Dridh", message: "Start research on this? /dridh-research-this", variant: "info", duration: 9000 })
       }),
     ]
     // Per session: the person's last message, whether a research operation ran since it, and what was already offered.
     const offerState = new Map<string, { text: string; researchCalled: boolean; offered: boolean; agent?: string }>()
+    // The question the last offer was for: /dridh-research-this starts the existing flow with it, if the person asks.
+    const [researchOffer, setResearchOffer] = createSignal<string | undefined>()
 
     /** Runs `dridh index` beside OpenCode; its progress (JSON lines on stderr) feeds the status line and the overview. */
     function startIndex(why: "setup" | "upgrade" | "changes" = "setup", fingerprint = ""): void {
@@ -2453,6 +2457,9 @@ export default Plugin.define({
         { id: "dridh.lot", title: "Dridh: execution lot review", group: "Dridh", palette: true, slash: { name: "dridh-lot" }, run: () => openLot() },
         { id: "dridh.status", title: "Dridh: status", description: "Jev, Search, Browse, Docker and Workspace, with each reason and fix",
           group: "Dridh", palette: true, slash: { name: "dridh-status" }, run: () => show({ name: "status" }) },
+        { id: "dridh.research.this", title: "Dridh: start research on this", description: "Research the last message that asked for it (you agree the brief next)",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-this" }, enabled: () => Boolean(researchOffer()),
+          run: () => { const question = researchOffer(); setResearchOffer(undefined); if (question) void startResearch(question) } },
         { id: "dridh.coverage", title: "Dridh: coverage", description: "Every approved flow with its story, state, proof or deviation, and code",
           group: "Dridh", palette: true, slash: { name: "dridh-coverage" }, run: () => show({ name: "coverage" }) },
         { id: "dridh.files", title: "Dridh: all documents", description: "Every document Dridh wrote, as a tree per feature folder, with its status",
