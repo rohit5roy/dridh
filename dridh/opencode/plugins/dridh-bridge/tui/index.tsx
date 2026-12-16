@@ -20,6 +20,9 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { execFile, spawn } from "node:child_process"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, groupSummary, shownFindings } from "../dist/engineering-view.js"
+import { terminalArgs } from "../dist/terminal-commands.js"
+import { inboxText, offerFor } from "../dist/research-offer.js"
+import { checkedLine, firstAction, statusAttention, statusEntries, statusRow, statusSymbol, statusTone } from "../dist/status-view.js"
 import { missingExecutableMessage, panelOpencode, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
 import { readCliResult, WORKSPACE_NOT_FOUND } from "../dist/cli-result.js"
 
@@ -397,6 +400,9 @@ export default Plugin.define({
       <Show when={panelWorkText()}><text fg={c.warn}>{`${SPINNER[frame()]} ${panelWorkText()}…`}</text></Show>
     )
 
+    /** A status state's colour: ok, attention, off (optional) and unknown each have their own. */
+    const statusColour = (state: string) => state === "ok" ? c.ok : state === "attention" ? c.warn : state === "off" ? c.muted : c.dim
+
     /** Runs a panel action with the spinner and LABEL showing until it settles. */
     async function busyWith<T>(label: string, work: () => Promise<T>): Promise<T> {
       setPanelWork(label)
@@ -428,7 +434,41 @@ export default Plugin.define({
       }),
       ctx.data.on("session.tool.success", (event: Json) => forget(event?.data?.id)),
       ctx.data.on("session.tool.failed", (event: Json) => forget(event?.data?.id)),
+      // The "Start research on this?" offer (src/research-offer.ts): after the Coordinator answers a message that
+      // explicitly asked for research and none ran, one dialog, once per message. Nothing starts without the click.
+      ctx.data.on("session.inbox.enqueued", (event: Json) => {
+        const sessionID = String(event?.data?.sessionID ?? "")
+        const text = inboxText(event?.data?.item)
+        if (sessionID && text) {
+          offerState.set(sessionID, { text, researchCalled: false, offered: false, agent: offerState.get(sessionID)?.agent })
+          setResearchOffer(undefined)
+        }
+      }),
+      ctx.data.on("session.agent.selected", (event: Json) => {
+        const sessionID = String(event?.data?.sessionID ?? "")
+        const agent = String(event?.data?.agent ?? event?.data?.agentID ?? "")
+        if (sessionID && agent) offerState.set(sessionID, { ...(offerState.get(sessionID) ?? { text: "", researchCalled: false, offered: false }), agent })
+      }),
+      ctx.data.on("session.tool.called", (event: Json) => {
+        const turn = offerState.get(String(event?.data?.sessionID ?? ""))
+        const tool = toolNames.get(event?.data?.id) ?? ""
+        if (turn && (tool.startsWith("dridh_research") || String(event?.data?.input?.operation ?? "").startsWith("research."))) turn.researchCalled = true
+      }),
+      ctx.data.on("session.idle", (event: Json) => {
+        const sessionID = String(event?.data?.sessionID ?? "")
+        const turn = offerState.get(sessionID)
+        if (!turn || turn.offered) return
+        turn.offered = true
+        // Non-modal: one line and a chat command, never a dialog over the conversation.
+        if (!offerFor({ text: turn.text, researchCalled: turn.researchCalled, turnEnded: true, offered: false, agent: turn.agent })) return
+        setResearchOffer(turn.text)
+        ctx.ui.toast.show({ title: "Dridh", message: "Start research on this? /dridh-research-this", variant: "info", duration: 9000 })
+      }),
     ]
+    // Per session: the person's last message, whether a research operation ran since it, and what was already offered.
+    const offerState = new Map<string, { text: string; researchCalled: boolean; offered: boolean; agent?: string }>()
+    // The question the last offer was for: /dridh-research-this starts the existing flow with it, if the person asks.
+    const [researchOffer, setResearchOffer] = createSignal<string | undefined>()
 
     /** Runs `dridh index` beside OpenCode; its progress (JSON lines on stderr) feeds the status line and the overview. */
     function startIndex(why: "setup" | "upgrade" | "changes" = "setup", fingerprint = ""): void {
@@ -486,17 +526,24 @@ export default Plugin.define({
       else show({ name: "overview" })
     }
 
-    /** Suspend OpenCode's screen and let the human run a Dridh confirmation command on the real terminal. */
-    async function onTerminal(title: string, lines: string[], args: string[]): Promise<void> {
+    /** Suspend OpenCode's screen and let the human run a Dridh confirmation command on the real terminal. `--project`
+     *  is passed only when the command takes it (src/terminal-commands.ts). Returns the command's exit code. */
+    async function onTerminal(title: string, lines: string[], args: string[]): Promise<number | null> {
       await keySettled()
       const go = await dialogs.confirm({
         title,
         message: [...lines, "", "OpenCode steps aside and Dridh asks for the typed confirmation in this terminal. You type it; nothing is typed for you."].join("\n"),
         label: { confirm: "Continue in terminal", cancel: "Cancel" },
       })
-      if (!go) return
+      if (!go) return null
+      let argv: string[]
+      try {
+        argv = terminalArgs(args, root())
+      } catch (error) {  // a command the table does not know: say so, never run it with guessed arguments
+        ctx.ui.toast.show({ message: (error as Error).message, variant: "error" })
+        return null
+      }
       quiet()
-      const argv = [...args, "--project", root()]
       await ctx.renderer.suspend()
       let code: number | null = null
       try {
@@ -517,6 +564,7 @@ export default Plugin.define({
       ctx.ui.toast.show(code === 0
         ? { title, message: "Recorded by Dridh.", variant: "success" }
         : { title, message: "Nothing was changed. Dridh reported a problem in the terminal.", variant: "error" })
+      return code
     }
 
     /** Merge the latest run's pull requests in dependency order: Dridh shows the order and asks for the typed confirmation. */
@@ -678,16 +726,20 @@ export default Plugin.define({
         ].filter((o, i, all) => all.findIndex((x) => x.value === o.value) === i),
       })
       if (!choice) return
-      if (choice === "check") {
+      const checkJev = async () => {
         try {
           const result = await busyWith("testing Jev", () => dridhJson(["jev", "check"], root()))
           for (const r of result.results ?? []) ctx.ui.toast.show({ title: `${r.name} · ${r.model}`, message: r.ok ? `answered in ${(r.latency_ms / 1000).toFixed(1)} s` : r.detail, variant: r.ok ? "success" : "warning" })
         } catch (e) { fail(e) }
+      }
+      if (choice === "check") {
+        await checkJev()
         return
       }
       if (choice.startsWith("key:")) {
         // The key is typed into Dridh's own hidden prompt on the real terminal; it never appears here or in a command.
-        await onTerminal(`Key for ${choice.slice(4)}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", choice.slice(4)])
+        const code = await onTerminal(`Key for ${choice.slice(4)}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", choice.slice(4)])
+        if (code === 0) await checkJev()  // does the saved key work? answered, refused, or unreachable
         return void refresh()
       }
       if (choice.startsWith("remove:")) {
@@ -746,7 +798,8 @@ export default Plugin.define({
       }
       if (keySource === "type" || keySource === "none") keyEnv = undefined
       if (keySource === "type") {
-        await onTerminal(`Key for ${preset.id}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", preset.id])
+        const code = await onTerminal(`Key for ${preset.id}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", preset.id])
+        if (code === 0) await checkJev()
       }
       if (keyEnv && !process.env[keyEnv]) ctx.ui.toast.show({ title: "Dridh", message: `${keyEnv} is not set in this terminal. Export it and restart OpenCode, or set the key from /dridh-evaluator.`, variant: "warning" })
       const base = ["--preset", preset.id, "--base-url", address, ...(keyEnv ? ["--key-env", keyEnv] : []), ...(kind ? ["--kind", kind] : [])]
@@ -904,7 +957,7 @@ export default Plugin.define({
 
     // ------------------------------------------------------------------ where a view opens
 
-    type View = { name: "overview" | "document" | "checklist" | "lot" | "metrics" | "coverage" | "files" | "research"; data?: Record<string, any> }
+    type View = { name: "overview" | "document" | "checklist" | "lot" | "metrics" | "coverage" | "files" | "research" | "status"; data?: Record<string, any> }
     const [panelView, setPanelView] = createSignal<View>({ name: "overview" })
 
     /**
@@ -967,7 +1020,8 @@ export default Plugin.define({
           </Show>
           <Show when={state()?.health}>
             <Show when={(state().health.problems ?? []).length} fallback={<text fg={c.ok}>✓ Dridh is ready</text>}>
-              <For each={(state().health.checks ?? []).filter((x: Json) => x.state === "warn" || x.state === "fail")}>
+              {/* Jev and Docker are in the status row under the tabs, with their fix: not repeated here. */}
+              <For each={(state().health.checks ?? []).filter((x: Json) => (x.state === "warn" || x.state === "fail") && !["jev", "docker"].includes(x.id))}>
                 {(x: Json) => <text><span style={{ fg: x.state === "fail" ? c.bad : c.warn }}>{`⚠ ${x.label}  `}</span>{String(x.detail).slice(0, 100)}<span style={{ fg: c.muted }}>{x.fix ? `  → ${String(x.fix).slice(0, 60)}` : ""}</span></text>}
               </For>
             </Show>
@@ -1162,6 +1216,50 @@ export default Plugin.define({
 
     // ------------------------------------------------------------------ views (used by the session panel and the full pages)
 
+    /** The status row's detail (Jev, Search, Browse, Docker, Workspace): each reason, its fix and its action. */
+    function StatusBody(props: { active: () => boolean }) {
+      const payload = () => state()?.status
+      const entries = () => statusEntries(payload())
+      const runnable = () => firstAction(payload())
+      const checked = (id: string) => checkedLine((payload()?.items ?? []).find((item: Json) => item.id === id))
+      const act = async () => {
+        const action = runnable()
+        if (!action) return
+        if (action.command[0] === "jev") return void chooseEvaluator()  // the evaluator dialog asks for a key or a setup properly
+        if (action.command[0] === "searxng") {
+          try {
+            await busyWith("preparing search", () => dridhJson(action.command, root(), 20 * 60_000))
+            await refresh()
+            ctx.ui.toast.show({ title: "Dridh", message: "Web search is prepared.", variant: "success" })
+          } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+        }
+      }
+      useKeyboard((key) => {
+        if (props.active() && key.name === "enter") return void act()
+      })
+      return (
+        <box flexDirection="column" gap={1}>
+          <text fg={c.muted}>{statusRow(payload())}</text>
+          <text fg={c.dim}>{(payload()?.legend ?? []).map((entry: Json) => `${entry.symbol} ${entry.meaning}`).join("   ")}</text>
+          <text fg={c.dim}>{payload()?.rule ?? ""}</text>
+          <For each={entries()}>{(item: Json) => (
+            <box flexDirection="column">
+              <text><span style={{ fg: statusColour(item.state) }}>{`${item.label} ${item.symbol}`}</span>
+                <span style={{ fg: c.muted }}>{`  ${item.reason}`}</span></text>
+              <Show when={item.id === "jev" && checked(item.id)}><text fg={c.muted}>{`    ${checked(item.id)}`}</text></Show>
+              <Show when={item.action}><text fg={c.accent}>{`    → ${item.action}${item.id === runnable()?.id ? " · enter runs it" : ""}`}</text></Show>
+            </box>
+          )}</For>
+          <Show when={statusAttention(payload()).length}>
+            <text fg={c.warn}>{`${statusAttention(payload()).length} item(s) need attention. Each action hands the decision to Dridh; nothing changes without you.`}</text>
+          </Show>
+          <Show when={!statusAttention(payload()).length}>
+            <text fg={c.muted}>Nothing needs attention. Each action hands the decision to Dridh; nothing changes without you.</text>
+          </Show>
+        </box>
+      )
+    }
+
     function OverviewBody(props: { active: () => boolean; narrow?: boolean }) {
       useKeyboard((key) => {
         if (!props.active()) return
@@ -1290,6 +1388,9 @@ export default Plugin.define({
                   <Show when={state()?.jev}>{/* always: an evaluator that is not set up says so, and how to choose one */}
                     <box flexDirection="column">
                       <text fg={c.muted}>EVALUATOR (JEV)</text>
+                      <Show when={!(state().jev.providers ?? []).some((p: Json) => p.base_url) && !state().jev.needs_choice}>
+                        <text fg={c.muted}>{"See the Status row under the tabs (s): Jev, search, Browse, Docker and the workspace."}</text>
+                      </Show>
                       <For each={state().jev.providers.filter((p: Json) => p.base_url)}>
                         {(p: Json) => (
                           <text>{`${p.priority}  `}{String(p.name).padEnd(14)}{String(p.model).slice(0, 26).padEnd(28)}
@@ -1297,7 +1398,6 @@ export default Plugin.define({
                         )}
                       </For>
                       <Show when={state().jev.needs_choice}><text fg={c.warn}>{`⚠ ${state().jev.reason} Choose another: /dridh-evaluator`}</text></Show>
-                      <Show when={!state().jev.configured}><text fg={c.muted}>{"Jev, the evaluator, is not set up: reviews use the fixed fallback. Choose one: /dridh-evaluator"}</text></Show>
                     </box>
                   </Show>
                   <Show when={state()?.coverage}>
@@ -2229,7 +2329,7 @@ export default Plugin.define({
               if (key.name === "escape") return input.close()
               // the research reader keeps t for itself: it turns between the report and the dossier
               if (key.name === "t" && panelView().name === "research" && panelView().data?.reader) return
-              const tab = { o: "overview", e: "research", ...(panelView().name === "document" ? {} : { d: "document" }), h: "checklist", ...(panelView().name === "lot" ? {} : { l: "lot" }), m: "metrics", v: "coverage", t: "files" }[key.name as "o"] as View["name"] | undefined
+              const tab = { o: "overview", e: "research", s: "status", ...(panelView().name === "document" ? {} : { d: "document" }), h: "checklist", ...(panelView().name === "lot" ? {} : { l: "lot" }), m: "metrics", v: "coverage", t: "files" }[key.name as "o"] as View["name"] | undefined
               if (tab && tab !== panelView().name) {
                 if (tab === "lot") return openLot()
                 if (tab === "document") return show({ name: "document", data: { stage: openReviewKey() ?? action()?.stage_key ?? "design" } })
@@ -2239,12 +2339,25 @@ export default Plugin.define({
             })
             return (
               <box flexDirection="column" flexGrow={1} paddingLeft={1} paddingRight={1} gap={1}>
-                <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
+                <box flexDirection="column" flexShrink={0}>
+                <box flexDirection="row" justifyContent="space-between">
                   <text>
                     <span style={{ fg: c.accent, attributes: 1 }}>{"Dridh  "}</span>
                     <For each={TABS}>{([name, label]) => <span style={{ fg: panelView().name === name ? c.accent : c.muted, attributes: panelView().name === name ? 1 : 0 }}>{` ${label} `}</span>}</For>
                   </text>
-                  <text fg={c.muted}>{`${input.presentation === "fullscreen" ? "f panel" : "f full screen"} · esc close`}</text>
+                  <text fg={c.muted}>{`alt+s status · ${input.presentation === "fullscreen" ? "f panel" : "f full screen"} · esc close`}</text>
+                </box>
+                {/* One line under the tabs, across the panel: each item's state in its own colour and symbol
+                    (off = optional and not used; attention = something a feature needs is missing; unknown = not
+                    checked yet), with a short word when there is room. s opens the details and the key. */}
+                <Show when={state()?.status}>{(status: () => Json) => (
+                  <text>
+                    <For each={statusEntries(status())}>{(entry: Json, at: () => number) => (
+                      <span style={{ fg: statusColour(entry.state) }}>{(at() ? "  " : "") + `${entry.label} ${entry.symbol}${input.width >= 110 ? ` ${entry.word}` : ""}`}</span>
+                    )}</For>
+                    <span style={{ fg: c.dim }}>{"   s: details"}</span>
+                  </text>
+                )}</Show>
                 </box>
                 <Show when={panelView().name === "overview"}><OverviewBody active={active} narrow={input.width < 110} /></Show>
                 <Show when={panelView().name === "checklist"}><ChecklistBody stage={panelView().data?.stage} active={active} /></Show>
@@ -2291,6 +2404,7 @@ export default Plugin.define({
     }
     const always = () => true
     ctx.ui.router.register({ name: "overview", render: () => <Page title="overview"><OverviewBody active={always} /></Page> })
+    ctx.ui.router.register({ name: "status", render: () => <Page title="status"><StatusBody active={always} /></Page> })
     ctx.ui.router.register({ name: "checklist", render: (input) => <Page title="checklist"><ChecklistBody stage={input.data?.stage} active={always} /></Page> })
     ctx.ui.router.register({ name: "document", render: (input) => <Page title="document"><DocumentBody stage={input.data?.stage ?? "use_cases"} active={always} width={() => (ctx.renderer.width ?? 160) - 4} /></Page> })
     ctx.ui.router.register({ name: "lot", render: (input) => <Page title="execution"><LotBody run={input.data?.run} lot={input.data?.lot} active={always} /></Page> })
@@ -2344,6 +2458,12 @@ export default Plugin.define({
         { id: "dridh.checklist", title: "Dridh: review checklist", group: "Dridh", palette: true, slash: { name: "dridh-checklist" }, run: () => void checklist() },
         { id: "dridh.approve", title: "Dridh: approve the document under review", group: "Dridh", palette: true, slash: { name: "dridh-approve" }, run: () => void approveDocument() },
         { id: "dridh.lot", title: "Dridh: execution lot review", group: "Dridh", palette: true, slash: { name: "dridh-lot" }, run: () => openLot() },
+        // alt+s works wherever the keyboard is (the panel does not always keep focus), and never types a letter.
+        { id: "dridh.status", title: "Dridh: status", description: "Jev, Search, Browse, Docker and Workspace, with each reason and fix",
+          group: "Dridh", palette: true, bind: "alt+s", slash: { name: "dridh-status" }, run: () => show({ name: "status" }) },
+        { id: "dridh.research.this", title: "Dridh: start research on this", description: "Research the last message that asked for it (you agree the brief next)",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-this" }, enabled: () => Boolean(researchOffer()),
+          run: () => { const question = researchOffer(); setResearchOffer(undefined); if (question) void startResearch(question) } },
         { id: "dridh.coverage", title: "Dridh: coverage", description: "Every approved flow with its story, state, proof or deviation, and code",
           group: "Dridh", palette: true, slash: { name: "dridh-coverage" }, run: () => show({ name: "coverage" }) },
         { id: "dridh.files", title: "Dridh: all documents", description: "Every document Dridh wrote, as a tree per feature folder, with its status",

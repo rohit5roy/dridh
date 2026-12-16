@@ -42,12 +42,21 @@ class Server:
 
             def do_POST(self):  # noqa: N802
                 self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                if outer.mode == "refused":  # an invalid credential: the provider refuses it
+                    raw = b'{"error": "invalid api key"}'
+                    self.send_response(401)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
                 content = json.dumps(ANSWERS)
                 if outer.broken:
                     content = "not json"
                 self._send({"choices": [{"message": {"content": content}}]})
 
         self.broken = False
+        self.mode = "ok"
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -228,3 +237,21 @@ def test_the_panel_state_carries_the_evaluator_and_asks_only_after_repeated_fail
             JevRepository(conn, info.workspace_id).provider_health(health_id=f"h{i}", provider="opencode", status="UNAVAILABLE", model="jev-1.13-free")
     state = workspace_state(info)["jev"]
     assert state["needs_choice"] is True and state["providers"][0]["unreachable"] is True and "did not answer" in state["reason"]
+
+
+def test_a_check_reports_answered_refused_and_unreachable(project: Path, server: Server) -> None:
+    """The three outcomes a person sees after saving a key, through the real CLI and client: the stub answers, refuses
+    the credential, or is not reachable at all (a closed port)."""
+    first = jev(project, "add", "--preset", "custom", "--name", "gateway", "--base-url", server.url, "--model", "acme/fast-small", "--kind", "chat", "--no-test")
+    assert first.returncode == 0, first.stderr
+    answered = json.loads(jev(project, "check", "--provider", "gateway").stdout)["results"][0]
+    assert answered["ok"] is True and answered["latency_ms"] >= 0
+
+    server.mode = "refused"
+    refused = json.loads(jev(project, "check", "--provider", "gateway").stdout)["results"][0]
+    assert refused["ok"] is False and "401" in str(refused["detail"])
+
+    gone = jev(project, "add", "--preset", "custom", "--name", "gone", "--base-url", "http://127.0.0.1:1", "--model", "acme/fast-small", "--kind", "chat", "--no-test", "--fallback")
+    assert gone.returncode == 0, gone.stderr
+    unreachable = json.loads(jev(project, "check", "--provider", "gone").stdout)["results"][0]
+    assert unreachable["ok"] is False and unreachable["detail"]

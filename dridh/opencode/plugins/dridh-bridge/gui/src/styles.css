@@ -353,3 +353,12 @@ button.dridh-jlink:hover, button.dridh-jlink:focus-visible { color: var(--dridh-
 /* A card's technical detail, collapsed (the plain explanation is shown above it). */
 .dridh-details summary { cursor: pointer; color: var(--dridh-muted); }
 .dridh-details[open] summary { margin-bottom: 4px; }
+
+/* The status row (Jev, Search, Browse, Docker, Workspace): each state in its own colour, never colour alone
+   (the symbol and the word say it too). off = optional and not used; attention = something a feature needs is
+   missing; unknown = not checked yet. */
+.dridh-status-word { white-space: nowrap; }
+.dridh-status-word--ok { color: var(--dridh-success); }
+.dridh-status-word--attention { color: var(--dridh-attention); font-weight: 600; }
+.dridh-status-word--off { color: var(--dridh-muted); }
+.dridh-status-word--unknown { color: var(--dridh-muted); font-style: italic; }

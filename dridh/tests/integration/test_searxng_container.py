@@ -76,3 +76,18 @@ def test_it_listens_on_127_0_0_1_only_and_stop_removes_it(searxng: str) -> None:
     assert searxng == f"http://127.0.0.1:{ports['8080/tcp'][0]['HostPort']}"
     sx.stop()
     assert subprocess.run(["docker", "inspect", sx.CONTAINER], capture_output=True, check=False, timeout=30).returncode != 0  # noqa: S603, S607
+
+
+def test_the_status_row_says_search_is_running_when_it_is(searxng: str, tmp_path) -> None:
+    """The one payload both panels read: with Dridh's SearXNG really running, Search is ok and says so - the same
+    environment that just answered a real search."""
+    from dridh.ui.state import status_view
+    from dridh.workspace.layout import init_workspace
+
+    root = tmp_path / "orders"
+    root.mkdir()
+    info, _ = init_workspace(root, mode="new")
+    items = {item["id"]: item for item in status_view(info)["items"]}
+    assert items["search"]["state"] == "ok"
+    assert "running" in items["search"]["reason"]
+    assert items["search"]["action"] == {"label": "Prepare search", "command": ["searxng", "install"]}

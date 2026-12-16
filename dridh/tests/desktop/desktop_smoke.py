@@ -140,6 +140,14 @@ def main() -> int:
         pixels = [tuple(int(v) for v in m.groups()) for m in re.finditer(r"\((\d+),(\d+),(\d+)", text)]
         return max(pixels, key=lambda rgb: rgb[1] - max(rgb[0], rgb[2]), default=(0, 0, 0))  # type: ignore[return-value]
 
+    def greenest_in(box: tuple[int, int, int, int]) -> tuple[int, int, int]:
+        """The most success-green pixel in a whole region (the journey), so a marker that moves with the layout is
+        still found: no fixed point to go stale."""
+        x, y, width, height = box
+        text = run(["import", "-window", "root", "-crop", f"{width}x{height}+{x}+{y}", "-depth", "8", "txt:-"], env=env).stdout
+        pixels = [tuple(int(v) for v in m.groups()) for m in re.finditer(r"\((\d+),(\d+),(\d+)", text)]
+        return max(pixels, key=lambda rgb: rgb[1] - max(rgb[0], rgb[2]), default=(0, 0, 0))  # type: ignore[return-value]
+
     def colour(point: tuple[int, int]) -> tuple[int, int, int]:
         pixel = run(["import", "-window", "root", "-crop", f"1x1+{point[0]}+{point[1]}", "-depth", "8", "txt:-"], env=env).stdout
         found = re.search(r"\((\d+),(\d+),(\d+)", pixel)
@@ -306,16 +314,52 @@ def main() -> int:
             keys("Escape", wait=2)
         step("2-dridh-tab-overview")
 
-        click(REVIEW_BUTTON, 5)
-        step("3-design-reading-view")
+        # "Review the technical design" found by its words (a fixed point missed it in the newest release, and the
+        # step passed anyway because it asserted nothing): both words on one row, the second right of the first.
+        def like(word: str, wanted: str) -> bool:
+            """OCR may misread a letter: close enough counts."""
+            return difflib.SequenceMatcher(None, word.strip(".,:…").lower(), wanted).ratio() >= 0.75
+
+        def matching(first: str, second: str) -> list[tuple[int, int]]:
+            """Every row where ``first`` and ``second`` appear side by side, top to bottom."""
+            words = screen_words()
+            found = []
+            for w, x, y in sorted(words, key=lambda item: (item[2], item[1])):
+                if like(w, first) and any(like(w2, second) and abs(y2 - y) <= 6 and 0 < x2 - x < 260 for w2, x2, y2 in words):
+                    found.append((x, y))
+            return found
+
+        # The technical design opened by its row in the Documents list, found by its words: the toolbar's
+        # "Review the technical design" is not read by the smoke's sparse OCR, and a fixed point missed it.
+        # The last "Technical design" on screen is that row, and it opens the reading view.
+        rows = matching("technical", "design")
+        if not rows:
+            raise Failed("no 'Technical design' row on the overview")
+        click(rows[-1], 5)
+        opened = ""
+        for _ in range(20):  # the reading view shows the document itself: a heading or the path, not the overview
+            opened = screen_text()
+            if re.search(r"System Context|TECHNICAL[- ]DESIGN\.md", opened, re.IGNORECASE):
+                break
+            time.sleep(1)
+        shown = bool(re.search(r"System Context|TECHNICAL[- ]DESIGN\.md", opened, re.IGNORECASE))
+        step("3-design-reading-view", shown, f"the reading view of the technical design is open: {shown}")
         click(OUTLINE_ARCHITECTURE, 3)
         step("3a-diagram-drawn")
         click(DIAGRAM, 3)
         step("3b-diagram-enlarged")
         keys("Escape", wait=1)
 
-        click(REQUEST_CHANGES, 2)
-        into_dialog("4-request-changes")
+        # The reading view's own shortcuts (gui/src/reading-keys.ts, tested): a approve, c request changes. The click
+        # goes on a heading found on screen (not a fixed point), so the view, not the composer, has focus; if the key
+        # is declined, the hint line says what had focus, and the failure screenshot carries it.
+        target = word_at("Context") or word_at("System") or (PANEL_BODY[0], 420)
+        click(target, 2)
+        keys("c", wait=2)
+        # By its own words, not a dialog heuristic: the title and the field it shows.
+        said = screen_text()
+        if "Request changes" not in said or not re.search(r"What should change", said):
+            raise Failed(f"4-request-changes: c did not open the request-changes dialog; the screen says: {said[-300:]}")
         type_text("Payment retries are not covered. Add what happens when the payment provider times out.")
         click(PUT_IN_MESSAGE_BOX, 3)
         step("4-request-changes-in-message-box")
@@ -423,12 +467,24 @@ def main() -> int:
             run(["xdotool", "click", "4"], env=env)  # back to the top of the overview
         time.sleep(2)
         hold("journeys")
-        click(VISUALISE, 5)
+        # Found on screen, not a fixed point (which missed in the newest release without failing anything):
+        # "Visualise" on the Use Cases item opens the journey.
+        click(word_at("Visualise") or VISUALISE, 5)
+        opened_journey = False
+        for _ in range(12):  # the journey's own toolbar words, which the overview does not have
+            words = screen_words()
+            if any(w.strip(".,:…") == "Fit" for w, _x, _y in words) and any(w.strip(".,:…") == "Across" for w, _x, _y in words):
+                opened_journey = True
+                break
+            time.sleep(1)
+        if not opened_journey:
+            raise Failed("the journey view did not open (no Fit/Across toolbar)")
         journeys = json.loads(run([str(dridh), "ui", "journeys", "--project", str(home)], env=env).stdout)
         flows = sum(len(uc["path"]) + sum(len(s["branches"]) for s in uc["path"]) for uc in journeys["use_cases"])
         states = {n["state"]["state"] for uc in journeys["use_cases"] for s in uc["path"] for n in [s, *s["branches"]] if "state" in n}
         for _ in range(8):  # the journey is on screen once SF-01.1's step marker shows the success green (Fit settles after load)
-            red, green, blue = greenest(STEP_MARKER)
+            # the whole journey region, not one point: the layout moves between app releases
+            red, green, blue = greenest_in((max(0, PANEL_BODY[0] - 320), 180, 760, 520))
             if green > red + 40 and green > blue + 20:
                 break
             time.sleep(1)
@@ -440,13 +496,19 @@ def main() -> int:
         hold("journey-node")
         click(JOURNEY_BRANCH, 3)
         step("20-journey-branch-details")
-        before = colour(SEND_BUTTON)
-        click(JOURNEY_FULL_SCREEN, 3)
-        after = colour(SEND_BUTTON)
-        # the send button, then the full-screen page over it: a marked change of colour (white in the light theme, near
-        # black in the dark one)
-        step("21-journey-full-screen", sum(abs(a - b) for a, b in zip(before, after, strict=True)) > 150,
-             f"the journey covers the whole window: send button rgb {before} before, {after} while full screen")
+        before_words = screen_words()
+        # "Full screen" in the journey toolbar, found by its words (the fixed point missed it in the newest release).
+        full = next(((x, y) for w, x, y in before_words if difflib.SequenceMatcher(None, w.strip(".,:…").lower(), "fullscreen").ratio() >= 0.7
+                     or w.strip(".,:…").lower() in ("full", "screen")), None) or JOURNEY_FULL_SCREEN
+        click(full, 3)
+        after_words = screen_words()
+        # OCR, not a fixed point: the journey's own title moves to the top of the window, and the panel's normal
+        # heading (its tab row) is covered. The send button's position changes between releases, so it is not used.
+        title_after = next((y for w, _x, y in after_words if w.strip(".,:…") == "journey"), None)
+        tabs_before = any(w.strip(".,:…") == "Research" for w, _x, _y in before_words)
+        tabs_after = any(w.strip(".,:…") == "Research" for w, _x, _y in after_words)
+        step("21-journey-full-screen", title_after is not None and title_after < 60 and tabs_before and not tabs_after,
+             f"the journey covers the whole window: title at y {title_after}, panel tabs before {tabs_before} after {tabs_after}")
         keys("Escape", wait=2)
         # The step-4 note was the person's to send (its text also kept the send button dark for step 21); cleared now
         # so the research screens do not carry it.
@@ -1072,6 +1134,20 @@ def main() -> int:
         in_data = bool(((state().get("engineering") or {}).get("delivery") or {}).get("findings", [{}])[0].get("exception"))
         step("36e-engineering-accepted-on-card", bool(found) and in_data,
              f"the finding shows its accepted exception: on screen {bool(found)}, in the panel data {in_data}")
+
+        # 37: the status row (Jev, Search, Browse, Docker, Workspace) and its detail view, from the one payload both
+        # panels read: the row names every item, and Details expands each one's reason.
+        row = bring_into_view(r"Jev", r"Workspace", r"Details")
+        shown = {item: re.search(item, row) is not None for item in ("Jev", "Search", "Browse", "Docker", "Workspace")}
+        step("37-status-row", all(shown.values()) and bool(row), json.dumps(shown))
+        details = word_at("Details")
+        if details is None:
+            raise Failed("no Details button beside the status row")
+        click(details, 3)
+        expanded = bring_into_view(r"Hide details")
+        payload = (state().get("status") or {}).get("items") or []
+        first_reason = str(payload[0].get("reason") or "")[:40] if payload else ""
+        step("37a-status-detail", bool(expanded), f"the detail view opened ({bool(expanded)}); first item: {first_reason}")
 
         code = 0
     except Failed as failure:

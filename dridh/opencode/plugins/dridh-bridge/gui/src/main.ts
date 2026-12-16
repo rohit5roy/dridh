@@ -17,6 +17,7 @@ import type { MainContext } from "@opencode/plugin/gui/main"
 import { missingExecutableMessage, panelOpencode, resolveDridhExecutable } from "../../src/executable.ts"
 import { readCliResult } from "../../src/cli-result.ts"
 import { CONFIRM, failure, permitted, permittedRecord, pythonFromShebang, READ, SLOW, success, type Challenge } from "./commands.ts"
+import { takesProject } from "../../src/terminal-commands.ts"
 import { DridhDesktop } from "./contract.ts"
 import HELPER from "./confirm.py?raw"
 
@@ -84,7 +85,9 @@ function startDecision(project: string, args: readonly string[]) {
   if (process.platform === "win32") throw new Error("Decisions from the desktop panel need macOS or Linux. Use the terminal panel instead.")
   const bin = executable()
   const [interpreter, ...options] = python(bin)
-  const child = spawn(interpreter, [...options, "-I", "-c", HELPER, JSON.stringify([bin, ...args, "--json", "--project", project])],
+  // `--project` only for commands that take it (jev key is about the person, not a project): the same table as the terminal panel.
+  const projectArgs = takesProject(args) ? ["--project", project] : []
+  const child = spawn(interpreter, [...options, "-I", "-c", HELPER, JSON.stringify([bin, ...args, "--json", ...projectArgs])],
     { cwd: project, env: environment(), stdio: ["pipe", "pipe", "pipe"] })
   const events: HelperEvent[] = []
   const waiting: ((event: HelperEvent) => void)[] = []

@@ -11,5 +11,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["src/**/*", "tests/**/*.ts", "../src/engineering-view.ts"]
+  "include": ["src/**/*", "tests/**/*.ts", "../src/engineering-view.ts", "../src/terminal-commands.ts"]
 }

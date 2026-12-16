@@ -8,6 +8,7 @@ written, and nothing here approves, ticks or starts anything: those stay human C
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -303,6 +304,9 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
     health = _health_summary(info)
     ready = bool(health and health["discovery_ready"])
     why_not = None if ready else "Index the code first." if info.mode == "existing" else "Dridh is not ready yet: see the health checks."
+    # One status calculation for both paths: the setup state (no feature yet) shows the same row as later ones.
+    # (Not named `status`: the feature path uses that name for the lifecycle status.)
+    status_row = _guarded(lambda: status_view(info))
     if not features:
         setup = _setup(info)
         current = next((step for step in setup["steps"] if step["state"] == "current"), None)
@@ -312,7 +316,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
                 "setup": setup, "human_action": action, "code_index": _code_index(info), "metrics": _metrics_summary(info), "models": _models_headline(info),
                 "repositories": _repositories_summary(info), "automation": _automation_summary(info), "jev": _jev_summary(info),
                 "health": health, "activity": activity(info), "discovery": None, "trigger": trigger(info, None, None, ready, why_not),
-                "research": research_summary(info)}
+                "research": research_summary(info), "status": status_row}
     active = [f for f in features if f["stage"] != "COMPLETED"]
     chosen = next((f for f in features if f["slug"] == feature_ref), None) if feature_ref else (active or features)[-1]
     if chosen is None:
@@ -350,6 +354,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
         "trigger": trigger(info, feature, found, ready, why_not),
         "research": research_summary(info),
         "engineering": _guarded(lambda: _engineering_summary(info)),
+        "status": status_row,
     }
 
 
@@ -624,6 +629,118 @@ def _engineering_card(checks: dict[str, Any], accepted: dict[str, dict[str, Any]
               for group, items in groups.items()}
     counts = {group: text for group, text in counts.items() if text}
     return {"defined": bool(checks), "groups": groups, "counts": counts}
+
+
+STATUS_SYMBOLS = {"ok": "●", "attention": "▲", "off": "○", "unknown": "?"}
+STATUS_WORDS = {"ok": "ok", "attention": "check", "off": "off", "unknown": "?"}
+STATUS_RULE = ("off: optional and not used · attention: something a feature needs is missing · "
+               "unknown: not checked yet")
+
+
+def status_view(info: WorkspaceInfo) -> dict[str, Any]:
+    """One compact status for both panels: Jev, Search, Browse, Docker and Workspace, each with a state, a one-line
+    reason and the action that fixes it where one exists. No network call: it reads the health checks, the search
+    configuration, Dridh's SearXNG state and OpenCode's MCP servers as they are.
+
+    The state rule, applied to every item: **off** means optional and not used (nothing is broken by it);
+    **attention** means something a feature needs is missing; **unknown** means it was not checked yet. Nothing is
+    ever shown as ok without having been checked."""
+    from dridh.health import health
+    from dridh.jev import providers
+    from dridh.research import mcp, searxng_local, sessions
+
+    checks = {check["id"]: check for check in health(info)["checks"]}
+    items: list[dict[str, Any]] = []
+
+    def item(key: str, label: str, state: str, reason: str, action: dict[str, Any] | None = None,
+             checked_at: str | None = None) -> None:
+        items.append({"id": key, "label": label, "state": state, "word": STATUS_WORDS[state], "reason": reason,
+                      "action": action, "checked_at": checked_at})
+
+    # Jev: optional (reviews work without it, on the fixed fallback), so an unused one is off, never broken.
+    jev = providers.status(info)
+    first = (jev.get("providers") or [{}])[0]
+    with StateStore(info.state_db, info.workspace_id) as store:
+        row = store.read().execute("SELECT checked_at FROM jev_provider_health WHERE workspace_id=? AND provider=? "
+                                   "ORDER BY checked_at DESC LIMIT 1", (info.workspace_id, first.get("name"))).fetchone()
+    checked = row[0] if row else None
+    name = f"{first.get('name')} · {first.get('model')}"
+    if not jev.get("configured"):
+        item("jev", "Jev", "off", "Not configured: reviews use the fixed fallback, without Jev's advice.",
+             {"label": "Set up Jev", "command": ["jev", "setup"]})
+    elif first.get("key") == "missing":
+        item("jev", "Jev", "attention", f"{name}: the key is missing ({first.get('key_env') or 'OPENCODE_PROVIDER_CREDENTIAL'}).",
+             {"label": "Set the key", "command": ["jev", "key", str(first.get("name"))]}, checked)
+    elif first.get("unreachable"):
+        item("jev", "Jev", "attention", f"{name} did not answer its last checks.",
+             {"label": "Test Jev", "command": ["jev", "check"]}, checked)
+    elif first.get("last") == "HEALTHY":
+        item("jev", "Jev", "ok", f"{name} answered last time.", {"label": "Test Jev", "command": ["jev", "check"]}, checked)
+    else:
+        item("jev", "Jev", "unknown", f"{name} is configured but was not checked yet.",
+             {"label": "Test Jev", "command": ["jev", "check"]}, checked)
+
+    # Search: what web research needs. Dridh's SearXNG is prepared, or still missing what the first search needs.
+    listed, why = sessions.search_providers(info)
+    config = sessions.research_config(info)
+    deliberately_off = os.environ.get("DRIDH_SEARXNG", "").strip().lower() in ("off", "0", "false", "no")
+    if not listed:
+        # A choice is "off" (this process turned it off, or the project did); only a missing setup is "attention".
+        item("search", "Search", "off" if deliberately_off or not config.search.dridh_searxng else "attention",
+             f"No search provider: {why}.", {"label": "Prepare search", "command": ["searxng", "install"]})
+    elif searxng_local.is_managed(listed[0]):
+        try:
+            state = searxng_local.status()
+        except Exception:  # noqa: BLE001 - an unreadable state is unknown, never ok
+            item("search", "Search", "unknown", "Dridh's SearXNG state could not be read.",
+                 {"label": "Prepare search", "command": ["searxng", "install"]})
+        else:
+            item("search", "Search", "ok" if state["prepared"] else "attention",
+                 ("Dridh's SearXNG is running." if state["running"] else
+                  "Dridh's SearXNG is prepared and stopped: it starts on the first search." if state["prepared"] else
+                  f"Dridh's SearXNG is not prepared: the first web search prepares it ({state['how'] or 'no Docker or native install yet'})."),
+                 {"label": "Prepare search", "command": ["searxng", "install"]})
+    else:
+        item("search", "Search", "ok", f"Web search through {listed[0].name} ({listed[0].kind}).")
+
+    # Browse: optional. A configured server is not a connected one: its connection lives in OpenCode's runtime, which
+    # this read-only view does not reach, so a configured browser is "unknown" (configured, not checked) - never "ok".
+    # It is used only in research, after the brief is agreed.
+    servers = [s for s in mcp.servers(info.project_root) if s.get("enabled")]
+    browser = [s for s in servers if s.get("browser")]
+    if browser:
+        item("browse", "Browse", "unknown",
+             f"A browser MCP server is configured ({', '.join(s['name'] for s in browser)}); whether it is connected is "
+             "not checked here. The Researcher uses it only in research, after the brief is agreed.")
+    else:
+        item("browse", "Browse", "off", "No browser MCP server is configured; the Researcher still reads public pages itself." +
+             (f" {len(servers)} other MCP server(s) are available." if servers else ""))
+
+    # Docker: optional too (Dridh's SearXNG can run natively). Its health check, when it ran, is the evidence.
+    docker = checks.get("docker")
+    if docker is not None:
+        state = {"ok": "ok", "warn": "attention", "fail": "attention", "info": "off"}.get(docker["state"], "unknown")
+        item("docker", "Docker", state, docker["detail"] + (f" {docker['fix']}" if docker.get("fix") else ""))
+    else:
+        usable = searxng_local.docker_usable()
+        item("docker", "Docker", "ok" if usable else "off",
+             "Docker is running: Dridh's SearXNG can run in it, and the container test environments can." if usable else
+             "Docker is not running: Dridh's SearXNG runs natively instead, or web search waits for it.")
+
+    # The workspace is never optional: ok, or what is missing.
+    workspace_check = checks.get("workspace")
+    if workspace_check is not None:
+        state = {"ok": "ok", "warn": "attention", "fail": "attention", "info": "attention"}.get(workspace_check["state"], "unknown")
+        item("workspace", "Workspace", state,
+             workspace_check["detail"] + (f" {workspace_check['fix']}" if workspace_check.get("fix") else ""))
+
+    summary = "   ".join(f"{entry['label']} {STATUS_SYMBOLS[entry['state']]}" for entry in items)
+    wide = "   ".join(f"{entry['label']} {STATUS_SYMBOLS[entry['state']]} {entry['word']}" for entry in items)
+    return {"items": items, "summary": summary, "wide": wide, "symbols": STATUS_SYMBOLS, "words": STATUS_WORDS,
+            "rule": STATUS_RULE, "legend": [{"state": state, "symbol": STATUS_SYMBOLS[state], "word": STATUS_WORDS[state],
+                                            "meaning": meaning} for state, meaning in (
+                ("ok", "checked, and working"), ("attention", "something a feature needs is missing"),
+                ("off", "optional, and not used"), ("unknown", "not checked yet"))]}
 
 
 def _engineering_rules_view(planned: dict[str, Any]) -> dict[str, Any]:

@@ -460,6 +460,9 @@ def main() -> int:
                 smoke.wait("3-set-up", "Setup · step 2 of 2")
                 keys("Escape")
                 smoke.wait("4-ready", "dridh · setup 2/2", forbid=raw_json)
+                # The status row is there before the first feature (the setup state of the original screenshots).
+                smoke.wait("4a-status-row-before-feature", "Jev", forbid=raw_json)
+                smoke.save("4a-status-row-before-feature", saw="the status row in the setup state")
                 keys("Escape")
                 keys(f"/cd {other}")
                 time.sleep(1)
@@ -817,25 +820,17 @@ from dridh.workspace.layout import open_workspace
 info = open_workspace(Path(sys.argv[1]))
 finding = "ENG-0123456789"
 with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-    # The lot /dridh-lot will open: the latest one awaiting review (the panel's last run's last lot). If there is
-    # none, a run of its own is created, so the step never depends on what ran before it.
-    awaiting = connection.execute("SELECT id, run_id FROM execution_lot WHERE workspace_id=? AND status='AWAITING_REVIEW' "
-                                  "ORDER BY created_at DESC, rowid DESC LIMIT 1", (info.workspace_id,)).fetchone()
+    # Always a run of its own: it is then the latest run with the latest lot, which is exactly the lot /dridh-lot
+    # opens, so the step never depends on what ran before it.
+    feature, session, digest = connection.execute(
+        "SELECT feature_id, planner_session_id, plan_digest FROM execution_run ORDER BY created_at DESC LIMIT 1").fetchone()
+    story = connection.execute("SELECT story_id FROM story WHERE workspace_id=? ORDER BY story_id LIMIT 1",
+                               (info.workspace_id,)).fetchone()[0]
     repo = RunRepository(connection, info.workspace_id)
-    if awaiting is not None:
-        run_id = awaiting["run_id"]
-        story = connection.execute("SELECT story_id FROM execution_lot_story WHERE lot_id=? ORDER BY story_id LIMIT 1",
-                                   (awaiting["id"],)).fetchone()[0]
-    else:
-        feature, session, digest = connection.execute(
-            "SELECT feature_id, planner_session_id, plan_digest FROM execution_run ORDER BY created_at DESC LIMIT 1").fetchone()
-        story = connection.execute("SELECT story_id FROM story WHERE workspace_id=? ORDER BY story_id LIMIT 1",
-                                   (info.workspace_id,)).fetchone()[0]
-        run = repo.create_run(feature_id=feature, planner_session_id=session, plan_digest=digest, max_parallel=1, max_repairs=0,
-                              confirmed_by="Dridh E2E Reviewer", actor="human:Dridh E2E Reviewer")
-        run_id = run["id"]
-        repo.open_lot(run_id=run_id, kind="PATHFINDER", story_ids=[story], threshold_percent=None, actor="t")
-    attempt = repo.start_attempt(run_id=run_id, story_id=story, kind="REPAIR", actor="t")
+    run = repo.create_run(feature_id=feature, planner_session_id=session, plan_digest=digest, max_parallel=1, max_repairs=0,
+                          confirmed_by="Dridh E2E Reviewer", actor="human:Dridh E2E Reviewer")
+    lot = repo.open_lot(run_id=run["id"], kind="PATHFINDER", story_ids=[story], threshold_percent=None, actor="t")
+    attempt = repo.start_attempt(run_id=run["id"], story_id=story, kind="REPAIR", actor="t")
     repo.finish_attempt(attempt["id"], status="FAILED", commit_sha=None, actor="t", evidence={"engineering": {
         "architecture": {"state": "failed", "findings": [f"{finding} AR-01: CMP-02 depends on CMP-01, which AR-01 forbids (src/orders/sender.py:12)."]},
         "duplicates": {"state": "passed", "findings": []},
@@ -847,7 +842,7 @@ with StateStore(info.state_db, info.workspace_id) as store, store.transaction() 
         evidence={"findings": [{"id": finding, "check": "architecture", "rule": "AR-01",
                                 "message": "CMP-02 depends on CMP-01, which AR-01 forbids", "path": "src/orders/sender.py",
                                 "blocking": True}], "blocking": 1, "warnings": 0})
-print(json.dumps({"run": run_id, "story": story}))
+print(json.dumps({"run": run["id"], "story": story, "lot": lot["ordinal"]}))
 """
 
 
@@ -880,7 +875,11 @@ def capture_engineering(smoke: Smoke, project: Path, dridh: Path) -> None:
                 return
         raise StepFailed(f"the lot view did not open; screen ends {screen()[-400:]!r}")
 
+    # The status row (Jev, Search, Browse, Docker, Workspace) and its detail view, from the same payload.
+    smoke.wait("40a-status-row", "Jev", forbid=raw_json)
     open_lot()
+    # the specific seeded lot: its story ID is on the card (any older lot would not have it)
+    smoke.wait("40-engineering-story-card", seeded_story, forbid=raw_json)
     smoke.wait("40-engineering-story-card", finding, forbid=raw_json)
     shown = screen()
     for needle in ("architecture", "failed", "measured", "warning", seeded_story):
