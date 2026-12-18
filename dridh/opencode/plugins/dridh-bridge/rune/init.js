@@ -113,7 +113,11 @@ module.exports = plugin.defineWindow((ctx) => {
             event = await next();
         }
         if (event.event !== "exit") { child.Kill(); return { ok: false, error: { message: "Dridh asked for a second confirmation." } }; }
-        const reply = model.parseResult(event.stdout, event.tty, event.code !== 0);
+        // Dridh's answer is on stdout; a refusal can come on the terminal instead, among its prompt text: look for the JSON there too.
+        const inTty = (event.tty || "").slice((event.tty || "").indexOf("{"), (event.tty || "").lastIndexOf("}") + 1);
+        let reply = model.parseResult(event.stdout, "", event.code !== 0);
+        if (!reply.ok && !reply.error.code && inTty) reply = model.parseResult(inTty, event.tty, true);
+        if (!reply.ok && !reply.error.code) reply = model.parseResult(event.stdout, event.tty, true);
         if (!reply.ok) return refuse(`${title}: nothing was recorded`, reply.error), reply;
         await readerFor(project).refresh();
         return reply;

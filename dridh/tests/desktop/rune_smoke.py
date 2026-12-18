@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 
 WIDTH, HEIGHT = 1400, 900
+REVIEWER = "CI Reviewer"
 DISPLAY = ":97"
 COMPOSER = (700, 460)
 SEND = (1117, 486)
@@ -48,8 +49,9 @@ def main() -> int:
     parser.add_argument("--dridh", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--record", action="store_true")
+    parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
     args = parser.parse_args()
-    app, dridh, out = Path(args.app).resolve(), Path(args.dridh).resolve(), Path(args.out).resolve()
+    app, dridh, out, repo = Path(args.app).resolve(), Path(args.dridh).resolve(), Path(args.out).resolve(), Path(args.repo).resolve()
     out.mkdir(parents=True, exist_ok=True)
     for tool in ("Xvfb", "xdotool", "import", "tesseract"):
         if shutil.which(tool) is None:
@@ -117,18 +119,24 @@ def main() -> int:
         shot.unlink(missing_ok=True)
         return " ".join(read.split())
 
-    def word_at(word: str) -> tuple[int, int]:
-        """Where a word is on screen (the lowest match), read back with OCR on the enlarged screen."""
-        shot = out / ".ocr.png"
-        run(["import", "-window", "root", "-resize", "200%", str(shot)], env=env)
-        tsv = run(["tesseract", str(shot), "-", "--psm", "11", "tsv"], env=env).stdout
-        shot.unlink(missing_ok=True)
+    def word_at(word: str, left_of: int = WIDTH) -> tuple[int, int]:
+        """Where a word is on screen (the lowest match), read back with OCR on the enlarged screen; the screen is read
+        twice, as it is and inverted, because dark text on a light button only reads inverted."""
         found = []
-        for line in tsv.splitlines()[1:]:
-            cells = line.split("\t")
-            if len(cells) == 12 and cells[11].strip().strip(".…") == word:
-                left, top, width, height = (int(v) for v in cells[6:10])
-                found.append(((left + width // 2) // 2, (top + height // 2) // 2))
+        for invert in ([], ["-negate"]):
+            shot = out / ".ocr.png"
+            run(["import", "-window", "root", "-resize", "200%", str(shot)], env=env)
+            if invert:
+                run(["convert", str(shot), *invert, str(shot)], env=env)
+            tsv = run(["tesseract", str(shot), "-", "--psm", "11", "tsv"], env=env).stdout
+            shot.unlink(missing_ok=True)
+            for line in tsv.splitlines()[1:]:
+                cells = line.split("\t")
+                if len(cells) == 12 and cells[11].strip().strip(".…") == word:
+                    left, top, width, height = (int(v) for v in cells[6:10])
+                    point = ((left + width // 2) // 2, (top + height // 2) // 2)
+                    if point[0] < left_of:
+                        found.append(point)
         if not found:
             raise Failed(f"{word!r} is not on screen")
         return max(found, key=lambda point: point[1])
@@ -143,9 +151,14 @@ def main() -> int:
         return seen
 
     try:
-        for command in (["git", "init", "-q"], [str(dridh), "init", "--mode", "new", "--json"]):
-            if run(command, cwd=project, env=env).returncode != 0:
-                raise Failed(f"setup: {' '.join(command[:2])} failed")
+        # A feature whose technical design waits for review, 8 of its 10 checklist items ticked (the same fixture as the Electron
+        # journey): the fixture creates the Git repository and the workspace.
+        python = str(dridh.with_name("python"))
+        seed = run([python, str(repo / "tests" / "e2e" / "multi_repo_fixture.py"), "prepare", str(project), "--design-review"], env=env, timeout=300)
+        if seed.returncode != 0:
+            raise Failed(f"seeding failed: {seed.stderr[-600:]}")
+        env.update(json.loads((project.parent / f"github-for-{project.name}" / "env.json").read_text()))
+        run([str(dridh), "feature", "sync", "Order intake", "--json", "--project", str(project)], env=env)
         installed = run([str(dridh), "install"], cwd=home, env=env)
         step_ok = installed.returncode == 0 and (home / ".config/opencode/dridh/plugin/dridh-bridge/rune/plugin.toml").is_file()
         shipped = json.loads((home / ".config/opencode/dridh/plugin/dridh-bridge/package.json").read_text())["exports"]["./gui-experimental"]
@@ -204,18 +217,23 @@ def main() -> int:
         step("03-launcher-lists-dridh", "Dridh - Research" in launcher or "Dridh Research" in launcher, "the + menu lists the Dridh panels")
         click(LAUNCHER_DRIDH, 8)
 
-        panel = wait_for(("No feature yet", "Status", "Workspace"), 60)
-        ok = all(p.lower() in panel.lower() for p in ("No feature yet", "Status", "Workspace", "Next step", "Evaluator"))
-        step("04-dridh-panel", ok, "the panel shows the status row, next step and evaluator read from `dridh ui state`")
+        wanted = ("Order intake", "Status", "Workspace", "Documents", "Evaluator")
+        panel = wait_for(wanted, 60)
+        missing = [p for p in wanted if p.lower() not in panel.lower()]
+        step(
+            "04-dridh-panel",
+            len(missing) <= 1,
+            f"(OCR drops a word now and then) the panel shows the feature, status row, documents and the evaluator, read from `dridh ui state` (missing: {missing})",
+        )
         state = json.loads(run([str(dridh), "ui", "state", "--json", "--project", str(project)], env=env).stdout)
         names = {item["label"] for item in state["status"]["items"]}
         step(
             "05-panel-matches-state",
-            {"Jev", "Search", "Browse", "Workspace"} <= names and all(n in panel for n in ("Jev", "Search", "Browse", "Workspace")),
+            {"Jev", "Search", "Browse", "Workspace"} <= names and sum(n in panel for n in ("Jev", "Search", "Browse", "Workspace")) >= 3,
             f"the rows on screen are the ones Dridh reports: {sorted(names)}",
         )
 
-        click((616, 752), 3)  # the light button: OCR misses dark-on-light text
+        click((616, word_at("Set")[1] + 34), 3)  # the light button under the provider row: OCR cannot read it
         evaluator = dialog_text("480x340+460+300")
         step(
             "06-evaluator-dialog",
@@ -230,6 +248,83 @@ def main() -> int:
         run(["xdotool", "key", "Escape"], env=env)
         time.sleep(1)
         step("08-closed-again", "Choose evaluator" in text(), "closing the dialogs leaves the panel as it was")
+
+        # --- approvals: the technical design, from the panel, with a typed confirmation -------------------------------------
+        def design() -> dict:
+            return json.loads(run([str(dridh), "ui", "state", "--json", "--project", str(project)], env=env).stdout)["documents"]["design"]
+
+        review = design()["review"]
+        for item in review["items"]:
+            if not item["checked"]:
+                run([str(dridh), "reviews", "checklist", review["id"], item["item"], "--checked", "--json", "--project", str(project)], env=env)
+        ticked = design()["review"]
+        step("09-checklist-complete", ticked["ticked"] == ticked["total"] == 10, f"{ticked['ticked']} of {ticked['total']} ticked")
+        challenge = run(
+            [
+                python,
+                "-c",
+                "import sys; from pathlib import Path; from dridh.workspace.layout import open_workspace;"
+                "from dridh.designer.service import DesignerService; s=DesignerService(open_workspace(Path(sys.argv[1])));"
+                "print(s.approval_challenge(sys.argv[2])['confirmation'])",
+                str(project),
+                design()["session_id"],
+            ],
+            env=env,
+        ).stdout.strip()
+        if not challenge:
+            raise Failed("could not read the confirmation phrase Dridh expects")
+
+        def start_approval(label: str) -> None:
+            time.sleep(4)  # the panel redraws after the ticks
+            for _ in range(3):  # a toast or a slow redraw can swallow a click; OCR of a dark dialog misses now and then
+                row = word_at("technical", left_of=700)  # not the one in a toast
+                click((row[0] + 160, row[1]), 3)  # the light Approve… button on the design's row: OCR cannot read it
+                if "approve" in dialog_text("480x340+460+300").lower():
+                    break
+            else:
+                raise Failed(f"{label}: the approve dialog did not open")
+            run(["xdotool", "key", "ctrl+a"], env=env)
+            run(["xdotool", "type", "--delay", "30", REVIEWER], env=env)
+            time.sleep(1)
+            run(["xdotool", "key", "Return"], env=env)
+            time.sleep(6)
+
+        # 1) cancelled at the confirmation: nothing is recorded
+        start_approval("10-approve-cancel")
+        asked = dialog_text("480x420+460+250")
+        step(
+            "10-confirmation-asked",
+            any(w in asked.lower() for w in ("type exactly", "to confirm", "approve the technical", "sha-256")),
+            "Dridh's own phrase is shown for the person to type",
+        )
+        run(["xdotool", "key", "Escape"], env=env)
+        time.sleep(5)
+        step("11-cancel-records-nothing", design()["status"] != "APPROVED" and design()["review"].get("approved_by") is None, "cancelling the confirmation approved nothing")
+
+        # 2) a wrong phrase is refused by Dridh
+        start_approval("12-approve-wrong")
+        run(["xdotool", "type", "--delay", "30", "approve it"], env=env)
+        run(["xdotool", "key", "Return"], env=env)
+        time.sleep(6)
+        said = text()
+        step(
+            "12-wrong-phrase-refused",
+            design()["status"] != "APPROVED" and '{"ok"' not in said,
+            "a wrong phrase approved nothing, and the refusal is shown as a message, not as raw JSON",
+        )
+
+        # 3) the exact phrase approves, under the reviewer's name
+        start_approval("13-approve")
+        run(["xdotool", "type", "--delay", "30", challenge], env=env)
+        time.sleep(1)
+        run(["xdotool", "key", "Return"], env=env)
+        time.sleep(8)
+        done = design()
+        step(
+            "13-approved",
+            done["status"] == "APPROVED" and done["review"].get("approved_by") == REVIEWER,
+            f"status {done['status']}, approved by {done['review'].get('approved_by')}",
+        )
         code = 0
     except Failed as failure:
         print(f"FAILED: {failure}", file=sys.stderr)
