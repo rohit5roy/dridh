@@ -2799,12 +2799,26 @@ def ui_jev(project: str = PROJECT_OPTION) -> None:
     _emit({**providers.status(_workspace(project)), "presets": providers.preset_list()})
 
 
+def _mcp_live(raw: str | None) -> object:
+    """The live MCP list a panel passed, or None (nothing known). A value that is not a JSON list counts as nothing known."""
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return None
+    return value if isinstance(value, list) else None
+
+
 @ui_app.command("state")
-def ui_state(feature: str | None = typer.Option(None, "--feature"), project: str = PROJECT_OPTION) -> None:
+def ui_state(feature: str | None = typer.Option(None, "--feature"),
+             mcp_live: str | None = typer.Option(None, "--mcp-live", help="OpenCode's live MCP status as JSON (McpServer[]), read by the "
+                                                 "panel; Dridh never connects to an MCP server itself."),
+             project: str = PROJECT_OPTION) -> None:
     """Feature, stages, documents, reviews, runs and the next human action."""
     from dridh.ui.state import dump, workspace_state
 
-    typer.echo(dump(workspace_state(_workspace(project), feature)))
+    typer.echo(dump(workspace_state(_workspace(project), feature, _mcp_live(mcp_live))))
 
 
 @ui_app.command("document")
@@ -2846,11 +2860,12 @@ def ui_coverage(project: str = PROJECT_OPTION) -> None:
 
 
 @ui_app.command("status")
-def ui_status(project: str = PROJECT_OPTION) -> None:
+def ui_status(mcp_live: str | None = typer.Option(None, "--mcp-live", help="OpenCode's live MCP status as JSON (McpServer[])."),
+              project: str = PROJECT_OPTION) -> None:
     """The compact status both panels show: Jev, Search, Browse, Docker and Workspace, each with its reason and fix."""
     from dridh.ui.state import dump, status_view
 
-    typer.echo(dump(status_view(_workspace(project))))
+    typer.echo(dump(status_view(_workspace(project), _mcp_live(mcp_live))))
 
 
 @ui_app.command("lot")

@@ -429,6 +429,10 @@ class ResearchMcpConfig(BaseModel):
 class ResearchConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    browser_server: str | None = Field(default=None, max_length=80,
+                                       description="The MCP server (by its name in OpenCode's config) that is OpenCode Browse, "
+                                                   "when Dridh cannot tell from its command.")
+
     budget: ResearchBudgetConfig = Field(default_factory=ResearchBudgetConfig)
     search: ResearchSearchConfig = Field(default_factory=ResearchSearchConfig)
     web: ResearchWebConfig = Field(default_factory=ResearchWebConfig)

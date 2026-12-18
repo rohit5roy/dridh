@@ -119,3 +119,41 @@ def test_a_refused_tool_is_never_captured(agreed) -> None:
     result = ok(call(project, "hook.mcp_capture", {"agent": "dridh/researcher", "session_id": OPENCODE_SESSION,
                                                    "tool": "tickets_search", "arguments": {}, "output": "a ticket"}))
     assert result == {"captured": False}
+
+
+# ----------------------------------------------- Browse is one exact server; other browser-like servers are plain MCP servers
+
+@pytest.fixture
+def lookalike(project):
+    config = json.loads((project.root.parents[1] / "opencode.json").read_text())
+    config["mcp"]["browsermcp"] = {"type": "local", "command": ["npx", "@browsermcp/mcp@latest"]}
+    (project.root.parents[1] / "opencode.json").write_text(json.dumps(config))
+    return project
+
+
+def _agree(info, sources: list[dict], question: str = "What do the pages say about refunds?") -> str:
+    session = ok(call(info, "research.start", {"question": question, "mode": "technology", "sources": ["provided"]}))["session_id"]
+    ok(call(info, "research.brief", {"session_id": session, "brief": {
+        "title": "Pages", "restated": "Read pages.", "questions": ["What do they say?"], "sources": sources,
+        "deliverables": ["a summary"], "method": "Read."}}))
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
+    return session
+
+
+def test_a_brief_with_source_browser_does_not_authorise_a_lookalike_server(lookalike) -> None:
+    _agree(lookalike, [{"kind": "browser", "why": "OpenCode Browse"}])
+    assert check(lookalike, "browse_navigate")["allowed"] is True  # Browse itself
+    verdict = check(lookalike, "browsermcp_navigate")
+    assert verdict["allowed"] is False and "does not name the MCP server browsermcp" in verdict["reason"]
+
+
+def test_a_lookalike_tool_needs_its_name_in_the_brief_and_a_read_only_listing(lookalike) -> None:
+    _agree(lookalike, [{"kind": "browser", "why": "Browse"}, {"kind": "mcp", "name": "browsermcp", "why": "named"}])
+    # Named in the brief, but `navigate` is only known to read for Browse: a plain MCP server needs research.mcp.read_only.
+    verdict = check(lookalike, "browsermcp_navigate")
+    assert verdict["allowed"] is False and "not known to only read" in verdict["reason"]
+    with open(lookalike.root / "dridh.yaml", "a", encoding="utf-8") as handle:
+        handle.write("\nresearch:\n  mcp:\n    read_only: [browsermcp.navigate]\n")
+    assert check(lookalike, "browsermcp_navigate")["allowed"] is True  # named and listed as read-only
+    assert check(lookalike, "browsermcp_click")["allowed"] is False

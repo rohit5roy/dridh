@@ -55,7 +55,43 @@ def _jsonc(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def servers(project_root: Path) -> list[dict[str, Any]]:
+BROWSE_PACKAGES = ("@opencode/browse",)  # npm package of OpenCode Browse (opencode.ai/product/browse); its CLI is `browse`
+BROWSE_NAME = "browse"
+
+
+def is_browse(name: str, entry: dict[str, Any], browser_server: str | None = None) -> bool:
+    """Whether this MCP server is OpenCode Browse: the one the person named (``research.browser_server``), one called exactly
+    ``browse``, or one whose command runs the ``browse`` program or the @opencode/browse package, or whose address is
+    opencode.ai/browse. Never a name that merely contains "browse" (browsermcp, browserbase and others are other servers)."""
+    if browser_server:
+        return name == browser_server
+    if name.lower() == BROWSE_NAME:
+        return True
+    command = entry.get("command")
+    parts = [str(part) for part in command] if isinstance(command, list) else ([command] if isinstance(command, str) else [])
+    for part in parts:
+        base = re.split(r"[\\/]", part)[-1].lower()
+        if base in (BROWSE_NAME, f"{BROWSE_NAME}.exe") or any(package in part for package in BROWSE_PACKAGES):
+            return True
+    return "opencode.ai/browse" in str(entry.get("url", ""))
+
+
+def live_states(raw: Any) -> dict[str, dict[str, str]]:
+    """OpenCode's live MCP status (``McpServer[]``: ``{name, status: {status, error?}}``) as ``{name: {state, error}}``.
+    ``state`` is connected, pending, disabled, failed or needs_auth. Anything else in the input is ignored."""
+    out: dict[str, dict[str, str]] = {}
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            continue
+        status = item.get("status")
+        state = status.get("status") if isinstance(status, dict) else status
+        error = status.get("error") if isinstance(status, dict) else item.get("error")
+        if state in ("connected", "pending", "disabled", "failed", "needs_auth"):
+            out[item["name"]] = {"state": state, "error": str(error or "")[:300]}
+    return out
+
+
+def servers(project_root: Path, browser_server: str | None = None) -> list[dict[str, Any]]:
     """The MCP servers OpenCode has for this project: the person's config, then the project's (which wins by name)."""
     from dridh.observability.models import _config_dir
 
@@ -66,12 +102,20 @@ def servers(project_root: Path) -> list[dict[str, Any]]:
             for server, entry in (config.get("mcp") or {}).items():
                 if not isinstance(entry, dict):
                     continue
-                command = " ".join(map(str, entry.get("command") or [])) if isinstance(entry.get("command"), list) else str(entry.get("url", ""))
                 found[server] = {"name": server, "tool_prefix": normalise(server) + "_", "where": where,
                                  "type": entry.get("type", "local" if entry.get("command") else "remote"),
                                  "enabled": not entry.get("disabled", False) and entry.get("enabled", True) is not False,
-                                 "browser": "browse" in server.lower() or "opencode.ai/browse" in command or " browse" in f" {command}"}
+                                 "browser": is_browse(server, entry, browser_server)}
     return sorted(found.values(), key=lambda s: s["name"])
+
+
+def _browser_server(workspace: WorkspaceInfo) -> str | None:
+    try:
+        from dridh.research.sessions import research_config
+
+        return research_config(workspace).browser_server
+    except Exception:  # noqa: BLE001 - unreadable settings: the command decides
+        return None
 
 
 def _settings(workspace: WorkspaceInfo) -> tuple[set[str], set[str], bool]:
@@ -114,7 +158,7 @@ def check(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencode_
     row = sessions.get(connection, session_id)
     if row["state"] != "OPEN":
         raise _error("MCP tools are used only while the research is open (after the brief is agreed).", f"{session_id} is {row['state']}")
-    known = servers(workspace.project_root)
+    known = servers(workspace.project_root, _browser_server(workspace))
     server, name = _split(tool, known)
     if server is None:
         raise _error("This tool belongs to no MCP server OpenCode has for this project, so research cannot use it.", tool,

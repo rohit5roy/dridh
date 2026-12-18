@@ -296,7 +296,7 @@ def _coverage_summary(info: WorkspaceInfo) -> str:
         return ""
 
 
-def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict[str, Any]:
+def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_live: Any = None) -> dict[str, Any]:
     from dridh.coordinator.lifecycle import FeatureLifecycle
 
     lifecycle = FeatureLifecycle(info)
@@ -306,7 +306,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
     why_not = None if ready else "Index the code first." if info.mode == "existing" else "Dridh is not ready yet: see the health checks."
     # One status calculation for both paths: the setup state (no feature yet) shows the same row as later ones.
     # (Not named `status`: the feature path uses that name for the lifecycle status.)
-    status_row = _guarded(lambda: status_view(info))
+    status_row = _guarded(lambda: status_view(info, mcp_live))
     if not features:
         setup = _setup(info)
         current = next((step for step in setup["steps"] if step["state"] == "current"), None)
@@ -637,7 +637,7 @@ STATUS_RULE = ("off: optional and not used · attention: something a feature nee
                "unknown: not checked yet")
 
 
-def status_view(info: WorkspaceInfo) -> dict[str, Any]:
+def status_view(info: WorkspaceInfo, mcp_live: Any = None) -> dict[str, Any]:
     """One compact status for both panels: Jev, Search, Browse, Docker and Workspace, each with a state, a one-line
     reason and the action that fixes it where one exists. No network call: it reads the health checks, the search
     configuration, Dridh's SearXNG state and OpenCode's MCP servers as they are.
@@ -653,9 +653,9 @@ def status_view(info: WorkspaceInfo) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
 
     def item(key: str, label: str, state: str, reason: str, action: dict[str, Any] | None = None,
-             checked_at: str | None = None) -> None:
+             checked_at: str | None = None, details: list[dict[str, str]] | None = None) -> None:
         items.append({"id": key, "label": label, "state": state, "word": STATUS_WORDS[state], "reason": reason,
-                      "action": action, "checked_at": checked_at})
+                      "action": action, "checked_at": checked_at, **({"details": details} if details else {})})
 
     # Jev: optional (reviews work without it, on the fixed fallback), so an unused one is off, never broken.
     jev = providers.status(info)
@@ -707,18 +707,53 @@ def status_view(info: WorkspaceInfo) -> dict[str, Any]:
     else:
         item("search", "Search", "ok", f"Web search through {listed[0].name} ({listed[0].kind}).")
 
-    # Browse: optional. A configured server is not a connected one: its connection lives in OpenCode's runtime, which
-    # this read-only view does not reach, so a configured browser is "unknown" (configured, not checked) - never "ok".
-    # It is used only in research, after the brief is agreed.
-    servers = [s for s in mcp.servers(info.project_root) if s.get("enabled")]
-    browser = [s for s in servers if s.get("browser")]
-    if browser:
-        item("browse", "Browse", "unknown",
-             f"A browser MCP server is configured ({', '.join(s['name'] for s in browser)}); whether it is connected is "
-             "not checked here. The Researcher uses it only in research, after the brief is agreed.")
+    # Browse: optional. Its connection lives in OpenCode's runtime, which this read-only view never reaches: the panels read
+    # OpenCode's live MCP status (McpServer[]) and hand it in (``mcp_live``). Only the Browse server decides this row; every
+    # other MCP server is listed on its own line with its own state and never changes it.
+    browser_name = mcp._browser_server(info)
+    configured = {s["name"]: s for s in mcp.servers(info.project_root, browser_name)}
+    live = mcp.live_states(mcp_live)
+    live_known = isinstance(mcp_live, list)
+    browse_names = [n for n, s in configured.items() if s.get("browser")]
+    for name in live:  # a server OpenCode reports that Dridh's config reading did not find (a plugin's, a remote one)
+        if name not in configured and (name == browser_name or (not browser_name and name.lower() == mcp.BROWSE_NAME)):
+            browse_names.append(name)
+    others = []
+    for name in sorted(set(configured) | set(live)):
+        if name in browse_names:
+            continue
+        entry = live.get(name)
+        state = entry["state"] if entry else ("disabled" if name in configured and not configured[name].get("enabled") else "unknown")
+        others.append({"name": name, "state": state, "error": (entry or {}).get("error", ""),
+                       "note": f"{name}: {state}" + (f" — {entry['error']}" if entry and entry.get("error") else "")})
+    other_note = f" {len(others)} other MCP server(s) are listed in the details." if others else ""
+    browse_state = None
+    if browse_names:
+        name = browse_names[0]
+        entry = live.get(name)
+        if entry:
+            browse_state = entry["state"]
+        elif name in configured and not configured[name].get("enabled"):
+            browse_state = "disabled"
+        else:
+            browse_state = "pending"  # configured, but OpenCode has not said (or is still connecting)
+    if browse_state == "connected":
+        item("browse", "Browse", "ok", f"Browse ({browse_names[0]}) is connected in OpenCode. The Researcher uses it only in research, "
+             "after the brief is agreed." + other_note, details=others)
+    elif browse_state in ("failed", "needs_auth"):
+        why = live[browse_names[0]]["error"] or ("it needs you to sign in" if browse_state == "needs_auth" else "it failed to start")
+        item("browse", "Browse", "attention", f"Browse ({browse_names[0]}) is {browse_state.replace('_', ' ')}: {why}. Open OpenCode's MCP "
+             "list, fix the server (is the Browse extension installed and its browser open?) and reconnect it." + other_note,
+             details=others)
+    elif browse_state == "disabled":
+        item("browse", "Browse", "off", f"Browse ({browse_names[0]}) is switched off in OpenCode." + other_note, details=others)
+    elif browse_state == "pending":
+        item("browse", "Browse", "unknown", f"Browse ({browse_names[0]}) is configured; " +
+             ("it is still connecting." if live_known and browse_names[0] in live else "OpenCode has not reported whether it is connected.") +
+             other_note, details=others)
     else:
-        item("browse", "Browse", "off", "No browser MCP server is configured; the Researcher still reads public pages itself." +
-             (f" {len(servers)} other MCP server(s) are available." if servers else ""))
+        item("browse", "Browse", "off", "OpenCode Browse is not configured; the Researcher still reads public pages itself." + other_note,
+             details=others)
 
     # Docker: optional too (Dridh's SearXNG can run natively). Its health check, when it ran, is the evidence.
     docker = checks.get("docker")
