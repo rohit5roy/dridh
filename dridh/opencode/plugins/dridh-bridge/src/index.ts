@@ -26,6 +26,7 @@ import { createHash } from "node:crypto"
 import { ResearchEvents, subscriptionLoop } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
+import { startLiveWriter } from "./mcp-live.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
 const DEFAULT_RUNTIME_TIMEOUT_MS = 30_000
@@ -160,6 +161,8 @@ export default Plugin.define({
     })
     const workflowTimeoutMs = positiveNumberFromEnvironment("DRIDH_WORKFLOW_TIMEOUT_MS", DEFAULT_WORKFLOW_TIMEOUT_MS)
     startUpdateCheck(client.executable)
+    // OpenCode's live MCP state (is Browse connected?) for Dridh's read-only status view: names and states only.
+    startLiveWriter(async () => (ctx as unknown as { mcp?: { list?: () => Promise<unknown> } }).mcp?.list?.(), workspaceRoot(ctx))
 
     const registration = await ctx.tool.transform((editor) => {
       editor.namespace({ name: "dridh", description: "Dridh runtime bridge tools" })

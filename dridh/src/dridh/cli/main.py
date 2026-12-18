@@ -2833,13 +2833,15 @@ def ui_jev(project: str = PROJECT_OPTION) -> None:
     _emit({**providers.status(_workspace(project)), "presets": providers.preset_list()})
 
 
-def _mcp_live(raw: str | None) -> object:
-    """The live MCP list a panel passed, or None (nothing known). A value that is not a JSON list counts as nothing known."""
-    if not raw:
-        return None
+def _mcp_live(raw: str | None, project: str | None = None) -> object:
+    """OpenCode's live MCP list: what a panel passed, else the file the server plugin keeps (.opencode/dridh/mcp-live.json),
+    else None (nothing known). A value that is not a JSON list counts as nothing known."""
     try:
-        value = json.loads(raw)
-    except ValueError:
+        if raw:
+            value = json.loads(raw)
+        else:
+            value = json.loads((_project(project) / ".opencode" / "dridh" / "mcp-live.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
     return value if isinstance(value, list) else None
 
@@ -2855,7 +2857,7 @@ def ui_state(feature: str | None = typer.Option(None, "--feature"),
     from dridh.ui.state import workspace_problem_view
 
     try:
-        document = workspace_state(_workspace(project), feature, _mcp_live(mcp_live))
+        document = workspace_state(_workspace(project), feature, _mcp_live(mcp_live, project))
     except DridhError as exc:  # a workspace that cannot be opened is shown as a status the person can act on, not an error
         if exc.code not in (ErrorCode.WORKSPACE_ROOT_MISMATCH, ErrorCode.STATE_CORRUPT, ErrorCode.SCHEMA_UNSUPPORTED):
             raise
@@ -2907,7 +2909,7 @@ def ui_status(mcp_live: str | None = typer.Option(None, "--mcp-live", help="Open
     """The compact status both panels show: Jev, Search, Browse, Docker and Workspace, each with its reason and fix."""
     from dridh.ui.state import dump, status_view
 
-    typer.echo(dump(status_view(_workspace(project), _mcp_live(mcp_live))))
+    typer.echo(dump(status_view(_workspace(project), _mcp_live(mcp_live, project))))
 
 
 @ui_app.command("lot")
@@ -3524,11 +3526,18 @@ def ui_stamp(project: str = PROJECT_OPTION) -> None:
     """A short value that changes when research or the ledger changes. The panels check it every second or two and
     reload their view only when it changed."""
     from dridh.research import view
+    from dridh.state import stamp as stamp_file
     from dridh.state.store import StateStore as _Store
 
     info = _workspace(project)
+    recorded = stamp_file.read(info.root)  # the file Dridh writes on every change: the same value, no database read
+    if recorded:
+        typer.echo(json.dumps({"stamp": recorded}))
+        return
     with _Store(info.state_db, info.workspace_id) as store:
-        typer.echo(json.dumps({"stamp": view.stamp(store.read())}))
+        value = view.stamp(store.read())
+        stamp_file.write(info.root, store.read())
+        typer.echo(json.dumps({"stamp": value}))
 
 
 @ui_app.command("research-dossier")

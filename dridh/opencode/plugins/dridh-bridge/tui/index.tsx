@@ -18,6 +18,9 @@ import { Plugin } from "@opencode/plugin/tui"
 import { useKeyboard as useKeyboardAlways } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { execFile, spawn } from "node:child_process"
+import { readFile, stat } from "node:fs/promises"
+import { join } from "node:path"
+import { createStateReader } from "../dist/state-reader.js"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, groupSummary, shownFindings } from "../dist/engineering-view.js"
 import { terminalArgs } from "../dist/terminal-commands.js"
@@ -170,8 +173,30 @@ export default Plugin.define({
     const quiet = () => { quietUntil = Date.now() + 15_000 }
     let lastAction: string | undefined
 
+    /** One shared reader per folder: `ui state` runs when Dridh's stamp file changed, after an action (refresh), or every 30 s;
+     *  the stamp is a file read, never a process. OpenCode's live MCP state (is Browse connected?) rides along. */
+    const readers = new Map<string, ReturnType<typeof createStateReader<Json>>>()
+    const stampOf = async (folder: string) => {
+      const dir = join(folder, ".opencode", "dridh")
+      const [stamp, live] = await Promise.all([readFile(join(dir, "stamp"), "utf8").catch(() => undefined), stat(join(dir, "mcp-live.json")).then((f) => String(f.mtimeMs), () => "")])
+      return stamp === undefined ? undefined : `${stamp.trim()}|${live}`
+    }
+    const mcpArgs = (): string[] => {
+      try {
+        const live = (ctx.data as Json).mcp?.server?.list?.()  // OpenCode's McpServer[] (data.mcp.server)
+        return Array.isArray(live) ? ["--mcp-live", JSON.stringify(live.map((server: Json) => ({ name: server.name, status: server.status })))] : []
+      } catch { return [] }
+    }
+    const readerFor = (folder: string) => {
+      let reader = readers.get(folder)
+      if (!reader) {
+        reader = createStateReader<Json>({ readState: () => dridhJson(["ui", "state", ...mcpArgs()], folder), readStamp: () => stampOf(folder) })
+        readers.set(folder, reader)
+      }
+      return reader
+    }
     const refresh = (): Promise<void> => (inflight ??= load().finally(() => { inflight = undefined }))
-    const load = async () => {
+    const load = async (given?: { state?: Json; error?: unknown }) => {
       const folder = root()
       if (folder !== shownRoot) {
         // OpenCode moved to another folder (/cd): forget everything shown for the previous one.
@@ -182,7 +207,9 @@ export default Plugin.define({
         setError(undefined)
       }
       try {
-        const next = await dridhJson(["ui", "state"], folder)
+        const snapshot = given ?? await readerFor(folder).refresh()  // a result the reader just pushed, or one shared read (joins one already running)
+        if (snapshot.state === undefined && snapshot.error !== undefined) throw snapshot.error
+        const next = snapshot.state
         if (folder !== root()) return  // moved again while reading: the next refresh reads the new folder
         const action = next?.human_action ? `${next.feature?.slug}:${next.human_action.kind}:${next.human_action.text}` : undefined
         if (lastAction !== undefined && action && action !== lastAction && next.human_action.kind !== "wait" && Date.now() > quietUntil) {
@@ -214,13 +241,15 @@ export default Plugin.define({
           ctx.ui.toast.show({ title: "Dridh", message: "Code search was improved. Re-indexing the code in the background.", variant: "info", duration: 6000 })
           startIndex("upgrade")
         } else if (next?.code_index?.code_changed) {
-          // Code changed outside Dridh (an editor, git pull, another tool). Once the files hold still for one refresh
-          // (5 s), update the index in the background; only changed files are re-read. A fingerprint whose update
-          // failed is not retried until the files change again.
+          // Code changed outside Dridh (an editor, git pull, another tool). Once the files hold still (the same fingerprint
+          // computed twice, at different times: Dridh recomputes it at most once a minute), update the index in the
+          // background; only changed files are re-read. A fingerprint whose update failed is not retried until the files change.
           const fingerprint = String(next.code_index.fingerprint ?? "")
+          const computedAt = String(next.code_index.fingerprint_at ?? "")
           const seen = changeSeen.get(folder)
-          changeSeen.set(folder, fingerprint)
-          if (seen === fingerprint && !indexing() && failedFingerprint.get(folder) !== fingerprint) startIndex("changes", fingerprint)
+          changeSeen.set(folder, `${fingerprint}@${computedAt}`)
+          const stillSince = seen !== undefined && seen.split("@")[0] === fingerprint && seen.split("@")[1] !== computedAt
+          if (stillSince && !indexing() && failedFingerprint.get(folder) !== fingerprint) startIndex("changes", fingerprint)
         }
       } catch (e) {
         if (folder !== root()) return
@@ -234,24 +263,22 @@ export default Plugin.define({
       }
     }
     void refresh()
-    const timer = setInterval(refresh, 5000)
-    // Between full refreshes, a cheap stamp (it changes whenever research or the ledger changes) is checked every 1.5 s;
-    // when it moved, both this panel and an open research page reload at once instead of waiting for the next 5 s.
-    const [researchStamp, setResearchStamp] = createSignal("")
-    let stampBusy = false
-    const stampTimer = setInterval(async () => {
-      if (stampBusy || !state()) return
-      stampBusy = true
-      try {
-        const next = String((await dridhJson(["ui", "stamp"], root()))?.stamp ?? "")
-        if (next && next !== researchStamp()) {
-          const first = researchStamp() === ""
-          setResearchStamp(next)
-          if (!first) void refresh()
-        }
-      } catch { /* the 5 s refresh reports problems */ } finally { stampBusy = false }
-    }, 1500)
-    onCleanup(() => clearInterval(stampTimer))
+    // The reader polls Dridh's stamp FILE (no process) and re-reads state only when it moved or every 30 s; each result
+    // is applied here. It follows OpenCode when it moves to another folder (/cd).
+    let unsubscribe: (() => void) | undefined
+    let subscribedTo: string | undefined
+    const follow = () => {
+      const folder = root()
+      if (subscribedTo === folder) return
+      unsubscribe?.()
+      subscribedTo = folder
+      unsubscribe = readerFor(folder).subscribe((snapshot) => { if (folder === root()) void load(snapshot) })
+    }
+    follow()
+    const followTimer = setInterval(follow, 3000)  // a file-free check of the folder name, nothing else
+    onCleanup(() => { clearInterval(followTimer); unsubscribe?.(); for (const reader of readers.values()) reader.dispose(); readers.clear() })
+    const [researchStamp] = createSignal("")
+    void researchStamp
     // What waits for the person, a progress note and a ready dossier are announced once each, in either panel's words.
     const announced = new Map<string, string>()
     createEffect(on(() => state()?.research?.sessions, (sessions?: Json[]) => {
@@ -2316,7 +2343,7 @@ export default Plugin.define({
 
     // ------------------------------------------------------------------ the session panel
 
-    const TABS: [View["name"], string][] = [["overview", "Overview"], ["research", "Research"], ["document", "Document"], ["checklist", "Checklist"], ["lot", "Lots"], ["coverage", "Coverage"], ["files", "Files"], ["metrics", "Metrics"]]
+    const TABS: [View["name"], string][] = [["overview", "Overview"], ["status", "Status"], ["research", "Research"], ["document", "Document"], ["checklist", "Checklist"], ["lot", "Lots"], ["coverage", "Coverage"], ["files", "Files"], ["metrics", "Metrics"]]
 
     ctx.ui.slot({
       append: "session.panel",
@@ -2360,6 +2387,7 @@ export default Plugin.define({
                 )}</Show>
                 </box>
                 <Show when={panelView().name === "overview"}><OverviewBody active={active} narrow={input.width < 110} /></Show>
+                <Show when={panelView().name === "status"}><StatusBody active={active} /></Show>
                 <Show when={panelView().name === "checklist"}><ChecklistBody stage={panelView().data?.stage} active={active} /></Show>
                 <Show when={panelView().name === "metrics"}><MetricsBody active={active} /></Show>
                 <Show when={panelView().name === "coverage"}><CoverageBody active={active} narrow={input.width < 110} /></Show>

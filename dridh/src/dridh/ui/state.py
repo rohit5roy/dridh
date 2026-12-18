@@ -252,6 +252,7 @@ def _code_index(info: WorkspaceInfo) -> dict[str, Any]:
         vectors = vector_freshness(store.read(), info.workspace_id)
     freshness = index_freshness(info)
     return {"vectors_stale": bool(vectors["stale"]), "code_changed": freshness["changed"], "fingerprint": freshness.get("fingerprint"),
+            "fingerprint_at": freshness.get("fingerprint_at"),
             # the vectors come from the hashing fallback: semantic search ranks by shared words only, and the panel says so
             "search_degraded": bool(vectors["degraded"])}
 

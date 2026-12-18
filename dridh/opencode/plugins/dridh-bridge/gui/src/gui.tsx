@@ -54,11 +54,11 @@ export default Plugin.define({
       if (busy || !session?.directory || !known()[session.directory]) return
       busy = true
       try {
-        const stamped = readReply(await desk.read({ project: session.directory, args: ["ui", "stamp"] }))
-        const stamp = stamped.ok ? JSON.stringify(stamped.data) : ""
+        // The same shared reader the panels use (main.ts): it reads Python only when Dridh's stamp changed.
+        const read = readReply(await desk.read({ project: session.directory, args: ["ui", "state"] }))
+        const stamp = read.ok ? String((read.data as { research?: { stamp?: string } })?.research?.stamp ?? "") : ""
         if (stamps[session.directory] === stamp) return
         stamps[session.directory] = stamp
-        const read = readReply(await desk.read({ project: session.directory, args: ["ui", "state"] }))
         const state = (read.ok ? read.data : undefined) as
           { research?: { sessions?: { session_id: string; needs_you?: { kind: string; title: string; detail?: string }[] }[] } } | undefined
         const first = !seeded.has(session.directory)
@@ -78,8 +78,7 @@ export default Plugin.define({
         }
       } catch { /* the next tick tries again */ } finally { busy = false }
     }
-    const timer = setInterval(() => void watch(), 3000)
-    void timer
+    const timer = setInterval(() => void watch(), 3000)  // one watcher for every session folder (not one per folder)
 
     ctx.add(Panel, {
       id: TAB,
@@ -107,6 +106,7 @@ export default Plugin.define({
     ctx.add(Command, { id: "open", title: "Dridh: Open panel", description: "Documents, reviews and approvals for this feature", keywords: "dridh review approve design use cases plan", run: open })
     ctx.add(Command, { id: "open-research", title: "Dridh: Open research", description: "Research sessions, dossiers and decisions", keywords: "dridh research dossier evidence",
       run: () => { const session = ctx.sessions.current(); if (session) { setKnown((all) => ({ ...all, [session.directory]: true })); ctx.layout.open(`${ctx.id}:${RESEARCH_TAB}`, session) } } })
+    return () => clearInterval(timer) // the watcher goes when the plugin does
   },
   main,
 })

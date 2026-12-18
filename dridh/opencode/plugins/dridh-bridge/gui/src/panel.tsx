@@ -64,7 +64,7 @@ function Problem(props: { error: Failure }) {
   )
 }
 
-/** Reads `dridh ui state` for the session's folder now and every 5 seconds while the panel is open. */
+/** The state of the session's folder, from the app's shared reader (see main.ts), now and every 1.5 seconds while the panel is open. */
 function useDridhState(env: Env, project: () => string) {
   const [state, setState] = createSignal<Json>()
   const [error, setError] = createSignal<Failure>()
@@ -78,21 +78,11 @@ function useDridhState(env: Env, project: () => string) {
     setLoading(false)
   }
   createEffect(on(project, () => { setLoading(true); setState(undefined); void load() }))
-  const timer = setInterval(() => void load(), 5000)
-  // Between full reads, Dridh's stamp (it changes whenever research or the ledger changes) is checked every 1.5 s, and
-  // the state is read again at once when it moved: the panel follows what happens instead of lagging by 5 s.
-  const [stamp, setStamp] = createSignal("")
-  let checking = false
-  const stampTimer = setInterval(async () => {
-    if (checking || !state()) return
-    checking = true
-    const reply = readReply<Json>(await env.desk.read({ project: project(), args: ["ui", "stamp"] }).catch((e: unknown) => failure(e)))
-    checking = false
-    if (!reply.ok || !alive) return
-    const next = String(reply.data?.stamp ?? "")
-    if (next && next !== stamp()) { const first = stamp() === ""; setStamp(next); if (!first) void load() }
-  }, 1500)
-  onCleanup(() => { alive = false; clearInterval(timer); clearInterval(stampTimer) })
+  // The window asks the app's main process every 1.5 s; that answers from ONE shared reader per folder, which runs
+  // `dridh ui state` only when Dridh's stamp file changed, after an action or every 30 s. No process starts per ask.
+  const timer = setInterval(() => void load(), 1500)
+  const stamp = () => String(state()?.research?.stamp ?? "")
+  onCleanup(() => { alive = false; clearInterval(timer) })
   return { state, error, loading, refresh: load, stamp }
 }
 

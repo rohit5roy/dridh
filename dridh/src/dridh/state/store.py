@@ -1019,6 +1019,11 @@ class StateStore:
             raise
         else:
             self.connection.execute("COMMIT")
+            workspace_dir = self._workspace_dir()
+            if workspace_dir is not None:  # tell the panels something changed: a file they read, not a process they start
+                from dridh.state import stamp as _stamp
+
+                _stamp.write(workspace_dir, self.connection)
 
     def read(self) -> sqlite3.Connection:
         if self.connection is None:

@@ -89,8 +89,8 @@ test("vectors from an older search model or text are rebuilt in the background, 
 
 test("code changed outside Dridh is re-indexed in the background once the files hold still", () => {
   assert.match(source, /else if \(next\?\.code_index\?\.code_changed\)/, "after the upgrade check")
-  assert.match(source, /if \(seen === fingerprint && !indexing\(\) && failedFingerprint\.get\(folder\) !== fingerprint\) startIndex\("changes", fingerprint\)/,
-    "only when the fingerprint is the same as at the previous refresh, nothing is indexing and that fingerprint did not already fail")
+  assert.match(source, /if \(stillSince && !indexing\(\) && failedFingerprint\.get\(folder\) !== fingerprint\) startIndex\("changes", fingerprint\)/,
+    "only when the same fingerprint was computed twice at different times (Dridh walks at most once a minute), nothing is indexing and that fingerprint did not already fail")
   assert.match(source, /why === "changes" \? \["--if-changed"\] : \[\]/, "it updates the folder the index was built from, and only when something changed")
   assert.match(source, /if \(why === "changes"\) return/, "a routine update shows the spinner, not a toast")
   assert.match(source, /if \(why === "changes"\) failedFingerprint\.set\(folder, fingerprint\)/, "a failure is not retried in a loop")
@@ -168,4 +168,20 @@ test("in the side panel, t in the research reader turns to the dossier and does 
   assert.match(source, /if \(key\.name === "t" && view\(\)\?\.report_text\) \{ setShowDossier/, "the reader turns between the report and the dossier on t")
   const guard = source.indexOf('if (key.name === "t" && panelView().name === "research" && panelView().data?.reader) return')
   assert.ok(guard > 0 && guard < source.indexOf('t: "files" }[key.name'), "the panel lets the reader keep t before its tab keys")
+})
+
+test("every view a key, command or shortcut can open has a render case inside a session (the status page was blank)", () => {
+  const union = /type View = \{ name: ([^;]+?);/.exec(source)?.[1] ?? ""
+  const views = [...union.matchAll(/"([a-z]+)"/g)].map((m) => m[1])
+  assert.ok(views.length >= 8, "the view names were found")
+  const tabKeys = /const tab = \{ ([^}]*)\}\[key\.name/.exec(source)?.[1] ?? ""
+  const reachable = new Set([...tabKeys.matchAll(/: "([a-z]+)"/g)].map((m) => m[1]))  // the tab keys: o, e, s, d, h, l, m, v, t
+  for (const match of source.matchAll(/show\(\{ name: "([a-z]+)"/g)) reachable.add(match[1])  // commands and shortcuts
+  for (const [, name] of source.matchAll(/setPanelView\(\{ name: "([a-z]+)"/g)) reachable.add(name)
+  assert.ok(reachable.has("status"), "the s key and /dridh-status reach the status view")
+  for (const name of reachable) {
+    assert.ok(views.includes(name), `${name} is a View`)
+    assert.ok(new RegExp(`panelView\\(\\)\\.name === "${name}"`).test(source), `the in-session panel renders the "${name}" view`)
+  }
+  for (const name of views) assert.ok(new RegExp(`panelView\\(\\)\\.name === "${name}"`).test(source), `${name} has a case in the in-session panel`)
 })
