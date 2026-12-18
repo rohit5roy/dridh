@@ -74,7 +74,11 @@ allows 75 minutes); run it before declaring application-level work complete.
 
 CI's `desktop-e2e` job drives the real OpenCode desktop app (the newest
 `linux-x86_64` AppImage) on a virtual screen with Xvfb, `xdotool` and
-tesseract OCR. Locally:
+tesseract OCR. From OpenCode 2.6 the app is native: `tests/desktop/rune_smoke.py`
+installs Dridh, presses Enable on the app's trust prompt, opens the Dridh panel
+and reads it back. The full review, approve and merge journey of the Electron
+plugin (OpenCode 2.2 to 2.5) is `desktop-e2e-electron`, pinned to 2.5.1.
+Locally:
 
 ```bash
 ./scripts/test-local.sh desktop

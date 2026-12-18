@@ -110,6 +110,16 @@ OpenCode marks experimental. `npm run build` bundles it into one CommonJS file, 
 installer places beside `dist/` and `tui/`; the plugin's `./gui-experimental` export points to it. OpenCode itself is not
 modified, and the terminal UI is unchanged: the server, terminal and desktop parts share one OpenCode server.
 
+`rune/` is the same panel for OpenCode 2.6 and later, whose desktop app is native: a plugin folder (`plugin.toml`, with
+`init.js` and its modules in plain CommonJS JavaScript, no build step) that draws the panel with the app's own UI nodes
+and runs `dridh ... --json` through the app's Process service (the one capability it asks for, shown in the app's
+"Enable plugin" prompt). `model.js` and `reader.js` are its pure logic (tested with node's test runner); `helper.js` is
+generated from `gui/src/confirm.py` by `scripts/sync-helper.mjs`, so typed confirmations work the same way. The
+installer ships both parts and points `./gui-experimental` at `./rune/plugin.toml` for OpenCode 2.6 or later (or when
+OpenCode is not found) and at the bundle for 2.5 and earlier; `DRIDH_DESKTOP_PLUGIN=rune|electron` decides explicitly. It
+also writes `rune/dridh-bin.json` with the `dridh` command's absolute path, because the app's scripts cannot read the
+extensionless `dridh-bin` file.
+
 - **Side panel.** Projects with a Dridh workspace get a pinned *Dridh* tab in each session's side panel (the palette
   command *Dridh: Open panel* opens it anywhere). The overview shows the feature, a stage track, the next step ("Your
   turn" in amber when it is the person's) and the documents with their review status and checklist progress.

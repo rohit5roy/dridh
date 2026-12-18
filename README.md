@@ -215,7 +215,7 @@ The plugin adds Dridh to OpenCode's terminal interface without modifying OpenCod
 
 ![The document reviewer in OpenCode's session panel, rendered by glow](docs/site/assets/img/opencode-panel-reviewer.png)
 
-**In the OpenCode desktop app** (2.4 or later), the same plugin adds a *Dridh* tab to each session's side panel: the
+**In the OpenCode desktop app** (2.4 or later; 2.6 and later use the native app's own plugin folder, which `dridh install` picks for you), the same plugin adds a *Dridh* tab to each session's side panel: the
 feature's stages and documents, a reading view with an outline and real Mermaid diagrams, the review checklist, and
 *Approve* and *Request changes*. Approving still needs the typed confirmation, typed by you in a dialog. The panel
 follows the app's light and dark themes. OpenCode's browser version does not load plugin screens yet.

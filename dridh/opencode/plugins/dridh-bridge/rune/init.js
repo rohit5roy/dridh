@@ -141,15 +141,28 @@ module.exports = plugin.defineWindow((ctx) => {
     async function chooseEvaluator(project) {
         const reply = await run(project, ["ui", "jev"]);
         if (!reply.ok) return refuse("Could not read the evaluators", reply.error);
-        const providers = (reply.data.providers || []).map((p) => ({ value: p.name, label: p.name, description: p.key_label || p.base_url || "" }));
-        if (!providers.length) return toast("No evaluator is set up yet", "Run `dridh jev add` or choose the free model from the first-run prompt.");
-        const name = await Dialog.SelectAsync({ title: "Choose the Jev evaluator", body: "Jev advises at each checkpoint. It never approves anything.", options: providers });
-        if (!name) return;
-        const used = await record(project, ["jev", "use", name], `Jev now uses ${name}`);
-        if (used.ok) {
-            const check = await run(project, ["jev", "check", name]);
-            if (check.ok) toast(`Check: ${model.checkWord(check.data)}`, model.checkMessage(check.data), check.data.ok ? "success" : "warning");
+        const saved = (reply.data.providers || []).filter((p) => p.configured || p.saved || p.active);
+        const options = saved.map((p) => ({ value: `use:${p.name}`, label: p.name, description: p.key_label || p.base_url || "" }));
+        options.push({ value: "free", label: "Use OpenCode's free model (jev-1.13-free)", description: "No key. Requests go to opencode.ai once you choose this; nothing is sent before." });
+        options.push({ value: "openrouter", label: "Use an OpenRouter free decision model", description: "Needs an OpenRouter key: set it after choosing (Set key…)." });
+        const picked = await Dialog.SelectAsync({ title: "Choose the Jev evaluator", body: "Jev advises at each checkpoint. It never approves anything.", options });
+        if (!picked) return;
+        let name = picked.startsWith("use:") ? picked.slice(4) : undefined;
+        if (picked === "free") {
+            const added = await record(project, ["jev", "add", "--preset", "opencode", "--model", "jev-1.13-free", "--no-key-env"], "Jev now uses OpenCode's free model");
+            if (!added.ok) return;
+            name = "opencode";
+        } else if (picked === "openrouter") {
+            const added = await record(project, ["jev", "add", "--preset", "openrouter-decision", "--model", "perplexity/pplx-decider-v1.3:free", "--no-key-env"], "OpenRouter's decision model added");
+            if (!added.ok) return;
+            return setKey(project, "openrouter-decision");
+        } else {
+            const used = await record(project, ["jev", "use", name], `Jev now uses ${name}`);
+            if (!used.ok) return;
         }
+        const check = await run(project, ["jev", "check", name]);
+        if (check.ok) toast(`Check: ${model.checkWord(check.data)}`, model.checkMessage(check.data), check.data.ok ? "success" : "warning");
+        await readerFor(project).refresh();
     }
 
     // ---- views -------------------------------------------------------------------------------------------------
@@ -255,7 +268,7 @@ module.exports = plugin.defineWindow((ctx) => {
             }
         }
         const jev = state.jev;
-        if (jev && (jev.needs_choice || jev.configured || (jev.providers || []).length > 1)) {
+        if (jev) {
             nodes.push(ui.divider());
             nodes.push(heading("Evaluator (Jev)"));
             nodes.push(muted("Jev advises at each checkpoint. It never approves anything: people and Dridh's own checks decide."));
