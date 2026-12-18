@@ -92,9 +92,9 @@ function useDridhState(env: Env, project: () => string) {
     setLoading(false)
   }
   createEffect(on(project, () => { setLoading(true); setState(undefined); lastRaw = ""; void load() }))
-  // The window asks the app's main process every 1.5 s; that answers from ONE shared reader per folder, which runs
+  // The window asks the app's main process every 5 s (and at once after an action); that answers from ONE shared reader per folder, which runs
   // `dridh ui state` only when Dridh's stamp file changed, after an action or every 30 s. No process starts per ask.
-  const timer = setInterval(() => void load(false), 1000)
+  const timer = setInterval(() => void load(false), 5000)
   const stamp = () => String(state()?.research?.stamp ?? "")
   onCleanup(() => { alive = false; clearInterval(timer) })
   return { state, error, loading, refresh: load, stamp }
