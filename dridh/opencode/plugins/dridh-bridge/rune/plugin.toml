@@ -1,0 +1,8 @@
+#:schema ../plugin.schema.json
+id = "dridh"
+name = "Dridh"
+version = "1.0.0"
+contract = "1.22"
+description = "Dridh: the approval-gated lifecycle, reviews, research and the Jev evaluator, beside your session"
+# Dridh runs its own command (dridh ... --json) for everything it shows and records; nothing else is needed.
+capabilities = ["process"]

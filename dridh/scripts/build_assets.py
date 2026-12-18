@@ -50,6 +50,11 @@ def main() -> None:
         fail("the desktop bundle is missing; run `npm run build` in opencode/plugins/dridh-bridge first")
     (target_plugin / "gui").mkdir(parents=True)
     shutil.copy2(gui_bundle, target_plugin / "gui" / gui_bundle.name)
+    # The desktop part for OpenCode 2.6+ (native app): a folder with plugin.toml and plain JavaScript, shipped as it is.
+    rune = PLUGIN_SOURCE / "rune"
+    if not (rune / "plugin.toml").is_file():
+        fail("the OpenCode 2.6 desktop plugin is missing (rune/plugin.toml)")
+    shutil.copytree(rune, target_plugin / "rune", ignore=shutil.ignore_patterns("dridh-bin.json"))
     source_manifest = json.loads((PLUGIN_SOURCE / "package.json").read_text())
     sdk_version = (source_manifest.get("dependencies") or {}).get("@opencode/plugin")
     if not sdk_version:
