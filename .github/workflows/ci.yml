@@ -269,8 +269,10 @@ jobs:
           # The tests build against the newest plugin SDK; the shipped wheel keeps the locked one (packaging job).
           sdk=$(npm view @opencode/plugin version)
           npm install --no-audit --no-fund --no-save "@opencode/plugin@$sdk"
-          (cd gui && npm ci --no-audit --no-fund && npm install --no-audit --no-fund --no-save "@opencode/plugin@$sdk")
-          echo "Plugin SDK under test: $sdk (the newest on npm)" >> "$GITHUB_STEP_SUMMARY"
+          # The desktop part stays on its locked SDK: OpenCode 2.6 replaced the desktop app and its plugin API (plugin.toml and
+          # native UI nodes; no more Vite/Solid plugin), so the Electron-era desktop plugin cannot be built against it.
+          (cd gui && npm ci --no-audit --no-fund)
+          echo "Plugin SDK under test: $sdk (the newest on npm); desktop part: the locked SDK (see the desktop E2E job's pin)" >> "$GITHUB_STEP_SUMMARY"
           npx tsc -p tsconfig.json && npm --prefix gui run build  # not `npm run build`: it would reinstall the locked SDK in gui/
           node --test --test-reporter=spec tests/*.test.mjs | tee "$RUNNER_TEMP/plugin-node.log"
           # The desktop panel: what its main process may run (repositories, merge, approvals) and the clone folder rules.
