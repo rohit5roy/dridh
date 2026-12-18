@@ -470,7 +470,7 @@ def main() -> int:
         if delivered.returncode != 0:
             raise Failed(f"delivery failed: {delivered.stderr[-1500:]}")
         result = json.loads(delivered.stdout)
-        time.sleep(7)  # the panel refreshes every 5 seconds
+        time.sleep(12)  # the panel follows Dridh's stamp within a few seconds; the delivery just wrote a lot
         scroll_to_end()
         step("16-pull-requests-to-merge", state().get("delivery", {}).get("to_merge") == result["to_merge"],
              f"{result['to_merge']} PRs: {', '.join(result['order'])}")
@@ -491,7 +491,7 @@ def main() -> int:
         automation = run([python, fixture, "automation", str(home)], env=env, timeout=120)
         if automation.returncode != 0:
             raise Failed(f"automation seeding failed: {automation.stderr[-1200:]}")
-        time.sleep(7)  # the panel refreshes every 5 seconds
+        time.sleep(12)  # the panel follows Dridh's stamp within a few seconds; the delivery just wrote a lot
         scroll_to_end()
         auto = state().get("automation") or {}
         step("18a-automation-waiting", auto.get("mode") == "post_approval" and auto.get("open") == 3 and auto.get("qualified") is False,
@@ -600,7 +600,7 @@ def main() -> int:
             made = run([python, "-c", seed_run, str(home), REVIEWER], env=env, timeout=60)
             if made.returncode != 0:
                 raise Failed(f"seeding a running run failed: {made.stderr[-800:]}")
-            time.sleep(7)  # the panel refreshes every 5 seconds
+            time.sleep(12)  # the panel follows Dridh's stamp within a few seconds; the delivery just wrote a lot
             return made.stdout.strip().splitlines()[-1]
 
         def latest_run() -> dict:

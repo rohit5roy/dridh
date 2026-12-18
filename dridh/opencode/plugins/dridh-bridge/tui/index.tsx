@@ -274,7 +274,7 @@ export default Plugin.define({
       if (subscribedTo === folder) return
       unsubscribe?.()
       subscribedTo = folder
-      // Results reach the panel at most every 4.5 s (as the old 5 s refresh did): a state that changes with every event of a run
+      // Results reach the panel at most every 2.5 s (the old refresh took 5 s): a state that changes with every event of a run
       // must not redraw the panel under the person's hands. The newest result waits its turn.
       let appliedAt = 0
       let waiting: { state?: Json; error?: unknown } | undefined
@@ -282,7 +282,7 @@ export default Plugin.define({
       const apply = (snapshot: { state?: Json; error?: unknown }) => { appliedAt = Date.now(); void load(snapshot) }
       const stop = readerFor(folder).subscribe((snapshot) => {
         if (folder !== root()) return
-        const wait = 4500 - (Date.now() - appliedAt)
+        const wait = 2500 - (Date.now() - appliedAt)
         if (wait <= 0) return apply(snapshot)
         waiting = snapshot
         waitTimer ??= setTimeout(() => { waitTimer = undefined; const next = waiting; waiting = undefined; if (next && folder === root()) apply(next) }, wait)

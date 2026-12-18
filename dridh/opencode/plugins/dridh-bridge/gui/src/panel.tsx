@@ -72,15 +72,15 @@ function useDridhState(env: Env, project: () => string) {
   let alive = true
   let lastRaw = ""  // the state the panel shows, as text: an unchanged state is not set again (a re-render would reset scrolling and lose clicks)
   let appliedAt = 0
-  // `force`: after an action the person made, apply at once. Otherwise a new state reaches the panel at most every 4.5 s (as the
-  // old 5 s poll did): a state that changes with every event of a run must not rebuild the page under the person's mouse.
+  // `force`: after an action the person made, apply at once. Otherwise a new state reaches the panel at most every 2.5 s (the old poll
+  // took 5 s): a state that changes with every event of a run must not rebuild the page under the person's mouse.
   const load = async (force = true) => {
     const folder = project()
     const raw = await env.desk.read({ project: folder, args: ["ui", "state"] }).catch((e: unknown) => failure(e))
     const reply = readReply(raw)
     if (!alive || folder !== project()) return
     if (reply.ok && raw === lastRaw) { setLoading(false); return }
-    if (reply.ok && !force && state() !== undefined && Date.now() - appliedAt < 4500) return
+    if (reply.ok && !force && state() !== undefined && Date.now() - appliedAt < 2500) return
     appliedAt = Date.now()
     lastRaw = reply.ok ? raw : ""
     if (reply.ok) { setState(reply.data); setError(undefined) } else { setError(reply.error); if (reply.error.code === "WORKSPACE_NOT_FOUND") setState(undefined) }
@@ -89,7 +89,7 @@ function useDridhState(env: Env, project: () => string) {
   createEffect(on(project, () => { setLoading(true); setState(undefined); lastRaw = ""; void load() }))
   // The window asks the app's main process every 1.5 s; that answers from ONE shared reader per folder, which runs
   // `dridh ui state` only when Dridh's stamp file changed, after an action or every 30 s. No process starts per ask.
-  const timer = setInterval(() => void load(false), 1500)
+  const timer = setInterval(() => void load(false), 1000)
   const stamp = () => String(state()?.research?.stamp ?? "")
   onCleanup(() => { alive = false; clearInterval(timer) })
   return { state, error, loading, refresh: load, stamp }
