@@ -1074,7 +1074,8 @@ function Evaluator(props: { env: Env; project: string; jev: Json; refresh: () =>
   const status = (p: Json): Status =>
     p.unreachable ? { label: "Not reachable", tone: "danger" }
     : p.last === "HEALTHY" ? { label: "Answering", tone: "success" }
-    : p.key === "missing" ? { label: "Key missing", tone: "attention" }
+    : p.key === "missing" || p.key === "needs_key" ? { label: p.key === "missing" ? "Key missing" : "Needs a key", tone: "attention" }
+    : p.check === "refused" ? { label: "Key refused", tone: "danger" }
     : { label: "Not used yet", tone: "neutral" }
   const makeFirst = async (name: string) => {
     const reply = readReply(await desk.record({ project: props.project, args: ["jev", "use", name] }).catch((e: unknown) => failure(e)))
@@ -1104,16 +1105,19 @@ function Evaluator(props: { env: Env; project: string; jev: Json; refresh: () =>
                 <span class="dridh-repo__name">{p.name}<span class="dridh-muted dridh-small">{p.priority === 1 ? " · first choice" : " · fallback"}</span></span>
                 <span class="dridh-mono dridh-muted dridh-small">{p.kind_label ? `${p.kind_label} · ` : ""}{p.model}{p.endpoint ? ` · ${p.endpoint}` : p.base_url ? ` · ${p.base_url}` : ""}</span>
                 <Show when={p.advice_only}><span class="dridh-muted dridh-small">Advice only: a chat model's answers are its own statement, so no threshold applies.</span></Show>
-                <Show when={p.key === "missing"}><span class="dridh-small dridh-repo__reason">No key yet ({p.key_hint}). Set key… saves it for every project on this computer.</span></Show>
+                <Show when={p.key === "missing"}><span class="dridh-small dridh-repo__reason">This model needs a key and none was found ({p.key_hint}). Set key… saves it for every project on this computer, or choose the free model, which needs none.</span></Show>
+                <Show when={p.key === "needs_key"}><span class="dridh-small dridh-repo__reason">{p.key_label}. Set key… saves one.</span></Show>
                 <Show when={p.key === "refused"}><span class="dridh-small dridh-repo__reason">{p.key_hint}</span></Show>
-                <Show when={p.key === "optional"}><span class="dridh-muted dridh-small">No key set; a local server usually needs none.</span></Show>
-                <Show when={p.key === "found"}><span class="dridh-muted dridh-small">Key {p.key_hint}.</span></Show>
+                <Show when={p.key === "optional"}><span class="dridh-muted dridh-small">{p.key_note ?? "No key needed."}</span></Show>
+                <Show when={p.key === "found"}><span class="dridh-muted dridh-small">{p.key_label ?? p.key_hint}</span></Show>
+                {/* two separate facts: the key (saved or not, from where) and the check (passed, refused, unreachable, not run) */}
+                <span class="dridh-muted dridh-small">check: {p.check ?? "not run"}</span>
                 <Show when={tested()[p.name]}><span class={`dridh-small ${tested()[p.name].ok ? "dridh-muted" : "dridh-repo__reason"}`}>{tested()[p.name].ok ? `Answered in ${(tested()[p.name].latency_ms / 1000).toFixed(1)} s.` : tested()[p.name].detail}</span></Show>
               </span>
               <span class="dridh-evaluator__side">
                 <Pill status={status(p)} env={props.env} />
                 <Show when={p.priority > 1}><ui.Button variant="neutral" size="small" onClick={() => void makeFirst(p.name)}>Use first</ui.Button></Show>
-                <Show when={!p.builtin}><ui.Button variant={p.key === "missing" || p.key === "refused" ? "contrast" : "ghost"} size="small" onClick={() => setKey(p.name)}>Set key…</ui.Button></Show>
+                <ui.Button variant={p.key === "missing" || p.key === "refused" || p.key === "needs_key" ? "contrast" : "ghost"} size="small" onClick={() => setKey(p.name)}>Set key…</ui.Button>
                 <ui.Button variant="ghost" size="small" busy={testing() === p.name} onClick={() => void test(p.name)}>Test</ui.Button>
                 <Show when={!p.builtin}><ui.Button variant="ghost" size="small" onClick={() => void remove(p.name)}>Remove</ui.Button></Show>
               </span>
@@ -1128,7 +1132,7 @@ function Evaluator(props: { env: Env; project: string; jev: Json; refresh: () =>
 /** A provider's key, typed into a password field. It reaches Dridh only through `dridh jev key`'s own terminal prompt
  *  (never a command line), and Dridh saves it in the person's own settings file, readable only by them. The app keeps
  *  nothing. Or the key can stay where it is: an environment variable or a file, saved as a reference. */
-function JevKeyDialog(props: { env: Env; project: string; provider: string; close: () => void; done: () => Promise<void> }) {
+export function JevKeyDialog(props: { env: Env; project: string; provider: string; close: () => void; done: () => Promise<void> }) {
   const { ctx, desk } = props.env
   const ui = ctx.ui
   const [how, setHow] = createSignal<"key" | "env" | "file">("key")
@@ -1153,14 +1157,15 @@ function JevKeyDialog(props: { env: Env; project: string; provider: string; clos
       setBusy(false)
       if (!reply.ok) return setError(reply.error)
     }
-    ctx.toast.show({ title: "Dridh", description: `Key for ${props.provider} saved. Testing it now.`, variant: "success" })
+    ctx.toast.show({ title: "Dridh", description: `Key saved in your Dridh settings for ${props.provider}. Checking it now.`, variant: "success" })
     // The result, not just "saved": does the key work, is it refused, or is the service unreachable?
     const tested = readReply<Json>(await desk.read({ project: props.project, args: ["jev", "check"] }).catch((e: unknown) => failure(e)))
     if (!tested.ok) {
       ctx.toast.show({ title: "Dridh", description: `The saved key could not be checked: ${tested.error.message}`, variant: "default" })
     } else {
       for (const r of tested.data.results ?? []) {
-        ctx.toast.show({ title: `${r.name} · ${r.model}`, description: r.ok ? `answered in ${(Number(r.latency_ms) / 1000).toFixed(1)} s` : String(r.detail), variant: r.ok ? "success" : "default" })
+        const check = r.ok ? "passed" : r.status === "KEY_REFUSED" ? "refused" : r.status === "UNAVAILABLE" || r.status === "TIMEOUT" ? "unreachable" : r.status === "KEY_MISSING" ? "not run (needs a key)" : "failed"
+        ctx.toast.show({ title: `${r.name} · ${r.model}`, description: `${r.key_hint ?? "no key"} · check: ${check}${r.ok ? ` (${(Number(r.latency_ms) / 1000).toFixed(1)} s)` : `. ${String(r.detail)}`}`, variant: r.ok ? "success" : "default" })
       }
     }
     await props.done()
@@ -1213,13 +1218,15 @@ async function firstRunJev(env: Env, project: string, refresh: () => Promise<voi
   if (web.data.status === "failed") ctx.toast.show({ title: "Dridh: web search is not working", description: `${web.data.detail} ${web.data.fix ?? ""}`.trim().slice(0, 240), variant: "error" })
 }
 
-function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close: () => void; done: () => Promise<void> }) {
+export function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close: () => void; done: () => Promise<void> }) {
   const { ctx, desk } = props.env
   const ui = ctx.ui
   const [view, setView] = createSignal<Json>()
   const [preset, setPreset] = createSignal<Json>()
   const [address, setAddress] = createSignal("")
   const [keyEnv, setKeyEnv] = createSignal("")
+  // Where the key comes from: a key saved for the person (typed only in the secure key dialog), a named environment variable, or none.
+  const [keyHow, setKeyHow] = createSignal<"saved" | "env" | "none">("saved")
   const [path, setPath] = createSignal("")
   const [kind, setKind] = createSignal<"auto" | "decision" | "chat">("auto")
   const [name, setName] = createSignal("")
@@ -1234,16 +1241,19 @@ function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close
     const reply = readReply<Json>(await desk.read({ project: props.project, args: ["ui", "jev"] }).catch((e: unknown) => failure(e)))
     if (reply.ok) setView(reply.data); else setError(reply.error)
   })()
-  const keyNote = (p: Json) => p.key === "found" ? "key found" : p.key === "missing" ? `key missing (${p.key_env})` : "no key needed"
+  const keyNote = (p: Json) => p.key_saved ? "key saved" : p.key === "found" ? "key found" : p.key === "missing" ? `key missing (${p.key_env})` : p.key === "optional" && p.no_key_choice ? "free model: no key" : "no key needed"
   const first = () => (view()?.providers ?? []).find((p: Json) => p.base_url)
   // evaluator.ts: a decision model (Jev, or another one) answers at a path under the address, SystemOne's unless changed.
-  const choice = () => ({ preset: preset()!, address: address(), keyEnv: keyEnv(), name: name(), path: path(), kind: kind() })
+  const choice = () => ({ preset: preset()!, address: address(), keyEnv: keyHow() === "env" ? keyEnv() : "", name: name(), path: path(), kind: kind() })
+  const openKeyDialog = () => ctx.dialogs.open((dialog) => (
+    <JevKeyDialog env={props.env} project={props.project} provider={preset()!.id} close={() => dialog.close()} done={async () => { await props.done() }} />
+  ))
   const flags = () => baseFlags(choice())
   const decides = () => preset()!.kind === "systemone" || (preset()!.kind === "auto" && kind() !== "chat")
   const shownPath = () => evaluatorPath(path())
   const addFlags = (tested?: Json) => evaluatorFlags(choice(), tested)
   const choose = async (p: Json) => {
-    setPreset(p); setPath(p.path ?? ""); setKind("auto"); setAddress(p.base_url ?? ""); setKeyEnv(p.key_env ?? ""); setName(p.id === "custom" ? "custom" : ""); setModel(p.model ?? ""); setModels(undefined); setTest(undefined); setError(undefined)
+    setPreset(p); setPath(p.path ?? ""); setKind("auto"); setAddress(p.base_url ?? ""); setKeyEnv(p.key_env ?? ""); setKeyHow(p.key_saved ? "saved" : p.key === "found" ? "env" : p.no_key_choice ? "none" : "saved"); setName(p.id === "custom" ? "custom" : ""); setModel(p.model ?? ""); setModels(undefined); setTest(undefined); setError(undefined)
     if (p.base_url) await loadModels()
   }
   const loadModels = async () => {
@@ -1304,8 +1314,8 @@ function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close
             <For each={view().presets}>
               {(p: Json) => (
                 <button type="button" class="dridh-choice" onClick={() => void choose(p)}>
-                  <span class="dridh-choice__title">{p.label}<span class={`dridh-pill dridh-pill--${p.key === "missing" ? "attention" : "success"}`}>{keyNote(p)}</span></span>
-                  <span class="dridh-muted dridh-small">{p.about}</span>
+                  <span class="dridh-choice__title">{p.id === "opencode" && p.no_key_choice ? "OpenCode SystemOne" : p.label}<span class={`dridh-pill dridh-pill--${p.key === "missing" ? "attention" : "success"}`}>{keyNote(p)}</span></span>
+                  <span class="dridh-muted dridh-small">{p.about}{p.no_key_choice ? " The free model needs no key; requests go to opencode.ai, and nothing is sent until you save." : ""}</span>
                 </button>
               )}
             </For>
@@ -1339,11 +1349,23 @@ function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close
             </label>
           </Show>
           <Show when={preset()!.id !== "ollama"}>
-            <label class="dridh-field">
-              <span class="dridh-field__label">Key variable</span>
-              <ui.TextInput value={keyEnv()} onInput={setKeyEnv} label="Key variable" placeholder="MY_GATEWAY_KEY" size="large" class="dridh-wide dridh-mono" />
-              <span class="dridh-field__hint">The NAME of the environment variable that holds the key, never the key itself. Empty if none is needed.</span>
-            </label>
+            <div class="dridh-field" role="radiogroup" aria-label="The key">
+              <span class="dridh-field__label">The key</span>
+              <label><input type="radio" name="jev-key" checked={keyHow() === "saved"} onChange={() => { setKeyHow("saved"); setTest(undefined) }} /> A key saved for you in your Dridh settings</label>
+              <Show when={keyHow() === "saved"}>
+                <div><ui.Button variant="neutral" size="small" onClick={openKeyDialog}>Set key…</ui.Button>
+                  <span class="dridh-field__hint"> {preset()!.key_saved ? "A key is saved already; Set key… replaces it." : "Typed in a hidden field; never in the project."}</span></div>
+              </Show>
+              <label><input type="radio" name="jev-key" checked={keyHow() === "env"} onChange={() => { setKeyHow("env"); setTest(undefined) }} /> From an environment variable</label>
+              <label><input type="radio" name="jev-key" checked={keyHow() === "none"} onChange={() => { setKeyHow("none"); setTest(undefined) }} /> No key{preset()!.no_key_choice ? " (OpenCode SystemOne's free model needs none)" : ""}</label>
+            </div>
+            <Show when={keyHow() === "env"}>
+              <label class="dridh-field">
+                <span class="dridh-field__label">Name of the environment variable (not the key)</span>
+                <ui.TextInput value={keyEnv()} onInput={setKeyEnv} label="Name of the environment variable (not the key)" placeholder="MY_GATEWAY_KEY" size="large" class="dridh-wide dridh-mono" />
+                <span class="dridh-field__hint">The NAME of the variable that holds the key, never the key itself. To type the key, choose "A key saved for you".</span>
+              </label>
+            </Show>
           </Show>
           <Show when={preset()!.id === "custom"}>
             <label class="dridh-field">
@@ -1351,7 +1373,7 @@ function EvaluatorDialog(props: { env: Env; project: string; intro?: Json; close
               <ui.TextInput value={name()} onInput={(v: string) => setName(v.toLowerCase().replace(/[^a-z0-9_-]/g, "-"))} label="Name" size="large" class="dridh-wide" />
             </label>
           </Show>
-          <Show when={preset()!.key === "missing" && preset()!.key_env}>
+          <Show when={keyHow() === "env" && preset()!.key === "missing" && preset()!.key_env}>
             <div class="dridh-callout dridh-callout--attention"><span>{preset()!.key_env} is not set in the environment OpenCode started from. Set it and restart OpenCode; the test will say so.</span></div>
           </Show>
           <Show when={!models() && !busy() && !preset()!.base_url}>

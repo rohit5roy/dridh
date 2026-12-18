@@ -24,7 +24,9 @@ export function shownPath(path: string | undefined): string {
 export function baseFlags(choice: Choice): string[] {
   const key = choice.keyEnv?.trim()
   const name = choice.name?.trim()
-  return ["--preset", choice.preset.id, "--base-url", choice.address.trim(), ...(key ? ["--key-env", key] : []),
+  // An environment variable only when the person chose one: otherwise "none" is said out loud, or the preset's own variable
+  // would be saved and a typed key would never be used.
+  return ["--preset", choice.preset.id, "--base-url", choice.address.trim(), ...(key ? ["--key-env", key] : ["--no-key-env"]),
     ...(choice.preset.id === "custom" && name ? ["--name", name] : [])]
 }
 

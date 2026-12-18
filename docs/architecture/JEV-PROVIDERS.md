@@ -64,12 +64,16 @@ jev:
   providers: []                     # used only when a project lists none
 ```
 
-A project provider with no key takes the key saved under its name here. `dridh jev key <name>` saves one (it asks for
+A project provider with no key takes the key saved under its name here, whatever its `key_env` says.
+
+**One credential resolver** serves every provider (built-in, preset and custom) and every reader of a key (the check, the status, the health line, the doctor, the client and the evaluation). It looks, in this order, at: the provider's explicit `api_key` reference (`{env:NAME}`, `{file:PATH}`), the key saved under its name (`jev.keys`), its `key_env`, and for the built-in provider `DRIDH_JEV_API_KEY`, `OPENCODE_PROVIDER_CREDENTIAL`, `OPENCODE_API_KEY`; otherwise none. It returns the key and its **source** (`reference`, `saved`, `env:NAME`, `none`); only the source is ever shown ("key: saved in your Dridh settings", "key: from OPENCODE_API_KEY"), never the key.
+
+**Which models need a key** is one table (`KEY_POLICY` in `jev/providers.py`): for OpenCode SystemOne, models ending in `-free` take an optional key and send no `Authorization` header without one (a wrong key is answered 401, so a stray environment key is named in the error); every other model needs one (`KEY_MISSING`, with no call made). OpenRouter needs one; LiteLLM, Ollama and custom addresses take an optional one (a local address reads "optional until tested", and "the proxy needs a key" after a 401 or 403). `dridh jev key NAME` saves a key, `dridh jev check` records its result, and the panels show two separate facts: the key (saved or not, from where) and the check (passed, refused, unreachable, not run). `dridh jev add --no-key-env` (or `--key-env ''`) saves a provider with no key variable. `dridh jev key <name>` saves one (it asks for
 the key without showing it, or reads it from standard input; `--env NAME` or `--file PATH` saves a reference instead;
 `--clear` forgets it). The panels' Set key action does the same. Dridh never prints a key, never writes one to the
 ledger, and leaves it out of every error message.
 
-With no list at all, the built-in default is used: OpenCode SystemOne, configured by the `DRIDH_JEV_URL`, `DRIDH_JEV_PATH`, `DRIDH_JEV_MODEL`, `DRIDH_JEV_API_KEY`, `OPENCODE_PROVIDER_CREDENTIAL` and `OPENCODE_API_KEY` environment variables, as in earlier releases. Without a key it is off and the fixed fallback is used.
+With no list at all, the built-in default is used: OpenCode SystemOne, configured by the `DRIDH_JEV_URL`, `DRIDH_JEV_PATH`, `DRIDH_JEV_MODEL`, `DRIDH_JEV_API_KEY`, `OPENCODE_PROVIDER_CREDENTIAL` and `OPENCODE_API_KEY` environment variables, as in earlier releases. The built-in default always has its address, but nothing from a project is sent to opencode.ai until the person chooses it (saves a key, sets `DRIDH_JEV_URL`, or picks "OpenCode SystemOne, free model, no key" in a panel, `/dridh-evaluator`, or `dridh jev add --preset opencode --model jev-1.13-free --no-key-env`). Until then the fixed fallback is used; a connection test with sample text can still try it.
 
 ## Decision models and chat models
 
@@ -106,7 +110,7 @@ choose. `dridh jev first-run --again` looks again. Only sample text is ever sent
 
 | Where | What |
 |---|---|
-| `dridh jev status` | The list in priority order, whether each key is set, and how each last answered. |
+| `dridh jev status` | The list in priority order, each key's source, and the last check. |
 | `dridh jev setup` | Guided: choose a provider, pick a model from the provider's list, test it, choose first choice or fallback, save. |
 | `dridh jev add --preset openrouter --model <name>` | The same without prompts. `--kind decision\|chat\|auto` chooses the kind (needed with `--no-test` for another address). `--test-only` tests and saves nothing; `--no-test` skips the test; `--fallback` adds it after the current first choice. |
 | `dridh jev key <name>` | Save the provider's key in your own file (see above). |
@@ -127,7 +131,7 @@ After three evaluations in a row where the first provider did not answer, the pa
 Changing the list changes where project summaries are sent, so it is a person's action:
 
 - `dridh jev setup|add|use|remove` refuse to run inside an agent session (`DRIDH_AGENT_SESSION`).
-- The bridge has two operations. `jev.status` is read-only. `jev.select {provider, model?}` is Coordinator-only and can only move a provider a person already configured to the first place, optionally with another model name. It cannot add a provider, an address or a key, and each use is recorded in the ledger as `JEV_PROVIDER_SELECTED`.
+- The bridge has three operations. `jev.status` is read-only. `jev.check` is read-only too: a live test of the chosen evaluator with sample text (passed or not, the key's source and what to do; no key in the result), which the Coordinator uses to check a condition such as "only research if Jev works". `jev.select {provider, model?}` is Coordinator-only and can only move a provider a person already configured to the first place, optionally with another model name. It cannot add a provider, an address or a key, and each use is recorded in the ledger as `JEV_PROVIDER_SELECTED`.
 - The desktop panel may run `jev add`, `jev use` and the read-only views; it cannot run `jev remove` or `jev setup`.
 - A test sends fixed sample text only.
 

@@ -730,6 +730,25 @@ export default Plugin.define({
       return { question: rest.join(" "), mode, sources }
     }
 
+    /** Set a provider's key (the first provider when there is one, else the built-in SystemOne): typed into Dridh's own hidden prompt
+     *  on the real terminal, then checked. The same path as the evaluator dialog's "Set key…". */
+    async function setJevKey() {
+      quiet()
+      const view = await dridhJson(["ui", "jev"], root()).catch((e) => { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }); return undefined })
+      if (!view) return
+      const names: string[] = (view.providers ?? []).filter((p: Json) => p.base_url).map((p: Json) => p.name)
+      const name = names.length <= 1 ? (names[0] ?? "opencode") : await dialogs.select<string>({ title: "Set the key for which provider?", options: names.map((n) => ({ title: n, value: n })) })
+      if (!name) return
+      const code = await onTerminal(`Key for ${name}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", name])
+      if (code !== 0) return
+      ctx.ui.toast.show({ title: "Dridh", message: `Key saved in your Dridh settings for ${name}.`, variant: "success" })
+      try {
+        const result = await busyWith("testing Jev", () => dridhJson(["jev", "check", "--provider", name], root()))
+        for (const r of result.results ?? []) ctx.ui.toast.show({ title: `${r.name} · ${r.model}`, message: `${r.key_hint ?? "no key"} · check: ${r.ok ? "passed" : r.status === "KEY_REFUSED" ? "refused" : "failed"}${r.ok ? "" : `. ${r.detail}`}`, variant: r.ok ? "success" : "warning" })
+      } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+      void refresh()
+    }
+
     /** Choose where Jev's advice comes from: a provider, a model, a test, and whether it goes first. Saves only after a test the person has seen. */
     async function chooseEvaluator() {
       quiet()
@@ -737,18 +756,22 @@ export default Plugin.define({
       const view = await dridhJson(["ui", "jev"], root()).catch((e) => { fail(e); return undefined })
       if (!view) return
       const keyNote = (key: string, name?: string) => key === "found" ? "key found" : key === "missing" ? `key missing${name ? ` (${name})` : ""}`
-        : key === "optional" ? "no key (optional for a local server)" : key === "refused" ? "key refused: a key itself in a file Git tracks" : "no key needed"
-      const configured = (view.providers ?? []).filter((p: Json) => p.base_url)  // the built-in default has no address until it has a key
+        : key === "optional" ? "no key needed for this model" : key === "needs_key" ? "the service needs a key" : key === "refused" ? "key refused: a key itself in a file Git tracks" : "no key needed"
+      const noteOf = (p: Json) => p.key_label ?? keyNote(p.key, p.key_env)  // the key's source in words ("key: saved in your Dridh settings"), never the key
+      // The built-in default is listed only once the person chose it (its address is always known, but nothing is sent until then).
+      const configured = (view.providers ?? []).filter((p: Json) => p.base_url && (!p.builtin || view.configured))
       const others = configured.slice(1)
       const first = configured[0]
       const choice = await dialogs.select<string>({
         title: "Jev evaluator",
         options: [
           ...(view.needs_choice ? [{ title: `${first.name} did not answer: choose another`, value: "add", description: view.reason ?? "" }] : []),
-          ...others.map((p: Json) => ({ title: `Use ${p.name}`, value: `use:${p.name}`, description: `${p.model} · ${keyNote(p.key, p.key_env)}` })),
+          ...others.map((p: Json) => ({ title: `Use ${p.name}`, value: `use:${p.name}`, description: `${p.model} · ${noteOf(p)}` })),
+          ...(configured.length ? [] : [{ title: "OpenCode SystemOne, free model, no key", value: "free", description: "Requests go to opencode.ai. Needs no key. Your choice: nothing is sent until you pick it." }]),
           { title: "Add or change a provider…", value: "add", description: "OpenRouter, LiteLLM, a local server, or OpenCode SystemOne" },
           { title: "Test the current one", value: "check", description: first ? `${first.name} · ${first.model}` : "" },
-          ...configured.filter((p: Json) => !p.builtin).map((p: Json) => ({ title: `Set the key for ${p.name}…`, value: `key:${p.name}`, description: keyNote(p.key, p.key_hint) })),
+          // "Set key…" for every provider that can take one, the built-in default too; only Remove is hidden for it
+          ...configured.map((p: Json) => ({ title: `Set key… ${p.name}`, value: `key:${p.name}`, description: noteOf(p) })),
           ...configured.filter((p: Json) => !p.builtin).map((p: Json) => ({ title: `Remove ${p.name}`, value: `remove:${p.name}`, description: `${p.kind_label ?? p.kind} · ${p.model}` })),
         ].filter((o, i, all) => all.findIndex((x) => x.value === o.value) === i),
       })
@@ -756,7 +779,9 @@ export default Plugin.define({
       const checkJev = async () => {
         try {
           const result = await busyWith("testing Jev", () => dridhJson(["jev", "check"], root()))
-          for (const r of result.results ?? []) ctx.ui.toast.show({ title: `${r.name} · ${r.model}`, message: r.ok ? `answered in ${(r.latency_ms / 1000).toFixed(1)} s` : r.detail, variant: r.ok ? "success" : "warning" })
+          // Two separate facts: the key (saved or not, and from where) and the check (passed, refused, unreachable). A failed check never says the key was not saved.
+          const checked = (r: Json) => r.ok ? "passed" : r.status === "KEY_REFUSED" ? "refused" : r.status === "KEY_MISSING" ? "not run (needs a key)" : r.status === "UNAVAILABLE" || r.status === "TIMEOUT" ? "unreachable" : "failed"
+          for (const r of result.results ?? []) ctx.ui.toast.show({ title: `${r.name} · ${r.model}`, message: `${r.key_hint ?? "no key"} · check: ${checked(r)}${r.ok ? ` (${(r.latency_ms / 1000).toFixed(1)} s)` : `. ${r.detail}`}`, variant: r.ok ? "success" : "warning" })
         } catch (e) { fail(e) }
       }
       if (choice === "check") {
@@ -766,8 +791,21 @@ export default Plugin.define({
       if (choice.startsWith("key:")) {
         // The key is typed into Dridh's own hidden prompt on the real terminal; it never appears here or in a command.
         const code = await onTerminal(`Key for ${choice.slice(4)}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", choice.slice(4)])
-        if (code === 0) await checkJev()  // does the saved key work? answered, refused, or unreachable
+        if (code === 0) { ctx.ui.toast.show({ title: "Dridh", message: `Key saved in your Dridh settings for ${choice.slice(4)}.`, variant: "success" }); await checkJev() }  // saved is one fact; does it work (answered, refused, unreachable) is the next
         return void refresh()
+      }
+      if (choice === "free") {
+        // The person's choice to use SystemOne's free model, which needs no key: tested with sample text, then saved as the first choice.
+        const free = ["jev", "add", "--preset", "opencode", "--model", "jev-1.13-free", "--no-key-env"]
+        try {
+          const result = await busyWith("testing with sample text", () => dridhJson([...free, "--test-only"], root()))
+          if (!result.passed) { ctx.ui.toast.show({ title: "OpenCode SystemOne", message: `Check: ${String(result.test?.detail ?? "no answer")}. Nothing was saved.`, variant: "warning" }); return }
+          await busyWith("saving", () => dridhJson([...free, "--no-test"], root()))
+          await refresh()
+          ctx.ui.toast.show({ title: "Dridh", message: "Jev uses OpenCode SystemOne's free model, with no key. Check: passed.", variant: "success" })
+          await checkJev()
+        } catch (e) { fail(e) }
+        return
       }
       if (choice.startsWith("remove:")) {
         await keySettled()
@@ -785,7 +823,7 @@ export default Plugin.define({
       }
       const preset = await dialogs.select<Json>({
         title: "Where should Jev's advice come from?",
-        options: (view.presets ?? []).map((p: Json) => ({ title: p.label, value: p, description: `${p.about} ${keyNote(p.key, p.key_env)}.` })),
+        options: (view.presets ?? []).map((p: Json) => ({ title: p.label, value: p, description: `${p.about} ${p.key_saved ? "key: saved in your Dridh settings" : keyNote(p.key, p.key_env)}.` })),
       })
       if (!preset) return
       // Every provider's address can be changed, prefilled with the usual one: a decision model is called at
@@ -811,25 +849,26 @@ export default Plugin.define({
         if (path && path.replace(/\/+$/, "") !== defaultPath) pathArgs = ["--path", path]
       }
       let keyEnv: string | undefined = preset.key_env ?? undefined
-      const keySource = preset.id === "opencode" && preset.key === "found" ? "env" : await dialogs.select<string>({ title: "The key", options: [
+      // The environment variable is only used when the person chooses it; a typed key is saved by name, and "No key" sends none.
+      const keySource = preset.key_saved ? "saved" : preset.id === "opencode" && preset.key === "found" ? "env" : await dialogs.select<string>({ title: "The key", options: [
         { title: "Type the key (saved for you)", value: "type", description: "Dridh asks for it without showing it and keeps it in your own settings file" },
         ...(keyEnv ? [{ title: `From the environment variable ${keyEnv}`, value: "env", description: process.env[keyEnv] ? "set in this terminal" : "not set in this terminal" }] : []),
         { title: "From another environment variable…", value: "named", description: "Its name, never the key" },
-        { title: "No key", value: "none", description: "A local server usually needs none" },
+        { title: "No key", value: "none", description: preset.no_key_choice ? "OpenCode SystemOne's free model needs none (requests go to opencode.ai)" : "A local server usually needs none" },
       ] })
       if (!keySource) return
       if (keySource === "named") {
-        const named = (await dialogs.prompt({ title: "Key variable", description: "The NAME of the environment variable that holds the key, never the key.", value: keyEnv ?? "", placeholder: "MY_GATEWAY_KEY" }))?.trim()
+        const named = (await dialogs.prompt({ title: "Name of the environment variable (not the key)", description: "The NAME of the environment variable that holds the key, never the key. To type the key itself, go back and choose \"Type the key\".", value: keyEnv ?? "", placeholder: "MY_GATEWAY_KEY" }))?.trim()
         if (!named) return
         keyEnv = named
       }
-      if (keySource === "type" || keySource === "none") keyEnv = undefined
+      if (keySource === "type" || keySource === "none" || keySource === "saved") keyEnv = undefined
       if (keySource === "type") {
         const code = await onTerminal(`Key for ${preset.id}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", preset.id])
-        if (code === 0) await checkJev()
+        if (code === 0) { ctx.ui.toast.show({ title: "Dridh", message: `Key saved in your Dridh settings for ${preset.id}.`, variant: "success" }); await checkJev() }
       }
       if (keyEnv && !process.env[keyEnv]) ctx.ui.toast.show({ title: "Dridh", message: `${keyEnv} is not set in this terminal. Export it and restart OpenCode, or set the key from /dridh-evaluator.`, variant: "warning" })
-      const base = ["--preset", preset.id, "--base-url", address, ...(keyEnv ? ["--key-env", keyEnv] : []), ...(kind ? ["--kind", kind] : [])]
+      const base = ["--preset", preset.id, "--base-url", address, ...(keyEnv ? ["--key-env", keyEnv] : ["--no-key-env"]), ...(kind ? ["--kind", kind] : [])]
       let model: string | undefined = preset.model ?? undefined
       let listed: Json | undefined
       try { listed = await busyWith("loading models", () => dridhJson(["jev", "models", ...base], root())) } catch (e) { fail(e) }
@@ -2506,6 +2545,8 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-feature" }, run: () => void startFeature() },
         { id: "dridh.jev", title: "Dridh: choose the Jev evaluator", description: "Which provider and model give Jev's advice: pick, test, save",
           group: "Dridh", palette: true, slash: { name: "dridh-evaluator" }, run: () => void chooseEvaluator() },
+        { id: "dridh.jev.key", title: "Dridh: set the Jev key", description: "Save a provider's key in your own settings (hidden prompt), then check it",
+          group: "Dridh", palette: true, slash: { name: "dridh-jev-key" }, run: () => void setJevKey() },
         { id: "dridh.repo.clone", title: "Dridh: clone a missing repository", description: "Into a folder you confirm",
           group: "Dridh", palette: true, slash: { name: "dridh-repo-clone" }, run: () => void cloneRepository() },
         { id: "dridh.research.start", title: "Dridh: start research", description: "Investigate a question with evidence before deciding what to build",

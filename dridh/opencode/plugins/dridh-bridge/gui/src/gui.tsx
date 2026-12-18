@@ -15,7 +15,7 @@ import { createEffect, createSignal } from "solid-js"
 import { readReply } from "./commands.ts"
 import { DridhDesktop } from "./contract.ts"
 import { main } from "./main.ts"
-import { DridhPanel, RESEARCH_TAB, ResearchPanel, type Env } from "./panel.tsx"
+import { DridhPanel, EvaluatorDialog, JevKeyDialog, RESEARCH_TAB, ResearchPanel, type Env } from "./panel.tsx"
 import css from "./styles.css?inline"
 
 const TAB = "dridh"
@@ -106,6 +106,27 @@ export default Plugin.define({
     ctx.add(Command, { id: "open", title: "Dridh: Open panel", description: "Documents, reviews and approvals for this feature", keywords: "dridh review approve design use cases plan", run: open })
     ctx.add(Command, { id: "open-research", title: "Dridh: Open research", description: "Research sessions, dossiers and decisions", keywords: "dridh research dossier evidence",
       run: () => { const session = ctx.sessions.current(); if (session) { setKnown((all) => ({ ...all, [session.directory]: true })); ctx.layout.open(`${ctx.id}:${RESEARCH_TAB}`, session) } } })
+    // The terminal panel's /dridh-evaluator and /dridh-jev-key, as palette commands: they open the SAME dialogs as the
+    // panel's Evaluator section, so there is one key-saving path (the hidden key prompt), not two.
+    const here = () => {
+      const session = ctx.sessions.current()
+      if (!session) ctx.toast.show({ title: "Open a session first", description: "Dridh works on the project of the session you are in.", variant: "default" })
+      return session?.directory
+    }
+    ctx.add(Command, { id: "jev-evaluator", title: "Dridh: Choose the Jev evaluator", description: "Which provider and model give Jev's advice: pick, test, save", keywords: "dridh jev evaluator provider model systemone openrouter free",
+      run: () => {
+        const project = here()
+        if (project) ctx.dialogs.open((dialog) => <EvaluatorDialog env={env} project={project} close={() => dialog.close()} done={async () => undefined} />)
+      } })
+    ctx.add(Command, { id: "jev-key", title: "Dridh: Set the Jev key", description: "Save a provider's key in your own settings (hidden field), then check it", keywords: "dridh jev key api credential",
+      run: async () => {
+        const project = here()
+        if (!project) return
+        const reply = readReply(await desk.read({ project, args: ["ui", "jev"] }).catch(() => "{}"))
+        const names: string[] = reply.ok ? ((reply.data as { providers?: { name: string; base_url?: string }[] }).providers ?? []).filter((p) => p.base_url).map((p) => p.name) : []
+        const provider = names[0] ?? "opencode"  // the evaluator Jev asks first; the panel's Evaluator section sets another provider's key
+        ctx.dialogs.open((dialog) => <JevKeyDialog env={env} project={project} provider={provider} close={() => dialog.close()} done={async () => undefined} />)
+      } })
     return () => clearInterval(timer) // the watcher goes when the plugin does
   },
   main,

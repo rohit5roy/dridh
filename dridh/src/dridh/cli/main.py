@@ -3178,6 +3178,7 @@ def jev_models(
     preset: str | None = typer.Option(None, "--preset", help="Or a provider not saved yet: opencode, openrouter, litellm, ollama or custom."),
     base_url: str | None = typer.Option(None, "--base-url"),
     key_env: str | None = typer.Option(None, "--key-env", help="NAME of the environment variable that holds the key."),
+    no_key_env: bool = typer.Option(False, "--no-key-env", help="Use no environment variable (a saved key, or no key)."),
     contains: str = typer.Option("", "--contains", help="Only models whose name has this text."),
     project: str = PROJECT_OPTION,
 ) -> None:
@@ -3188,7 +3189,7 @@ def jev_models(
 
     if preset:
         try:
-            spec = providers.draft_spec(preset, base_url=base_url, key_env=key_env)
+            spec = providers.draft_spec(preset, base_url=base_url, key_env="" if no_key_env else key_env)
         except ValidationError as exc:
             raise DridhError(ErrorCode.CONFIGURATION_ERROR, "That provider setting is not valid.", details=(providers.describe(exc)[:300],)) from None
     else:
