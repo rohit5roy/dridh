@@ -643,7 +643,7 @@ WORKSPACE_ACTIONS = {"too_old": ("Rebuild the workspace", ["workspace", "recreat
                      "too_new": ("Update Dridh", ["update"])}
 
 
-def workspace_problem_view(project_root: Any) -> dict[str, Any]:
+def workspace_problem_view(project_root: Any, error: Any = None) -> dict[str, Any]:
     """What a panel shows when the workspace cannot be opened: the verdict of ``dridh workspace diagnose`` as the Workspace item,
     with the command that fixes it (run with your typed confirmation). Reads only."""
     from pathlib import Path
@@ -655,7 +655,8 @@ def workspace_problem_view(project_root: Any) -> dict[str, Any]:
     reason = f"{found['verdict']}: {found['why']}"
     item = {"id": "workspace", "label": "Workspace", "state": "attention", "word": STATUS_WORDS["attention"], "reason": reason,
             "action": {"label": label, "command": command}, "checked_at": None}
-    return {"feature": None, "workspace_problem": found,
+    refusal = {"code": error.code.value, "message": error.message, "recovery": error.recovery} if error is not None else None
+    return {"feature": None, "workspace_problem": {**found, "error": refusal},
             "status": {"items": [item], "summary": f"Workspace {STATUS_SYMBOLS['attention']}", "wide": f"Workspace {STATUS_SYMBOLS['attention']} check",
                        "symbols": STATUS_SYMBOLS, "words": STATUS_WORDS, "rule": STATUS_RULE, "legend": []}}
 

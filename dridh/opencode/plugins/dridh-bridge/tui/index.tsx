@@ -211,6 +211,10 @@ export default Plugin.define({
         if (snapshot.state === undefined && snapshot.error !== undefined) throw snapshot.error
         const next = snapshot.state
         if (folder !== root()) return  // moved again while reading: the next refresh reads the new folder
+        if (next?.workspace_problem?.error) {  // the workspace cannot be opened: Dridh's own message on the status line, and the verdict with its fix in the Workspace item
+          setState(next); setUnset(false); setError(next.workspace_problem.error.message)
+          return
+        }
         const action = next?.human_action ? `${next.feature?.slug}:${next.human_action.kind}:${next.human_action.text}` : undefined
         if (lastAction !== undefined && action && action !== lastAction && next.human_action.kind !== "wait" && Date.now() > quietUntil) {
           ctx.ui.toast.show({ title: "Dridh needs you", message: next.human_action.text, variant: "warning", duration: 8000 })

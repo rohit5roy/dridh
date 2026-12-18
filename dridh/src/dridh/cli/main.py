@@ -2861,7 +2861,7 @@ def ui_state(feature: str | None = typer.Option(None, "--feature"),
     except DridhError as exc:  # a workspace that cannot be opened is shown as a status the person can act on, not an error
         if exc.code not in (ErrorCode.WORKSPACE_ROOT_MISMATCH, ErrorCode.STATE_CORRUPT, ErrorCode.SCHEMA_UNSUPPORTED):
             raise
-        document = workspace_problem_view(_project(project))
+        document = workspace_problem_view(_project(project), exc)
     typer.echo(dump(document))
 
 
