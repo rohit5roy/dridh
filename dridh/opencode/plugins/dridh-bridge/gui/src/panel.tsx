@@ -10,6 +10,7 @@ import { readingHint, readingKey } from "./reading-keys.ts"
 import { statusAction } from "./status-actions.ts"
 import type { IpcClient, MountedSession, Persisted, SessionScreen, SetupContext } from "@opencode/plugin/gui"
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js"
+import { createStore, reconcile } from "solid-js/store"
 import { besideAnchor, type Challenge, type Failure, failure, isRepositoryUrl, readReply } from "./commands.ts"
 import type { DridhDesktop } from "./contract.ts"
 
@@ -66,7 +67,11 @@ function Problem(props: { error: Failure }) {
 
 /** The state of the session's folder, from the app's shared reader (see main.ts), now and every 1.5 seconds while the panel is open. */
 function useDridhState(env: Env, project: () => string) {
-  const [state, setState] = createSignal<Json>()
+  // A store, reconciled: a new state updates only the values that changed, so the page's elements (buttons, cards) stay the same
+  // elements while a run changes the state every few seconds. A fresh object each time rebuilt the page under the person's mouse.
+  const [held, setHeld] = createStore<{ data?: Json }>({})
+  const state = (): Json | undefined => held.data
+  const setState = (next: Json | undefined) => { if (next === undefined) setHeld("data", undefined); else setHeld("data", reconcile(next, { merge: true })) }
   const [error, setError] = createSignal<Failure>()
   const [loading, setLoading] = createSignal(true)
   let alive = true
