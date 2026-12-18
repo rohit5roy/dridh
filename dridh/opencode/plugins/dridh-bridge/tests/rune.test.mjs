@@ -68,3 +68,27 @@ test("the plugin folder declares what it needs and nothing else", () => {
   assert.match(toml, /capabilities = \["process"\]/)
   assert.match(toml, /^id = "dridh"/m)
 })
+
+test("the reader refreshes when only the database or its write-ahead log changed, the stamp untouched", async () => {
+  const { mkdtemp, mkdir, writeFile, utimes, stat, readFile } = await import("node:fs/promises")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const project = await mkdtemp(join(tmpdir(), "dridh-rune-"))
+  const folder = join(project, ".opencode", "dridh")
+  await mkdir(join(folder, "state"), { recursive: true })
+  for (const file of ["stamp", "state/dridh.sqlite", "state/dridh.sqlite-wal"]) await writeFile(join(folder, file), "1")
+  const readText = async (path) => ({ text: await readFile(path, "utf8") })
+  const statOf = async (path) => ({ modified: (await stat(path)).mtimeMs })
+  let reads = 0
+  const reader = createReader({ readState: async () => ++reads, readStamp: () => model.compositeStamp(project, readText, statOf) })
+  await reader.tick(); await reader.tick()
+  assert.equal(reads, 1) // nothing changed: one read
+  const later = new Date(Date.now() + 5000)
+  await utimes(join(folder, "state", "dridh.sqlite-wal"), later, later) // a write that skipped the stamp
+  await reader.tick()
+  assert.equal(reads, 2)
+  const later2 = new Date(Date.now() + 9000)
+  await utimes(join(folder, "state", "dridh.sqlite"), later2, later2)
+  await reader.tick()
+  assert.equal(reads, 3)
+})

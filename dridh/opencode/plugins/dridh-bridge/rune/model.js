@@ -87,4 +87,22 @@ function parseHelperLine(line) {
     try { const event = JSON.parse(line); return event && typeof event.event === "string" ? event : undefined; } catch (_e) { return undefined; }
 }
 
-module.exports = { SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };
+/** The files whose change means Dridh's state moved, relative to a project: the stamp, OpenCode's live MCP list, and the state
+ *  database with its write-ahead log (a write that skipped the stamp still shows). The paths are the workspace layout's
+ *  (tests/unit/test_watched_paths.py holds every reader to them). */
+const WATCHED = {
+    stamp: ".opencode/dridh/stamp",
+    mcp: ".opencode/dridh/mcp-live.json",
+    database: ".opencode/dridh/state/dridh.sqlite",
+    wal: ".opencode/dridh/state/dridh.sqlite-wal",
+};
+
+/** One value that changes when any watched file does. `readText(path)` gives {text}, `stat(path)` gives {modified} or throws. */
+async function compositeStamp(project, readText, stat) {
+    const when = async (relative) => { try { return (await stat(`${project}/${relative}`)).modified; } catch (_e) { return ""; } };
+    const stamp = await readText(`${project}/${WATCHED.stamp}`).catch(() => ({ text: "" }));
+    const [mcp, database, wal] = await Promise.all([when(WATCHED.mcp), when(WATCHED.database), when(WATCHED.wal)]);
+    return [String((stamp && stamp.text) || "").trim(), mcp, database, wal].join("|");
+}
+
+module.exports = { WATCHED, compositeStamp, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };

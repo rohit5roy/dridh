@@ -51,12 +51,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     if (!reply.ok) throw Object.assign(new Error(reply.error.message), { reply });
                     return reply.data;
                 },
-                readStamp: async () => {
-                    const stamp = await Workspace.ReadFileAsync(`${project}/.opencode/dridh/stamp`);
-                    const mcp = await Workspace.StatAsync(`${project}/.opencode/dridh/mcp-live.json`).catch(() => undefined);
-                    const db = await Workspace.StatAsync(`${project}/.opencode/dridh/state.db-wal`).catch(() => undefined);
-                    return [stamp.text || "", mcp && mcp.modified, db && db.modified].join("|");
-                },
+                readStamp: () => model.compositeStamp(project, (path) => Workspace.ReadFileAsync(path), (path) => Workspace.StatAsync(path)),
             });
             readers.set(project, reader);
         }

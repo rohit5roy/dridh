@@ -640,7 +640,11 @@ STATUS_RULE = ("off: optional and not used · attention: something a feature nee
 
 WORKSPACE_ACTIONS = {"too_old": ("Rebuild the workspace", ["workspace", "recreate"]), "corrupt_descriptor": ("Rebuild the workspace", ["workspace", "recreate"]),
                      "corrupt_database": ("Rebuild the workspace", ["workspace", "recreate"]), "root_mismatch": ("Move the workspace here", ["workspace", "relocate"]),
-                     "too_new": ("Update Dridh", ["update"])}
+                     # No button: updating Dridh is not something a panel runs (it replaces the program that runs the panel), so
+                     # the reason says how, in words that fit every way Dridh is installed.
+                     "too_new": None}
+UPDATE_STEPS = ("Update Dridh in a terminal with `dridh update` (or reinstall it the way you installed it), then reopen OpenCode. "
+                "This workspace is not changed in the meantime.")
 
 
 def workspace_problem_view(project_root: Any, error: Any = None) -> dict[str, Any]:
@@ -651,10 +655,14 @@ def workspace_problem_view(project_root: Any, error: Any = None) -> dict[str, An
     from dridh.workspace import repair
 
     found = repair.diagnose(Path(project_root))
-    label, command = WORKSPACE_ACTIONS.get(found["verdict"], ("Check the workspace", ["workspace", "diagnose"]))
+    chosen = WORKSPACE_ACTIONS.get(found["verdict"])
     reason = f"{found['verdict']}: {found['why']}"
+    if found["verdict"] == "too_new":
+        reason += f" {UPDATE_STEPS}"
+    elif chosen is None:
+        reason += " Run `dridh workspace diagnose` in a terminal for details."
     item = {"id": "workspace", "label": "Workspace", "state": "attention", "word": STATUS_WORDS["attention"], "reason": reason,
-            "action": {"label": label, "command": command}, "checked_at": None}
+            "action": {"label": chosen[0], "command": chosen[1]} if chosen else None, "checked_at": None}
     refusal = {"code": error.code.value, "message": error.message, "recovery": error.recovery} if error is not None else None
     return {"feature": None, "workspace_problem": {**found, "error": refusal},
             "status": {"items": [item], "summary": f"Workspace {STATUS_SYMBOLS['attention']}", "wide": f"Workspace {STATUS_SYMBOLS['attention']} check",
