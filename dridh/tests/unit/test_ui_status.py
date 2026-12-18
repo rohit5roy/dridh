@@ -84,12 +84,12 @@ def test_jev_missing_a_key_says_which_variable_and_offers_it(tmp_path: Path, mon
     settings = tmp_path / "config" / "dridh" / "dridh.yaml"
     settings.parent.mkdir(parents=True)
     settings.write_text("jev:\n  providers:\n    - name: opencode\n      kind: systemone\n      base_url: https://opencode.ai\n"
-                        "      model: jev-1.13-free\n      key_env: OPENCODE_PROVIDER_CREDENTIAL\n")
+                        "      model: jev-1.13\n      key_env: OPENCODE_PROVIDER_CREDENTIAL\n")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv("OPENCODE_PROVIDER_CREDENTIAL", raising=False)
     items = _items(info)
     assert items["jev"]["state"] == "attention"
-    assert "OPENCODE_PROVIDER_CREDENTIAL" in items["jev"]["reason"]
+    assert "needs a key" in items["jev"]["reason"] and "dridh jev key opencode" in items["jev"]["reason"]
     assert items["jev"]["action"] == {"label": "Set the key", "command": ["jev", "key", "opencode"]}
 
 

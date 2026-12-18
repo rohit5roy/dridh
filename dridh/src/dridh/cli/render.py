@@ -173,8 +173,8 @@ def _repositories(doc: dict[str, Any]) -> list[str]:
 def _jev_status(doc: dict[str, Any]) -> list[str]:
     lines = ["Jev, the advisory evaluator. The first provider that answers is used; if none does, a fixed fallback is."]
     for item in doc["providers"]:
-        key = {"found": "key found", "missing": f"key missing ({item.get('key_env') or 'OPENCODE_PROVIDER_CREDENTIAL'})", "not_needed": "no key needed"}[item["key"]]
-        health = item.get("last") or "not used yet"
+        key = item.get("key_label") or {"found": "key found", "missing": "key missing", "not_needed": "no key needed"}.get(item["key"], item["key"])
+        health = f"{item.get('check') or 'not run'} (check)" if item.get("check") else (item.get("last") or "not used yet")
         lines.append(f"  {item['priority']}. {item['name']:<12} {item['kind']:<18} {item['model']:<28} {key:<34} last: {health}")
         if item.get("base_url"):
             lines.append(f"     {item['base_url']}")
@@ -239,7 +239,7 @@ def _jev_first_run(doc: dict[str, Any]) -> list[str]:
     lines = [doc.get("detail") or "Jev is not set up."]
     for item in doc.get("found") or []:
         lines.append(f"  found: {item['label']} ({item['why']})")
-    lines.append("Choose where Jev's advice comes from: `dridh jev setup`, /dridh-evaluator in OpenCode, or Evaluator (Jev) → "
+    lines.append("Choose where Jev's advice comes from: `dridh jev setup`, /dridh-evaluator in the terminal panel, or Evaluator (Jev) → "
                  "Change… in the desktop app. Until then reviews use the fixed fallback.")
     return lines
 

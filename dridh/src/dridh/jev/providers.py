@@ -63,20 +63,73 @@ UNREACHABLE_AFTER = 3  # consecutive evaluations the first provider failed befor
 # listed live from the provider. Nothing here is sent anywhere until a person chooses it and saves.
 PRESETS: dict[str, dict[str, Any]] = {
     "opencode": {"label": "OpenCode SystemOne", "kind": "systemone", "base_url": DEFAULT_BASE_URL, "model": DEFAULT_MODEL,
-                 "key_env": "OPENCODE_PROVIDER_CREDENTIAL", "needs_key": True,
+                 "key_env": "OPENCODE_PROVIDER_CREDENTIAL",
                  "about": "Typed answers with real probabilities. The model Dridh's thresholds were tuned on."},
     "openrouter": {"label": "OpenRouter", "kind": "openai_compatible", "base_url": "https://openrouter.ai/api/v1", "model": None,
-                   "key_env": "OPENROUTER_API_KEY", "needs_key": True, "about": "Any model OpenRouter offers."},
+                   "key_env": "OPENROUTER_API_KEY", "about": "Any model OpenRouter offers."},
     # A gateway can front a decision model (SystemOne) as well as chat models: the decision path is tried first.
     "litellm": {"label": "LiteLLM proxy", "kind": "auto", "base_url": "http://localhost:4000", "model": None,
-                "key_env": "LITELLM_API_KEY", "needs_key": False,
+                "key_env": "LITELLM_API_KEY",
                 "about": "Your own gateway in front of many providers. Dridh tries the SystemOne decision path first."},
     "ollama": {"label": "Ollama or another local server", "kind": "openai_compatible", "base_url": "http://localhost:11434/v1",
-               "model": None, "key_env": None, "needs_key": False, "about": "Runs on this machine; nothing leaves it."},
+               "model": None, "key_env": None, "about": "Runs on this machine; nothing leaves it."},
     "custom": {"label": "Another address (decision or chat model)", "kind": "auto", "base_url": "", "model": None,
-               "key_env": None, "needs_key": False,
+               "key_env": None,
                "about": "Any decision-model server, or any server that speaks the chat-completions API. Dridh tests which it is."},
 }
+
+# Whether a preset's models need a key: ONE table, read by every status, check and dialog. ``default`` is for models not
+# listed; ``optional_suffixes`` are model-name endings that work with no key (SystemOne's free model answers without one
+# and refuses a key that is wrong). "required": no call without a key; "optional": a key may be given, none is fine.
+KEY_POLICY: dict[str, dict[str, Any]] = {
+    "opencode": {"default": "required", "optional_suffixes": ("-free",)},
+    "openrouter": {"default": "required", "optional_suffixes": ()},
+    "litellm": {"default": "optional", "optional_suffixes": ()},
+    "ollama": {"default": "optional", "optional_suffixes": ()},
+    "custom": {"default": "optional", "optional_suffixes": ()},
+}
+OPENCODE_HOSTS = ("opencode.ai",)
+
+
+def preset_of(name: str, base_url: str | None, builtin: bool = False) -> str:
+    """Which preset's key policy applies: the built-in provider and anything on opencode.ai is OpenCode SystemOne; a
+    provider named like a preset follows that preset; anything else is a custom address."""
+    from urllib.parse import urlsplit
+
+    if builtin:
+        return "opencode"
+    host = (urlsplit(base_url or "").hostname or "").lower()
+    if any(host == known or host.endswith(f".{known}") for known in OPENCODE_HOSTS):
+        return "opencode"
+    return name if name in KEY_POLICY else "custom"
+
+
+def key_requirement(preset: str, model: str | None) -> str:
+    """``required`` or ``optional`` for this model under this preset's policy."""
+    policy = KEY_POLICY.get(preset, KEY_POLICY["custom"])
+    if model and any(model.endswith(suffix) for suffix in policy["optional_suffixes"]):
+        return "optional"
+    return str(policy["default"])
+
+
+@dataclass(frozen=True)
+class ResolvedKey:
+    """A key and where it came from. ``source`` is ``reference`` (an explicit {env:}/{file:} or key in dridh.yaml),
+    ``saved`` (the person's own settings file), ``env:NAME`` or ``none``. ``value`` never leaves this process: it is not
+    in any status, log or message; only ``source`` is shown."""
+
+    value: str | None
+    source: str
+
+    def __repr__(self) -> str:  # a repr in a log or traceback must not show the key
+        return f"ResolvedKey(source={self.source!r})"
+
+
+SOURCE_WORDS = {"reference": "set in dridh.yaml", "saved": "saved in your Dridh settings", "none": "no key"}
+
+
+def source_words(source: str) -> str:
+    return f"from {source[4:]}" if source.startswith("env:") else SOURCE_WORDS.get(source, source)
 
 
 @dataclass(frozen=True)
@@ -92,22 +145,49 @@ class ProviderSpec:
     key_from: str | None = None  # where the key reference was found: "project", "user" or None
     refused: str | None = None  # why the key is not used (a key itself in a file Git tracks)
     path: str | None = None  # where a decision model answers under base_url; None is SystemOne's path
+    key_saved: bool = False  # api_key_ref is the key the person saved for this provider name (jev.keys)
 
     def to_config(self) -> JevProviderConfig:
         key_env = self.key_env
         if self.builtin and key_env is None:  # writing the default into dridh.yaml keeps its key: name the variable that holds it
-            key_env = next((name for name in BUILTIN_KEY_ENVS if os.environ.get(name)), "OPENCODE_PROVIDER_CREDENTIAL")
+            source = self.resolve_key().source
+            key_env = source[4:] if source.startswith("env:") else None  # a saved key or no key needs no variable
         project_key = self.api_key_ref if self.key_from == "project" else None
         return JevProviderConfig(name=self.name, kind=self.kind, base_url=self.base_url or "", model=self.model,
                                  path=self.path if self.kind == "systemone" else None, key_env=key_env, api_key=project_key, timeout_seconds=self.timeout_seconds)
 
-    def api_key(self) -> str | None:
+    def resolve_key(self) -> ResolvedKey:
+        """THE credential resolver: every status, check, probe, health line and request reads a key only here. Order: the
+        provider's explicit reference, the key saved under its name, its key_env (the built-in one: BUILTIN_KEY_ENVS), none."""
         if self.refused:
-            return None
+            return ResolvedKey(None, "none")
         if self.api_key_ref:
-            return resolve_secret(self.api_key_ref)
+            value = resolve_secret(self.api_key_ref)
+            if value:
+                return ResolvedKey(value, "saved" if self.key_saved else "reference")
         names = BUILTIN_KEY_ENVS if self.builtin else ((self.key_env,) if self.key_env else ())
-        return next((os.environ[name] for name in names if os.environ.get(name)), None)
+        for name in names:
+            if os.environ.get(name):
+                return ResolvedKey(os.environ[name], f"env:{name}")
+        return ResolvedKey(None, "none")
+
+    def api_key(self) -> str | None:
+        return self.resolve_key().value
+
+    @property
+    def chosen(self) -> bool:
+        """Whether the person has made this provider the evaluator. A configured provider is chosen. The built-in default is
+        chosen only by a key they gave it or an address they set (DRIDH_JEV_URL): with neither, nothing from a project is
+        sent to opencode.ai until they choose it, though a connection test with sample text may still try it."""
+        return not self.builtin or bool(self.api_key()) or bool(os.environ.get("DRIDH_JEV_URL"))
+
+    @property
+    def preset(self) -> str:
+        return preset_of(self.name, self.base_url, self.builtin)
+
+    @property
+    def key_requirement(self) -> str:
+        return key_requirement(self.preset, self.model)
 
     @property
     def local(self) -> bool:
@@ -116,33 +196,31 @@ class ProviderSpec:
         return (urlsplit(self.base_url or "").hostname or "") in LOOPBACK_HOSTS
 
     def key_status(self) -> str:
-        """found | missing | optional (a local server: a key is not required) | not_needed | refused."""
+        """found | missing | optional (no key given, none required) | not_needed | refused."""
         if self.refused:
             return "refused"
-        named = self.builtin or self.key_env or self.api_key_ref
-        if not named:
-            return "not_needed"
         if self.api_key():
             return "found"
+        if self.key_requirement == "required" and self.preset in ("opencode", "openrouter"):
+            return "missing"
+        if self.key_requirement == "optional" and self.preset == "opencode":
+            return "optional"
+        named = self.key_env or self.api_key_ref
+        if not named:
+            return "not_needed"
         return "optional" if self.local else "missing"
 
     def key_hint(self) -> str:
         """Where the key comes from, in words, never the key."""
         if self.refused:
             return self.refused
-        kind = secret_kind(self.api_key_ref)
-        where = {"project": "dridh.yaml", "user": str(user_config_path())}.get(self.key_from or "", "")
-        if kind == "env":
-            return f"from the environment variable {self.api_key_ref[5:-1]} ({where})"
-        if kind == "file":
-            return f"from the file {self.api_key_ref[6:-1]} ({where})"
-        if kind == "literal":
-            return f"saved in {where}"
-        if self.key_env:
-            return f"from the environment variable {self.key_env}"
-        if self.builtin:
-            return "from DRIDH_JEV_API_KEY or OPENCODE_PROVIDER_CREDENTIAL"
-        return "no key"
+        source = self.resolve_key().source
+        if source != "none":
+            return f"key: {source_words(source)}"
+        if self.key_requirement == "optional" and self.preset == "opencode":
+            return "no key needed for this model"
+        names = BUILTIN_KEY_ENVS if self.builtin else ((self.key_env,) if self.key_env else ())
+        return ("no key found; set it with `dridh jev key " + self.name + "`" + (f" or the variable {names[0]}" if names else ""))
 
     @property
     def kind_label(self) -> str:
@@ -156,6 +234,7 @@ class ProviderSpec:
     def public(self) -> dict[str, Any]:
         return {"name": self.name, "kind": self.kind, "kind_label": self.kind_label, "base_url": self.base_url,
                 "path": (self.path or ENDPOINT_PATH) if self.kind in ("systemone", "auto") else None, "endpoint": self.endpoint(), "model": self.model, "key_env": self.key_env, "key": self.key_status(),
+                "key_source": self.resolve_key().source, "key_requirement": self.key_requirement,
                 "key_hint": self.key_hint(), "builtin": self.builtin, "advice_only": self.kind == "openai_compatible"}
 
 
@@ -197,17 +276,23 @@ LITERAL_IN_GIT = ("A key itself is not used from dridh.yaml while Git tracks tha
 
 
 def preset_list() -> list[dict[str, Any]]:
-    """The choices a picker shows, each with whether its key variable is set here (never the key)."""
+    """The choices a picker shows, each with whether a key is saved or set here (never the key) and whether the
+    preset's default model needs one."""
+    saved = load_user_config().jev.keys
     out = []
     for preset_id, preset in PRESETS.items():
         key_env = preset["key_env"]
-        key = "not_needed" if not key_env else ("found" if os.environ.get(key_env) else "missing")
+        names = BUILTIN_KEY_ENVS if preset_id == "opencode" else ((key_env,) if key_env else ())
+        holder = next((name for name in names if os.environ.get(name)), None)
         if preset_id == "opencode":  # the name that holds a key here, so the picker proposes the one that works
-            key_env = next((name for name in BUILTIN_KEY_ENVS if os.environ.get(name)), key_env)
-            key = "found" if os.environ.get(key_env) else "missing"
+            key_env = holder or key_env
+        requirement = key_requirement(preset_id, preset["model"])
+        key = ("found" if (saved.get(preset_id) or holder) else "optional" if preset_id == "opencode" and requirement == "optional"
+               else "not_needed" if not key_env else "missing")
         out.append({"id": preset_id, "label": preset["label"], "kind": preset["kind"], "base_url": preset["base_url"],
                     "path": ENDPOINT_PATH if preset["kind"] in ("systemone", "auto") else None, "model": preset["model"],
-                    "key_env": key_env, "key": key, "about": preset["about"]})
+                    "key_env": key_env, "key": key, "key_saved": bool(saved.get(preset_id)), "key_requirement": requirement,
+                    "no_key_choice": preset_id == "opencode", "about": preset["about"]})
     return out
 
 
@@ -231,18 +316,19 @@ def draft_spec(preset: str, *, base_url: str | None = None, model: str | None = 
         raise DridhError(ErrorCode.VALIDATION_FAILED, "A custom provider needs an address.")
     config = JevProviderConfig(name=name or preset, kind="systemone" if chosen_kind == "auto" else chosen_kind, base_url=address,
                                path=path, model=model or chosen["model"] or "pending",
-                               key_env=key_env if key_env is not None else chosen["key_env"])
+                               key_env=(key_env or None) if key_env is not None else chosen["key_env"])
     return ProviderSpec(config.name, chosen_kind, config.base_url, config.model, config.key_env, config.timeout_seconds, path=config.path)
 
 
 def builtin_spec() -> ProviderSpec:
-    """OpenCode SystemOne as configured today: DRIDH_JEV_URL, DRIDH_JEV_PATH, DRIDH_JEV_MODEL, and a key from BUILTIN_KEY_ENVS."""
-    url = os.environ.get("DRIDH_JEV_URL")
-    has_key = any(os.environ.get(name) for name in BUILTIN_KEY_ENVS)
-    base = url or (DEFAULT_BASE_URL if has_key else None)
-    return ProviderSpec(DEFAULT_PROVIDER_NAME, "systemone", base.rstrip("/") if base else None,
+    """OpenCode SystemOne as configured today: DRIDH_JEV_URL, DRIDH_JEV_PATH, DRIDH_JEV_MODEL. It always has its address;
+    whether it has a key is the resolver's business (a free model needs none, so it is on with no key)."""
+    url = os.environ.get("DRIDH_JEV_URL") or DEFAULT_BASE_URL
+    saved = load_user_config().jev.keys.get(DEFAULT_PROVIDER_NAME)
+    return ProviderSpec(DEFAULT_PROVIDER_NAME, "systemone", url.rstrip("/"),
                         os.environ.get("DRIDH_JEV_MODEL") or DEFAULT_MODEL, None, None, builtin=True,
-                        path=decision_path(os.environ.get("DRIDH_JEV_PATH")))
+                        path=decision_path(os.environ.get("DRIDH_JEV_PATH")), api_key_ref=saved,
+                        key_from="user" if saved else None, key_saved=bool(saved))
 
 
 def specs(workspace: WorkspaceInfo) -> list[ProviderSpec]:
@@ -267,19 +353,24 @@ def specs(workspace: WorkspaceInfo) -> list[ProviderSpec]:
             tracked = tracked_by_git(path) if tracked is None else tracked
             if tracked:
                 refused = LITERAL_IN_GIT.format(user=user_config_path(), name=p.name)
-        if not ref and not p.key_env and p.name in user.keys:
-            ref, key_from = user.keys[p.name], "user"
+        saved = False
+        if not ref and p.name in user.keys:  # the key the person saved for this provider, whatever key_env says
+            ref, key_from, saved = user.keys[p.name], "user", True
         out.append(ProviderSpec(p.name, p.kind, p.base_url, p.model, p.key_env, p.timeout_seconds, path=p.path, api_key_ref=ref,
-                                key_from=key_from, refused=refused))
+                                key_from=key_from, refused=refused, key_saved=saved))
     return out
 
 
-def client_for(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None) -> JevClient:
-    if spec.builtin:
-        return JevClient(base_url=spec.base_url or "", model=spec.model, opener=opener, name=spec.name, path=spec.path)
+def client_for(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None, evaluating: bool = False) -> JevClient:
+    """The client for a provider. With ``evaluating`` (a real evaluation, not a connection test) a provider the person has
+    not chosen stays off."""
+    if evaluating and not spec.chosen:
+        return JevClient(base_url="", model=spec.model, name=spec.name, api_key="")
     kind = "systemone" if spec.kind == "auto" else spec.kind
-    return JevClient(base_url=spec.base_url or "", model=spec.model, api_key=spec.api_key() or "", timeout_seconds=spec.timeout_seconds,
-                     opener=opener, kind=kind, name=spec.name, path=spec.path if kind == "systemone" else None)
+    resolved = spec.resolve_key()  # an empty key sends no Authorization header at all
+    return JevClient(base_url=spec.base_url or "", model=spec.model, api_key=resolved.value or "", timeout_seconds=spec.timeout_seconds,
+                     opener=opener, kind=kind, name=spec.name, path=spec.path if kind == "systemone" else None,
+                     key_source=resolved.source)
 
 
 class JevChain:
@@ -322,7 +413,7 @@ class JevChain:
 
 
 def build_chain(workspace: WorkspaceInfo, *, opener: Callable[..., Any] | None = None) -> JevChain:
-    return JevChain([client_for(spec, opener=opener) for spec in specs(workspace)])
+    return JevChain([client_for(spec, opener=opener, evaluating=True) for spec in specs(workspace)])
 
 
 # --- reading the provider: models and a connection test -------------------------------------------------------------
@@ -382,9 +473,6 @@ def probe(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None, timeo
     """One real round trip with sample text only. Never raises; says what happened in words a person can act on.
     ``timeout`` caps each attempt (a health check should not wait the full default)."""
     started = time.monotonic()
-    if not spec.base_url and spec.builtin:  # the built-in SystemOne has its address; what it lacks is a key
-        return {"ok": False, "status": "KEY_MISSING", "latency_ms": 0,
-                "detail": f"OpenCode SystemOne needs a key: set one of {', '.join(BUILTIN_KEY_ENVS)}.", **spec.public()}
     if not spec.base_url:
         return {"ok": False, "status": "NOT_CONFIGURED", "latency_ms": 0, "detail": "No address is set for this provider.", **spec.public()}
     key = spec.key_status()
@@ -392,7 +480,8 @@ def probe(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None, timeo
         return {"ok": False, "status": "KEY_REFUSED", "latency_ms": 0, "detail": spec.refused, **spec.public()}
     if key == "missing":
         return {"ok": False, "status": "KEY_MISSING", "latency_ms": 0,
-                "detail": f"The key is not set ({spec.key_hint()}). Set it with `dridh jev key {spec.name}` or in the panel.",
+                "detail": f"{spec.model} needs a key and none was found ({spec.key_hint()}). Save one with `dridh jev key {spec.name}`, "
+                          "use the panel's Set key…, or choose a free model, which needs none.",
                 **spec.public()}
     if spec.kind == "auto":  # a decision model is tried first; a chat model only when the decision API does not answer
         tried = []
@@ -449,7 +538,7 @@ def _save(workspace: WorkspaceInfo, providers: list[JevProviderConfig]) -> None:
 def _current(workspace: WorkspaceInfo) -> list[JevProviderConfig]:
     out = []
     for spec in specs(workspace):
-        if not spec.base_url:
+        if not spec.base_url or not spec.chosen:
             continue
         try:
             out.append(spec.to_config())
@@ -520,17 +609,81 @@ def recent_health(workspace: WorkspaceInfo, provider: str, limit: int = UNREACHA
     return [row[0] for row in rows]
 
 
+def recent_error(workspace: WorkspaceInfo, provider: str) -> str | None:
+    """The error code of the provider's latest recorded answer (None when it answered or nothing was recorded)."""
+    from dridh.state.store import StateStore
+
+    try:
+        with StateStore(workspace.state_db, workspace.workspace_id) as store:
+            row = store.read().execute(
+                "SELECT error_code FROM jev_provider_health WHERE workspace_id=? AND provider=? ORDER BY checked_at DESC, rowid DESC LIMIT 1",
+                (workspace.workspace_id, provider)).fetchone()
+    except Exception:  # noqa: BLE001 - status must never break a panel
+        return None
+    return row[0] if row else None
+
+
+def record_probe(workspace: WorkspaceInfo, spec: ProviderSpec, result: dict[str, Any]) -> None:
+    """Record a connection test in the provider's health, so status shows "ok" after a pass and a refused key after a 401.
+    Records the status and error code only: no key, no text from the service."""
+    import uuid
+
+    from dridh.state.execution import JevRepository
+    from dridh.state.store import StateStore
+
+    ok = bool(result.get("ok"))
+    code = None if ok else str(result.get("status") or "PROVIDER_FAILURE")
+    health = "HEALTHY" if ok else ("UNAVAILABLE" if code in ("UNAVAILABLE", "TIMEOUT", "QUOTA_EXHAUSTED") else "DEGRADED")
+    try:
+        with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as conn:
+            JevRepository(conn, workspace.workspace_id).provider_health(
+                health_id=str(uuid.uuid4()), provider=spec.name, model=spec.model, status=health,
+                latency_ms=int(result.get("latency_ms") or 0) or None, error_code=code, metadata={"source": "check"})
+    except Exception:  # noqa: BLE001 - a status record must never fail a check
+        return
+
+
+def key_label(item: dict[str, Any]) -> str:
+    """One line about the key for a status row, in words (never the key): shared by the CLI and both panels' data."""
+    state = item.get("key")
+    source = item.get("key_source") or "none"
+    if state == "found":
+        return f"key: {source_words(source)}"
+    if state == "needs_key":
+        return "the proxy needs a key" if item.get("kind") != "systemone" or item.get("preset") != "opencode" else "needs a key"
+    if state == "optional":
+        return item.get("key_note") or "no key needed"
+    if state == "missing":
+        return "key missing"
+    if state == "refused":
+        return "key refused"
+    return "no key needed"
+
+
 def status(workspace: WorkspaceInfo) -> dict[str, Any]:
     """The priority list with each provider's key state and recent health, and whether the person should be asked to choose."""
     listed = specs(workspace)
     providers = []
     for index, spec in enumerate(listed):
         health = recent_health(workspace, spec.name)
-        providers.append({**spec.public(), "priority": index + 1,
-                          "last": health[0] if health else None,
-                          "unreachable": bool(spec.base_url) and len(health) >= UNREACHABLE_AFTER and all(item != "HEALTHY" for item in health)})
+        entry = {**spec.public(), "priority": index + 1, "last": health[0] if health else None, "preset": spec.preset}
+        error = recent_error(workspace, spec.name)
+        entry["last_error"] = error
+        if error == "KEY_REFUSED" and entry["key"] in ("optional", "not_needed", "missing", "found"):
+            # the service itself said so: a local address is not "optional" any more
+            entry["key"] = "needs_key" if entry["key"] != "found" else "found"
+            entry["key_note"] = "the proxy needs a key; use Set key…" if entry["key"] == "needs_key" else "the service refused this key"
+        elif entry["key"] == "optional" and spec.local and spec.preset != "opencode":
+            entry["key_note"] = "optional until tested"
+        elif entry["key"] == "optional":
+            entry["key_note"] = "no key needed for this model"
+        entry["key_label"] = key_label(entry)
+        entry["check"] = ("not run" if not health else "passed" if health[0] == "HEALTHY" else "refused" if error == "KEY_REFUSED"
+                          else "unreachable" if health[0] == "UNAVAILABLE" else "failed")
+        providers.append({**entry,
+                          "unreachable": bool(spec.base_url) and spec.chosen and len(health) >= UNREACHABLE_AFTER and all(item != "HEALTHY" for item in health)})
     first = providers[0]
-    configured = first["base_url"] is not None
+    configured = first["base_url"] is not None and listed[0].chosen
     covered = any(p["last"] == "HEALTHY" for p in providers[1:])
     return {"providers": providers, "active": first["name"], "model": first["model"], "configured": configured,
             "needs_choice": bool(first["unreachable"]), "covered_by_fallback": bool(first["unreachable"]) and covered,
@@ -547,13 +700,20 @@ LOCAL_SERVERS = {"ollama": "http://127.0.0.1:11434/v1", "litellm": "http://127.0
 DETECT_TIMEOUT_SECONDS = 1.5
 
 
+FREE_CHOICE_LABEL = "OpenCode SystemOne, free model, no key"
+FREE_CHOICE_WHY = "requests go to opencode.ai; no key is needed"
+
+
 def detect(*, opener: Callable[..., Any] | None = None) -> list[dict[str, Any]]:
     """What could answer Jev here, without asking anything of the person: a key already in the environment, or a local
     model server already running. Reads names and addresses only; no key is shown or sent anywhere but its provider."""
     found: list[dict[str, Any]] = []
-    if any(os.environ.get(name) for name in BUILTIN_KEY_ENVS):
+    if any(os.environ.get(name) for name in BUILTIN_KEY_ENVS) or load_user_config().jev.keys.get("opencode"):
         found.append({"preset": "opencode", "label": PRESETS["opencode"]["label"], "why": "a SystemOne key is set",
                       "ready": True})
+    else:  # the free model needs no key; it is offered, never chosen for the person (requests go to opencode.ai)
+        found.append({"preset": "opencode", "label": FREE_CHOICE_LABEL, "why": FREE_CHOICE_WHY, "ready": False, "free": True,
+                      "model": DEFAULT_MODEL})
     if os.environ.get("OPENROUTER_API_KEY"):
         found.append({"preset": "openrouter", "label": PRESETS["openrouter"]["label"], "why": "OPENROUTER_API_KEY is set",
                       "ready": False})
@@ -595,7 +755,7 @@ def first_run(workspace: WorkspaceInfo, *, opener: Callable[..., Any] | None = N
             pass
     found = detect(opener=opener)
     tried: list[str] = []
-    if any(item["preset"] == "opencode" for item in found):
+    if any(item["preset"] == "opencode" and item.get("ready") for item in found):  # only with a key the person already has
         spec = builtin_spec()
         result = probe(spec, opener=opener)
         if result["ok"]:
@@ -605,9 +765,12 @@ def first_run(workspace: WorkspaceInfo, *, opener: Callable[..., Any] | None = N
             record.write_text(json.dumps(outcome), encoding="utf-8")
             return outcome
         tried.append(f"{PRESETS['opencode']['label']}: {result['detail']}")
+    real = [item for item in found if not item.get("free")]
+    free_note = (f" Or use {FREE_CHOICE_LABEL.lower().replace('opencode systemone', 'OpenCode SystemOne')}: {FREE_CHOICE_WHY}."
+                 if any(item.get("free") for item in found) else "")
     outcome = {"status": "needs_choice", "found": found, "tried": tried,
-               "detail": ("Nothing on this machine answered Jev yet: " + "; ".join(tried)) if tried else
-                         ("Found: " + "; ".join(f"{item['label']} ({item['why']})" for item in found) + ". Choose one and its model.") if found else
-                         "No evaluator was found on this machine. Choose where Jev's advice comes from."}
+               "detail": ("Nothing on this machine answered Jev yet: " + "; ".join(tried) + free_note) if tried else
+                         ("Found: " + "; ".join(f"{item['label']} ({item['why']})" for item in real) + ". Choose one and its model." + free_note) if real else
+                         "No evaluator was found on this machine. Choose where Jev's advice comes from." + free_note}
     record.write_text(json.dumps({k: v for k, v in outcome.items() if k != "status"}), encoding="utf-8")
     return outcome

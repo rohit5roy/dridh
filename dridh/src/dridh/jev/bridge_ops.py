@@ -116,7 +116,7 @@ def _status(request: BridgeRequest) -> dict[str, Any]:
     state = providers.status(workspace)
     state["presets"] = [{"id": key, "label": value["label"], "kind": value["kind"]} for key, value in providers.PRESETS.items()]
     state["ask"] = ("Ask the person which evaluator to use: offer the configured providers and their models, or the fixed fallback. "
-                    "Apply their answer with jev.select; to add a new provider they must run `dridh jev setup` or use Settings in the panel."
+                    "Apply their answer with jev.select; to add a new provider they choose one with `dridh jev setup`, /dridh-evaluator in the terminal panel, or Evaluator (Jev) → Change… in the desktop app."
                     if state["needs_choice"] else None)
     return state
 

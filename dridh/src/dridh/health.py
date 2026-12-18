@@ -69,9 +69,9 @@ def _jev(info: WorkspaceInfo, live: bool) -> dict[str, str]:
     first = state["providers"][0]
     name = f"{first['name']} · {first['model']}"
     if not state["configured"]:
-        return _check("jev", "Jev evaluator", INFO, "Not set up: reviews use the fixed fallback, without Jev's advice.", "Choose an evaluator: /dridh-evaluator in OpenCode, Evaluator (Jev) → Change… in the desktop app, or dridh jev setup.")
+        return _check("jev", "Jev evaluator", INFO, "Not set up: reviews use the fixed fallback, without Jev's advice.", "Choose an evaluator: /dridh-evaluator in the terminal panel, Evaluator (Jev) → Change… in the desktop app, or `dridh jev setup` (the free OpenCode SystemOne model needs no key).")
     if first["key"] == "missing":
-        return _check("jev", "Jev evaluator", WARN, f"{name}: the key is not set.", f"Export {first['key_env'] or 'OPENCODE_PROVIDER_CREDENTIAL'} before starting OpenCode, or run dridh jev setup.")
+        return _check("jev", "Jev evaluator", WARN, f"{name}: this model needs a key and none was found ({first['key_hint']}).", f"Save the key with `dridh jev key {first['name']}` or Set key… in the panel, or choose the free model, which needs none.")
     if live:
         spec = providers.specs(info)[0]
         result = providers.probe(spec, timeout=LIVE_PROBE_SECONDS)
@@ -82,9 +82,9 @@ def _jev(info: WorkspaceInfo, live: bool) -> dict[str, str]:
             # Slow is not broken: the quick check waits only a few seconds; a review waits as long as configured.
             return _check("jev", "Jev evaluator", INFO, f"{name} did not answer within this quick check's {LIVE_PROBE_SECONDS:g} s; "
                           f"a review waits up to {waits:g} s.", "dridh jev check waits as long as a review does.")
-        return _check("jev", "Jev evaluator", WARN, f"{name} did not answer: {result['detail']}", "Choose another: /dridh-evaluator or dridh jev setup. Reviews still work without it.")
+        return _check("jev", "Jev evaluator", WARN, f"{name} did not answer: {result['detail']}", "Choose another: /dridh-evaluator in the terminal panel, Evaluator (Jev) → Change… in the desktop app, or `dridh jev setup`. If the key was refused, save the right one with `dridh jev key NAME`. Reviews still work without Jev.")
     if state["needs_choice"]:
-        return _check("jev", "Jev evaluator", WARN, state["reason"] or f"{name} has not been answering.", "Choose another: /dridh-evaluator or dridh jev setup.")
+        return _check("jev", "Jev evaluator", WARN, state["reason"] or f"{name} has not been answering.", "Choose another: /dridh-evaluator in the terminal panel, Evaluator (Jev) → Change… in the desktop app, or `dridh jev setup`.")
     last = first.get("last")
     return _check("jev", "Jev evaluator", OK, f"{name}" + (" · answered last time." if last == "HEALTHY" else " · not used yet."))
 

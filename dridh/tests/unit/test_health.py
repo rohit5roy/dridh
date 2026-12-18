@@ -70,7 +70,7 @@ def test_jev_that_is_set_up_but_keyless_or_not_answering_is_called_out(tmp_path:
     info, _ = init_workspace(tmp_path, mode="new")
     providers.upsert(info, JevProviderConfig(name="router", kind="openai_compatible", base_url="https://openrouter.ai/api/v1", model="m", key_env="OPENROUTER_API_KEY"), first=True)
     jev = by_id(health(info))["jev"]
-    assert jev["state"] == "warn" and "OPENROUTER_API_KEY" in jev["fix"]
+    assert jev["state"] == "warn" and "dridh jev key router" in jev["fix"] and "free model" in jev["fix"]
     clean_env.setenv("OPENROUTER_API_KEY", "x")
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as conn:
         from dridh.state.execution import JevRepository

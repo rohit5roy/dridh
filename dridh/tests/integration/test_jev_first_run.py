@@ -101,15 +101,15 @@ def test_a_running_local_model_server_is_offered_never_chosen_for_the_person(pro
     result = providers.first_run(project)
     found = {item["preset"]: item for item in result["found"]}
     assert result["status"] == "needs_choice" and saved(project) == []
-    assert set(found) == {"openrouter", "ollama"} and found["ollama"]["models"] == ["llama3.2", "qwen3"]
+    assert set(found) == {"openrouter", "ollama", "opencode"} and found["opencode"]["free"] is True and found["opencode"]["ready"] is False and found["ollama"]["models"] == ["llama3.2", "qwen3"]
     assert "Choose one and its model" in result["detail"]
 
 
 def test_with_nothing_found_the_person_is_asked_where_jevs_advice_comes_from(project) -> None:  # type: ignore[no-untyped-def]
     result = providers.first_run(project)
-    assert result == {**result, "status": "needs_choice", "found": [], "tried": []}
+    assert result["status"] == "needs_choice" and [i["preset"] for i in result["found"]] == ["opencode"] and result["found"][0]["free"] and result["tried"] == []
     text = render(result, "jev-first-run")
-    assert "No evaluator was found" in text and "dridh jev setup" in text and "/dridh-evaluator" in text
+    assert "No evaluator was found" in text and "free model" in text and "opencode.ai" in text and "dridh jev setup" in text and "/dridh-evaluator" in text
 
 
 def test_again_looks_once_more_after_the_person_was_asked(project, server, monkeypatch) -> None:  # type: ignore[no-untyped-def]

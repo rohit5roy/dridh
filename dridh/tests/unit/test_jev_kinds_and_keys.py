@@ -227,7 +227,7 @@ def test_a_key_saved_in_your_own_file_is_used_by_name_and_kept_private(chat: Pro
     path = providers.set_key("gw", KEY)
     assert oct(path.stat().st_mode & 0o777) == "0o600" and load_user_config().jev.keys == {"gw": KEY}
     spec = providers.specs(workspace)[0]
-    assert spec.key_from == "user" and spec.key_status() == "found" and str(path) in spec.key_hint()
+    assert spec.key_from == "user" and spec.key_status() == "found" and spec.key_hint() == "key: saved in your Dridh settings"
     assert providers.probe(spec)["ok"]
     assert KEY not in (workspace.root / CONFIG_FILENAME).read_text()  # the project file never holds it
     providers.clear_key("gw")
@@ -253,8 +253,10 @@ def test_an_invalid_key_is_never_echoed_in_the_error(workspace) -> None:
 def test_the_builtin_systemone_reads_opencodes_own_key_name_and_says_when_none_is_set(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("DRIDH_JEV_URL", "DRIDH_JEV_API_KEY", "OPENCODE_PROVIDER_CREDENTIAL", "OPENCODE_API_KEY"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DRIDH_JEV_MODEL", "jev-1.13")  # a model that needs a key (the free one needs none)
     missing = providers.probe(providers.builtin_spec())
-    assert missing["status"] == "KEY_MISSING" and "OPENCODE_API_KEY" in missing["detail"] and "address" not in missing["detail"]
+    assert missing["status"] == "KEY_MISSING" and "dridh jev key opencode" in missing["detail"] and "address" not in missing["detail"]
+    monkeypatch.delenv("DRIDH_JEV_MODEL")
     monkeypatch.setenv("OPENCODE_API_KEY", KEY)
     spec = providers.builtin_spec()
     assert spec.base_url == "https://opencode.ai" and spec.key_status() == "found"

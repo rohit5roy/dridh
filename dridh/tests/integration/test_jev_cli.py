@@ -207,6 +207,7 @@ def test_the_picker_data_lists_presets_and_never_a_key(project: Path, monkeypatc
     presets = {p["id"]: p for p in data["presets"]}
     assert list(presets) == ["opencode", "openrouter", "litellm", "ollama", "custom"]
     assert presets["openrouter"]["key"] == "found" and presets["litellm"]["key"] == "missing" and presets["ollama"]["key"] == "not_needed"
+    assert presets["opencode"]["key"] == "optional" and presets["opencode"]["no_key_choice"] is True
     assert "synthetic-secret-value" not in out.stdout
 
 

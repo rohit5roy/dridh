@@ -3108,6 +3108,8 @@ def jev_check(provider: str | None = typer.Option(None, "--provider", help="Test
 
     _workspace_value, chosen = _jev_spec(project, provider)
     results = [providers.probe(spec) for spec in chosen]
+    for spec, result in zip(chosen, results, strict=True):
+        providers.record_probe(_workspace_value, spec, result)  # status shows "passed" or "refused" from now on
     _emit({"ok": True, "passed": all(item["ok"] for item in results), "results": results}, "jev-check")
 
 
@@ -3164,7 +3166,8 @@ def jev_add(
                                                          "(test which it is). Default: the preset's; auto for custom."),
     path: str | None = typer.Option(None, "--path", help="Where a decision model answers under the address. "
                                                          "Default: /inference/systemone/v1/systemone. Not for chat models."),
-    key_env: str | None = typer.Option(None, "--key-env", help="NAME of the environment variable that holds the key."),
+    key_env: str | None = typer.Option(None, "--key-env", help="NAME of the environment variable that holds the key. Give an empty value (or --no-key-env) for none."),
+    no_key_env: bool = typer.Option(False, "--no-key-env", help="Use no environment variable: a saved key (`dridh jev key`) or no key."),
     fallback: bool = typer.Option(False, "--fallback", help="Add as a fallback instead of the first choice."),
     test: bool = typer.Option(True, "--test/--no-test", help="Test before saving (sample text only)."),
     test_only: bool = typer.Option(False, "--test-only", help="Test and report; save nothing."),
@@ -3177,6 +3180,8 @@ def jev_add(
     from dridh.jev import providers
 
     _jev_human_only()
+    if no_key_env:
+        key_env = ""
     if kind is not None and kind not in JEV_KINDS:
         raise DridhError(ErrorCode.VALIDATION_FAILED, f"Unknown kind '{kind}'.", details=("choose decision, chat or auto",))
     try:
@@ -3192,11 +3197,10 @@ def jev_add(
     from dridh.config.dridh_yaml import load_user_config
 
     known = {item.name: item for item in providers.specs(_workspace(project))}
-    if not spec.key_env:  # a key already saved for this provider is used for the test (project first, then your own file)
-        if spec.name in known and known[spec.name].api_key_ref:
-            spec = _replace(spec, api_key_ref=known[spec.name].api_key_ref, key_from=known[spec.name].key_from)
-        elif load_user_config().jev.keys.get(spec.name):
-            spec = _replace(spec, api_key_ref=load_user_config().jev.keys[spec.name], key_from="user")
+    if spec.name in known and known[spec.name].api_key_ref and not known[spec.name].key_saved:  # a key set in dridh.yaml
+        spec = _replace(spec, api_key_ref=known[spec.name].api_key_ref, key_from=known[spec.name].key_from)
+    elif load_user_config().jev.keys.get(spec.name):  # the key saved for this provider name wins over key_env
+        spec = _replace(spec, api_key_ref=load_user_config().jev.keys[spec.name], key_from="user", key_saved=True)
     workspace = _workspace(project)
     result = providers.probe(spec) if (test or test_only) else None
     if test_only:

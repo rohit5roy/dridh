@@ -669,7 +669,11 @@ def status_view(info: WorkspaceInfo) -> dict[str, Any]:
         item("jev", "Jev", "off", "Not configured: reviews use the fixed fallback, without Jev's advice.",
              {"label": "Set up Jev", "command": ["jev", "setup"]})
     elif first.get("key") == "missing":
-        item("jev", "Jev", "attention", f"{name}: the key is missing ({first.get('key_env') or 'OPENCODE_PROVIDER_CREDENTIAL'}).",
+        item("jev", "Jev", "attention", f"{name}: this model needs a key and none was found ({first.get('key_hint')}).",
+             {"label": "Set the key", "command": ["jev", "key", str(first.get("name"))]}, checked)
+    elif first.get("key") == "needs_key" or first.get("last_error") == "KEY_REFUSED":
+        item("jev", "Jev", "attention", f"{name}: {first.get('key_label')}. The service refused the request; "
+             "save the right key with Set key…, or choose a free model.",
              {"label": "Set the key", "command": ["jev", "key", str(first.get("name"))]}, checked)
     elif first.get("unreachable"):
         item("jev", "Jev", "attention", f"{name} did not answer its last checks.",

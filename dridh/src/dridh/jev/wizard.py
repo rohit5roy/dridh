@@ -141,7 +141,7 @@ def run(workspace: WorkspaceInfo, io: IO, *, opener: Callable[..., Any] | None =
 
             spec = _replace(spec, kind="systemone" if answer.strip().lower().startswith("d") else "openai_compatible")
 
-    current = [p for p in providers.specs(workspace) if p.base_url]
+    current = [p for p in providers.specs(workspace) if p.base_url and p.chosen]
     first_default = "1"
     io.say("\nHow should it be used?\n  1. Make it the first choice" + (f" ({current[0].name} becomes the fallback)" if current and current[0].name != name else "") +
            "\n  2. Add it as a fallback only" + (f" ({current[0].name} stays first)" if current else ""))
