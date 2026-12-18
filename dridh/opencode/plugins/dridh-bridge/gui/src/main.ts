@@ -143,8 +143,13 @@ const shared = new Map<string, SharedState>()
 /** The stamp file Dridh writes when research or the workspace changes, plus the live-MCP file's time: file reads only. */
 async function readStamp(project: string): Promise<string | undefined> {
   const dir = join(project, ".opencode", "dridh")
-  const [stamp, live] = await Promise.all([readFile(join(dir, "stamp"), "utf8").catch(() => undefined), stat(join(dir, "mcp-live.json")).then((s) => String(s.mtimeMs), () => "")])
-  return stamp === undefined ? undefined : `${stamp.trim()}|${live}`
+  const when = (path: string) => stat(path).then((s) => `${s.mtimeMs}:${s.size}`, () => "")
+  // The stamp file says research or the ledger changed; the database's own write time (its WAL grows on any write, a read never
+  // touches it) catches a write that did not go through the stamp, so the panel is never stale by more than a poll.
+  const [stamp, live, database, wal] = await Promise.all([readFile(join(dir, "stamp"), "utf8").catch(() => ""), when(join(dir, "mcp-live.json")),
+    when(join(dir, "state", "dridh.sqlite")), when(join(dir, "state", "dridh.sqlite-wal"))])
+  const composite = `${stamp.trim()}|${live}|${database}|${wal}`
+  return composite === "|||" ? undefined : composite
 }
 
 function sharedState(project: string): SharedState {

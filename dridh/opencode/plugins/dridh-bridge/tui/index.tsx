@@ -178,8 +178,12 @@ export default Plugin.define({
     const readers = new Map<string, ReturnType<typeof createStateReader<Json>>>()
     const stampOf = async (folder: string) => {
       const dir = join(folder, ".opencode", "dridh")
-      const [stamp, live] = await Promise.all([readFile(join(dir, "stamp"), "utf8").catch(() => undefined), stat(join(dir, "mcp-live.json")).then((f) => String(f.mtimeMs), () => "")])
-      return stamp === undefined ? undefined : `${stamp.trim()}|${live}`
+      const when = (path: string) => stat(path).then((f) => `${f.mtimeMs}:${f.size}`, () => "")
+      // the stamp file, OpenCode's live MCP state, and the database's own write time (a write that skipped the stamp still shows)
+      const [stamp, live, database, wal] = await Promise.all([readFile(join(dir, "stamp"), "utf8").catch(() => ""), when(join(dir, "mcp-live.json")),
+        when(join(dir, "state", "dridh.sqlite")), when(join(dir, "state", "dridh.sqlite-wal"))])
+      const composite = `${stamp.trim()}|${live}|${database}|${wal}`
+      return composite === "|||" ? undefined : composite
     }
     const mcpArgs = (): string[] => {
       try {
