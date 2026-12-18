@@ -241,8 +241,6 @@ jobs:
           RELEASE_BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch -q origin main && git checkout -q -B main origin/main
           current=$(python3 dridh/scripts/version.py)
           line() { echo "${1%%rc*}"; }
@@ -252,6 +250,11 @@ jobs:
           fi
           next=$(python3 dridh/scripts/version.py next "$VERSION")
           python3 dridh/scripts/version.py set "$next"
-          git commit -qam "Start $next (after releasing $VERSION)"
-          url=$(RELEASE_BOT_TOKEN="$RELEASE_BOT_TOKEN" .github/scripts/release_pr.sh "version-$next" "Start $next (after releasing $VERSION)")
+          # The version file is the only change. The commit is made through the GitHub API (createCommitOnBranch), so
+          # GitHub signs it and the pull request can merge under main's signed-commit rule; the script fails if the
+          # commit is not verified.
+          RELEASE_BOT_TOKEN="$RELEASE_BOT_TOKEN" .github/scripts/signed_commit.sh "version-$next" \
+            "Start $next (after releasing $VERSION)" dridh/src/dridh/__init__.py
+          git checkout -q -- dridh/src/dridh/__init__.py  # the runner's copy is not a commit; the branch has the signed one
+          url=$(RELEASE_PR_NO_PUSH=1 RELEASE_BOT_TOKEN="$RELEASE_BOT_TOKEN" .github/scripts/release_pr.sh "version-$next" "Start $next (after releasing $VERSION)")
           echo "Opened $url to start $next; it merges when CI and the CLA check pass." >> "$GITHUB_STEP_SUMMARY"
