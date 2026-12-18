@@ -59,7 +59,7 @@ def test_copied_workspace_is_rejected_for_another_project(tmp_path: Path) -> Non
     shutil.copytree(info.root, target / WORKSPACE_DIR)
     with pytest.raises(DridhError) as copied:
         open_workspace(target)
-    assert copied.value.code is ErrorCode.STATE_CORRUPT
+    assert copied.value.code is ErrorCode.WORKSPACE_ROOT_MISMATCH  # its own code: not corruption, and the way out is `workspace relocate`
 
 
 def test_unsupported_descriptor_schema_and_unreadable_descriptor(tmp_path: Path) -> None:

@@ -213,7 +213,7 @@ class JevClient:
         kind: str = "systemone",
         name: str = DEFAULT_PROVIDER_NAME,
         path: str | None = None,
-        key_source: str = "none",
+        key_source: str | None = None,
     ) -> None:
         if kind not in ("systemone", "openai_compatible"):
             raise DridhError(ErrorCode.CONFIGURATION_ERROR, f"Unknown Jev provider kind '{kind}'.")
@@ -228,7 +228,7 @@ class JevClient:
         self.base_url, self.address_notes = normalise_address(configured, kind, self.path)
         self.model = model
         self.api_key = api_key if api_key is not None else builtin_key()
-        self.key_source = key_source if api_key is not None else ("env" if self.api_key else "none")  # where the key came from, never the key
+        self.key_source = key_source or ("given" if self.api_key else "none")  # where the key came from, never the key
         raw_timeout = timeout_seconds if timeout_seconds is not None else float(os.environ.get("DRIDH_JEV_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS))
         if not 0 < raw_timeout <= MAX_TIMEOUT_SECONDS:
             raise DridhError(
@@ -354,7 +354,7 @@ class JevClient:
     def _refused_detail(self, code: int, url: str, provider_detail: str) -> str:
         """What a 401/403 means for this key, and how to fix it. Names where the key came from, never the key."""
         source = self.key_source
-        where = {"none": "no key", "saved": "the key saved in your Dridh settings", "reference": "the key set in dridh.yaml"}.get(
+        where = {"none": "no key", "given": "the key it was given", "saved": "the key saved in your Dridh settings", "reference": "the key set in dridh.yaml"}.get(
             source, f"the key from {source[4:]}" if source.startswith("env:") else "the key")
         gateway = _is_opencode_gateway(url) or self.name == DEFAULT_PROVIDER_NAME  # SystemOne: its free model takes no key
         service = "SystemOne" if self.kind == "systemone" and gateway else self.name

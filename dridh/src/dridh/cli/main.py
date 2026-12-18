@@ -245,6 +245,40 @@ def _parse_mode_answer(answer: str) -> str:
     return value
 
 
+workspace_app = typer.Typer(help="Check, rebuild or move this project's Dridh workspace.", no_args_is_help=True)
+app.add_typer(workspace_app, name="workspace")
+
+
+@workspace_app.command("diagnose")
+def workspace_diagnose(project: str = PROJECT_OPTION) -> None:
+    """Read-only: what state this project's workspace is in (ok, migratable, too_old, too_new, corrupt_descriptor,
+    corrupt_database or root_mismatch) and the exact next command. Changes nothing."""
+    from dridh.workspace import repair
+
+    _emit(repair.diagnose(_project(project)), "workspace-diagnose")
+
+
+@workspace_app.command("recreate")
+def workspace_recreate(force: bool = typer.Option(False, "--force", help="Rebuild even a workspace that is ok or upgradable."),
+                       project: str = PROJECT_OPTION) -> None:
+    """Back the workspace up (verified, outside the project), MOVE it aside (never deleted) and create a fresh one at the same
+    root. Needs your typed confirmation. Source files, .git, docs/dridh/ and your settings are not touched."""
+    from dridh.workspace import repair
+
+    _emit(repair.recreate(_project(project), _confirm, force=force), "workspace-change")
+
+
+@workspace_app.command("relocate")
+def workspace_relocate(accept_unverified: bool = typer.Option(False, "--accept-unverified", help="Move it although Dridh cannot confirm "
+                                                              "the project is the same (no Git history to compare)."),
+                       project: str = PROJECT_OPTION) -> None:
+    """After a project moved or was renamed: point its workspace at the new folder, after checking it is the same project.
+    Needs your typed confirmation. A workspace copied from a different project is refused."""
+    from dridh.workspace import repair
+
+    _emit(repair.relocate(_project(project), _confirm, accept_unverified=accept_unverified), "workspace-change")
+
+
 @app.command("init")
 def init_command(project: str = PROJECT_OPTION, mode: str | None = MODE_OPTION) -> None:
     """Create the project-local workspace under .opencode/dridh/ (idempotent)."""
@@ -2818,7 +2852,15 @@ def ui_state(feature: str | None = typer.Option(None, "--feature"),
     """Feature, stages, documents, reviews, runs and the next human action."""
     from dridh.ui.state import dump, workspace_state
 
-    typer.echo(dump(workspace_state(_workspace(project), feature, _mcp_live(mcp_live))))
+    from dridh.ui.state import workspace_problem_view
+
+    try:
+        document = workspace_state(_workspace(project), feature, _mcp_live(mcp_live))
+    except DridhError as exc:  # a workspace that cannot be opened is shown as a status the person can act on, not an error
+        if exc.code not in (ErrorCode.WORKSPACE_ROOT_MISMATCH, ErrorCode.STATE_CORRUPT, ErrorCode.SCHEMA_UNSUPPORTED):
+            raise
+        document = workspace_problem_view(_project(project))
+    typer.echo(dump(document))
 
 
 @ui_app.command("document")

@@ -637,6 +637,28 @@ STATUS_RULE = ("off: optional and not used · attention: something a feature nee
                "unknown: not checked yet")
 
 
+WORKSPACE_ACTIONS = {"too_old": ("Rebuild the workspace", ["workspace", "recreate"]), "corrupt_descriptor": ("Rebuild the workspace", ["workspace", "recreate"]),
+                     "corrupt_database": ("Rebuild the workspace", ["workspace", "recreate"]), "root_mismatch": ("Move the workspace here", ["workspace", "relocate"]),
+                     "too_new": ("Update Dridh", ["update"])}
+
+
+def workspace_problem_view(project_root: Any) -> dict[str, Any]:
+    """What a panel shows when the workspace cannot be opened: the verdict of ``dridh workspace diagnose`` as the Workspace item,
+    with the command that fixes it (run with your typed confirmation). Reads only."""
+    from pathlib import Path
+
+    from dridh.workspace import repair
+
+    found = repair.diagnose(Path(project_root))
+    label, command = WORKSPACE_ACTIONS.get(found["verdict"], ("Check the workspace", ["workspace", "diagnose"]))
+    reason = f"{found['verdict']}: {found['why']}"
+    item = {"id": "workspace", "label": "Workspace", "state": "attention", "word": STATUS_WORDS["attention"], "reason": reason,
+            "action": {"label": label, "command": command}, "checked_at": None}
+    return {"feature": None, "workspace_problem": found,
+            "status": {"items": [item], "summary": f"Workspace {STATUS_SYMBOLS['attention']}", "wide": f"Workspace {STATUS_SYMBOLS['attention']} check",
+                       "symbols": STATUS_SYMBOLS, "words": STATUS_WORDS, "rule": STATUS_RULE, "legend": []}}
+
+
 def status_view(info: WorkspaceInfo, mcp_live: Any = None) -> dict[str, Any]:
     """One compact status for both panels: Jev, Search, Browse, Docker and Workspace, each with a state, a one-line
     reason and the action that fixes it where one exists. No network call: it reads the health checks, the search

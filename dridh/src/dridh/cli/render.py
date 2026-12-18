@@ -201,6 +201,26 @@ def _health(doc: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _workspace_diagnose(doc: dict[str, Any]) -> list[str]:
+    lines = [f"Workspace: {doc['verdict']}", f"  {doc['why']}", f"  project root:     {doc['project_root']}",
+             f"  recorded root:    {doc.get('recorded_root') or '-'}",
+             f"  descriptor/database schema: {doc.get('descriptor_schema') or '-'} / {doc.get('database_schema') or '-'} "
+             f"(this Dridh: {doc['supported_schema']}, upgrades from {doc['migratable_from']})",
+             f"  workspace ID:     {doc.get('workspace_id') or '-'}", f"  integrity:        {doc.get('integrity') or '-'}"]
+    for problem in doc.get("problems") or []:
+        lines.append(f"  ! {problem}")
+    lines.append(f"Next: {doc['next']}" if doc.get("next") else "Nothing to do.")
+    return lines
+
+
+def _workspace_change(doc: dict[str, Any]) -> list[str]:
+    if doc.get("relocated"):
+        return [f"Moved the workspace {doc['workspace_id']} to {doc['to']} (from {doc['from']}).",
+                f"Backup: {doc['backup']}", "The same project: " + ("yes, the Git history matches." if doc["verified_same_project"] else "not verified.")]
+    return [f"Rebuilt the workspace at {doc['project_root']} (new ID {doc['workspace_id']}).",
+            f"Verified backup: {doc['backup']}", f"Old workspace, kept (moved, not deleted): {doc['archive']}"]
+
+
 def _jev_check(doc: dict[str, Any]) -> list[str]:
     lines = []
     for item in doc["results"]:
@@ -303,6 +323,8 @@ VIEWS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
     "health": _health,
     "jev-status": _jev_status,
     "jev-check": _jev_check,
+    "workspace-diagnose": _workspace_diagnose,
+    "workspace-change": _workspace_change,
     "jev-first-run": _jev_first_run,
     "searxng": _searxng,
     "searxng-first-run": _searxng_first_run,

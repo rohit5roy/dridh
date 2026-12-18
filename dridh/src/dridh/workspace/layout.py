@@ -80,6 +80,24 @@ class WorkspaceInfo:
         }
 
 
+def git_identity(project_root: Path) -> dict[str, str]:
+    """What identifies the project's Git history, so a workspace that moved with its project can be told from one copied
+    from another project: the root commit (the first commit) and the origin URL, whichever exist. Empty without Git."""
+    import subprocess
+
+    found: dict[str, str] = {}
+    for key, command in (("root_commit", ["git", "rev-list", "--max-parents=0", "HEAD"]),
+                         ("origin", ["git", "config", "--get", "remote.origin.url"])):
+        try:
+            result = subprocess.run(command, cwd=project_root, capture_output=True, text=True, timeout=10, check=False)  # noqa: S603
+        except (OSError, subprocess.SubprocessError):
+            continue
+        lines = sorted(result.stdout.split()) if result.returncode == 0 else []
+        if lines:
+            found[key] = lines[0]
+    return found
+
+
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -110,7 +128,7 @@ def _read_descriptor(path: Path) -> dict[str, Any]:
             ErrorCode.STATE_CORRUPT,
             "The Dridh workspace descriptor is unreadable.",
             details=(str(path),),
-            recovery="Keep the file for diagnosis. Restore it from version control or a backup, or reinitialise the workspace.",
+            recovery="Keep the file for diagnosis. Run `dridh workspace diagnose` for the exact next command.",
         ) from None
     if not isinstance(payload, dict):
         raise DridhError(ErrorCode.STATE_CORRUPT, "The Dridh workspace descriptor is not an object.", details=(str(path),))
@@ -129,10 +147,12 @@ def _info(project_root: Path, root: Path, payload: dict[str, Any]) -> WorkspaceI
     recorded_root = payload.get("project_root")
     if recorded_root != str(project_root):
         raise DridhError(
-            ErrorCode.STATE_CORRUPT,
+            ErrorCode.WORKSPACE_ROOT_MISMATCH,
             "The workspace descriptor belongs to a different project root.",
             details=(f"recorded: {recorded_root}", f"requested: {project_root}"),
-            recovery="Initialise a separate workspace for this project. Dridh never shares state between projects.",
+            recovery="Run `dridh workspace diagnose`. If this folder is the same project, moved or renamed, `dridh workspace "
+                     "relocate` points the workspace at it after checking it is the same project; a copy from a different "
+                     "project is refused. Dridh never shares state between projects.",
         )
     try:
         workspace_id = str(uuid.UUID(str(payload["workspace_id"])))
@@ -180,6 +200,7 @@ def init_workspace(project_root: str | Path, *, mode: str | None = None, workspa
             "mode": mode,
             "created_at": _utc_now(),
             "dridh_version": dridh.__version__,
+            "git": git_identity(root_path),
         }
         for name in SUBDIRECTORIES:
             (workspace_root / name).mkdir(parents=True, exist_ok=True)

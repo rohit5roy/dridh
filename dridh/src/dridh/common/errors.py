@@ -26,6 +26,7 @@ class ErrorCode(str, Enum):
     APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
     DEPENDENCY_NOT_READY = "DEPENDENCY_NOT_READY"
     AUTHORIZATION_DENIED = "AUTHORIZATION_DENIED"
+    WORKSPACE_ROOT_MISMATCH = "WORKSPACE_ROOT_MISMATCH"
     WORKER_FAILED = "WORKER_FAILED"
     WORKER_TIMEOUT = "WORKER_TIMEOUT"
     ACCEPTANCE_FAILED = "ACCEPTANCE_FAILED"
@@ -50,6 +51,7 @@ DEFAULT_RETRYABLE: dict[ErrorCode, bool] = {
     ErrorCode.APPROVAL_REQUIRED: False,
     ErrorCode.DEPENDENCY_NOT_READY: True,
     ErrorCode.AUTHORIZATION_DENIED: False,
+    ErrorCode.WORKSPACE_ROOT_MISMATCH: False,
     ErrorCode.WORKER_FAILED: True,
     ErrorCode.WORKER_TIMEOUT: True,
     ErrorCode.ACCEPTANCE_FAILED: False,
@@ -110,6 +112,10 @@ RECOVERY_GUIDANCE.update(
         ),
         ErrorCode.AUTHORIZATION_DENIED: (
             "This caller is not allowed to perform the operation. Use the documented interface for it."
+        ),
+        ErrorCode.WORKSPACE_ROOT_MISMATCH: (
+            "This workspace was created for another folder. Run `dridh workspace diagnose`; `dridh workspace relocate` "
+            "moves it to this folder when it is the same project."
         ),
         ErrorCode.WORKER_FAILED: (
             "Inspect the worker run record and its redacted diagnostics, then retry the task if attempts remain."
