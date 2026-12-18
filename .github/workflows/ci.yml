@@ -465,6 +465,7 @@ jobs:
       # plugin that OpenCode 2.2 to 2.5 load.
       DESKTOP_TAG: v2.5.1
       DESKTOP_REPO: anomalyco/opencode
+      DRIDH_DESKTOP_PLUGIN: electron  # 2.5 loads the bundle, not the 2.6 plugin folder
       DESKTOP_ASSET: opencode-desktop-linux-x86_64.AppImage
       GH_TOKEN: ${{ github.token }}
     steps:
