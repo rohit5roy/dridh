@@ -646,7 +646,9 @@ def main() -> int:
              f"run {first[:8]}: {latest_run().get('badge')!r}, controls {latest_run().get('controls')}")
         if pause is None:
             raise Failed("no Pause button on the running run's card")
-        click(pause, 4)
+        click(pause, 1.5)
+        run(["import", "-window", "root", str(out / "18c-just-after-pause-click.png")], env=env)  # what the click did, before anything else moves
+        time.sleep(2.5)
         paused = until_state(lambda: latest_run().get("status") == "PAUSED", 30)
         time.sleep(6)
         shown = bring_into_view(r"Paused by you")

@@ -171,9 +171,9 @@ async function stateReply(project: string): Promise<string> {
 }
 
 /** After an action (a record, a decision) the state is read again now. */
-function refreshAfterAction(project: string) {
+async function refreshAfterAction(project: string): Promise<void> {
   const entry = shared.get(project)
-  if (entry) void entry.reader.refresh()
+  if (entry) await entry.reader.refresh()  // the window asks for the state right after: it must not get the one from before the action
 }
 
 export function main(ctx: MainContext) {
@@ -190,7 +190,7 @@ export function main(ctx: MainContext) {
     },
     async record({ project, args }) {
       if (!permittedRecord(args)) return failure(new Error(`Not a record the panel may make: ${args.join(" ")}`))
-      try { return success(await runJson(project, args)) } catch (e) { return failure(e) } finally { refreshAfterAction(project) }
+      try { return success(await runJson(project, args)) } catch (e) { return failure(e) } finally { await refreshAfterAction(project) }
     },
     async begin({ project, args }) {
       if (!permitted(CONFIRM, args)) return failure(new Error(`Not a decision the panel may start: ${args.join(" ")}`))
@@ -216,7 +216,7 @@ export function main(ctx: MainContext) {
       } catch (e) {
         return failure(e)
       } finally {
-        for (const project of shared.keys()) refreshAfterAction(project)
+        await Promise.all([...shared.keys()].map((project) => refreshAfterAction(project)))
       }
     },
     cancel(id) {
