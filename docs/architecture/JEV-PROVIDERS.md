@@ -68,6 +68,16 @@ A project provider with no key takes the key saved under its name here, whatever
 
 **One credential resolver** serves every provider (built-in, preset and custom) and every reader of a key (the check, the status, the health line, the doctor, the client and the evaluation). It looks, in this order, at: the provider's explicit `api_key` reference (`{env:NAME}`, `{file:PATH}`), the key saved under its name (`jev.keys`), its `key_env`, and for the built-in provider `DRIDH_JEV_API_KEY`, `OPENCODE_PROVIDER_CREDENTIAL`, `OPENCODE_API_KEY`; otherwise none. It returns the key and its **source** (`reference`, `saved`, `env:NAME`, `none`); only the source is ever shown ("key: saved in your Dridh settings", "key: from OPENCODE_API_KEY"), never the key.
 
+**OpenRouter decision models.** OpenRouter lists decision models (output modality `decisions`) that speak SystemOne's format at
+`https://openrouter.ai/api/v1/decisions`; the "OpenRouter decision models" preset points at it (`dridh jev add --preset
+openrouter-decision --model perplexity/pplx-decider-v1.3:free`) and `dridh jev models --preset openrouter-decision` lists them,
+free ones first. Every model there needs an OpenRouter key, free ones too (`OPENROUTER_API_KEY`, or `dridh jev key`).
+OpenRouter adds `id` and `provider` fields to the answer; Dridh accepts them. Checked live against the six free models:
+`nvidia/nemotron-3.5-decision-8b:free`, `antdigital/lingdt-decision-fast-1.0:free`, `perplexity/pplx-decider-flash-v1.3:free` and
+`perplexity/pplx-decider-v1.3:free` answer Jev's questions. `langchain/raven-1:free` takes its state as chat messages (Dridh sends
+text) and `respan/span-01-lite:free` answers only noul and predicate questions (Jev asks a choice question), so both refuse and the
+picker marks them. The opt-in live test (`DRIDH_LIVE_OPENROUTER=1`) asks the four that work.
+
 **Which models need a key** is one table (`KEY_POLICY` in `jev/providers.py`): for OpenCode SystemOne, models ending in `-free` take an optional key and send no `Authorization` header without one (a wrong key is answered 401, so a stray environment key is named in the error); every other model needs one (`KEY_MISSING`, with no call made). OpenRouter needs one; LiteLLM, Ollama and custom addresses take an optional one (a local address reads "optional until tested", and "the proxy needs a key" after a 401 or 403). `dridh jev key NAME` saves a key, `dridh jev check` records its result, and the panels show two separate facts: the key (saved or not, from where) and the check (passed, refused, unreachable, not run). `dridh jev add --no-key-env` (or `--key-env ''`) saves a provider with no key variable. `dridh jev key <name>` saves one (it asks for
 the key without showing it, or reads it from standard input; `--env NAME` or `--file PATH` saves a reference instead;
 `--clear` forgets it). The panels' Set key action does the same. Dridh never prints a key, never writes one to the

@@ -1390,7 +1390,7 @@ export function EvaluatorDialog(props: { env: Env; project: string; intro?: Json
                 {(m: Json) => (
                   <button type="button" class={`dridh-choice ${model() === m.id ? "dridh-choice--on" : ""}`} onClick={() => { setModel(m.id); setTest(undefined) }}>
                     <span class="dridh-mono">{m.id}</span>
-                    <span class="dridh-muted dridh-small">{[m.context ? `${Math.round(m.context / 1000)}k context` : "", m.prompt_price ? `$${(Number(m.prompt_price) * 1e6).toFixed(2)} / 1M in` : ""].filter(Boolean).join(" · ")}</span>
+                    <span class="dridh-muted dridh-small">{[m.context ? `${Math.round(m.context / 1000)}k context` : "", m.prompt_price ? `$${(Number(m.prompt_price) * 1e6).toFixed(2)} / 1M in` : "", m.limit ? `limit: ${m.limit}` : ""].filter(Boolean).join(" · ")}</span>
                   </button>
                 )}
               </For>

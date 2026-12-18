@@ -65,6 +65,11 @@ PRESETS: dict[str, dict[str, Any]] = {
     "opencode": {"label": "OpenCode SystemOne", "kind": "systemone", "base_url": DEFAULT_BASE_URL, "model": DEFAULT_MODEL,
                  "key_env": "OPENCODE_PROVIDER_CREDENTIAL",
                  "about": "Typed answers with real probabilities. The model Dridh's thresholds were tuned on."},
+    # OpenRouter's decision models (output modality "decisions") speak SystemOne's format at /api/v1/decisions; several are free,
+    # and all need an OpenRouter key.
+    "openrouter-decision": {"label": "OpenRouter decision models", "kind": "systemone", "base_url": "https://openrouter.ai", "path": "/api/v1/decisions",
+                            "model": "perplexity/pplx-decider-v1.3:free", "key_env": "OPENROUTER_API_KEY",
+                            "about": "Typed answers with real probabilities from OpenRouter's decision models; some are free (a key is still needed)."},
     "openrouter": {"label": "OpenRouter", "kind": "openai_compatible", "base_url": "https://openrouter.ai/api/v1", "model": None,
                    "key_env": "OPENROUTER_API_KEY", "about": "Any model OpenRouter offers."},
     # A gateway can front a decision model (SystemOne) as well as chat models: the decision path is tried first.
@@ -84,6 +89,7 @@ PRESETS: dict[str, dict[str, Any]] = {
 KEY_POLICY: dict[str, dict[str, Any]] = {
     "opencode": {"default": "required", "optional_suffixes": ("-free",)},
     "openrouter": {"default": "required", "optional_suffixes": ()},
+    "openrouter-decision": {"default": "required", "optional_suffixes": ()},
     "litellm": {"default": "optional", "optional_suffixes": ()},
     "ollama": {"default": "optional", "optional_suffixes": ()},
     "custom": {"default": "optional", "optional_suffixes": ()},
@@ -91,7 +97,7 @@ KEY_POLICY: dict[str, dict[str, Any]] = {
 OPENCODE_HOSTS = ("opencode.ai",)
 
 
-def preset_of(name: str, base_url: str | None, builtin: bool = False) -> str:
+def preset_of(name: str, base_url: str | None, builtin: bool = False, path: str | None = None) -> str:
     """Which preset's key policy applies: the built-in provider and anything on opencode.ai is OpenCode SystemOne; a
     provider named like a preset follows that preset; anything else is a custom address."""
     from urllib.parse import urlsplit
@@ -101,6 +107,8 @@ def preset_of(name: str, base_url: str | None, builtin: bool = False) -> str:
     host = (urlsplit(base_url or "").hostname or "").lower()
     if any(host == known or host.endswith(f".{known}") for known in OPENCODE_HOSTS):
         return "opencode"
+    if host == "openrouter.ai":
+        return "openrouter-decision" if "decisions" in (path or "") or name == "openrouter-decision" else "openrouter"
     return name if name in KEY_POLICY else "custom"
 
 
@@ -183,7 +191,7 @@ class ProviderSpec:
 
     @property
     def preset(self) -> str:
-        return preset_of(self.name, self.base_url, self.builtin)
+        return preset_of(self.name, self.base_url, self.builtin, self.path)
 
     @property
     def key_requirement(self) -> str:
@@ -201,7 +209,7 @@ class ProviderSpec:
             return "refused"
         if self.api_key():
             return "found"
-        if self.key_requirement == "required" and self.preset in ("opencode", "openrouter"):
+        if self.key_requirement == "required" and self.preset in ("opencode", "openrouter", "openrouter-decision"):
             return "missing"
         if self.key_requirement == "optional" and self.preset == "opencode":
             return "optional"
@@ -290,7 +298,7 @@ def preset_list() -> list[dict[str, Any]]:
         key = ("found" if (saved.get(preset_id) or holder) else "optional" if preset_id == "opencode" and requirement == "optional"
                else "not_needed" if not key_env else "missing")
         out.append({"id": preset_id, "label": preset["label"], "kind": preset["kind"], "base_url": preset["base_url"],
-                    "path": ENDPOINT_PATH if preset["kind"] in ("systemone", "auto") else None, "model": preset["model"],
+                    "path": (preset.get("path") or ENDPOINT_PATH) if preset["kind"] in ("systemone", "auto") else None, "model": preset["model"],
                     "key_env": key_env, "key": key, "key_saved": bool(saved.get(preset_id)), "key_requirement": requirement,
                     "no_key_choice": preset_id == "opencode", "about": preset["about"]})
     return out
@@ -310,7 +318,7 @@ def draft_spec(preset: str, *, base_url: str | None = None, model: str | None = 
     if path and chosen_kind == "openai_compatible":
         raise DridhError(ErrorCode.VALIDATION_FAILED, "A path is for decision models.",
                          details=("a chat model is always called at /chat/completions under its address",))
-    path = decision_path(path)
+    path = decision_path(path or chosen.get("path"))
     address, _notes = normalise_address(base_url or chosen["base_url"], "openai_compatible" if chosen_kind == "auto" else chosen_kind, path)
     if not address:
         raise DridhError(ErrorCode.VALIDATION_FAILED, "A custom provider needs an address.")
@@ -442,6 +450,10 @@ def _get_json(url: str, key: str | None, opener: Callable[..., Any] | None) -> d
 
 def list_models(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None) -> dict[str, Any]:
     """The models a provider offers. SystemOne has no list endpoint, so only its known model is offered (a person may type another)."""
+    from urllib.parse import urlsplit
+
+    if spec.kind == "systemone" and (urlsplit(spec.base_url or "").hostname or "") == "openrouter.ai":
+        return _openrouter_decision_models(spec, opener)
     if spec.kind == "systemone":
         return {"listed": False, "models": [{"id": DEFAULT_MODEL}], "note": "SystemOne does not publish a model list; type a model name if you have another."}
     if not spec.base_url:
@@ -459,6 +471,36 @@ def list_models(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None)
             models.append(entry)
     models.sort(key=lambda entry: entry["id"])
     return {"listed": True, "models": models, "count": len(models)}
+
+
+# Decision models whose input contract is narrower than Jev's questions (checked live against OpenRouter): Dridh's questions
+# include "choice" and its state is text, and these refuse that. Listed so the picker can say so before a test fails.
+DECISION_LIMITS = {
+    "langchain/raven-1": "takes the state as chat messages; Dridh sends text, so it is refused",
+    "respan/span-01-lite": "answers noul and predicate questions only; Jev asks a choice question, so it is refused",
+}
+
+
+def _openrouter_decision_models(spec: ProviderSpec, opener: Callable[..., Any] | None) -> dict[str, Any]:
+    """OpenRouter's decision models: the models whose output modality is "decisions", free ones first."""
+    document = _get_json("https://openrouter.ai/api/v1/models?output_modalities=decisions", spec.api_key(), opener)
+    models = []
+    for item in (document.get("data") or [])[:MAX_MODELS]:
+        modality = (item.get("architecture") or {}).get("output_modalities") or []
+        if not (isinstance(item, dict) and isinstance(item.get("id"), str) and "decisions" in modality):
+            continue
+        pricing = item.get("pricing") or {}
+        entry: dict[str, Any] = {"id": item["id"], "name": item.get("name"), "free": pricing.get("prompt") == "0"}
+        if isinstance(item.get("context_length"), int):
+            entry["context"] = item["context_length"]
+        if isinstance(pricing.get("prompt"), str):
+            entry["prompt_price"] = pricing["prompt"]
+        limit = next((text for prefix, text in DECISION_LIMITS.items() if item["id"].removeprefix("~").startswith(prefix)), None)
+        if limit:
+            entry["limit"] = limit
+        models.append(entry)
+    models.sort(key=lambda entry: (not entry["free"], "limit" in entry, entry["id"]))
+    return {"listed": True, "models": models, "count": len(models), "note": "Free models first. OpenRouter needs a key for these too."}
 
 
 SAMPLE_STATE = "Connection test. This is sample text; no project data is sent. The plan has 3 stories and every story names its use case."

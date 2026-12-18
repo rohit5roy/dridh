@@ -160,7 +160,7 @@ def test_the_guided_setup_walks_provider_model_test_and_save(project: Path, serv
     workspace = open_workspace(project)
     said: list[str] = []
     script = iter([
-        "5",            # preset: Other OpenAI-compatible
+        "6",            # preset: Other OpenAI-compatible
         server.url,     # address
         "",             # path: SystemOne's (tried first; this server is a chat model)
         "",             # key variable: none
@@ -187,7 +187,7 @@ def test_the_guided_setup_does_not_save_a_failing_provider_unless_told_to(projec
     from dridh.workspace.layout import open_workspace
 
     server.broken = True
-    script = iter(["5", server.url, "", "", "", "1", "n"])
+    script = iter(["6", server.url, "", "", "", "1", "n"])
     result = wizard.run(open_workspace(project), wizard.IO(say=lambda _t: None, ask=lambda _p, _d: next(script)))
     assert result["saved"] is False and listed(project) == []
 
@@ -205,7 +205,7 @@ def test_the_picker_data_lists_presets_and_never_a_key(project: Path, monkeypatc
     assert out.returncode == 0, out.stderr
     data = json.loads(out.stdout)
     presets = {p["id"]: p for p in data["presets"]}
-    assert list(presets) == ["opencode", "openrouter", "litellm", "ollama", "custom"]
+    assert list(presets) == ["opencode", "openrouter-decision", "openrouter", "litellm", "ollama", "custom"]
     assert presets["openrouter"]["key"] == "found" and presets["litellm"]["key"] == "missing" and presets["ollama"]["key"] == "not_needed"
     assert presets["opencode"]["key"] == "optional" and presets["opencode"]["no_key_choice"] is True
     assert "synthetic-secret-value" not in out.stdout

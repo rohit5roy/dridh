@@ -375,7 +375,7 @@ class JevClient:
 
     @staticmethod
     def _parse_systemone(document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any] | None:
-        if set(document) - {"model", "answers", "usage"}:
+        if set(document) - {"model", "answers", "usage", "id", "provider"}:  # id and provider: a gateway's own bookkeeping (OpenRouter)
             return None
         answers = document.get("answers")
         expected_keys = {question.key for question in questions}

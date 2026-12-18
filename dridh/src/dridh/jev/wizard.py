@@ -103,7 +103,8 @@ def run(workspace: WorkspaceInfo, io: IO, *, opener: Callable[..., Any] | None =
     base_url = _ask_valid(io, "\nAddress", preset["base_url"] or None, address)
     path = None
     if kind in ("systemone", "auto"):  # a decision model may answer at its own path under the address
-        path = _ask_valid(io, "Path where a decision model answers (Enter for SystemOne's)", ENDPOINT_PATH,
+        default_path = preset.get("path") or ENDPOINT_PATH
+        path = _ask_valid(io, "Path where a decision model answers (Enter for the usual one)", default_path,
                           lambda value: JevProviderConfig(name=name, kind="systemone", base_url=base_url, model="x", path=value).path)
         if path == ENDPOINT_PATH:
             path = None

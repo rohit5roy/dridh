@@ -875,7 +875,7 @@ export default Plugin.define({
       if (listed?.listed && (listed.models ?? []).length) {
         model = await dialogs.select<string>({
           title: `Pick a model (${listed.models.length})`,
-          options: listed.models.slice(0, 400).map((m: Json) => ({ title: m.id, value: m.id, description: [m.context ? `${Math.round(m.context / 1000)}k context` : "", m.prompt_price ? `$${(Number(m.prompt_price) * 1e6).toFixed(2)} / 1M in` : ""].filter(Boolean).join(" · ") })),
+          options: listed.models.slice(0, 400).map((m: Json) => ({ title: m.id, value: m.id, description: [m.context ? `${Math.round(m.context / 1000)}k context` : "", m.prompt_price ? `$${(Number(m.prompt_price) * 1e6).toFixed(2)} / 1M in` : "", m.limit ? `limit: ${m.limit}` : ""].filter(Boolean).join(" · ") })),
         })
       } else {
         model = (await dialogs.prompt({ title: `${preset.label}: model`, description: listed?.note ?? "The model name to ask.", value: model ?? "", placeholder: "model-name" }))?.trim()
