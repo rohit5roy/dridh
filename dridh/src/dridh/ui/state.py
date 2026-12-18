@@ -733,13 +733,12 @@ def status_view(info: WorkspaceInfo, mcp_live: Any = None) -> dict[str, Any]:
     # Browse: optional. Its connection lives in OpenCode's runtime, which this read-only view never reaches: the panels read
     # OpenCode's live MCP status (McpServer[]) and hand it in (``mcp_live``). Only the Browse server decides this row; every
     # other MCP server is listed on its own line with its own state and never changes it.
-    browser_name = mcp._browser_server(info)
-    configured = {s["name"]: s for s in mcp.servers(info.project_root, browser_name)}
+    configured = {s["name"]: s for s in mcp.servers(info.project_root)}
     live = mcp.live_states(mcp_live)
     live_known = isinstance(mcp_live, list)
     browse_names = [n for n, s in configured.items() if s.get("browser")]
     for name in live:  # a server OpenCode reports that Dridh's config reading did not find (a plugin's, a remote one)
-        if name not in configured and (name == browser_name or (not browser_name and name.lower() == mcp.BROWSE_NAME)):
+        if name not in configured and name.lower() == mcp.BROWSE_NAME:
             browse_names.append(name)
     others = []
     for name in sorted(set(configured) | set(live)):

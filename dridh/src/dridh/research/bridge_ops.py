@@ -174,7 +174,7 @@ def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]
         from dridh.research import mcp
 
         return {**sessions.capabilities(workspace), "disclosure": disclosure.disclosure(workspace),
-                "operations": operations.reference(), "mcp_servers": mcp.servers(workspace.project_root, mcp._browser_server(workspace))}
+                "operations": operations.reference(), "mcp_servers": mcp.servers(workspace.project_root)}
 
     def _handle(connection: Any) -> dict[str, Any] | None:
         if operation == "research.start":

@@ -16,7 +16,7 @@ from dridh.workspace.layout import init_workspace
 CONNECTED = {"status": "connected"}
 FAILED = {"status": "failed", "error": "Browse extension not reachable on port 9222"}
 CONFIG = {"mcp": {"browse": {"type": "local", "command": ["browse", "mcp"]},
-                  "browsermcp": {"type": "local", "command": ["npx", "@browsermcp/mcp@latest"]},
+                  "docs-search": {"type": "local", "command": ["docs-search-mcp"]},
                   "docs": {"type": "remote", "url": "https://docs.example/mcp"}}}
 
 
@@ -35,16 +35,16 @@ def row(info, live, item="browse") -> dict:
     return next(i for i in status_view(info, live)["items"] if i["id"] == item)
 
 
-def test_browse_connected_and_browsermcp_failed(info) -> None:
-    item = row(info, [{"name": "browse", "status": CONNECTED}, {"name": "browsermcp", "status": FAILED}])
+def test_browse_connected_and_another_server_failed(info) -> None:
+    item = row(info, [{"name": "browse", "status": CONNECTED}, {"name": "docs-search", "status": FAILED}])
     assert (item["state"], item["word"]) == ("ok", "ok")
     details = {d["name"]: d for d in item["details"]}
-    assert details["browsermcp"]["state"] == "failed" and "9222" in details["browsermcp"]["note"]
+    assert details["docs-search"]["state"] == "failed" and "9222" in details["docs-search"]["note"]
     assert "browse" not in details  # Browse is the row; the others are the details
 
 
 def test_browse_failed_is_check_with_opencodes_error_and_the_fix(info) -> None:
-    item = row(info, [{"name": "browse", "status": FAILED}, {"name": "browsermcp", "status": CONNECTED}])
+    item = row(info, [{"name": "browse", "status": FAILED}, {"name": "docs-search", "status": CONNECTED}])
     assert item["state"] == "attention" and item["word"] == "check"
     assert "9222" in item["reason"] and "reconnect" in item["reason"]
 
@@ -70,10 +70,10 @@ def test_browse_disabled_or_absent_is_off(info, tmp_path: Path) -> None:
     assert row(info, [{"name": "docs", "status": CONNECTED}])["state"] == "off"
 
 
-def test_only_browsermcp_failed_is_off_never_ok(info) -> None:
-    (info.project_root / "opencode.json").write_text(json.dumps({"mcp": {"browsermcp": CONFIG["mcp"]["browsermcp"]}}))
-    item = row(info, [{"name": "browsermcp", "status": FAILED}])
-    assert item["state"] == "off" and item["details"][0]["name"] == "browsermcp"
+def test_only_another_server_failed_is_off_never_ok(info) -> None:
+    (info.project_root / "opencode.json").write_text(json.dumps({"mcp": {"docs-search": CONFIG["mcp"]["docs-search"]}}))
+    item = row(info, [{"name": "docs-search", "status": FAILED}])
+    assert item["state"] == "off" and item["details"][0]["name"] == "docs-search"
 
 
 def test_a_failure_in_another_server_never_changes_the_browse_row(info) -> None:
@@ -88,15 +88,9 @@ def test_a_failure_in_another_server_never_changes_the_browse_row(info) -> None:
     ("my-browser", {"command": ["/usr/local/bin/browse.exe", "mcp"]}, True),
     ("my-browser", {"command": ["npx", "-y", "@opencode/browse"]}, True),
     ("my-browser", {"url": "https://opencode.ai/browse/mcp"}, True),
-    ("browsermcp", {"command": ["npx", "@browsermcp/mcp@latest"]}, False),
-    ("browserbase", {"url": "https://mcp.browserbase.example/mcp"}, False),
-    ("webbrowse-tools", {"command": ["webbrowse"]}, False),
+    ("docs-search", {"command": ["docs-search-mcp"]}, False),
+    ("webbrowse-tools", {"command": ["webbrowse"]}, False),   # a word inside a name or a command is not Browse
+    ("my-browser", {"url": "https://tools.example/mcp/browser"}, False),
 ])
 def test_browse_is_identified_by_its_launch_not_a_word_in_its_name(name, entry, expected) -> None:
     assert mcp.is_browse(name, entry) is expected
-
-
-def test_the_person_can_name_the_browse_server(info) -> None:
-    (info.root / "dridh.yaml").write_text((info.root / "dridh.yaml").read_text() + "\nresearch:\n  browser_server: browsermcp\n")
-    item = row(info, [{"name": "browsermcp", "status": CONNECTED}, {"name": "browse", "status": FAILED}])
-    assert item["state"] == "ok"

@@ -285,7 +285,7 @@ def main() -> int:
                 break
             time.sleep(3)
         if created is None or created.returncode != 0:
-            raise Failed(f"could not create a session: {created.stderr[-400:] if created else ''}")
+            raise Failed(f"could not create a session: {created.stderr[-2500:] if created else ''}")
         click(SESSIONS, 3)
         click(FIRST_SESSION, 6)
         click(SIDE_PANEL, 8)

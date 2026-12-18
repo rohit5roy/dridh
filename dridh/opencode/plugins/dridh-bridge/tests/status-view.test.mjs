@@ -53,8 +53,8 @@ test("the last check is said in words, or said to be missing", () => {
 test("the other MCP servers are lines under the Browse row, each with its own state", async () => {
   const { statusEntries } = await import(new URL("../dist/status-view.js", import.meta.url))
   const payload = { items: [{ id: "browse", label: "Browse", state: "ok", reason: "Browse is connected.",
-    details: [{ name: "browsermcp", state: "failed", error: "spawn npx ENOENT", note: "browsermcp: failed — spawn npx ENOENT" }] }] }
+    details: [{ name: "docs-search", state: "failed", error: "spawn npx ENOENT", note: "docs-search: failed — spawn npx ENOENT" }] }] }
   const [entry] = statusEntries(payload)
   assert.equal(entry.state, "ok")
-  assert.deepEqual(entry.details, ["browsermcp: failed — spawn npx ENOENT"])
+  assert.deepEqual(entry.details, ["docs-search: failed — spawn npx ENOENT"])
 })

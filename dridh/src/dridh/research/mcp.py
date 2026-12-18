@@ -59,12 +59,10 @@ BROWSE_PACKAGES = ("@opencode/browse",)  # npm package of OpenCode Browse (openc
 BROWSE_NAME = "browse"
 
 
-def is_browse(name: str, entry: dict[str, Any], browser_server: str | None = None) -> bool:
-    """Whether this MCP server is OpenCode Browse: the one the person named (``research.browser_server``), one called exactly
-    ``browse``, or one whose command runs the ``browse`` program or the @opencode/browse package, or whose address is
-    opencode.ai/browse. Never a name that merely contains "browse" (browsermcp, browserbase and others are other servers)."""
-    if browser_server:
-        return name == browser_server
+def is_browse(name: str, entry: dict[str, Any]) -> bool:
+    """Whether this MCP server is OpenCode Browse (the OpenCode team's own): one called exactly ``browse``, or one whose command
+    runs the ``browse`` program or the @opencode/browse package, or whose address is opencode.ai/browse. Only Browse decides the
+    Browse status; any other server, whatever its name contains, is a plain MCP server."""
     if name.lower() == BROWSE_NAME:
         return True
     command = entry.get("command")
@@ -91,7 +89,7 @@ def live_states(raw: Any) -> dict[str, dict[str, str]]:
     return out
 
 
-def servers(project_root: Path, browser_server: str | None = None) -> list[dict[str, Any]]:
+def servers(project_root: Path) -> list[dict[str, Any]]:
     """The MCP servers OpenCode has for this project: the person's config, then the project's (which wins by name)."""
     from dridh.observability.models import _config_dir
 
@@ -105,17 +103,8 @@ def servers(project_root: Path, browser_server: str | None = None) -> list[dict[
                 found[server] = {"name": server, "tool_prefix": normalise(server) + "_", "where": where,
                                  "type": entry.get("type", "local" if entry.get("command") else "remote"),
                                  "enabled": not entry.get("disabled", False) and entry.get("enabled", True) is not False,
-                                 "browser": is_browse(server, entry, browser_server)}
+                                 "browser": is_browse(server, entry)}
     return sorted(found.values(), key=lambda s: s["name"])
-
-
-def _browser_server(workspace: WorkspaceInfo) -> str | None:
-    try:
-        from dridh.research.sessions import research_config
-
-        return research_config(workspace).browser_server
-    except Exception:  # noqa: BLE001 - unreadable settings: the command decides
-        return None
 
 
 def _settings(workspace: WorkspaceInfo) -> tuple[set[str], set[str], bool]:
@@ -158,7 +147,7 @@ def check(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencode_
     row = sessions.get(connection, session_id)
     if row["state"] != "OPEN":
         raise _error("MCP tools are used only while the research is open (after the brief is agreed).", f"{session_id} is {row['state']}")
-    known = servers(workspace.project_root, _browser_server(workspace))
+    known = servers(workspace.project_root)
     server, name = _split(tool, known)
     if server is None:
         raise _error("This tool belongs to no MCP server OpenCode has for this project, so research cannot use it.", tool,
