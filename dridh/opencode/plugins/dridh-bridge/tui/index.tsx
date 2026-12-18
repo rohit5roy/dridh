@@ -1292,6 +1292,14 @@ export default Plugin.define({
         const action = runnable()
         if (!action) return
         if (action.command[0] === "jev") return void chooseEvaluator()  // the evaluator dialog asks for a key or a setup properly
+        if (action.command[0] === "workspace") {  // rebuild or move the workspace: a decision, typed on the real terminal like an approval
+          const move = action.command[1] === "relocate"
+          const code = await onTerminal(move ? "Move the workspace here" : "Rebuild the workspace", move
+            ? ["Dridh checks this is the same project, backs the workspace up, then updates where it lives."]
+            : ["Dridh backs the workspace up outside the project, moves the old one aside (never deletes it) and creates a fresh one."], move ? ["workspace", "relocate"] : ["workspace", "recreate"])
+          if (code === 0) await refresh()
+          return
+        }
         if (action.command[0] === "searxng") {
           try {
             await busyWith("preparing search", () => dridhJson(action.command, root(), 20 * 60_000))
@@ -1313,6 +1321,7 @@ export default Plugin.define({
               <text><span style={{ fg: statusColour(item.state) }}>{`${item.label} ${item.symbol}`}</span>
                 <span style={{ fg: c.muted }}>{`  ${item.reason}`}</span></text>
               <Show when={item.id === "jev" && checked(item.id)}><text fg={c.muted}>{`    ${checked(item.id)}`}</text></Show>
+              <For each={item.details ?? []}>{(line: string) => <text fg={c.dim}>{`    ${line}`}</text>}</For>
               <Show when={item.action}><text fg={c.accent}>{`    → ${item.action}${item.id === runnable()?.id ? " · enter runs it" : ""}`}</text></Show>
             </box>
           )}</For>

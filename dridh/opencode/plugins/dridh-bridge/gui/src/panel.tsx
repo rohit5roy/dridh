@@ -1647,6 +1647,15 @@ function StatusRow(props: { env: Env; project: string; status: Json; refresh: ()
       ctx.toast.show(reply.ok ? { title: "Dridh", description: "Web search is prepared.", variant: "success" }
         : { title: "Dridh", description: reply.error.message, variant: "error" })
       if (reply.ok) await props.refresh()
+    } else if (what.kind === "workspace") {
+      // Rebuilding or moving the workspace is a decision: the existing typed-confirmation dialog, never a click.
+      const move = what.command[1] === "relocate"
+      ctx.dialogs.open((dialog) => <TypedDecisionDialog env={props.env} project={props.project} args={what.command}
+        title={move ? "Move the workspace to this folder" : "Rebuild the workspace"} action={move ? "Move it" : "Rebuild it"}
+        description={move ? "The project moved. Dridh checks it is the same project, backs the workspace up and updates where it lives."
+          : "Dridh backs the workspace up outside the project, moves the old one aside (never deletes it) and creates a fresh one here."}
+        done={move ? "The workspace was moved" : "The workspace was rebuilt"} close={() => dialog.close()} />)
+      await props.refresh()
     } else if (what.kind === "setup") {
       // The same provider/setup workflow the Evaluator section uses (no second implementation).
       ctx.dialogs.open((dialog) => <EvaluatorDialog env={props.env} project={props.project} close={() => dialog.close()} done={props.refresh} />)
@@ -1686,6 +1695,7 @@ function StatusRow(props: { env: Env; project: string; status: Json; refresh: ()
               {" "}{item.reason}
               <Show when={item.id === "jev"}><span class="dridh-muted"> · {checked(item.id)}</span></Show>
               <Show when={item.action}><span class="dridh-muted"> · {item.action}{item.id === runnable()?.id ? "" : ""}</span></Show>
+              <For each={item.details ?? []}>{(line: string) => <div class="dridh-muted dridh-small dridh-mono">{"  " + line}</div>}</For>
             </div>)}</For>
           <Show when={runnable()}>
             <div><button type="button" class="dridh-choice" onClick={() => void act()}>{runnable()!.label}</button>

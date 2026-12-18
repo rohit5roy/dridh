@@ -49,3 +49,12 @@ test("the last check is said in words, or said to be missing", () => {
   assert.equal(view.checkedLine({ ...payload.items[1], state: "unknown" }), "not checked yet")
   assert.equal(view.checkedLine(undefined), "")  // no item, nothing to say
 })
+
+test("the other MCP servers are lines under the Browse row, each with its own state", async () => {
+  const { statusEntries } = await import(new URL("../dist/status-view.js", import.meta.url))
+  const payload = { items: [{ id: "browse", label: "Browse", state: "ok", reason: "Browse is connected.",
+    details: [{ name: "browsermcp", state: "failed", error: "spawn npx ENOENT", note: "browsermcp: failed — spawn npx ENOENT" }] }] }
+  const [entry] = statusEntries(payload)
+  assert.equal(entry.state, "ok")
+  assert.deepEqual(entry.details, ["browsermcp: failed — spawn npx ENOENT"])
+})
