@@ -101,7 +101,9 @@ FREE_MODELS = ["nvidia/nemotron-3.5-decision-8b:free", "antdigital/lingdt-decisi
                "perplexity/pplx-decider-flash-v1.3:free", "perplexity/pplx-decider-v1.3:free"]
 
 
-@pytest.mark.skipif(not (os.environ.get("DRIDH_LIVE_OPENROUTER") == "1" and os.environ.get("OPENROUTER_API_KEY")), reason="live: DRIDH_LIVE_OPENROUTER=1 and OPENROUTER_API_KEY")
+@pytest.mark.live
+@pytest.mark.skipif(not (os.environ.get("DRIDH_LIVE_OPENROUTER") == "1" and os.environ.get("OPENROUTER_API_KEY")),
+                    reason="Category B (live OpenRouter, not enabled): set DRIDH_LIVE_OPENROUTER=1 and OPENROUTER_API_KEY")
 @pytest.mark.parametrize("model", FREE_MODELS)
 def test_live_the_free_decision_models_answer(model: str) -> None:
     result = providers.probe(providers.draft_spec("openrouter-decision", model=model))

@@ -209,7 +209,8 @@ def test_the_saved_key_file_is_private_and_the_key_appears_nowhere_else(info, st
     assert leaks == []
 
 
-@pytest.mark.skipif(os.environ.get("DRIDH_LIVE_JEV") != "1", reason="live: set DRIDH_LIVE_JEV=1")
+@pytest.mark.live
+@pytest.mark.skipif(os.environ.get("DRIDH_LIVE_JEV") != "1", reason="Category B (live SystemOne, not enabled): set DRIDH_LIVE_JEV=1")
 def test_live_the_free_model_answers_with_no_key() -> None:
     from dridh.jev import JevClient, JevQuestion
 

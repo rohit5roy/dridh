@@ -89,8 +89,8 @@ test("vectors from an older search model or text are rebuilt in the background, 
 
 test("code changed outside Dridh is re-indexed in the background once the files hold still", () => {
   assert.match(source, /else if \(next\?\.code_index\?\.code_changed\)/, "after the upgrade check")
-  assert.match(source, /if \(stillSince && !indexing\(\) && failedFingerprint\.get\(folder\) !== fingerprint\) startIndex\("changes", fingerprint\)/,
-    "only when the same fingerprint was computed twice at different times (Dridh walks at most once a minute), nothing is indexing and that fingerprint did not already fail")
+  assert.match(source, /if \(stillFor >= 8 && !indexing\(\) && failedFingerprint\.get\(folder\) !== fingerprint\) startIndex\("changes", fingerprint\)/,
+    "only when no file changed for 8 s (reported by the same walk), nothing is indexing and that fingerprint did not already fail")
   assert.match(source, /why === "changes" \? \["--if-changed"\] : \[\]/, "it updates the folder the index was built from, and only when something changed")
   assert.match(source, /if \(why === "changes"\) return/, "a routine update shows the spinner, not a toast")
   assert.match(source, /if \(why === "changes"\) failedFingerprint\.set\(folder, fingerprint\)/, "a failure is not retried in a loop")

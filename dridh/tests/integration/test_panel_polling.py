@@ -56,13 +56,13 @@ def test_ui_state_twice_within_a_minute_walks_the_repository_once(tmp_path: Path
 
     CodeIndexer(info).index()
     walks = {"count": 0}
-    real = discovery.change_fingerprint
+    real = discovery.change_state
 
     def counted(root):  # the real function, counted
         walks["count"] += 1
         return real(root)
 
-    monkeypatch.setattr(indexer, "change_fingerprint", counted)
+    monkeypatch.setattr(indexer, "change_state", counted)
     first = workspace_state(info)["code_index"]
     second = workspace_state(info)["code_index"]
     assert walks["count"] == 1, walks

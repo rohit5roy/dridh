@@ -1397,7 +1397,10 @@ def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
     if not until(lambda: "Jev evaluator" in screen() or "Where should Jev's advice come from?" in screen(), 30):
         keys("Enter")
     if "Jev evaluator" in screen():
-        keys("Enter")  # its first choice always leads to the providers
+        # with nothing chosen yet the first entry is the free model; the providers are behind "Add or change a provider…"
+        tmux("send-keys", "-t", SESSION, "-l", "Add or change")
+        time.sleep(1)
+        keys("Enter")
     if not until(lambda: "Where should Jev's advice come from?" in screen(), 30):
         raise StepFailed(f"39-jev-decision-path: the providers were not offered; screen ends {screen()[-600:]!r}")
     keys("Enter")  # OpenCode SystemOne, the first preset

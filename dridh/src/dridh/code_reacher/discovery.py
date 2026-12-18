@@ -68,11 +68,17 @@ def discover(root: Path) -> tuple[list[SourceFile], list[Skipped]]:
 
 
 def change_fingerprint(root: Path) -> str:
+    """See :func:`change_state`: the fingerprint alone."""
+    return change_state(root)[0]
+
+
+def change_state(root: Path) -> tuple[str, int]:
     """A cheap fingerprint of the files indexing would look at: the path, size and modification time of every file in a
     supported language, under the same directory rules as ``discover``. Only ``stat`` is used (no file is read), so it is
     cheap enough to check every few seconds. Saving, creating, deleting or renaming source files changes it."""
     root = root.resolve()
     digest = hashlib.sha256()
+    newest = 0  # the latest modification time seen: how long the files have held still, without a second walk
     for directory, subdirectories, names in os.walk(root, followlinks=False):
         subdirectories[:] = sorted(name for name in subdirectories if name not in EXCLUDED_DIRECTORIES and not name.endswith(".egg-info"))
         for name in sorted(names):
@@ -85,7 +91,8 @@ def change_fingerprint(root: Path) -> str:
             except OSError:  # removed while walking
                 continue
             digest.update(f"{relative}\0{info.st_size}\0{info.st_mtime_ns}\n".encode())
-    return digest.hexdigest()[:40]
+            newest = max(newest, info.st_mtime_ns)
+    return digest.hexdigest()[:40], newest
 
 
 def _git(root: Path, *args: str) -> str | None:

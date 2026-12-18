@@ -249,11 +249,9 @@ export default Plugin.define({
           // computed twice, at different times: Dridh recomputes it at most once a minute), update the index in the
           // background; only changed files are re-read. A fingerprint whose update failed is not retried until the files change.
           const fingerprint = String(next.code_index.fingerprint ?? "")
-          const computedAt = String(next.code_index.fingerprint_at ?? "")
-          const seen = changeSeen.get(folder)
-          changeSeen.set(folder, `${fingerprint}@${computedAt}`)
-          const stillSince = seen !== undefined && seen.split("@")[0] === fingerprint && seen.split("@")[1] !== computedAt
-          if (stillSince && !indexing() && failedFingerprint.get(folder) !== fingerprint) startIndex("changes", fingerprint)
+          // "Holds still": no file changed for the last 8 s (Python reports it from the same walk), so a save in progress waits.
+          const stillFor = Number(next.code_index.quiet_seconds ?? 0)
+          if (stillFor >= 8 && !indexing() && failedFingerprint.get(folder) !== fingerprint) startIndex("changes", fingerprint)
         }
       } catch (e) {
         if (folder !== root()) return
@@ -276,7 +274,20 @@ export default Plugin.define({
       if (subscribedTo === folder) return
       unsubscribe?.()
       subscribedTo = folder
-      unsubscribe = readerFor(folder).subscribe((snapshot) => { if (folder === root()) void load(snapshot) })
+      // Results reach the panel at most every 4.5 s (as the old 5 s refresh did): a state that changes with every event of a run
+      // must not redraw the panel under the person's hands. The newest result waits its turn.
+      let appliedAt = 0
+      let waiting: { state?: Json; error?: unknown } | undefined
+      let waitTimer: ReturnType<typeof setTimeout> | undefined
+      const apply = (snapshot: { state?: Json; error?: unknown }) => { appliedAt = Date.now(); void load(snapshot) }
+      const stop = readerFor(folder).subscribe((snapshot) => {
+        if (folder !== root()) return
+        const wait = 4500 - (Date.now() - appliedAt)
+        if (wait <= 0) return apply(snapshot)
+        waiting = snapshot
+        waitTimer ??= setTimeout(() => { waitTimer = undefined; const next = waiting; waiting = undefined; if (next && folder === root()) apply(next) }, wait)
+      })
+      unsubscribe = () => { stop(); if (waitTimer) clearTimeout(waitTimer); waitTimer = undefined }
     }
     follow()
     const followTimer = setInterval(follow, 3000)  // a file-free check of the folder name, nothing else

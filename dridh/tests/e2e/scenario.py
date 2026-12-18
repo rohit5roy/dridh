@@ -382,8 +382,8 @@ def main() -> int:
         shutil.copytree(alpha / ".opencode", gamma / ".opencode")
         code, _, error = dridh_json(["feature", "list", "--project", str(gamma)], project=gamma, env=env)
         ledger_beta = (dridh_json(["integrity", "--project", str(beta)], project=beta, env=env)[1] or {}).get("ledger") or {}
-        ok = alpha_id != beta_id and code == 8 and "STATE_CORRUPT" in error and ledger_beta.get("events") == 0
-        return ok, {"distinct_ids": alpha_id != beta_id, "copied_state_refused": "STATE_CORRUPT" in error, "beta_events": ledger_beta.get("events")}
+        ok = alpha_id != beta_id and code == 8 and "WORKSPACE_ROOT_MISMATCH" in error and ledger_beta.get("events") == 0
+        return ok, {"distinct_ids": alpha_id != beta_id, "copied_state_refused": "WORKSPACE_ROOT_MISMATCH" in error, "beta_events": ledger_beta.get("events")}
 
     check("E2E-13", "Two workspaces are isolated; a copied workspace state is refused", isolation_step)
 

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from dridh.code_reacher import extract_java, extract_python, extract_typescript
-from dridh.code_reacher.discovery import SourceFile, change_fingerprint, discover, snapshot_id
+from dridh.code_reacher.discovery import SourceFile, change_fingerprint, change_state, discover, snapshot_id
 from dridh.code_reacher.embeddings import EmbeddingProvider, VectorStore, default_provider, describe, split_identifier, vector_key
 from dridh.code_reacher.model import Entity, ParsedFile
 from dridh.common.errors import DridhError, ErrorCode
@@ -72,16 +72,20 @@ def index_freshness(workspace: WorkspaceInfo, *, cache_seconds: float = 0.0) -> 
     folder = Path(meta.get(ROOT_KEY) or workspace.project_root)
     if not folder.is_dir():  # a removed integration worktree: the project is what is left
         folder = workspace.project_root
-    fingerprint, computed_at = _cached_fingerprint(workspace, folder, meta.get(FINGERPRINT_KEY), cache_seconds)
+    fingerprint, computed_at, newest = _cached_fingerprint(workspace, folder, meta.get(FINGERPRINT_KEY), cache_seconds)
+    import time
+
     return {"indexed": True, "changed": fingerprint != meta.get(FINGERPRINT_KEY), "folder": str(folder), "fingerprint": fingerprint,
-            "fingerprint_at": computed_at}
+            "fingerprint_at": computed_at,
+            # how long no file has changed (a save in progress is not "holding still"): the panel re-indexes once this is long enough
+            "quiet_seconds": max(0.0, time.time() - newest / 1e9) if newest else None}
 
 
-FINGERPRINT_CACHE_SECONDS = 60.0  # what a panel's status read passes (ui state)
+FINGERPRINT_CACHE_SECONDS = 45.0  # what a panel's status read passes (ui state): with its 30 s fallback read, the repository is walked about once a minute
 FINGERPRINT_CACHE_FILE = "index-freshness.json"
 
 
-def _cached_fingerprint(workspace: WorkspaceInfo, folder: Path, indexed: str | None, cache_seconds: float) -> tuple[str, float]:
+def _cached_fingerprint(workspace: WorkspaceInfo, folder: Path, indexed: str | None, cache_seconds: float) -> tuple[str, float, int]:
     """The folder's change fingerprint, walked at most once every FINGERPRINT_CACHE_SECONDS. Every ``ui state`` is a new
     process, so the answer is kept in a small file next to the database; it is used again only for the same folder and the
     same indexed fingerprint (an index run that finished in between starts a fresh walk). Returns it with when it was computed."""
@@ -96,20 +100,20 @@ def _cached_fingerprint(workspace: WorkspaceInfo, folder: Path, indexed: str | N
         cached = json.loads(path.read_text(encoding="utf-8"))
         if (cached["folder"] == str(folder) and cached["indexed"] == indexed and 0 <= now - float(cached["at"]) < cache_seconds
                 and isinstance(cached["fingerprint"], str)):
-            return cached["fingerprint"], float(cached["at"])
+            return cached["fingerprint"], float(cached["at"]), int(cached.get("newest", 0))
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    fingerprint = change_fingerprint(folder)
+    fingerprint, newest = change_state(folder)
     if cache_seconds <= 0:
-        return fingerprint, now
+        return fingerprint, now, newest
     try:
         descriptor, temporary = tempfile.mkstemp(prefix=".freshness.", suffix=".tmp", dir=path.parent)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump({"folder": str(folder), "indexed": indexed, "at": now, "fingerprint": fingerprint}, handle)
+            json.dump({"folder": str(folder), "indexed": indexed, "at": now, "fingerprint": fingerprint, "newest": newest}, handle)
         os.replace(temporary, path)
     except OSError:
         pass  # without the cache the next call walks again: slower, never wrong
-    return fingerprint, now
+    return fingerprint, now, newest
 
 
 BODY_CHARS = 600  # of an entity's code, after its first line, in the embedded text
