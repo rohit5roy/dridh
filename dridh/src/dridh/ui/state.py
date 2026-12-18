@@ -244,13 +244,13 @@ def _code_index(info: WorkspaceInfo) -> dict[str, Any]:
 
     Never loads the model or reads a source file: a couple of indexed lookups and a ``stat`` walk."""
     from dridh.code_reacher.embeddings import vector_freshness
-    from dridh.code_reacher.indexer import index_freshness
+    from dridh.code_reacher.indexer import FINGERPRINT_CACHE_SECONDS, index_freshness
 
     if not info.state_db.exists():
         return {"vectors_stale": False, "code_changed": False, "fingerprint": None}
     with StateStore(info.state_db, info.workspace_id) as store:
         vectors = vector_freshness(store.read(), info.workspace_id)
-    freshness = index_freshness(info)
+    freshness = index_freshness(info, cache_seconds=FINGERPRINT_CACHE_SECONDS)
     return {"vectors_stale": bool(vectors["stale"]), "code_changed": freshness["changed"], "fingerprint": freshness.get("fingerprint"),
             "fingerprint_at": freshness.get("fingerprint_at"),
             # the vectors come from the hashing fallback: semantic search ranks by shared words only, and the panel says so

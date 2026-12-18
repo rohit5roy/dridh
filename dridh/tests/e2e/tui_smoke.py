@@ -54,7 +54,7 @@ SESSION = "dridh-tui-smoke"
 OPENCODE_SESSION = "ses_0123456789abcdef0123456789"
 OTHER_FILES = 1500
 # The panel's tab row; Research has its own tab beside Overview (RESEARCH.md §8.4, revision 33).
-PANEL_HEADER = re.compile(r"Dridh\s+Overview\s+Research\s+Document\s+Checklist\s+Lots\s+Coverage\s+(Files\s+)?Metrics")
+PANEL_HEADER = re.compile(r"Dridh\s+Overview\s+Status\s+Research\s+Document\s+Checklist\s+Lots\s+Coverage\s+(Files\s+)?Metrics")
 
 # --------------------------------------------------------------------------- rendering
 

@@ -80,8 +80,10 @@ def test_a_changed_file_is_seen_once_the_minute_is_up_and_not_before(tmp_path: P
     assert workspace_state(info)["code_index"]["code_changed"] is False
     (info.project_root / "queue.py").write_text("def enqueue(job, retries=3):\n    return job\n")
     assert workspace_state(info)["code_index"]["code_changed"] is False  # cached for a minute
-    monkeypatch.setattr(indexer, "FINGERPRINT_CACHE_SECONDS", 0.0)
+    (info.root / "state" / indexer.FINGERPRINT_CACHE_FILE).unlink()  # the minute is up
     assert workspace_state(info)["code_index"]["code_changed"] is True
+    # and a caller that must see a change at once (indexing, delivery) never uses the cache
+    assert indexer.index_freshness(info)["changed"] is True
 
 
 def test_ui_state_reads_the_live_mcp_file_the_server_plugin_keeps(tmp_path: Path) -> None:
