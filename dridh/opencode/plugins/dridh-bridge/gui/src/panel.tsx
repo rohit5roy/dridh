@@ -70,14 +70,18 @@ function useDridhState(env: Env, project: () => string) {
   const [error, setError] = createSignal<Failure>()
   const [loading, setLoading] = createSignal(true)
   let alive = true
+  let lastRaw = ""  // the state the panel shows, as text: an unchanged state is not set again (a re-render would reset scrolling and lose clicks)
   const load = async () => {
     const folder = project()
-    const reply = readReply(await env.desk.read({ project: folder, args: ["ui", "state"] }).catch((e: unknown) => failure(e)))
+    const raw = await env.desk.read({ project: folder, args: ["ui", "state"] }).catch((e: unknown) => failure(e))
+    const reply = readReply(raw)
     if (!alive || folder !== project()) return
+    if (reply.ok && raw === lastRaw) { setLoading(false); return }
+    lastRaw = reply.ok ? raw : ""
     if (reply.ok) { setState(reply.data); setError(undefined) } else { setError(reply.error); if (reply.error.code === "WORKSPACE_NOT_FOUND") setState(undefined) }
     setLoading(false)
   }
-  createEffect(on(project, () => { setLoading(true); setState(undefined); void load() }))
+  createEffect(on(project, () => { setLoading(true); setState(undefined); lastRaw = ""; void load() }))
   // The window asks the app's main process every 1.5 s; that answers from ONE shared reader per folder, which runs
   // `dridh ui state` only when Dridh's stamp file changed, after an action or every 30 s. No process starts per ask.
   const timer = setInterval(() => void load(), 1500)

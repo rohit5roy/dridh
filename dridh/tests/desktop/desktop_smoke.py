@@ -314,6 +314,41 @@ def main() -> int:
             keys("Escape", wait=2)
         step("2-dridh-tab-overview")
 
+        # 2a: the terminal panel's /dridh-evaluator and /dridh-jev-key are palette commands here too, and the second opens the
+        # same secure key dialog, for the built-in provider (it takes a key like any other).
+        def palette(filter_text: str) -> str:
+            for shortcut in ("ctrl+shift+p", "ctrl+k"):
+                keys(shortcut, wait=2)
+                type_text(filter_text, wait=1.5)
+                shown = screen_text()
+                if "Dridh" in shown:
+                    return shown
+                keys("Escape", wait=1)
+            return screen_text()
+
+        palette_text = palette("Jev")
+        # OCR reads the highlighted match ("Jev", blue) unevenly, so the commands are found by the words around it
+        has_evaluator = bool(re.search(r"Dridh:\s*Choose the\s+(?:\S{2,6}\s+)?evaluator", palette_text))
+        has_key = bool(re.search(r"Dridh:\s*Set the\s+(?:\S{2,6}\s+)?key", palette_text))
+        step("2a-palette-jev-commands", has_evaluator and has_key, f"evaluator {has_evaluator}; key {has_key}")
+        keys("Escape", wait=1)
+        palette("Set the Jev key")
+        keys("Return", wait=3)
+        key_dialog = screen_text()
+        step("2b-set-key-dialog-for-the-built-in-provider", "Key for opencode" in key_dialog and "settings file" in key_dialog,
+             f"key dialog open: {'Key for opencode' in key_dialog}")
+        keys("Escape", wait=1)
+        if dialog_open():
+            keys("Escape", wait=1)
+        details = word_at("Details")
+        if details:
+            click(details, 2)
+        shown = screen_text()
+        step("2c-status-details", all(word in shown for word in ("Jev", "Search", "Browse", "Docker", "Workspace")),
+             f"status row words on screen; details opened {bool(details)}")
+        if details:
+            click(word_at("Hide") or details, 1)
+
         # "Review the technical design" found by its words (a fixed point missed it in the newest release, and the
         # step passed anyway because it asserted nothing): both words on one row, the second right of the first.
         def like(word: str, wanted: str) -> bool:
