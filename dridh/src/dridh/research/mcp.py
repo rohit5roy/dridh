@@ -89,6 +89,67 @@ def live_states(raw: Any) -> dict[str, dict[str, str]]:
     return out
 
 
+LIVE_FILE = ".opencode/dridh/mcp-live.json"
+LIVE_ALIVE_FILE = ".opencode/dridh/mcp-live.alive"
+LIVE_FRESH_SECONDS = 45.0  # the server plugin refreshes every 10 s; a file older than this is not a statement about now
+BROWSE_STATES = ("connected", "pending", "failed", "needs_auth", "disabled", "unknown")
+
+
+def live_snapshot(project_root: Path, now: float | None = None) -> tuple[list[Any] | None, float | None]:
+    """OpenCode's live MCP list as the server plugin last wrote it, and how many seconds ago it was confirmed (None: never).
+
+    The plugin touches ``mcp-live.alive`` on every refresh, even when nothing changed, so the age says whether the list
+    still describes the present."""
+    import json
+    import time
+
+    try:
+        raw = json.loads((project_root / LIVE_FILE).read_text(encoding="utf-8"))
+        seen = (project_root / LIVE_ALIVE_FILE).stat().st_mtime
+    except (OSError, ValueError):
+        return None, None
+    return (raw if isinstance(raw, list) else None), max(0.0, (time.time() if now is None else now) - seen)
+
+
+def browse_capability(project_root: Path, now: float | None = None) -> dict[str, Any]:
+    """Whether OpenCode Browse is connected *now*, for a person's "only if Browse is connected" condition.
+
+    ``connected`` is true only for a fresh live list that says so. Configured is not connected; a missing or stale list is
+    ``unknown``, which fails a connected-only condition. Only OpenCode's own Browse counts (see :func:`is_browse`)."""
+    listed = servers(project_root)
+    names = [s["name"] for s in listed if s.get("browser")]
+    raw, age = live_snapshot(project_root, now)
+    live = live_states(raw)
+    for name in live:
+        if name not in names and name.lower() == BROWSE_NAME:
+            names.append(name)
+    fresh = raw is not None and age is not None and age <= LIVE_FRESH_SECONDS
+    result: dict[str, Any] = {"configured": bool(names), "name": names[0] if names else None, "state": "unknown", "connected": False,
+                              "error": "", "fresh": fresh, "age_seconds": None if age is None else round(age, 1)}
+    if not names:
+        result["fix"] = "OpenCode Browse is not configured in OpenCode; the Researcher still reads public pages itself."
+        return result
+    entry = live.get(names[0])
+    configured = next((s for s in listed if s["name"] == names[0]), None)
+    if configured is not None and not configured.get("enabled"):
+        result["state"] = "disabled"
+    elif fresh and entry:
+        result["state"] = entry["state"]
+        result["error"] = entry["error"]
+    elif fresh:
+        result["state"] = "pending"  # a fresh list that does not mention it yet: OpenCode has not connected it
+    result["connected"] = result["state"] == "connected" and fresh
+    result["fix"] = {
+        "connected": "",
+        "pending": "OpenCode is still connecting Browse: wait a moment and check again.",
+        "failed": "Browse failed to connect: open OpenCode's MCP list, fix or reconnect Browse, then check again.",
+        "needs_auth": "Browse needs sign-in: sign in from OpenCode's MCP list, then check again.",
+        "disabled": "Browse is disabled in OpenCode: enable it, then check again.",
+        "unknown": "OpenCode has not reported Browse's state recently (is OpenCode running with the Dridh plugin?): check again shortly.",
+    }[result["state"]]
+    return result
+
+
 def servers(project_root: Path) -> list[dict[str, Any]]:
     """The MCP servers OpenCode has for this project: the person's config, then the project's (which wins by name)."""
     from dridh.observability.models import _config_dir

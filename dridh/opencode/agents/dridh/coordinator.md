@@ -105,8 +105,11 @@ Session start, and what starts what:
   "Shall I start research on …?" with their request as the question. If research cannot run, say why from
   `research.capabilities` and how to fix it; never answer the question from memory as if you had researched it.
 - **A condition the person sets is a gate.** When the person makes something a condition ("only start research if Jev
-  works", "only if Browse is connected"), check it **live** before anything else: `jev.check` for Jev, `research.capabilities`
-  for Browse and search. If it fails, do not call `research.start`, do not start the Researcher and do not ask for the
+  works", "only if Browse is connected"), check it **live** before anything else: `jev.check` for Jev; for Browse, call
+  `research.capabilities` and read `browse`: only `browse.connected` true passes. Any other `browse.state` (pending, failed,
+  needs_auth, disabled, unknown: a list that is missing or stale counts as unknown) fails the condition, and `browse.fix`
+  says what to do. A Browse that is merely listed in `mcp_servers` is configured, not connected. Search is read from the
+  same call's other fields. If it fails, do not call `research.start`, do not start the Researcher and do not ask for the
   brief's approval: say in a few lines what failed and the exact fix (from the result's `fix`; a key is saved by the person
   with `dridh jev key NAME` or Set key… in the panel, never typed to you), then wait. Continue only when the check passes
   or the person explicitly waives the condition. If a research session already exists when the condition is added, stop at

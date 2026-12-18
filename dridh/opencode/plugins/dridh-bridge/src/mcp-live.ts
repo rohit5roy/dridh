@@ -28,6 +28,8 @@ export function liveServers(raw: unknown): LiveServer[] {
 }
 
 export const MCP_LIVE_FILE = "mcp-live.json"
+/** Touched on every refresh, even when nothing changed: it tells `research.capabilities` the list still describes the present. */
+export const MCP_ALIVE_FILE = "mcp-live.alive"
 
 /** Writes the live state when it changed. Returns whether it wrote. Never throws: the status view must not depend on it. */
 export async function writeLive(workspaceRoot: string, servers: LiveServer[]): Promise<boolean> {
@@ -35,8 +37,9 @@ export async function writeLive(workspaceRoot: string, servers: LiveServer[]): P
   const path = join(dir, MCP_LIVE_FILE)
   const body = JSON.stringify(servers.map((s) => ({ name: s.name, status: { status: s.status, ...(s.error ? { error: s.error } : {}) } })))
   try {
-    if ((await readFile(path, "utf8").catch(() => undefined)) === body) return false
     await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, MCP_ALIVE_FILE), String(Date.now()), "utf8") // not part of the panels' change signal
+    if ((await readFile(path, "utf8").catch(() => undefined)) === body) return false
     const temporary = `${path}.${process.pid}.tmp`
     await writeFile(temporary, body, "utf8")
     await rename(temporary, path)
