@@ -93,6 +93,7 @@ OPERATION_LABELS = {
     "code_reacher.owners": "Finding what a file implements",
     "jev.decide": "Asking Jev for advice",
     "jev.status": "Checking Jev",
+    "jev.check": "Testing Jev with sample text",
     "jev.select": "Switching Jev's evaluator",
 }
 TOOL_LABELS = {"dridh_jev_decide": "Asking Jev for advice", "dridh_code": "Searching the code"}

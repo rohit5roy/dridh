@@ -16,6 +16,7 @@ import json
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
+from dridh.common.guidance import SWITCH_TO_COORDINATOR
 from dridh.workspace.layout import WorkspaceInfo
 
 RESEARCHER = "dridh/researcher"
@@ -85,12 +86,13 @@ def _caller(request: Any) -> tuple[str, str | None]:
     caller = request.caller
     if caller is None or caller.source != "plugin" or not caller.agent:
         raise DridhError(ErrorCode.AUTHORIZATION_DENIED, "Research operations are available only to Dridh agents in OpenCode.",
-                         recovery="Research is started by the Coordinator or the Researcher; people use `dridh research`.")
+                         recovery="Research is started by the Coordinator or the Researcher; people use `dridh research`. " + SWITCH_TO_COORDINATOR)
     allowed = ALLOWED[request.operation]
     if caller.agent not in allowed:
         raise DridhError(ErrorCode.AUTHORIZATION_DENIED, f"{request.operation} is not available to {caller.agent}.",
                          details=(f"allowed: {', '.join(sorted(allowed))}",),
-                         recovery="Ask the Coordinator to propose research to the person." if caller.agent != COORDINATOR else None)
+                         recovery=(SWITCH_TO_COORDINATOR if caller.agent != COORDINATOR and not caller.agent.startswith("dridh/") else
+                                   "Ask the Coordinator to propose research to the person." if caller.agent != COORDINATOR else None))
     return caller.agent, caller.session_id
 
 

@@ -19,7 +19,7 @@ from dridh.workspace.paths import validate_workspace_root
 PROTOCOL_VERSION = dridh.BRIDGE_PROTOCOL_VERSION
 RUNTIME_OPERATIONS = frozenset({"runtime.ping", "runtime.info", "runtime.health"})
 # jev.status reads; jev.select reorders providers a person already configured (it can never add an address or a key).
-JEV_OPERATIONS = frozenset({"jev.decide", "jev.status", "jev.select"})
+JEV_OPERATIONS = frozenset({"jev.decide", "jev.status", "jev.select", "jev.check"})
 IDEATOR_OPERATIONS = frozenset({"ideator.start", "ideator.answer", "ideator.status", "ideator.generate", "ideator.parity", "ideator.gate"})
 DESIGNER_OPERATIONS = frozenset({"designer.start", "designer.answer", "designer.status", "designer.generate", "designer.parity", "designer.gate"})
 PLANNER_OPERATIONS = frozenset({"planner.start", "planner.clarify", "planner.status", "planner.generate", "planner.sync", "planner.gate"})

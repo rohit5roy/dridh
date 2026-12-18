@@ -89,10 +89,10 @@ test("a research refusal reaches the model with Dridh's details, not only its he
   const error = new BridgeError("VALIDATION_ERROR", "The result's unit is not the declared unit.", {
     details: ["computed h, declared hours"] })
   const surfaced = researchError(error)
-  assert.equal(surfaced.message, "The result's unit is not the declared unit.\ncomputed h, declared hours")
+  assert.equal(surfaced.message, "VALIDATION_ERROR: The result's unit is not the declared unit.\nDetails: computed h, declared hours")
   const withRecovery = researchError(new BridgeError("DEPENDENCY_UNAVAILABLE", "No web search provider is configured.", {
     details: ["mode: comparison"], recovery: "Add one under research.search in dridh.yaml." }))
-  assert.equal(withRecovery.message, "No web search provider is configured.\nmode: comparison\nWhat to do: Add one under research.search in dridh.yaml.")
+  assert.equal(withRecovery.message, "DEPENDENCY_UNAVAILABLE: No web search provider is configured.\nDetails: mode: comparison\nWhat to do: Add one under research.search in dridh.yaml.")
   assert.equal(surfaced.code, "VALIDATION_ERROR")
 })
 
@@ -154,4 +154,19 @@ test("a step that reports no figures is forwarded without them, so they read as 
   r.bind("A")
   const step = r.onEvent(ev("A", 8, "session.step.ended", { finish: "stop" }))
   assert.deepEqual(step.forward.data, { tokens: { input: undefined, output: undefined, reasoning: undefined, cache: { read: undefined, write: undefined } }, cost: undefined })
+})
+
+test("every Dridh tool's refusal puts the code, details and what to do in the message text, with a trace line and no payload", async () => {
+  const { surfaceError } = await import(new URL("../dist/index.js", import.meta.url))
+  const { BridgeError } = await import(new URL("../dist/bridge-client.js", import.meta.url))
+  const error = new BridgeError("BRIDGE_OPERATION_FAILED", "The Researcher can use only research operations.", {
+    bridgeCode: "AUTHORIZATION_DENIED", details: ["source: plugin", "caller: build"], requestId: "req-7",
+    recovery: "This is a Dridh Coordinator operation. Switch this session to the Dridh Coordinator agent (Tab / agent picker) and ask again." })
+  const surfaced = surfaceError(error, { operation: "coordinator.status", agent: "build", startedAt: Date.now() - 5 })
+  const lines = surfaced.message.split("\n")
+  assert.equal(lines[0], "AUTHORIZATION_DENIED: The Researcher can use only research operations.")
+  assert.equal(lines[1], "Details: source: plugin; caller: build")
+  assert.match(lines[2], /^What to do: This is a Dridh Coordinator operation\. Switch this session to the Dridh Coordinator agent/)
+  assert.match(lines[3], /^\(operation coordinator\.status · request req-7 · agent build · \d+ ms\)$/)
+  assert.equal(surfaced.recovery, error.recovery) // the properties stay for callers that read them
 })

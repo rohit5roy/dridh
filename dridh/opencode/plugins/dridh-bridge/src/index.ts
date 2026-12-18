@@ -64,13 +64,26 @@ export function modelRefusal(model: string, message?: string): string {
     "Check `dridh research status`, then resume the research."
 }
 
-/** A research refusal as the model sees it: the message and Dridh's details (what to change), never only a headline. */
-export function researchError(error: BridgeError): Error {
+/** A bridge refusal as the model sees it: "CODE: message", the details (what to change) and what to do, all in the text
+ *  (the model reads the message, not properties on the error), then one line naming the operation, request, caller agent
+ *  and duration so the failure can be traced. Never a payload, key or prompt. */
+export function surfaceError(error: BridgeError, context: { operation?: string; agent?: string; startedAt?: number } = {}): Error {
   const surfaced = new Error() as Error & Record<string, unknown>
   Object.assign(surfaced, error.toJSON())
-  // What to do next travels with the refusal: the model relays Dridh's own words, not a guess.
-  surfaced.message = [error.message, ...error.details, error.recovery ? `What to do: ${error.recovery}` : ""].filter(Boolean).join("\n")
+  const code = error.bridgeCode ?? error.code
+  const lines = [`${code}: ${error.message}`]
+  if (error.details.length) lines.push(`Details: ${error.details.join("; ")}`)
+  if (error.recovery) lines.push(`What to do: ${error.recovery}`)
+  const trace = [context.operation && `operation ${context.operation}`, error.requestId && `request ${error.requestId}`,
+    context.agent && `agent ${context.agent}`, context.startedAt !== undefined && `${Date.now() - context.startedAt} ms`].filter(Boolean)
+  if (trace.length) lines.push(`(${trace.join(" · ")})`)
+  surfaced.message = lines.join("\n")
   return surfaced
+}
+
+/** A research refusal: the same text as every other Dridh tool's. */
+export function researchError(error: BridgeError, context: { operation?: string; agent?: string; startedAt?: number } = {}): Error {
+  return surfaceError(error, context)
 }
 
 export const DECISION_COMMAND =
@@ -163,7 +176,7 @@ export default Plugin.define({
           "TDD generation, validation and reconciliation are deterministic; TDD approval is terminal-only. " +
           "Planner operations: planner.start, planner.clarify, planner.status, planner.generate, planner.sync and planner.gate. Planner requires the current human-approved TDD and Code Reacher index for existing repositories; the plan is then approved by a person (manual) or found ready by Dridh's supervisor (post_approval); the Planner never approves it. "
           + "Lifecycle operations: coordinator.create_feature, coordinator.status, coordinator.sync and coordinator.transition; read-only coordinator.get_context, coordinator.query, coordinator.validate, coordinator.list_reviews {status} and coordinator.review_checklist {review_id} (what a human still has to tick; agents cannot tick or approve). Code Reacher (query the codebase index BEFORE searching files by hand): code_reacher.lookup {query,limit,semantic,repository}, code_reacher.symbol {name}, code_reacher.dependencies {symbol,direction,depth}, code_reacher.index_status, code_reacher.code_for {target} (code implementing a story, component, use case or flow) and code_reacher.owners {path} (which stories/use cases a file implements); only the Coordinator may call code_reacher.index. Unresolved call edges are reported as unresolved, never guessed. A feature advances only when the current stage's own evidence is satisfied; completing a feature and every approval are terminal-only. Returns the bridge data object."
-          + " Jev evaluator: jev.status (read-only: which provider and model answer, and whether the person should be asked to choose another) and jev.select {provider, model?} (Coordinator only, only on the person's say-so: moves an already-configured provider to first place; it cannot add a provider, an address or a key).",
+          + " Jev evaluator: jev.status (read-only: which provider and model answer, and whether the person should be asked to choose another) and jev.check (read-only live test of the chosen evaluator with sample text: passed or not, the key's source, what to do) and jev.select {provider, model?} (Coordinator only, only on the person's say-so: moves an already-configured provider to first place; it cannot add a provider, an address or a key).",
         input: {
           type: "object",
           properties: {
@@ -195,6 +208,7 @@ export default Plugin.define({
           }
           const operation = args.operation ?? "runtime.ping"
           const isWorkflow = ([...WORKSPACE_OPERATIONS, ...IDEATOR_OPERATIONS, ...DESIGNER_OPERATIONS, ...PLANNER_OPERATIONS, ...COORDINATOR_OPERATIONS, ...CODE_REACHER_OPERATIONS] as readonly string[]).includes(operation)
+          const startedAt = Date.now()
           try {
             const data = await client.call(operation, args.payload ?? {}, {
               signal: context.signal,
@@ -214,10 +228,7 @@ export default Plugin.define({
             }
           } catch (error) {
             if (error instanceof BridgeError) {
-              const payload = error.toJSON()
-              const surfaced = new Error(`${error.code}: ${error.message}`) as Error & Record<string, unknown>
-              Object.assign(surfaced, payload)
-              throw surfaced
+              throw surfaceError(error, { operation, agent: context.agent, startedAt })
             }
             throw error
           }
@@ -256,6 +267,7 @@ export default Plugin.define({
               observation = research.classify(sessionID, { ok: false })
             }
           }
+          const startedAt = Date.now()
           try {
             const data = await client.call(operation, { ...fields, observation }, {
               signal: context.signal, timeoutMs: workflowTimeoutMs,
@@ -268,7 +280,7 @@ export default Plugin.define({
               quietly(client.call("hook.research_event", { agent: "dridh/researcher", session_id: sessionID, type: "tool.abort",
                 research_session: fields.session_id }, { caller: hookCaller("dridh/researcher", sessionID), timeoutMs: 10_000 }))
             }
-            if (error instanceof BridgeError) throw researchError(error)
+            if (error instanceof BridgeError) throw researchError(error, { operation, agent: context.agent, startedAt })
             throw error
           }
         },
@@ -306,6 +318,7 @@ export default Plugin.define({
         execute: async (input, context: ToolContext) => {
           const { operation = "lookup", ...payload } = input as { operation?: (typeof CODE_SEARCH_OPERATIONS)[number] } & Record<string, unknown>
           if (!(CODE_SEARCH_OPERATIONS as readonly string[]).includes(operation)) throw new Error(`Unknown code search operation: ${operation}`)
+          const startedAt = Date.now()
           try {
             const data = await client.call(`code_reacher.${operation}`, payload, {
               signal: context.signal,
@@ -315,9 +328,7 @@ export default Plugin.define({
             return { content: [{ type: "text", text: JSON.stringify(data) }], metadata: { operation: `code_reacher.${operation}`, protocol_version: 1 } }
           } catch (error) {
             if (error instanceof BridgeError) {
-              const surfaced = new Error(`${error.code}: ${error.message}`) as Error & Record<string, unknown>
-              Object.assign(surfaced, error.toJSON())
-              throw surfaced
+              throw surfaceError(error, { operation: `code_reacher.${operation}`, agent: context.agent, startedAt })
             }
             throw error
           }

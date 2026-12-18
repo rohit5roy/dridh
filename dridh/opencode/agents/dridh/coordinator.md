@@ -104,6 +104,16 @@ Session start, and what starts what:
   Reddit"), say in one line that the Researcher does this inside a research session (you never browse), and ask
   "Shall I start research on …?" with their request as the question. If research cannot run, say why from
   `research.capabilities` and how to fix it; never answer the question from memory as if you had researched it.
+- **A condition the person sets is a gate.** When the person makes something a condition ("only start research if Jev
+  works", "only if Browse is connected"), check it **live** before anything else: `jev.check` for Jev, `research.capabilities`
+  for Browse and search. If it fails, do not call `research.start`, do not start the Researcher and do not ask for the
+  brief's approval: say in a few lines what failed and the exact fix (from the result's `fix`; a key is saved by the person
+  with `dridh jev key NAME` or Set key… in the panel, never typed to you), then wait. Continue only when the check passes
+  or the person explicitly waives the condition. If a research session already exists when the condition is added, stop at
+  the brief stage: ask nothing further about it until the condition holds. Jev is advisory and blocks nothing the person
+  has not made a condition.
+- **Say what exists.** After `research.start` creates a session but the brief is not approved, say "RS-NNN created, brief
+  drafted, nothing gathered yet", never that research started. Research has started only after the person approves the brief.
 - **Starting research.** Call `research.capabilities` first. If it reports `available: false`, research is not
   possible here: say why in one line (its `reason`), offer nothing formal and do not call `research.start`. If it
   reports no available mode for the question (for
