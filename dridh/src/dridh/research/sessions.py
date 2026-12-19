@@ -56,8 +56,8 @@ REASON_TEXT = {
 # The Researcher's own research.pause is stored with reason "budget" too; only Dridh writes its detail, always starting
 # "Unanswered: ". A limit Dridh measured has the exceeded limits as its detail instead.
 RESEARCHER_PAUSED = "Paused by the Researcher: a budget limit is near"
-RESEARCHER_PAUSED_NEXT = ("Read what is still unanswered, then raise the limit in dridh.yaml (research.budget) or narrow "
-                          "the question, and resume.")
+RESEARCHER_PAUSED_NEXT = ("Read what is still unanswered, then raise the limit (dridh research budget RS-N "
+                          "--max-total-tokens N, or Raise budget… in the panel) or narrow the question, and resume.")
 UNANSWERED = "Unanswered: "
 
 
@@ -87,7 +87,8 @@ def number(value: Any) -> str:
 
 
 NEXT_STEP = {
-    "budget": "Raise the limit in dridh.yaml (research.budget) or narrow the question, then resume.",
+    "budget": "Raise the limit (dridh research budget RS-N --max-total-tokens N, or Raise budget… in the panel) or "
+              "narrow the question, then resume. dridh.yaml only sets limits for new sessions.",
     "stopped": "Resume when you want it to continue, or close it.",
     "interrupted": "Resume to continue where it stopped.",
     "failed": "Read the error, then resume to try again.",
@@ -96,8 +97,9 @@ NEXT_STEP = {
 }
 
 
-def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED) -> DridhError:
-    return DridhError(code, message, details=details)
+def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED,
+           recovery: str | None = None) -> DridhError:
+    return DridhError(code, message, details=details, recovery=recovery)
 
 
 def _slug(text: str) -> str:
@@ -333,6 +335,17 @@ def resume(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[
     if row["state"] != "PAUSED":
         raise _error("Only a paused or open session can be resumed.", f"{session_id} is {row['state']}",
                      code=ErrorCode.INVALID_TRANSITION)
+    budget = json.loads(row["budget_json"] or "{}")
+    used = usage(connection, session_id)
+    # A limit actually reached, not an incomplete total: resuming with the figure as it stands is allowed for that
+    # (what was accepted is never taken as zero), while reopening a session already over a limit would only pause
+    # again on its next call.
+    over = [f"{BUDGET_LABELS.get(name, name)} {number(used[name])} of {number(budget[limit])}"
+            for name, limit in _LIMITS if budget.get(limit) and used[name] >= budget[limit]]
+    if over:
+        raise _error("The session is still over a budget limit, so it was not reopened.", *over,
+                     code=ErrorCode.BUDGET_EXCEEDED,
+                     recovery="Raise the limit (dridh research budget RS-N --max-total-tokens N, or Raise budget… in the panel), then resume.")
     connection.execute("UPDATE research_execution SET active=0 WHERE session_id=? AND active=1", (session_id,))
     # resuming goes on with the tokens and cost as they stand: what was incomplete so far no longer pauses it, while
     # anything incomplete afterwards does again
@@ -372,6 +385,32 @@ def extend_budget(connection: sqlite3.Connection, session_id: str, updates: dict
     _event(connection, session_id, "budget", actor, detail={"changed": changed})
     append_ledger(connection, "RESEARCH_BUDGET_RAISED", actor, {"session_id": session_id, "changed": changed})
     return {**status(connection, session_id), "changed": changed}
+
+
+def continue_requested(connection: sqlite3.Connection, session_id: str) -> bool:
+    """Whether the person asked to continue this session since it last opened or paused (the Coordinator hands it to
+    the Researcher then). Cleared by the next resume or pause."""
+    last = connection.execute("SELECT event FROM research_session_event WHERE session_id=? AND event IN "
+                              "('continue_requested','resumed','paused','opened') ORDER BY id DESC LIMIT 1",
+                              (session_id,)).fetchone()
+    return bool(last and last["event"] == "continue_requested")
+
+
+def continue_session(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[str, Any]:
+    """Human-only: `dridh research continue RS-N`. Resumes it if it is paused and within its budget (an open one is
+    left open), then records the person's request so the Coordinator hands the same session to the Researcher. It
+    never opens a new session."""
+    row = get(connection, session_id)
+    resumed = False
+    if row["state"] == "PAUSED":
+        resume(connection, session_id, actor)  # refuses, with BUDGET_EXCEEDED, while a limit is still reached
+        resumed = True
+    elif row["state"] != "OPEN":
+        raise _error("Only an open or paused session can be continued.", f"{session_id} is {row['state']}",
+                     code=ErrorCode.INVALID_TRANSITION)
+    _event(connection, session_id, "continue_requested", actor)
+    append_ledger(connection, "RESEARCH_CONTINUE_REQUESTED", actor, {"session_id": session_id, "resumed": resumed})
+    return {**status(connection, session_id), "resumed": resumed, "continue_requested": True}
 
 
 def close(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[str, Any]:
@@ -569,7 +608,8 @@ def check_before_model_call(connection: sqlite3.Connection, session_id: str, act
             row = get(connection, session_id)
     if row["state"] == "PAUSED" and row["pause_reason"] == "budget" and not paused_by_researcher(row["pause_reason"], row["pause_detail"]):
         return (f"Research {session_id} is paused at its budget ({row['pause_detail']}), so its model calls are stopped. "
-                "Raise the limit in dridh.yaml (research.budget), or have the person resume it.")
+                "Raise the limit (dridh research budget RS-N --max-total-tokens N, or Raise budget… in the panel), "
+                "or have the person resume it.")
     return None
 
 
@@ -597,7 +637,8 @@ def require_open(connection: sqlite3.Connection, session_id: str, actor: str, *,
         from dridh.state.store import RecordedRefusal
 
         raise RecordedRefusal(ErrorCode.INVALID_TRANSITION, "The research session reached a budget limit and is paused.",
-                              details=over, recovery="Raise the limit in dridh.yaml (research.budget), then resume.")
+                              details=over,
+                              recovery="Raise the limit (dridh research budget RS-N --max-total-tokens N, or Raise budget… in the panel), then resume.")
     if count_operation:
         record_usage(connection, session_id, "operation", 1)
 
@@ -721,6 +762,8 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "disclosure": _disclosure_line(json.loads(row["model_json"] or "{}"), current_brief),
         "budget_shown": shown_budget,
         "dossier": dossier, "review": _review(connection, session_id, workspace), "controls": controls,
+        # the person asked to continue and the Coordinator has not handed it back yet
+        "continue_requested": continue_requested(connection, session_id),
         "brief": current_brief, "checkpoint": _brief.latest_checkpoint(connection, session_id),
         "ask": _brief.ask(connection, session_id),  # put to the person with the question tool, exactly
         "title": (current_brief or {}).get("title"),

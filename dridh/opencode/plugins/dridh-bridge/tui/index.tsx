@@ -1293,6 +1293,20 @@ export default Plugin.define({
       await refresh()
     }
 
+    /** Continue the same session: it resumes within budget and the Coordinator hands it back to the Researcher. */
+    async function researchContinue(raw?: string) {
+      const wanted = String(raw ?? "").replace(/^\/?dridh-research-continue\s*/, "").trim().toUpperCase()
+      const sessions: Json[] = state()?.research?.sessions ?? []
+      const target = wanted ? sessions.find((s) => s.session_id === wanted)
+        : sessions.find((s) => s.continue_requested || s.state === "PAUSED" || s.state === "OPEN")
+      if (!target) return ctx.ui.toast.show({ message: "No open research session to continue.", variant: "info" })
+      await onTerminal(`Continue ${target.session_id}`,
+        [`${target.session_id} is ${target.state} (${target.shown_as}).`,
+         "It resumes if it is paused and within its budget; the Coordinator then hands it back to the Researcher, the same session."],
+        ["research", "continue", target.session_id])
+      await refresh()
+    }
+
     /** Before the first feature: where setup stands, the step in progress and the one thing to do next. */
     const SetupSteps = () => (
       <Show when={!error() && !unset() && state()?.setup} fallback={<text fg={c.muted}>{error() ?? (unset() ? "Type /dridh to set up Dridh here." : "")}</text>}>
@@ -2615,6 +2629,8 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-research-close", arguments: true }, run: (raw?: string) => void researchControl("close", raw) },
         { id: "dridh.update", title: "Dridh: update Dridh", description: "Check for and install a newer release (rollback with dridh update rollback)",
           group: "Dridh", palette: true, slash: { name: "dridh-update" }, run: () => void onTerminal("Update Dridh", ["It checks for a newer release and installs it if it is safe for your projects.", "You can roll back with dridh update rollback."], ["update"]) },
+        { id: "dridh.research.continue", title: "Dridh: continue a research session", description: "Resume it within budget and hand it back to the Researcher (the same session, never a new one)",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-continue" }, run: (raw?: string) => void researchContinue(raw) },
         { id: "dridh.research.budget", title: "Dridh: raise a research session's budget", description: "A session keeps its creation budget; raise it (a person's decision), then resume it",
           group: "Dridh", palette: true, slash: { name: "dridh-research-budget" }, run: (raw?: string) => void researchBudget(raw) },
         { id: "dridh.run.pause", title: "Dridh: pause the execution run", description: "Stop starting stories and interrupt the agents at work; their worktrees are kept and resume continues",

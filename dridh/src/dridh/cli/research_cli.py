@@ -233,6 +233,24 @@ def research_budget(
     _cli()._emit(result)
 
 
+@research_app.command("continue")
+def research_continue(session: str = typer.Argument(..., help="RS-NNN."), project: str | None = PROJECT) -> None:
+    """Continue the same session: resume it if paused and within its budget, then ask the Coordinator to hand it
+    to the Researcher again. Never a new session."""
+    from dridh.research import sessions
+
+    _human_only()
+    info, store = _store(project)
+    with store:
+        current = sessions.status(store.read(), session)
+    _cli()._confirm(f"continue {session}", f"{session} is {current['state']} ({current.get('shown_as')}).\n"
+                   "It resumes if it is paused and within its budget, and the Coordinator is told to hand it to the\n"
+                   "Researcher again - the same session, never a new one.")
+    with store, store.transaction() as connection:
+        result = sessions.continue_session(connection, session, _cli()._operator())
+    _cli()._emit(result)
+
+
 @research_app.command("close")
 def research_close(session: str = typer.Argument(...), yes: bool = typer.Option(False, "--yes", "-y"),
                    project: str | None = PROJECT) -> None:

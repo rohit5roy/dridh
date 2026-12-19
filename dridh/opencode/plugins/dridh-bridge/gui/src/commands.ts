@@ -82,6 +82,7 @@ export const CONFIRM: readonly (readonly string[])[] = [
   ["research", "confirm"], // the comparison: options, criteria, weights and assumptions together
   ["research", "accept"], // findings of an approved dossier, for a feature (needs a terminal: run in the helper's)
   ["research", "budget"], // raise a paused session's limits: a person's decision, typed in the helper's terminal
+  ["research", "continue"], // continue the same session (resume within budget, then the Coordinator hands it back)
   ["quality", "accept"], // one engineering finding, with its reason, scope and expiry: the helper types the confirmation
   ["workspace", "recreate"], // the status row's fix for an old or corrupt workspace: backed up and moved aside, with the typed confirmation
   ["workspace", "relocate"], // the status row's fix for a project that moved

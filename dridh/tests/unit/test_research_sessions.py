@@ -913,3 +913,44 @@ def test_a_limit_is_warned_at_75_and_90_percent_before_it_pauses(project) -> Non
         warned = {w["name"]: w["percent"] for w in sessions.status(connection, "RS-001")["budget_warnings"]}
         shown = sessions.status(connection, "RS-001")["budget_shown"]
     assert warned["total_tokens"] == 90 and shown["percent"] == 90  # before the pause at 100%
+
+
+def test_resume_refuses_while_a_limit_is_reached_and_names_used_of_allowed(project) -> None:
+    from dridh.common.errors import ErrorCode
+
+    start(project)
+    bind(project)
+    with sqlite3.connect(project.state_db) as connection:
+        budget = json.loads(connection.execute("SELECT budget_json FROM research_session").fetchone()[0])
+        connection.execute("UPDATE research_session SET budget_json=?", (json.dumps({**budget, "max_total_tokens": 1000}),))
+    step = {"tokens": {"input": 2000, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}, "cost": 0.001}
+    event(project, "session.step.ended", 5, continuous_from=0, data=step)
+    with tx(project) as connection:
+        sessions.pause(connection, "RS-001", "budget", "agent")
+        with pytest.raises(DridhError) as raised:
+            sessions.resume(connection, "RS-001", "cli:person")
+        assert raised.value.code is ErrorCode.BUDGET_EXCEEDED
+        assert any("tokens 2,000 of 1,000" in detail for detail in raised.value.details), raised.value.details
+        assert "dridh research budget" in (raised.value.recovery or "")
+        # raising the limit is the way out, then resume works - and never lowered
+        with pytest.raises(DridhError):
+            sessions.extend_budget(connection, "RS-001", {"max_total_tokens": 500}, "cli:person")
+        sessions.extend_budget(connection, "RS-001", {"max_total_tokens": 10_000}, "cli:person")
+        assert sessions.resume(connection, "RS-001", "cli:person")["resumed"] is True
+
+
+def test_continue_records_the_request_and_hands_the_same_session_back(project) -> None:
+    from dridh.hooks import context_text
+
+    start(project)
+    bind(project)
+    with tx(project) as connection:
+        result = sessions.continue_session(connection, "RS-001", "cli:person")
+        assert sessions.status(connection, "RS-001")["continue_requested"] is True
+    assert result["session_id"] == "RS-001" and result["resumed"] is False  # already open: nothing to resume
+    text = context_text({"feature": None, "mode": "new", "research": {"sessions": [{"session_id": "RS-001", "continue_requested": True}]}})
+    assert "RS-001: the person asked to continue; hand it to the Researcher now (the same session, never a new one)." in text
+    with tx(project) as connection:
+        sessions.pause(connection, "RS-001", "interrupted", "agent")
+        again = sessions.continue_session(connection, "RS-001", "cli:person")
+    assert again["resumed"] is True and again["state"] == "OPEN"
