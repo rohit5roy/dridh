@@ -92,3 +92,11 @@ test("the reader refreshes when only the database or its write-ahead log changed
   await reader.tick()
   assert.equal(reads, 3)
 })
+
+
+test("the tick loop uses the host's scheduler when it has one, a timer otherwise, and never a half-provided task API", () => {
+  assert.equal(model.tickStrategy({ task: { spawn() {}, wait() {} } }), "task")
+  assert.equal(model.tickStrategy({}), "timer")
+  assert.equal(model.tickStrategy({ task: { spawn() {} } }), "timer")  // no wait: not usable
+  assert.equal(model.tickStrategy(undefined), "timer")
+})

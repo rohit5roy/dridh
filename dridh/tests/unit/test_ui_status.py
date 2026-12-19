@@ -15,6 +15,7 @@ from dridh.workspace.layout import init_workspace
 def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))  # never the person's own Jev keys
     monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "opencode"))
     monkeypatch.setenv("DRIDH_SEARXNG", "off")  # no Docker, no network: the test suite's rule
 
@@ -75,7 +76,7 @@ def test_a_listed_search_provider_is_ok_and_search_off_when_switched_off(tmp_pat
     items = _items(info)
     assert items["search"]["state"] == "off"  # switched off by choice: optional, not used
     assert "dridh_searxng is false" in items["search"]["reason"]
-    assert items["search"]["action"]["command"] == ["searxng", "install"]
+    assert items["search"]["action"]["command"] == ["searxng", "first-run"]
 
 
 def test_jev_missing_a_key_says_which_variable_and_offers_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,3 +137,17 @@ def test_the_search_states_without_network(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setenv("DRIDH_SEARXNG", "off")  # deliberately disabled wins over everything
     items = {item["id"]: item for item in status_view(info)["items"]}
     assert items["search"]["state"] == "off"
+
+
+def test_a_replaced_plugin_is_announced_not_claimed_reloaded(tmp_path: Path) -> None:
+    """The marker the plugin writes when an update replaced its code under the running one: the panels say
+    "/reload (or restart OpenCode)", in the setup state and after a feature."""
+    from dridh.coordinator.lifecycle import FeatureLifecycle
+
+    info, _root = _project(tmp_path)
+    assert workspace_state(info)["reload_needed"] is False
+    (info.root / "state" / "panel-reload-needed").parent.mkdir(parents=True, exist_ok=True)
+    (info.root / "state" / "panel-reload-needed").write_text("now\n")
+    assert workspace_state(info)["reload_needed"] is True
+    FeatureLifecycle(info).create_feature("Add farewell", actor="test")
+    assert workspace_state(info)["reload_needed"] is True

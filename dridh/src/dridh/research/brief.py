@@ -274,11 +274,41 @@ def ask(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | Non
     return {"questions": [{
         "header": "Research brief",
         "question": f"{session_id}, brief revision {brief['revision']}: {brief.get('title') or brief.get('restated')} "
-                    f"({count} sub-question{'s' if count != 1 else ''}). Start the research with this brief?",
+                    f"({count} sub-question{'s' if count != 1 else ''}).\n\n{_brief_text(brief)}\n\nStart the research with this brief?",
         "options": [{"label": START, "description": "Agree the brief: the Researcher starts gathering evidence."},
                     {"label": CHANGE, "description": "Say what to change; the Researcher proposes a revised brief."},
                     {"label": CANCEL, "description": "Close the session; nothing is gathered."}],
         "multiple": False}]}
+
+
+def _brief_text(brief: dict[str, Any]) -> str:
+    """The brief itself, as the person reads it before agreeing: what it answers, the sub-questions, where the
+    evidence comes from, what it produces, what is out of scope and how it will work. Bounded, never truncated
+    silently: a long list says how many more there are."""
+    def listed(values: Any, label: str, limit: int) -> list[str]:
+        items = [str(value) for value in values or []]
+        shown = [f"- {label}{item}" for item in items[:limit]]
+        if len(items) > limit:
+            shown.append(f"- … and {len(items) - limit} more")
+        return shown
+
+    questions = brief.get("questions") or []
+    sources = [f"- {s.get('kind')}{' (' + str(s.get('name')) + ')' if s.get('name') else ''}: {s.get('why', '')}" for s in brief.get("sources") or []]
+    lines = [f"What it will answer: {brief.get('restated') or brief.get('title')}", "", f"Sub-questions ({len(questions)}):"]
+    lines += [f"{number}. {q.get('text')}" for number, q in enumerate(questions[:12], start=1)]
+    if len(questions) > 12:
+        lines.append(f"… and {len(questions) - 12} more")
+    if sources:
+        lines += ["", "Where the evidence comes from:", *sources[:8], *( [f"- … and {len(sources) - 8} more"] if len(sources) > 8 else [])]
+    lines += ["", "What it produces:", *listed(brief.get("deliverables"), "", 8)]
+    scope = brief.get("scope") or {}
+    if scope.get("out"):
+        lines += ["", "Out of scope:", *listed(scope["out"], "", 6)]
+    if brief.get("method"):
+        lines += ["", f"How: {str(brief['method'])[:400]}"]
+    if brief.get("budget"):
+        lines += ["", "Expected limits: " + ", ".join(f"{key.replace('max_', '').replace('_', ' ')} {value}" for key, value in sorted(brief["budget"].items()))]
+    return "\n".join(lines)
 
 
 def answer(connection: sqlite3.Connection, questions: Any, answers: Any, *, actor: str = "human:person") -> list[dict[str, Any]]:

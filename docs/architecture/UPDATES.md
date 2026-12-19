@@ -130,3 +130,7 @@ configuration is sent.
 `release.json` step of `.github/workflows/release.yml`. Tests: `dridh/tests/unit/test_updates.py`,
 `test_migrations.py` and `test_rollback_projects.py` (against a real schema-20 workspace backup in
 `dridh/tests/fixtures/state/`), and the plugin's `tests/code-search.test.mjs`.
+
+## Updating from inside OpenCode
+
+The terminal panel has `/dridh-update` (Update Dridh in the command palette): it hands the terminal to `dridh update`, which checks for a newer release, installs it when it is safe for your projects, and can be rolled back with `dridh update rollback`. Changes to Dridh's own files under `.opencode/dridh` are reloaded by the plugin (agents, commands, skills, tools, MCP servers), so they take effect without a restart; the plugin's own code and the terminal UI still need `/reload` or a restart, and the panel never claims otherwise.

@@ -58,18 +58,37 @@ module.exports = plugin.defineWindow((ctx) => {
         return reader;
     }
 
-    // One loop, started with the first panel, ticks every reader once every 1.5 s; each tick reads one small file.
+    // One loop, started once from setup (never from render), ticks every reader every 1.5 s; each tick reads one small
+    // file. ctx.task is the native panel's own scheduler: when this OpenCode release does not provide it, the host's
+    // timer does the same, and when neither can start, the panel says so once and keeps working without ticking.
+    let tickTimer = null;
     function keepTicking() {
         if (ticking) return;
         ticking = true;
-        ctx.task.spawn(async () => {
-            while (ticking) {
-                await ctx.task.wait(1.5);
-                for (const reader of readers.values()) await reader.tick().catch(() => undefined);
+        const tick = async () => { for (const reader of readers.values()) await reader.tick().catch(() => undefined); };
+        try {
+            const strategy = model.tickStrategy(ctx);
+            if (strategy === "task") {
+                const task = ctx.task;
+                task.spawn(async () => {
+                    while (ticking) {
+                        await task.wait(1.5);
+                        await tick();
+                    }
+                });
+            } else if (strategy === "timer") {
+                tickTimer = setInterval(() => { if (ticking) void tick(); }, 1500);
+            } else {
+                ticking = false;
+                console.warn("dridh: this OpenCode provides no scheduler or timer; the panel works without ticking");
             }
-        });
+        } catch (error) {
+            ticking = false;
+            console.warn(`dridh: no ticking in the panel (${(error && error.message) || error}); the panel still works`);
+        }
     }
-    ctx.Disposing.Connect(() => { ticking = false; });
+    ctx.Disposing.Connect(() => { ticking = false; if (tickTimer) clearInterval(tickTimer); });
+    keepTicking();
 
     const toast = (title, description, variant) => Toast.Show({ title, description, variant: variant || "default" });
     const refuse = (title, error) => toast(title, [error.message, error.recovery].filter(Boolean).join(" "), "error");
@@ -301,7 +320,6 @@ module.exports = plugin.defineWindow((ctx) => {
             const project = directoryOf(props && props.sessionId);
             if (!project) return ui.col({ w: "full", pad: 16 }, [muted("Open a session in a project to see Dridh.")]);
             const reader = readerFor(project);
-            keepTicking();
             if (!reader.snapshot().at && !reader.stats.stateReads) void reader.refresh();
             currentView = view;
             const snap = reader.snapshot();

@@ -467,6 +467,12 @@ def _rebuild_story_gate_24(connection: sqlite3.Connection) -> None:
         raise DridhError(ErrorCode.STATE_CORRUPT, "Story gates were not all carried over; nothing was changed.")
 
 
+def _rebuild_research_usage_25(connection: sqlite3.Connection) -> None:
+    """24 → 25: research_usage may record cache reads apart from the counted tokens (they are never counted against
+    the token budget). Rebuilt with exactly the statement a new workspace runs, as in 21 → 22."""
+    _rebuild_research_tables(connection, ("research_usage",))
+
+
 def _register() -> None:
     from dridh.research.schema import RESEARCH_STATEMENTS
 
@@ -475,6 +481,7 @@ def _register() -> None:
     STEPS[21] = _rebuild_research_22  # 21 → 22: the brief, MCP and browser evidence, reports
     STEPS[22] = _add_first_operation_23  # 22 → 23: when each research turn's first operation came
     STEPS[23] = _rebuild_story_gate_24  # 23 → 24: the feature-wide engineering gate
+    STEPS[24] = _rebuild_research_usage_25  # 24 → 25: cache reads are recorded apart from the counted tokens
 
 
 _register()

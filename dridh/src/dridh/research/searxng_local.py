@@ -46,7 +46,11 @@ Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 
 def _run(argv: list[str], timeout: float = 120.0) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)  # noqa: S603
+    # Docker's folder is on PATH even when the app was launched without the shell's: docker-credential-desktop
+    # (and other helpers) sit beside it and are needed during `docker pull`.
+    from dridh.common.docker import docker_env
+
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False, env=docker_env())  # noqa: S603
 
 
 def home() -> Path:
@@ -114,7 +118,10 @@ DOCKER_CACHE_SECONDS = 60.0  # the panels read health every few seconds; Docker'
 
 
 def docker_usable(run: Runner = _run) -> bool:
-    if shutil.which("docker") is None:
+    from dridh.common.docker import docker_binary
+
+    binary = docker_binary()
+    if binary is None:
         return False
     cache = home() / "docker-status.json"
     if run is _run:
@@ -125,7 +132,7 @@ def docker_usable(run: Runner = _run) -> bool:
         except (OSError, ValueError, KeyError, TypeError):
             pass
     try:
-        usable = run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=15).returncode == 0
+        usable = run([binary, "info", "--format", "{{.ServerVersion}}"], timeout=15).returncode == 0
     except (OSError, subprocess.SubprocessError):
         usable = False
     if run is _run:

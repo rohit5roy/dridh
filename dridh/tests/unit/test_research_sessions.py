@@ -713,8 +713,9 @@ def test_the_panels_show_what_the_research_established_by_classification() -> No
 
 
 @pytest.mark.parametrize(("used", "running", "state", "reason", "shown"), [
-    (790, False, "OPEN", None, None),               # idle, 79%: hidden
-    (800, False, "OPEN", None, "near limit"),        # 80%: shown
+    (790, False, "OPEN", None, "near limit"),        # idle, 79%: shown (warned from 75%)
+    (750, False, "OPEN", None, "near limit"),        # 75%: the first warning
+    (700, False, "OPEN", None, None),                # 70%: hidden
     (1000, False, "OPEN", None, "near limit"),       # 100%
     (100, True, "OPEN", None, "running"),            # running: one compact indicator
     (1000, False, "PAUSED", "budget", "limit reached"),
@@ -754,7 +755,8 @@ def test_each_model_step_counts_its_tokens_and_cost_against_the_budget(project) 
     with tx(project) as connection:
         used = sessions.usage(connection, "RS-001")
         status = sessions.status(connection, "RS-001")
-    assert used["total_tokens"] == 5550 and used["model_cost_usd"] == pytest.approx(0.0042)
+    # input 1200 + output 300 + reasoning 50 + cache write 0; the 4000 cache reads are kept apart, never counted
+    assert used["total_tokens"] == 1550 and used["cache_read_tokens"] == 4000 and used["model_cost_usd"] == pytest.approx(0.0042)
     assert status["budget"]["total_tokens"]["completeness"] == "complete" == status["budget"]["model_cost_usd"]["completeness"]
 
 
@@ -796,7 +798,7 @@ def test_a_step_with_no_figure_after_a_complete_one_makes_the_total_partial(proj
     event(project, "session.step.ended", 6, data={"tokens": {"input": "many"}, "cost": -1})  # nothing usable
     assert completeness(project) == {"total_tokens": "partial", "model_cost_usd": "partial"}
     with tx(project) as connection:
-        assert sessions.usage(connection, "RS-001")["total_tokens"] == 5550  # a lower bound, never more than reported
+        assert sessions.usage(connection, "RS-001")["total_tokens"] == 1550  # a lower bound, never more than reported
 
 
 def test_a_gap_in_the_event_history_marks_the_totals_as_possibly_incomplete(project) -> None:
@@ -856,10 +858,10 @@ def test_model_steps_that_end_before_the_first_research_call_count_once_it_binds
     operation(project, V(1))  # the first research call binds the conversation: the held step is this turn's
     operation(project, V(1))
     with tx(project) as connection:
-        assert sessions.usage(connection, "RS-001")["total_tokens"] == 5550  # once
+        assert sessions.usage(connection, "RS-001")["total_tokens"] == 1550  # once
     event(project, "session.step.ended", 3, continuous_from=1, data=FULL_STEP)
     with tx(project) as connection:
-        assert sessions.usage(connection, "RS-001")["total_tokens"] == 11100
+        assert sessions.usage(connection, "RS-001")["total_tokens"] == 3100  # the 8,000 cache reads are not counted
     assert completeness(project)["total_tokens"] == "complete"
 
 
@@ -869,3 +871,86 @@ def test_a_brief_that_names_the_browser_says_its_signed_in_pages_go_to_the_model
     with_browser = sessions._disclosure_line(model, {"sources": [{"kind": "web"}, {"kind": "browser"}]})
     assert "signed-in" not in plain
     assert with_browser.startswith(plain) and "Pages from your signed-in browser are read with your logins, sent to the Researcher's model" in with_browser
+
+
+def test_cache_reads_are_reported_beside_the_total_never_counted(project) -> None:
+    """The bug behind "437,272 of 400,000 tokens, 1 page, 0 findings": with most of a long context cached, every
+    step counted its cached context again. Counted: input + output + reasoning + cache write."""
+    from dridh.research import view
+
+    start(project)
+    bind(project)
+    step = {"tokens": {"input": 2000, "output": 500, "reasoning": 0, "cache": {"read": 50000, "write": 0}}, "cost": 0.01}
+    assert event(project, "session.step.ended", 5, continuous_from=0, data=step)["conclusion"] == "usage recorded"
+    with tx(project) as connection:
+        used = sessions.usage(connection, "RS-001")
+        status = sessions.status(connection, "RS-001")
+        rows = {row["name"]: row for row in view._budget(status)}
+    assert used["total_tokens"] == 2500 and used["cache_read_tokens"] == 50000
+    assert status["budget"]["total_tokens"]["cache_reads"] == 50000
+    assert rows["total_tokens"]["text"] == "tokens: 2,500 of 4,000,000 · cache reads 50,000 (not counted)"
+
+
+def test_a_limit_is_warned_at_75_and_90_percent_before_it_pauses(project) -> None:
+    start(project)
+    bind(project)
+    with tx(project) as connection:
+        limit = sessions.status(connection, "RS-001")["budget"]["total_tokens"]["limit"]
+        assert sessions.status(connection, "RS-001")["budget_warnings"] == []
+
+    def step_with(tokens: int, seq: int) -> dict:
+        data = {"tokens": {"input": tokens, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}, "cost": 0.001}
+        return event(project, "session.step.ended", seq, continuous_from=0 if seq == 5 else seq - 1, data=data)
+
+    step_with(int(limit * 0.75), 5)
+    with tx(project) as connection:
+        warned = {w["name"]: w["percent"] for w in sessions.status(connection, "RS-001")["budget_warnings"]}
+        shown = sessions.status(connection, "RS-001")["budget_shown"]
+    assert warned["total_tokens"] == 75 and shown and shown["name"] == "total_tokens" and shown["reason"] == "near limit"
+
+    step_with(int(limit * 0.15), 6)
+    with tx(project) as connection:
+        warned = {w["name"]: w["percent"] for w in sessions.status(connection, "RS-001")["budget_warnings"]}
+        shown = sessions.status(connection, "RS-001")["budget_shown"]
+    assert warned["total_tokens"] == 90 and shown["percent"] == 90  # before the pause at 100%
+
+
+def test_resume_refuses_while_a_limit_is_reached_and_names_used_of_allowed(project) -> None:
+    from dridh.common.errors import ErrorCode
+
+    start(project)
+    bind(project)
+    with sqlite3.connect(project.state_db) as connection:
+        budget = json.loads(connection.execute("SELECT budget_json FROM research_session").fetchone()[0])
+        connection.execute("UPDATE research_session SET budget_json=?", (json.dumps({**budget, "max_total_tokens": 1000}),))
+    step = {"tokens": {"input": 2000, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}, "cost": 0.001}
+    event(project, "session.step.ended", 5, continuous_from=0, data=step)
+    with tx(project) as connection:
+        sessions.pause(connection, "RS-001", "budget", "agent")
+        with pytest.raises(DridhError) as raised:
+            sessions.resume(connection, "RS-001", "cli:person")
+        assert raised.value.code is ErrorCode.BUDGET_EXCEEDED
+        assert any("tokens 2,000 of 1,000" in detail for detail in raised.value.details), raised.value.details
+        assert "dridh research budget" in (raised.value.recovery or "")
+        # raising the limit is the way out, then resume works - and never lowered
+        with pytest.raises(DridhError):
+            sessions.extend_budget(connection, "RS-001", {"max_total_tokens": 500}, "cli:person")
+        sessions.extend_budget(connection, "RS-001", {"max_total_tokens": 10_000}, "cli:person")
+        assert sessions.resume(connection, "RS-001", "cli:person")["resumed"] is True
+
+
+def test_continue_records_the_request_and_hands_the_same_session_back(project) -> None:
+    from dridh.hooks import context_text
+
+    start(project)
+    bind(project)
+    with tx(project) as connection:
+        result = sessions.continue_session(connection, "RS-001", "cli:person")
+        assert sessions.status(connection, "RS-001")["continue_requested"] is True
+    assert result["session_id"] == "RS-001" and result["resumed"] is False  # already open: nothing to resume
+    text = context_text({"feature": None, "mode": "new", "research": {"sessions": [{"session_id": "RS-001", "continue_requested": True}]}})
+    assert "RS-001: the person asked to continue; hand it to the Researcher now (the same session, never a new one)." in text
+    with tx(project) as connection:
+        sessions.pause(connection, "RS-001", "interrupted", "agent")
+        again = sessions.continue_session(connection, "RS-001", "cli:person")
+    assert again["resumed"] is True and again["state"] == "OPEN"

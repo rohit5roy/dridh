@@ -53,6 +53,7 @@ FEATURE = "order-intake"
 SESSIONS = (67, 21)            # the sessions list button
 FIRST_SESSION = (518, 215)     # the first session in the list
 SIDE_PANEL = (1245, 67)        # toggles the side panel; the Dridh tab opens by itself
+ENABLE_PLUGIN = (827, 529)     # "Enable" in the plugin-permission modal of the newest desktop releases (measured)
 MESSAGE_BOX = (230, 650)       # the session's message box, under the conversation
 REVIEW_BUTTON = (618, 303)     # "Review the technical design" on the overview
 OUTLINE_ARCHITECTURE = (568, 450)  # "System Context and Architecture" in the outline
@@ -105,6 +106,9 @@ def main() -> int:
     env = {**{k: v for k, v in os.environ.items() if k not in ("OPENCODE_CONFIG_DIR", "NODE_OPTIONS")},
            "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local/share"),
            "XDG_STATE_HOME": str(home / ".local/state"), "XDG_CACHE_HOME": str(home / ".cache"), "DISPLAY": DISPLAY,
+           # The smoke's OCR and colour checks are written for the light theme; the newest release follows the
+           # system, which is dark under Xvfb. Asking GTK for the light variant keeps them meaningful.
+           "GTK_THEME": "Adwaita:light",
            "DRIDH_SEARXNG": "off"}  # never a real web search from the smoke; Dridh's SearXNG has its own container test
     xvfb = app_process = recorder = stub = None
     recording: list[float] = []  # when --record started: each step's time in the video, to cut it by step
@@ -152,6 +156,14 @@ def main() -> int:
         pixel = run(["import", "-window", "root", "-crop", f"1x1+{point[0]}+{point[1]}", "-depth", "8", "txt:-"], env=env).stdout
         found = re.search(r"\((\d+),(\d+),(\d+)", pixel)
         return tuple(int(v) for v in found.groups()) if found else (0, 0, 0)  # type: ignore[return-value]
+
+    def plugin_modal_open() -> bool:
+        """The plugin-permission modal: its Enable button contrasts with the dialog surface below it, in either
+        theme (light fill on a dark dialog, or a dark button on a light one). Once answered, both points are the
+        page, so they match. This tests the button itself, not a guessed scrim colour."""
+        button = sum(colour(ENABLE_PLUGIN))
+        surface = sum(colour((ENABLE_PLUGIN[0], ENABLE_PLUGIN[1] + 30)))
+        return abs(button - surface) > 120
 
     def dialog_open() -> bool:
         """A dialog dims the app behind it: the empty conversation area turns from white to grey. Checked before typing,
@@ -267,16 +279,32 @@ def main() -> int:
             recording.append(time.time())
         flags = ["--no-sandbox", "--disable-gpu", "--force-device-scale-factor=1", *(["--force-dark-mode"] if args.dark else []),
                  *([f"--remote-debugging-port={os.environ['DRIDH_SMOKE_CDP']}"] if os.environ.get("DRIDH_SMOKE_CDP") else [])]
-        app_process = subprocess.Popen([str(app / "ai.opencode"), *flags],  # noqa: S603
+        # The app's own entry point, wherever a release puts it: AppRun is the AppImage's standard link (2.6.4 keeps
+        # its program in usr/bin/opencode); older releases had ai.opencode at the root.
+        executable = next((candidate for candidate in (app / "AppRun", app / "ai.opencode", app / "usr" / "bin" / "opencode")
+                           if candidate.exists()), app / "ai.opencode")
+        app_process = subprocess.Popen([str(executable), *flags],  # noqa: S603
                                        cwd=app, env=env, stdout=log, stderr=subprocess.STDOUT)
         deadline = time.time() + 120
         while time.time() < deadline and not run(["xdotool", "search", "--name", "OpenCode"], env=env).stdout.strip():
             time.sleep(2)
-        time.sleep(25)  # the app starts its background server and loads the plugin's desktop part
         step("1-app-started")
 
+        # A new release asks the person to enable the Dridh plugin once ("Enable plugin Dridh?"). OCR cannot read its
+        # buttons, so the primary button is clicked where it is drawn (the dialog is centred in the fixed window; the
+        # Enable fill was measured at x 797-858, y 520-538), and the scrim's pixel proves the modal is gone.
+        for _ in range(10):
+            if not plugin_modal_open():
+                break
+            time.sleep(1)
+        if plugin_modal_open():
+            click(ENABLE_PLUGIN, 4)
+        step("1a-plugin-enabled", not plugin_modal_open())
+
         # A session in the project (the HOME), created through the app's own server, then opened in the app.
-        cli = app / "resources" / "opencode-cli"
+        # The bundled CLI moved from resources/ to usr/share/opencode/ in 2.6.4: find it either way.
+        cli = next((candidate for candidate in (app / "resources" / "opencode-cli", app / "usr" / "share" / "opencode" / "opencode-cli")
+                    if candidate.exists()), app / "resources" / "opencode-cli")
         created = None
         for _ in range(10):
             created = run([str(cli), "api", "POST", "/api/session", "-d", json.dumps({"title": "Order intake design review"})],
@@ -288,7 +316,26 @@ def main() -> int:
             raise Failed(f"could not create a session: {created.stderr[-2500:] if created else ''}")
         click(SESSIONS, 3)
         click(FIRST_SESSION, 6)
-        click(SIDE_PANEL, 8)
+        # No fixed sleep for the app's background server and plugin: the side panel is clicked, and its menu (the
+        # observable state) is waited for, bounded; if it is not ready the click is retried, never blindly.
+        menu = False
+        for _ in range(3):
+            click(SIDE_PANEL, 2)
+            for _ in range(15):
+                if word_at("Terminal", words=screen_words()):
+                    menu = True
+                    break
+                time.sleep(2)
+            if menu:
+                break
+        if not menu:
+            raise Failed("the Dridh views menu did not appear within 90 s")
+        # 2.6.4: the side-panel button opens a menu of Dridh views (its rows carry shortcut badges such as
+        # "Terminal"); the Dridh panel is the first entry. Older releases opened that panel directly.
+        if menu:
+            rows = sorted((y, x) for w, x, y in screen_words() if w.strip(".,:…") == "Dridh")
+            if rows:
+                click((PANEL_BODY[0], rows[0][0]), 6)  # the row itself, right of its label
         # 1b: the first health check sets Jev up. This machine has no evaluator (no SystemOne key, no local model server),
         # so the evaluator picker opens once, saying so; nothing is saved, and "Not now" keeps the fixed fallback.
         asked = False
@@ -1189,8 +1236,7 @@ def main() -> int:
         code = 0
     except Failed as failure:
         print(f"FAIL {failure}", file=sys.stderr)
-        if not steps or steps[-1]["passed"]:
-            run(["import", "-window", "root", str(out / "failure.png")], env=env)
+        run(["import", "-window", "root", str(out / "failure.png")], env=env)  # always: the failure's own screen
         code = 1
     finally:
         (out / "steps.json").write_text(json.dumps({"steps": steps, "passed": code == 0}, indent=2) + "\n")
@@ -1199,7 +1245,7 @@ def main() -> int:
         for process in (app_process, xvfb, stub):
             if process is not None:
                 process.terminate()
-        run(["pkill", "-f", str(app / "resources" / "opencode-cli")])
+        run(["pkill", "-f", str(locals().get("cli", app / "resources" / "opencode-cli"))])  # cli may not be set yet
         for leftover in (home, *home.parent.glob(f"{home.name}-*"), *home.parent.glob(f"*-for-{home.name}")):
             shutil.rmtree(leftover, ignore_errors=True)
     return code
