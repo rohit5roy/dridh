@@ -137,7 +137,7 @@ RESEARCH_STATEMENTS: tuple[str, ...] = (
     """CREATE TABLE IF NOT EXISTS research_usage (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       session_id TEXT NOT NULL REFERENCES research_session(id),
-      kind TEXT NOT NULL CHECK (kind IN ('tokens','cost_usd','operation')),
+      kind TEXT NOT NULL CHECK (kind IN ('tokens','cost_usd','operation','cache_read_tokens')),
       amount REAL NOT NULL CHECK (amount >= 0),
       detail TEXT NOT NULL DEFAULT '',
       recorded_at TEXT NOT NULL

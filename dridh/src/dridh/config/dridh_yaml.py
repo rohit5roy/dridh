@@ -348,7 +348,7 @@ class ResearchBudgetConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    max_total_tokens: int = Field(default=400_000, ge=1000)
+    max_total_tokens: int = Field(default=4_000_000, ge=1000)
     max_model_cost_usd: float = Field(default=5.0, gt=0, le=1000)
     max_duration_minutes: int = Field(default=120, ge=1, le=24 * 60)
     max_turn_minutes: int = Field(default=30, ge=1, le=24 * 60)

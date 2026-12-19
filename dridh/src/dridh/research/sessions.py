@@ -466,9 +466,12 @@ COMPLETENESS_TEXT = {"partial": "some model steps reported only part of it",
 
 
 def record_step_usage(connection: sqlite3.Connection, session_id: str, tokens: tuple[float, bool] | None,
-                      cost: float | None) -> None:
-    """One model step's usage. ``tokens`` is (the sum of the parts reported, whether every part was); a figure not
-    reported is recorded as missing (amount 0, never counted as zero use: completeness says so)."""
+                      cost: float | None, *, cache_read: float | None = None) -> None:
+    """One model step's usage. ``tokens`` is (the counted parts reported, whether every part was); a figure not
+    reported is recorded as missing (amount 0, never counted as zero use: completeness says so). Cache reads are kept
+    apart and never counted against the token budget; they are shown beside it."""
+    if cache_read is not None:
+        record_usage(connection, session_id, "cache_read_tokens", cache_read, STEP_COMPLETE)
     if tokens is None:
         record_usage(connection, session_id, "tokens", 0, STEP_MISSING)
     else:
@@ -525,7 +528,8 @@ def usage(connection: sqlite3.Connection, session_id: str, *, now: datetime | No
     captures, captured = connection.execute(
         "SELECT count(*), COALESCE(SUM(byte_size), 0) FROM research_evidence_revision WHERE session_id=?",
         (session_id,)).fetchone()
-    return {"total_tokens": sums.get("tokens", 0), "model_cost_usd": round(sums.get("cost_usd", 0), 6),
+    return {"total_tokens": sums.get("tokens", 0), "cache_read_tokens": sums.get("cache_read_tokens", 0),
+            "model_cost_usd": round(sums.get("cost_usd", 0), 6),
             "duration_minutes": round(_research_seconds(connection, session_id, now or datetime.now(UTC)) / 60, 2),
             "captures": captures, "captured_bytes": captured, "operations": sums.get("operation", 0)}
 
@@ -691,8 +695,16 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "next": (RESEARCHER_PAUSED_NEXT if by_researcher else NEXT_STEP.get(reason)) if row["state"] == "PAUSED" else None,
         "running": running,
         "budget": {name: {"used": used[name], "limit": budget.get(limit),
-                          **({"completeness": whole[name]["state"]} if name in whole else {})}
+                          **({"completeness": whole[name]["state"]} if name in whole else {}),
+                          # cache reads are shown beside the token total; they are never counted against it
+                          **({"cache_reads": used.get("cache_read_tokens", 0)} if name == "total_tokens" else {})}
                    for name, limit in _LIMITS},
+        # 75% and 90% are said before the pause at 100%, so the person can raise the limit in time
+        "budget_warnings": [{"name": name, "label": BUDGET_LABELS.get(name, name), "percent": round(100 * float(used[name] or 0) / float(budget[limit])),
+                             "text": f"{BUDGET_LABELS.get(name, name)}: {number(used[name])} of {number(budget[limit])} "
+                                     f"({round(100 * float(used[name] or 0) / float(budget[limit]))}%)"
+                                     + (" · limit reached" if float(used[name] or 0) >= float(budget[limit]) else " · near the limit")}
+                            for name, limit in _LIMITS if budget.get(limit) and float(used[name] or 0) / float(budget[limit]) >= 0.75],
         "model": json.loads(row["model_json"]), "counts": counts, "open_questions": open_questions,
         "step": step, "plan_revision": plan["revision"] if plan else None,
         # what the panels show beside the state: the step only while research runs or waits, where it adds something
@@ -824,12 +836,12 @@ def _budget_shown(budget: dict[str, dict[str, Any]], running: bool, state: str, 
         return None
     share, name, b = rows[0]
     budget_pause = state == "PAUSED" and reason == "budget"
-    if not (running or share >= 0.8 or budget_pause):
+    if not (running or share >= 0.75 or budget_pause):  # warned at 75%, before it pauses at 100%
         return None
     return {"name": name, "label": BUDGET_LABELS.get(name, name), "used": b["used"], "limit": b["limit"],
             "text": f"{number(b['used'])} of {number(b['limit'])} {BUDGET_LABELS.get(name, name)}"
                     + (" · limit reached" if budget_pause else ""),
-            "percent": round(100 * share), "reason": "limit reached" if budget_pause else "near limit" if share >= 0.8 else "running"}
+            "percent": round(100 * share), "reason": "limit reached" if budget_pause else "near limit" if share >= 0.75 else "running"}
 
 
 def list_sessions(connection: sqlite3.Connection, workspace: WorkspaceInfo | None = None) -> list[dict[str, Any]]:
