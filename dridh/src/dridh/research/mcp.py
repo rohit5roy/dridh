@@ -150,16 +150,26 @@ def browse_capability(project_root: Path, now: float | None = None) -> dict[str,
     return result
 
 
-def servers(project_root: Path) -> list[dict[str, Any]]:
-    """The MCP servers OpenCode has for this project: the person's config, then the project's (which wins by name)."""
+def servers(project_root: Path, notices: list[str] | None = None) -> list[dict[str, Any]]:
+    """The MCP servers OpenCode has for this project: the person's config, then the project's (which wins by name).
+
+    Only a real server entry counts: one with ``type``, ``command`` or ``url``. A nested block (for example
+    ``"mcp": {"servers": {...}}``) is not a server named ``servers``; it is reported once in ``notices`` as
+    "not an MCP server entry: <name>" instead of being shown as one."""
     from dridh.observability.models import _config_dir
 
     found: dict[str, dict[str, Any]] = {}
+    told: set[str] = set()
     for directory, where in ((_config_dir(), "user"), (project_root, "project"), (project_root / ".opencode", "project")):
         for name in ("opencode.json", "opencode.jsonc"):
             config = _jsonc(Path(directory) / name)
             for server, entry in (config.get("mcp") or {}).items():
                 if not isinstance(entry, dict):
+                    continue
+                if not any(key in entry for key in ("type", "command", "url")):
+                    if notices is not None and server not in told:
+                        told.add(server)
+                        notices.append(f"not an MCP server entry: {server}")
                     continue
                 found[server] = {"name": server, "tool_prefix": normalise(server) + "_", "where": where,
                                  "type": entry.get("type", "local" if entry.get("command") else "remote"),

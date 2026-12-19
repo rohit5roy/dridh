@@ -38,3 +38,19 @@ def test_an_unreachable_daemon_is_not_reported_as_missing_installed(tmp_path: Pa
     monkeypatch.setattr(docker.shutil, "which", lambda name: str(fake))
     ok, detail = asyncio.run(containers.docker_available())
     assert not ok and "daemon is not reachable" in detail and "not installed" not in detail
+
+
+def test_the_credential_helper_beside_docker_is_on_path_for_docker_children(tmp_path: Path, monkeypatch) -> None:
+    """`docker pull` calls docker-credential-desktop, which sits beside docker. A desktop-launched app has neither on
+    PATH, so docker's folder is added to the child's environment."""
+    from dridh.research import searxng_local
+
+    fake = _fake(tmp_path, 'docker-credential-desktop helper\n')
+    helper = tmp_path / "docker-credential-desktop"
+    helper.write_text("#!/bin/sh\necho helper ok\n")
+    helper.chmod(0o755)
+    monkeypatch.setattr(docker.shutil, "which", lambda name: None)
+    monkeypatch.setattr(docker, "CANDIDATES", (str(fake),))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    done = searxng_local._run([str(fake), "pull"])
+    assert done.stdout.strip() == "helper ok"

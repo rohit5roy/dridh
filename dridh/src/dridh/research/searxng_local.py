@@ -46,7 +46,11 @@ Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 
 def _run(argv: list[str], timeout: float = 120.0) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)  # noqa: S603
+    # Docker's folder is on PATH even when the app was launched without the shell's: docker-credential-desktop
+    # (and other helpers) sit beside it and are needed during `docker pull`.
+    from dridh.common.docker import docker_env
+
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False, env=docker_env())  # noqa: S603
 
 
 def home() -> Path:
