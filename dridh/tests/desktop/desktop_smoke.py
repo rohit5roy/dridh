@@ -288,7 +288,6 @@ def main() -> int:
         deadline = time.time() + 120
         while time.time() < deadline and not run(["xdotool", "search", "--name", "OpenCode"], env=env).stdout.strip():
             time.sleep(2)
-        time.sleep(25)  # the app starts its background server and loads the plugin's desktop part
         step("1-app-started")
 
         # A new release asks the person to enable the Dridh plugin once ("Enable plugin Dridh?"). OCR cannot read its
@@ -317,10 +316,23 @@ def main() -> int:
             raise Failed(f"could not create a session: {created.stderr[-2500:] if created else ''}")
         click(SESSIONS, 3)
         click(FIRST_SESSION, 6)
-        click(SIDE_PANEL, 8)
+        # No fixed sleep for the app's background server and plugin: the side panel is clicked, and its menu (the
+        # observable state) is waited for, bounded; if it is not ready the click is retried, never blindly.
+        menu = False
+        for _ in range(3):
+            click(SIDE_PANEL, 2)
+            for _ in range(15):
+                if word_at("Terminal", words=screen_words()):
+                    menu = True
+                    break
+                time.sleep(2)
+            if menu:
+                break
+        if not menu:
+            raise Failed("the Dridh views menu did not appear within 90 s")
         # 2.6.4: the side-panel button opens a menu of Dridh views (its rows carry shortcut badges such as
         # "Terminal"); the Dridh panel is the first entry. Older releases opened that panel directly.
-        if word_at("Terminal", words=screen_words()):
+        if menu:
             rows = sorted((y, x) for w, x, y in screen_words() if w.strip(".,:…") == "Dridh")
             if rows:
                 click((PANEL_BODY[0], rows[0][0]), 6)  # the row itself, right of its label

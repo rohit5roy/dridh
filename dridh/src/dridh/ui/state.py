@@ -308,6 +308,8 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_liv
     # One status calculation for both paths: the setup state (no feature yet) shows the same row as later ones.
     # (Not named `status`: the feature path uses that name for the lifecycle status.)
     status_row = _guarded(lambda: status_view(info, mcp_live))
+    # The plugin wrote this when an update replaced its own code under the running one: only /reload applies that.
+    reload_needed = (info.root / "state" / "panel-reload-needed").is_file()
     if not features:
         setup = _setup(info)
         current = next((step for step in setup["steps"] if step["state"] == "current"), None)
@@ -317,7 +319,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_liv
                 "setup": setup, "human_action": action, "code_index": _code_index(info), "metrics": _metrics_summary(info), "models": _models_headline(info),
                 "repositories": _repositories_summary(info), "automation": _automation_summary(info), "jev": _jev_summary(info),
                 "health": health, "activity": activity(info), "discovery": None, "trigger": trigger(info, None, None, ready, why_not),
-                "research": research_summary(info), "status": status_row}
+                "research": research_summary(info), "status": status_row, "reload_needed": reload_needed}
     active = [f for f in features if f["stage"] != "COMPLETED"]
     chosen = next((f for f in features if f["slug"] == feature_ref), None) if feature_ref else (active or features)[-1]
     if chosen is None:
@@ -356,6 +358,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_liv
         "research": research_summary(info),
         "engineering": _guarded(lambda: _engineering_summary(info)),
         "status": status_row,
+        "reload_needed": reload_needed,
     }
 
 

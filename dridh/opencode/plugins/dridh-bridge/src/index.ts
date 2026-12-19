@@ -23,8 +23,11 @@ import { briefAnswerNote, briefAnswerRequest, type Recorded, type ToolAfter } fr
 import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { watch } from "node:fs"
-import { resolve } from "node:path"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import { createHash } from "node:crypto"
+import { RELOAD_NEEDED, codeChanged, registryFor, reloadScope, type Registry } from "./reload-scope.js"
 import { ResearchEvents, subscriptionLoop } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
@@ -606,24 +609,57 @@ export default Plugin.define({
       },
     }))
 
-    // Dridh's own files change when `dridh install` or an update runs: watch them and reload what OpenCode can
-    // reload, so a change does not need a restart. What cannot (this plugin's code, the TUI bundle) is never claimed.
-    const configDir = resolve(workspaceRoot(ctx), ".opencode", "dridh")
+    // Dridh's own files change when `dridh install` or an update runs: watch exactly the folders holding its agents,
+    // commands and skills, and reload only the registry whose folder changed - never MCP servers or tools (a Dridh
+    // change must not reconnect them mid-session). Runtime state (the database and its WAL, the stamp, logs) is never
+    // watched. The plugin's own code cannot reload; when it was replaced on disk, a marker tells the panels to say
+    // "/reload (or restart OpenCode)", and nothing claims it was reloaded.
+    const opencodeConfig = process.env.OPENCODE_CONFIG_DIR
+      || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode")
+    const scope = reloadScope(opencodeConfig)
+    const pendingReloads = new Set<Registry>()
     let reloadTimer: ReturnType<typeof setTimeout> | undefined
-    const reloadDridh = () => {
+    const schedule = (registry: Registry) => {
+      pendingReloads.add(registry)
       clearTimeout(reloadTimer)
       reloadTimer = setTimeout(() => {
-        void Promise.allSettled([ctx.agent.reload(), ctx.command.reload(), ctx.skill.reload(), ctx.tool.reload(),
-          ctx.mcp.reload(), ctx.reference.reload()])
+        const wanted = [...pendingReloads]
+        pendingReloads.clear()
+        for (const name of wanted) {
+          const reload = { agent: () => ctx.agent.reload(), command: () => ctx.command.reload(), skill: () => ctx.skill.reload() }[name]
+          void reload().catch(() => undefined)
+        }
       }, 500)
     }
-    let dridhWatcher: ReturnType<typeof watch> | undefined
-    try {
-      dridhWatcher = watch(configDir, { recursive: true }, reloadDridh)
-    } catch { /* no workspace yet, or the platform cannot watch it: nothing to reload */ }
+    const watchers: ReturnType<typeof watch>[] = []
+    for (const folder of scope.folders) {
+      try {
+        watchers.push(watch(folder.path, { recursive: true }, (_event, file) => {
+          if (file && registryFor(join(folder.path, String(file)), scope) === folder.registry) schedule(folder.registry)
+        }))
+      } catch { /* this registry's folder is not installed here: nothing to watch */ }
+    }
+    // The installer's manifest hashes every file it wrote: a plugin file that differs was replaced under the running
+    // code. One line in the panels says so; the marker is beside the state, which the panels already read.
+    void (async () => {
+      try {
+        const manifest = JSON.parse(await readFile(join(opencodeConfig, "dridh", "install-manifest.json"), "utf8")) as
+          { files?: Record<string, string> }
+        const installed = join(opencodeConfig, "dridh", "plugin", "dridh-bridge")
+        const current: Record<string, string> = {}
+        for (const file of ["dist/index.js", "tui/index.tsx"]) {
+          try { current[file] = createHash("sha256").update(await readFile(join(installed, file))).digest("hex") } catch { /* not installed */ }
+        }
+        if (codeChanged(manifest?.files ?? null, current)) {
+          // Where the panels read it: the project workspace's state folder (the terminal and desktop panel both do).
+          await mkdir(join(workspaceRoot(ctx), ".opencode", "dridh", "state"), { recursive: true }).catch(() => undefined)
+          await writeFile(join(workspaceRoot(ctx), ".opencode", "dridh", RELOAD_NEEDED), new Date().toISOString() + "\n").catch(() => undefined)
+        }
+      } catch { /* no manifest: nothing recorded, nothing to compare */ }
+    })()
 
     return async () => {
-      dridhWatcher?.close()
+      for (const watcher of watchers) watcher.close()
       clearTimeout(reloadTimer)
       events.abort()
       // Let pending audit records finish (bounded), so a short `opencode run` does not drop its last events.

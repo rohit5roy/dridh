@@ -137,3 +137,17 @@ def test_the_search_states_without_network(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setenv("DRIDH_SEARXNG", "off")  # deliberately disabled wins over everything
     items = {item["id"]: item for item in status_view(info)["items"]}
     assert items["search"]["state"] == "off"
+
+
+def test_a_replaced_plugin_is_announced_not_claimed_reloaded(tmp_path: Path) -> None:
+    """The marker the plugin writes when an update replaced its code under the running one: the panels say
+    "/reload (or restart OpenCode)", in the setup state and after a feature."""
+    from dridh.coordinator.lifecycle import FeatureLifecycle
+
+    info, _root = _project(tmp_path)
+    assert workspace_state(info)["reload_needed"] is False
+    (info.root / "state" / "panel-reload-needed").parent.mkdir(parents=True, exist_ok=True)
+    (info.root / "state" / "panel-reload-needed").write_text("now\n")
+    assert workspace_state(info)["reload_needed"] is True
+    FeatureLifecycle(info).create_feature("Add farewell", actor="test")
+    assert workspace_state(info)["reload_needed"] is True

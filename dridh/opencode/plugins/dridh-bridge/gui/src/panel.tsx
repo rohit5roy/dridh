@@ -210,6 +210,10 @@ function Overview(props: { env: Env; project: string; state: Json; refresh: () =
         <StatusRow env={props.env} project={props.project} status={props.state.status} refresh={props.refresh} />
       </Show>
 
+      <Show when={props.state.reload_needed}>
+        <div class="dridh-callout dridh-callout--attention" role="alert">Dridh was updated: /reload (or restart OpenCode) to use the new panel.</div>
+      </Show>
+
       <Show when={timeline().length}>
         <ol class="dridh-track" aria-label="Feature stages">
           <For each={timeline()}>
