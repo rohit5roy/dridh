@@ -1251,8 +1251,15 @@ ended counts in full, however long it ran; only a turn with no recorded end is c
 
 Tokens and cost come from OpenCode's own report of each model step (`session.step.ended`: input, output, reasoning
 and cache tokens, and its cost in USD), forwarded by the plugin with nothing else from the step. Steps that end before
-the turn's first research call are held and counted once that call binds the conversation. Each total has a
-completeness state:
+the turn's first research call are held and counted once that call binds the conversation.
+
+`max_total_tokens` counts input + output + reasoning + cache **write**: what the model processed anew. **Cache reads
+are recorded apart and never counted** (they are cheap, and with most of a long context cached they would otherwise use
+the budget several times over while little research happened); they are shown beside the total as "cache reads: N, not
+counted". `max_model_cost_usd` remains the money limit. The default `max_total_tokens` is 4,000,000, and a session
+warns at 75 % and 90 % of any limit before pausing at 100 %. Existing sessions keep the limits stored when they were
+created; their counts are only recalculated under this rule if their usage log has the breakdown (older rows stored
+one summed figure, so they keep it). Each total has a completeness state:
 
 | State | Meaning |
 |---|---|

@@ -46,7 +46,7 @@ def test_a_schema_23_database_keeps_its_gates_and_gains_the_feature_engineering_
         with store.transaction() as connection:
             connection.execute("INSERT INTO story_gate (id, workspace_id, story_id, gate, status, evidence_json, recorded_at) "
                                "VALUES ('g2', ?, 'ST-1.1', 'FEATURE_ENGINEERING', 'FAIL', '{}', '2026-12-02T10:00:00+00:00')", (info.workspace_id,))
-    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION == 24
+    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION
 
     fresh_root = tmp_path / "fresh"
     fresh_root.mkdir()
