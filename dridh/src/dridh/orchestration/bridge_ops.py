@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
+from dridh.common.guidance import SWITCH_TO_COORDINATOR
 from dridh.common.protocol import BridgeRequest
 from dridh.designer.service import DesignerService
 from dridh.ideator.service import IdeatorService
@@ -31,7 +32,7 @@ def _actor(request: BridgeRequest) -> str:
             ErrorCode.AUTHORIZATION_DENIED,
             "Only the Dridh Coordinator, acting through the plugin, may call lifecycle operations.",
             details=(f"source: {caller.source}", f"caller: {caller.agent}"),
-            recovery="Use the Dridh Coordinator session to drive the feature.",
+            recovery=SWITCH_TO_COORDINATOR,
         )
     return f"agent:{caller.agent}"
 
@@ -280,6 +281,14 @@ def _dispatch_coordinator(info: Any, operation: str, payload: dict[str, Any], ac
             raise DridhError(ErrorCode.VALIDATION_FAILED, "coordinator.create_feature requires a name and an optional mode string.")
         return {"feature": lifecycle.create_feature(name, actor=actor, mode=mode)}
     if operation == "coordinator.status":
+        if not feature:  # no feature yet is a valid state, and so is "which one?": answer, never fail
+            features = lifecycle.list_features()
+            if not features:
+                return {"feature": None, "features": [], "next_action": "create_feature",
+                        "detail": "No feature exists yet. Ask the person what to build, then call coordinator.create_feature."}
+            if len(features) > 1:
+                return {"feature": None, "features": [{k: item.get(k) for k in ("slug", "name", "stage", "status")} for item in features],
+                        "next_action": "choose_feature", "detail": "Several features exist; ask the person which one, then pass its slug."}
         return lifecycle.status(reference())
     if operation == "coordinator.sync":
         return lifecycle.sync(reference(), actor=actor)

@@ -51,7 +51,7 @@ def test_every_item_has_a_state_a_reason_and_its_fix(tmp_path: Path) -> None:
     assert "Jev ▲" not in view["summary"].replace("Jev ○", "")
 
 
-def test_a_listed_browser_mcp_server_makes_browse_ok_and_says_when_it_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_listed_browser_mcp_server_is_unknown_until_opencode_reports_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     info, _root = _project(tmp_path)
     config = tmp_path / "opencode" / "opencode.json"
     config.parent.mkdir(parents=True, exist_ok=True)
@@ -61,8 +61,7 @@ def test_a_listed_browser_mcp_server_makes_browse_ok_and_says_when_it_is_used(tm
     # Configured is not connected: the connection lives in OpenCode's runtime, which this read-only view does not
     # reach, so it says configured-and-unchecked, never ok.
     assert items["browse"]["state"] == "unknown"
-    assert "browse" in items["browse"]["reason"] and "whether it is connected is not checked" in items["browse"]["reason"]
-    assert "only in research, after the brief is agreed" in items["browse"]["reason"]
+    assert "browse" in items["browse"]["reason"] and "has not reported whether it is connected" in items["browse"]["reason"]
 
 
 def test_a_listed_search_provider_is_ok_and_search_off_when_switched_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -84,12 +83,12 @@ def test_jev_missing_a_key_says_which_variable_and_offers_it(tmp_path: Path, mon
     settings = tmp_path / "config" / "dridh" / "dridh.yaml"
     settings.parent.mkdir(parents=True)
     settings.write_text("jev:\n  providers:\n    - name: opencode\n      kind: systemone\n      base_url: https://opencode.ai\n"
-                        "      model: jev-1.13-free\n      key_env: OPENCODE_PROVIDER_CREDENTIAL\n")
+                        "      model: jev-1.13\n      key_env: OPENCODE_PROVIDER_CREDENTIAL\n")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv("OPENCODE_PROVIDER_CREDENTIAL", raising=False)
     items = _items(info)
     assert items["jev"]["state"] == "attention"
-    assert "OPENCODE_PROVIDER_CREDENTIAL" in items["jev"]["reason"]
+    assert "needs a key" in items["jev"]["reason"] and "dridh jev key opencode" in items["jev"]["reason"]
     assert items["jev"]["action"] == {"label": "Set the key", "command": ["jev", "key", "opencode"]}
 
 

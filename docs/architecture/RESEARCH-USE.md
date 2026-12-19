@@ -252,6 +252,18 @@ deletes, saying why. Each answer is captured as evidence (MCP or BROWSER), and t
 `research.excerpt` like any page. A browser signed in as you may show private pages: the brief says so, and the
 evidence is marked private.
 
+**Which server is OpenCode Browse.** Only the OpenCode team's own Browse (its MCP server and extension): the server called
+`browse`, or one whose command runs the `browse` program or the `@opencode/browse` package (or whose address is
+opencode.ai/browse). Nothing else counts, whatever a name contains. A brief with `{kind: "browser"}` allows only Browse and its
+reading tools; any other MCP server is usable in research only when the brief names it (`{kind: "mcp", name: "<server>"}`) and
+you list each of its tools that only read under `research.mcp.read_only`.
+
+**The Browse row of the status.** Whether Browse is connected is known only to OpenCode. The server-side plugin writes
+OpenCode's live MCP state (names and states only) to `.opencode/dridh/mcp-live.json`, and the terminal panel also passes it
+with `dridh ui state --mcp-live`; Dridh's Python never connects to an MCP server. connected → ● ok; pending, or no live state →
+?; failed or needs sign-in → ▲ check, with OpenCode's own error text and the fix; switched off or not configured → ○ off. Every
+other MCP server is listed on its own line in the details with its own state, and never changes the Browse row.
+
 In `dridh.yaml`:
 
 ```yaml

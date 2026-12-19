@@ -32,6 +32,7 @@ def test_all_stable_error_categories_exist() -> None:
         "APPROVAL_REQUIRED",
         "DEPENDENCY_NOT_READY",
         "AUTHORIZATION_DENIED",
+        "WORKSPACE_ROOT_MISMATCH",
         "WORKER_FAILED",
         "WORKER_TIMEOUT",
         "ACCEPTANCE_FAILED",

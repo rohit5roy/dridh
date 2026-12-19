@@ -27,6 +27,8 @@ export const TERMINAL_COMMANDS: readonly TerminalCommand[] = [
   { path: ["designer", "approve"], project: true, about: "Approve the technical design" },
   { path: ["planner", "approve"], project: true, about: "Approve the plan" },
   { path: ["quality", "accept"], project: true, about: "Accept one engineering finding until a date" },
+  { path: ["workspace", "recreate"], project: true, about: "Back up, move aside and rebuild this project's workspace" },
+  { path: ["workspace", "relocate"], project: true, about: "Point a moved project's workspace at its new folder" },
   { path: ["research", "accept"], project: true, about: "Make approved findings available to a feature" },
   { path: ["research", "confirm"], project: true, about: "Confirm a comparison's options, criteria and weights" },
   { path: ["research", "approve"], project: true, about: "Approve a research dossier revision" },

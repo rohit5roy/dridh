@@ -103,7 +103,8 @@ def run(workspace: WorkspaceInfo, io: IO, *, opener: Callable[..., Any] | None =
     base_url = _ask_valid(io, "\nAddress", preset["base_url"] or None, address)
     path = None
     if kind in ("systemone", "auto"):  # a decision model may answer at its own path under the address
-        path = _ask_valid(io, "Path where a decision model answers (Enter for SystemOne's)", ENDPOINT_PATH,
+        default_path = preset.get("path") or ENDPOINT_PATH
+        path = _ask_valid(io, "Path where a decision model answers (Enter for the usual one)", default_path,
                           lambda value: JevProviderConfig(name=name, kind="systemone", base_url=base_url, model="x", path=value).path)
         if path == ENDPOINT_PATH:
             path = None
@@ -141,7 +142,7 @@ def run(workspace: WorkspaceInfo, io: IO, *, opener: Callable[..., Any] | None =
 
             spec = _replace(spec, kind="systemone" if answer.strip().lower().startswith("d") else "openai_compatible")
 
-    current = [p for p in providers.specs(workspace) if p.base_url]
+    current = [p for p in providers.specs(workspace) if p.base_url and p.chosen]
     first_default = "1"
     io.say("\nHow should it be used?\n  1. Make it the first choice" + (f" ({current[0].name} becomes the fallback)" if current and current[0].name != name else "") +
            "\n  2. Add it as a fallback only" + (f" ({current[0].name} stays first)" if current else ""))

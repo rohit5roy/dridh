@@ -31,7 +31,7 @@ test("a decision path is sent only when it differs from SystemOne's, written as 
   assert.equal(shownPath(""), SYSTEMONE_PATH)
   assert.equal(shownPath("v2/decide/"), "/v2/decide")
   assert.deepEqual(addFlags({ preset: systemone, address: "https://opencode.ai", path: SYSTEMONE_PATH }),
-    ["--preset", "opencode", "--base-url", "https://opencode.ai"])
+    ["--preset", "opencode", "--base-url", "https://opencode.ai", "--no-key-env"])  // no variable chosen: none is said, not the preset's
   assert.deepEqual(addFlags({ preset: systemone, address: "https://d.example.com", path: "v2/decide" }).slice(-2), ["--path", "/v2/decide"])
 })
 
@@ -49,9 +49,16 @@ test("for a provider found by testing, the tested kind wins; untested, the perso
     ["--kind", "decision", "--path", "/v2/decide"])
 })
 
+test("a key variable is sent only when the person chose one; otherwise the preset's own variable is explicitly dropped", () => {
+  const flags = addFlags({ preset: systemone, address: "https://opencode.ai", keyEnv: "" })
+  assert.ok(flags.includes("--no-key-env") && !flags.includes("--key-env"))
+  const named = addFlags({ preset: systemone, address: "https://opencode.ai", keyEnv: "MY_KEY" })
+  assert.ok(named.includes("--key-env") && !named.includes("--no-key-env"))
+})
+
 test("listing models sends the address, key name and, for another address, its name, and nothing else", () => {
   assert.deepEqual(baseFlags({ preset: { id: "custom", kind: "auto" }, address: " https://g.example.com/v1 ", keyEnv: "G_KEY", name: "gw" }),
     ["--preset", "custom", "--base-url", "https://g.example.com/v1", "--key-env", "G_KEY", "--name", "gw"])
   assert.deepEqual(baseFlags({ preset: openrouter, address: "https://openrouter.ai/api/v1", keyEnv: " ", name: "x" }),
-    ["--preset", "openrouter", "--base-url", "https://openrouter.ai/api/v1"])
+    ["--preset", "openrouter", "--base-url", "https://openrouter.ai/api/v1", "--no-key-env"])
 })

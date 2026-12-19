@@ -11,6 +11,7 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
+import { readFile, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import type { MainContext } from "@opencode/plugin/gui/main"
@@ -18,6 +19,7 @@ import { missingExecutableMessage, panelOpencode, resolveDridhExecutable } from 
 import { readCliResult } from "../../src/cli-result.ts"
 import { CONFIRM, failure, permitted, permittedRecord, pythonFromShebang, READ, SLOW, success, type Challenge } from "./commands.ts"
 import { takesProject } from "../../src/terminal-commands.ts"
+import { createStateReader, type StateReader } from "../../src/state-reader.ts"
 import { DridhDesktop } from "./contract.ts"
 import HELPER from "./confirm.py?raw"
 
@@ -131,15 +133,69 @@ function abandon(id: string) {
   entry.child.stdin.end() // confirm.py stops the command when no text arrives; nothing is recorded
 }
 
+/** The shared `ui state` reader of each folder the panels ask about (see state-reader.ts). It polls only while a panel
+ *  asked within the last ASKED_WITHIN_MS (a hidden panel or a closed session stops asking), and goes away after IDLE_DROP_MS. */
+const ASKED_WITHIN_MS = 10_000
+const IDLE_DROP_MS = 60_000
+interface SharedState { reader: StateReader<unknown>; stop?: () => void; asked: number; latest: { state?: unknown; error?: unknown } }
+const shared = new Map<string, SharedState>()
+
+/** The stamp file Dridh writes when research or the workspace changes, plus the live-MCP file's time: file reads only. */
+async function readStamp(project: string): Promise<string | undefined> {
+  const dir = join(project, ".opencode", "dridh")
+  const when = (path: string) => stat(path).then((s) => `${s.mtimeMs}:${s.size}`, () => "")
+  // The stamp file says research or the ledger changed; the database's own write time (its WAL grows on any write, a read never
+  // touches it) catches a write that did not go through the stamp, so the panel is never stale by more than a poll.
+  const [stamp, live, database, wal] = await Promise.all([readFile(join(dir, "stamp"), "utf8").catch(() => ""), when(join(dir, "mcp-live.json")),
+    when(join(dir, "state", "dridh.sqlite")), when(join(dir, "state", "dridh.sqlite-wal"))])
+  const composite = `${stamp.trim()}|${live}|${database}|${wal}`
+  return composite === "|||" ? undefined : composite
+}
+
+function sharedState(project: string): SharedState {
+  let entry = shared.get(project)
+  if (!entry) {
+    const created: SharedState = { asked: Date.now(), latest: {},
+      reader: createStateReader<unknown>({ readState: () => runJson(project, ["ui", "state"]), readStamp: () => readStamp(project),
+        visible: () => Date.now() - created.asked < ASKED_WITHIN_MS }) }
+    created.stop = created.reader.subscribe((snapshot) => { created.latest = snapshot })
+    shared.set(project, created)
+    entry = created
+  }
+  entry.asked = Date.now()
+  entry.reader.wake()
+  return entry
+}
+
+/** The state for a panel: the shared reader's latest result (waiting for the first one), never a new process per call. */
+async function stateReply(project: string): Promise<string> {
+  const entry = sharedState(project)
+  if (entry.latest.state === undefined && entry.latest.error === undefined) await entry.reader.refresh()
+  if (entry.latest.state !== undefined) return success(entry.latest.state)
+  return failure(entry.latest.error)
+}
+
+/** After an action (a record, a decision) the state is read again now. */
+async function refreshAfterAction(project: string): Promise<void> {
+  const entry = shared.get(project)
+  if (entry) await entry.reader.refresh()  // the window asks for the state right after: it must not get the one from before the action
+}
+
 export function main(ctx: MainContext) {
+  const sweeper = setInterval(() => {
+    for (const [project, entry] of shared) {
+      if (Date.now() - entry.asked > IDLE_DROP_MS) { entry.stop?.(); entry.reader.dispose(); shared.delete(project) }
+    }
+  }, 5000)
   ctx.provide(DridhDesktop, {
     async read({ project, args }) {
       if (!permitted(READ, args)) return failure(new Error(`Not a view the panel may read: ${args.join(" ")}`))
+      if (args.length === 2 && args[0] === "ui" && args[1] === "state") return stateReply(project)
       try { return success(await runJson(project, args)) } catch (e) { return failure(e) }
     },
     async record({ project, args }) {
       if (!permittedRecord(args)) return failure(new Error(`Not a record the panel may make: ${args.join(" ")}`))
-      try { return success(await runJson(project, args)) } catch (e) { return failure(e) }
+      try { return success(await runJson(project, args)) } catch (e) { return failure(e) } finally { await refreshAfterAction(project) }
     },
     async begin({ project, args }) {
       if (!permitted(CONFIRM, args)) return failure(new Error(`Not a decision the panel may start: ${args.join(" ")}`))
@@ -164,11 +220,18 @@ export function main(ctx: MainContext) {
         return success(result(await entry.next()))
       } catch (e) {
         return failure(e)
+      } finally {
+        await Promise.all([...shared.keys()].map((project) => refreshAfterAction(project)))
       }
     },
     cancel(id) {
       abandon(id)
     },
   })
-  return () => { for (const id of [...pending.keys()]) abandon(id) }
+  return () => {
+    clearInterval(sweeper)
+    for (const entry of shared.values()) { entry.stop?.(); entry.reader.dispose() }
+    shared.clear()
+    for (const id of [...pending.keys()]) abandon(id)
+  }
 }

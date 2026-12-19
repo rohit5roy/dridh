@@ -12,6 +12,8 @@ export interface StatusItem {
   reason: string
   action?: { label: string; command: string[] } | null
   checked_at?: string | null
+  /** One line per other MCP server (Browse row): its own state, never the row's. */
+  details?: { name: string; state: string; error?: string; note?: string }[]
 }
 
 export interface StatusPayload {
@@ -42,7 +44,7 @@ export function statusRow(payload?: StatusPayload | null): string {
 }
 
 /** The items as a panel reads them: known entries only, each with its symbol, tone and the text after it. */
-export function statusEntries(payload?: StatusPayload | null): { id: string; label: string; state: string; symbol: string; tone: string; reason: string; action?: string }[] {
+export function statusEntries(payload?: StatusPayload | null): { id: string; label: string; state: string; symbol: string; tone: string; reason: string; action?: string; details?: string[] }[] {
   const words = payload?.words ?? {}
   return (payload?.items ?? [])
     .filter((item) => item && typeof item.id === "string" && item.state in TONES)
@@ -50,6 +52,7 @@ export function statusEntries(payload?: StatusPayload | null): { id: string; lab
       id: item.id, label: item.label, state: item.state, symbol: statusSymbol(item.state, payload?.symbols),
       word: words[item.state] ?? item.state, tone: statusTone(item.state), reason: String(item.reason ?? ""),
       ...(item.action ? { action: item.action.label } : {}),
+      details: (item.details ?? []).map((d) => String(d.note ?? `${d.name}: ${d.state}`)),
     }))
 }
 

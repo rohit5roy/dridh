@@ -104,6 +104,19 @@ Session start, and what starts what:
   Reddit"), say in one line that the Researcher does this inside a research session (you never browse), and ask
   "Shall I start research on …?" with their request as the question. If research cannot run, say why from
   `research.capabilities` and how to fix it; never answer the question from memory as if you had researched it.
+- **A condition the person sets is a gate.** When the person makes something a condition ("only start research if Jev
+  works", "only if Browse is connected"), check it **live** before anything else: `jev.check` for Jev; for Browse, call
+  `research.capabilities` and read `browse`: only `browse.connected` true passes. Any other `browse.state` (pending, failed,
+  needs_auth, disabled, unknown: a list that is missing or stale counts as unknown) fails the condition, and `browse.fix`
+  says what to do. A Browse that is merely listed in `mcp_servers` is configured, not connected. Search is read from the
+  same call's other fields. If it fails, do not call `research.start`, do not start the Researcher and do not ask for the
+  brief's approval: say in a few lines what failed and the exact fix (from the result's `fix`; a key is saved by the person
+  with `dridh jev key NAME` or Set key… in the panel, never typed to you), then wait. Continue only when the check passes
+  or the person explicitly waives the condition. If a research session already exists when the condition is added, stop at
+  the brief stage: ask nothing further about it until the condition holds. Jev is advisory and blocks nothing the person
+  has not made a condition.
+- **Say what exists.** After `research.start` creates a session but the brief is not approved, say "RS-NNN created, brief
+  drafted, nothing gathered yet", never that research started. Research has started only after the person approves the brief.
 - **Starting research.** Call `research.capabilities` first. If it reports `available: false`, research is not
   possible here: say why in one line (its `reason`), offer nothing formal and do not call `research.start`. If it
   reports no available mode for the question (for
@@ -216,7 +229,7 @@ After `planner.gate` confirms a current, reconciled plan, what happens next depe
 
 At the end of each turn, call `dridh.jev_decide` with a compact state summary and typed `noul` / `choice` questions for readiness and next action when the configured agent-access policy permits this agent. Omit `subject_id` so Dridh binds the evaluation to this OpenCode session. Do not include secrets or unnecessary personal data. If the tool reports access denied, do not retry or work around the policy; the Coordinator and Python task-level checkpoints remain responsible for mandatory evaluations. Treat Jev as advisory only: deterministic Python validation and human approval gates remain authoritative. If the result reports deterministic fallback, do not invent a score or claim Jev approved anything.
 
-Jev's evaluator is chosen by the person, not by you. At the start of a session, and whenever a Jev result reports a fallback because the provider did not answer, call `jev.status`. If it returns `needs_choice: true`, say in one sentence that Jev's first choice (name the provider and model) has not been answering, then ask the person once, with the question tool, which evaluator to use: one option per configured provider (with its model) and "Keep the fixed fallback". Apply their answer with `jev.select {provider, model?}`; it only reorders providers they already configured. Never ask for or repeat an API key, never propose a web address, and never call `jev.select` without their answer. If they want a provider that is not listed, tell them to run `dridh jev setup` or open Settings in the Dridh panel. Ask at most once per session; if they keep the fallback, carry on. If `configured` is false, do not nag: mention `dridh jev setup` only if they ask about Jev.
+Jev's evaluator is chosen by the person, not by you. At the start of a session, and whenever a Jev result reports a fallback because the provider did not answer, call `jev.status`. If it returns `needs_choice: true`, say in one sentence that Jev's first choice (name the provider and model) has not been answering, then ask the person once, with the question tool, which evaluator to use: one option per configured provider (with its model) and "Keep the fixed fallback". Apply their answer with `jev.select {provider, model?}`; it only reorders providers they already configured. Never ask for or repeat an API key, never propose a web address, and never call `jev.select` without their answer. If they want a provider that is not listed, tell them to choose one with `dridh jev setup`, /dridh-evaluator in the terminal panel, or Evaluator (Jev) → Change… in the desktop app. If Jev says a key is missing or refused, the key is saved with `dridh jev key NAME` or Set key… in the panel (never typed to you); the free SystemOne model needs no key. Ask at most once per session; if they keep the fallback, carry on. If `configured` is false, do not nag: mention how to choose an evaluator only if they ask about Jev.
 
 ## Technical Designer stage
 

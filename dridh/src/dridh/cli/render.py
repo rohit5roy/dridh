@@ -173,8 +173,8 @@ def _repositories(doc: dict[str, Any]) -> list[str]:
 def _jev_status(doc: dict[str, Any]) -> list[str]:
     lines = ["Jev, the advisory evaluator. The first provider that answers is used; if none does, a fixed fallback is."]
     for item in doc["providers"]:
-        key = {"found": "key found", "missing": f"key missing ({item.get('key_env') or 'OPENCODE_PROVIDER_CREDENTIAL'})", "not_needed": "no key needed"}[item["key"]]
-        health = item.get("last") or "not used yet"
+        key = item.get("key_label") or {"found": "key found", "missing": "key missing", "not_needed": "no key needed"}.get(item["key"], item["key"])
+        health = f"{item.get('check') or 'not run'} (check)" if item.get("check") else (item.get("last") or "not used yet")
         lines.append(f"  {item['priority']}. {item['name']:<12} {item['kind']:<18} {item['model']:<28} {key:<34} last: {health}")
         if item.get("base_url"):
             lines.append(f"     {item['base_url']}")
@@ -199,6 +199,26 @@ def _health(doc: dict[str, Any]) -> list[str]:
     if doc.get("live") is False:
         lines.append("Add --live to also test Jev with a tiny sample question.")
     return lines
+
+
+def _workspace_diagnose(doc: dict[str, Any]) -> list[str]:
+    lines = [f"Workspace: {doc['verdict']}", f"  {doc['why']}", f"  project root:     {doc['project_root']}",
+             f"  recorded root:    {doc.get('recorded_root') or '-'}",
+             f"  descriptor/database schema: {doc.get('descriptor_schema') or '-'} / {doc.get('database_schema') or '-'} "
+             f"(this Dridh: {doc['supported_schema']}, upgrades from {doc['migratable_from']})",
+             f"  workspace ID:     {doc.get('workspace_id') or '-'}", f"  integrity:        {doc.get('integrity') or '-'}"]
+    for problem in doc.get("problems") or []:
+        lines.append(f"  ! {problem}")
+    lines.append(f"Next: {doc['next']}" if doc.get("next") else "Nothing to do.")
+    return lines
+
+
+def _workspace_change(doc: dict[str, Any]) -> list[str]:
+    if doc.get("relocated"):
+        return [f"Moved the workspace {doc['workspace_id']} to {doc['to']} (from {doc['from']}).",
+                f"Backup: {doc['backup']}", "The same project: " + ("yes, the Git history matches." if doc["verified_same_project"] else "not verified.")]
+    return [f"Rebuilt the workspace at {doc['project_root']} (new ID {doc['workspace_id']}).",
+            f"Verified backup: {doc['backup']}", f"Old workspace, kept (moved, not deleted): {doc['archive']}"]
 
 
 def _jev_check(doc: dict[str, Any]) -> list[str]:
@@ -239,7 +259,7 @@ def _jev_first_run(doc: dict[str, Any]) -> list[str]:
     lines = [doc.get("detail") or "Jev is not set up."]
     for item in doc.get("found") or []:
         lines.append(f"  found: {item['label']} ({item['why']})")
-    lines.append("Choose where Jev's advice comes from: `dridh jev setup`, /dridh-evaluator in OpenCode, or Evaluator (Jev) → "
+    lines.append("Choose where Jev's advice comes from: `dridh jev setup`, /dridh-evaluator in the terminal panel, or Evaluator (Jev) → "
                  "Change… in the desktop app. Until then reviews use the fixed fallback.")
     return lines
 
@@ -303,6 +323,8 @@ VIEWS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
     "health": _health,
     "jev-status": _jev_status,
     "jev-check": _jev_check,
+    "workspace-diagnose": _workspace_diagnose,
+    "workspace-change": _workspace_change,
     "jev-first-run": _jev_first_run,
     "searxng": _searxng,
     "searxng-first-run": _searxng_first_run,

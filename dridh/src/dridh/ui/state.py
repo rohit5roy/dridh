@@ -244,14 +244,15 @@ def _code_index(info: WorkspaceInfo) -> dict[str, Any]:
 
     Never loads the model or reads a source file: a couple of indexed lookups and a ``stat`` walk."""
     from dridh.code_reacher.embeddings import vector_freshness
-    from dridh.code_reacher.indexer import index_freshness
+    from dridh.code_reacher.indexer import FINGERPRINT_CACHE_SECONDS, index_freshness
 
     if not info.state_db.exists():
         return {"vectors_stale": False, "code_changed": False, "fingerprint": None}
     with StateStore(info.state_db, info.workspace_id) as store:
         vectors = vector_freshness(store.read(), info.workspace_id)
-    freshness = index_freshness(info)
+    freshness = index_freshness(info, cache_seconds=FINGERPRINT_CACHE_SECONDS)
     return {"vectors_stale": bool(vectors["stale"]), "code_changed": freshness["changed"], "fingerprint": freshness.get("fingerprint"),
+            "fingerprint_at": freshness.get("fingerprint_at"), "quiet_seconds": freshness.get("quiet_seconds"),
             # the vectors come from the hashing fallback: semantic search ranks by shared words only, and the panel says so
             "search_degraded": bool(vectors["degraded"])}
 
@@ -296,7 +297,7 @@ def _coverage_summary(info: WorkspaceInfo) -> str:
         return ""
 
 
-def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict[str, Any]:
+def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_live: Any = None) -> dict[str, Any]:
     from dridh.coordinator.lifecycle import FeatureLifecycle
 
     lifecycle = FeatureLifecycle(info)
@@ -306,7 +307,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None) -> dict
     why_not = None if ready else "Index the code first." if info.mode == "existing" else "Dridh is not ready yet: see the health checks."
     # One status calculation for both paths: the setup state (no feature yet) shows the same row as later ones.
     # (Not named `status`: the feature path uses that name for the lifecycle status.)
-    status_row = _guarded(lambda: status_view(info))
+    status_row = _guarded(lambda: status_view(info, mcp_live))
     if not features:
         setup = _setup(info)
         current = next((step for step in setup["steps"] if step["state"] == "current"), None)
@@ -637,7 +638,38 @@ STATUS_RULE = ("off: optional and not used · attention: something a feature nee
                "unknown: not checked yet")
 
 
-def status_view(info: WorkspaceInfo) -> dict[str, Any]:
+WORKSPACE_ACTIONS = {"too_old": ("Rebuild the workspace", ["workspace", "recreate"]), "corrupt_descriptor": ("Rebuild the workspace", ["workspace", "recreate"]),
+                     "corrupt_database": ("Rebuild the workspace", ["workspace", "recreate"]), "root_mismatch": ("Move the workspace here", ["workspace", "relocate"]),
+                     # No button: updating Dridh is not something a panel runs (it replaces the program that runs the panel), so
+                     # the reason says how, in words that fit every way Dridh is installed.
+                     "too_new": None}
+UPDATE_STEPS = ("Update Dridh in a terminal with `dridh update` (or reinstall it the way you installed it), then reopen OpenCode. "
+                "This workspace is not changed in the meantime.")
+
+
+def workspace_problem_view(project_root: Any, error: Any = None) -> dict[str, Any]:
+    """What a panel shows when the workspace cannot be opened: the verdict of ``dridh workspace diagnose`` as the Workspace item,
+    with the command that fixes it (run with your typed confirmation). Reads only."""
+    from pathlib import Path
+
+    from dridh.workspace import repair
+
+    found = repair.diagnose(Path(project_root))
+    chosen = WORKSPACE_ACTIONS.get(found["verdict"])
+    reason = f"{found['verdict']}: {found['why']}"
+    if found["verdict"] == "too_new":
+        reason += f" {UPDATE_STEPS}"
+    elif chosen is None:
+        reason += " Run `dridh workspace diagnose` in a terminal for details."
+    item = {"id": "workspace", "label": "Workspace", "state": "attention", "word": STATUS_WORDS["attention"], "reason": reason,
+            "action": {"label": chosen[0], "command": chosen[1]} if chosen else None, "checked_at": None}
+    refusal = {"code": error.code.value, "message": error.message, "recovery": error.recovery} if error is not None else None
+    return {"feature": None, "workspace_problem": {**found, "error": refusal},
+            "status": {"items": [item], "summary": f"Workspace {STATUS_SYMBOLS['attention']}", "wide": f"Workspace {STATUS_SYMBOLS['attention']} check",
+                       "symbols": STATUS_SYMBOLS, "words": STATUS_WORDS, "rule": STATUS_RULE, "legend": []}}
+
+
+def status_view(info: WorkspaceInfo, mcp_live: Any = None) -> dict[str, Any]:
     """One compact status for both panels: Jev, Search, Browse, Docker and Workspace, each with a state, a one-line
     reason and the action that fixes it where one exists. No network call: it reads the health checks, the search
     configuration, Dridh's SearXNG state and OpenCode's MCP servers as they are.
@@ -653,9 +685,9 @@ def status_view(info: WorkspaceInfo) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
 
     def item(key: str, label: str, state: str, reason: str, action: dict[str, Any] | None = None,
-             checked_at: str | None = None) -> None:
+             checked_at: str | None = None, details: list[dict[str, str]] | None = None) -> None:
         items.append({"id": key, "label": label, "state": state, "word": STATUS_WORDS[state], "reason": reason,
-                      "action": action, "checked_at": checked_at})
+                      "action": action, "checked_at": checked_at, **({"details": details} if details else {})})
 
     # Jev: optional (reviews work without it, on the fixed fallback), so an unused one is off, never broken.
     jev = providers.status(info)
@@ -669,7 +701,11 @@ def status_view(info: WorkspaceInfo) -> dict[str, Any]:
         item("jev", "Jev", "off", "Not configured: reviews use the fixed fallback, without Jev's advice.",
              {"label": "Set up Jev", "command": ["jev", "setup"]})
     elif first.get("key") == "missing":
-        item("jev", "Jev", "attention", f"{name}: the key is missing ({first.get('key_env') or 'OPENCODE_PROVIDER_CREDENTIAL'}).",
+        item("jev", "Jev", "attention", f"{name}: this model needs a key and none was found ({first.get('key_hint')}).",
+             {"label": "Set the key", "command": ["jev", "key", str(first.get("name"))]}, checked)
+    elif first.get("key") == "needs_key" or first.get("last_error") == "KEY_REFUSED":
+        item("jev", "Jev", "attention", f"{name}: {first.get('key_label')}. The service refused the request; "
+             "save the right key with Set key…, or choose a free model.",
              {"label": "Set the key", "command": ["jev", "key", str(first.get("name"))]}, checked)
     elif first.get("unreachable"):
         item("jev", "Jev", "attention", f"{name} did not answer its last checks.",
@@ -703,18 +739,52 @@ def status_view(info: WorkspaceInfo) -> dict[str, Any]:
     else:
         item("search", "Search", "ok", f"Web search through {listed[0].name} ({listed[0].kind}).")
 
-    # Browse: optional. A configured server is not a connected one: its connection lives in OpenCode's runtime, which
-    # this read-only view does not reach, so a configured browser is "unknown" (configured, not checked) - never "ok".
-    # It is used only in research, after the brief is agreed.
-    servers = [s for s in mcp.servers(info.project_root) if s.get("enabled")]
-    browser = [s for s in servers if s.get("browser")]
-    if browser:
-        item("browse", "Browse", "unknown",
-             f"A browser MCP server is configured ({', '.join(s['name'] for s in browser)}); whether it is connected is "
-             "not checked here. The Researcher uses it only in research, after the brief is agreed.")
+    # Browse: optional. Its connection lives in OpenCode's runtime, which this read-only view never reaches: the panels read
+    # OpenCode's live MCP status (McpServer[]) and hand it in (``mcp_live``). Only the Browse server decides this row; every
+    # other MCP server is listed on its own line with its own state and never changes it.
+    configured = {s["name"]: s for s in mcp.servers(info.project_root)}
+    live = mcp.live_states(mcp_live)
+    live_known = isinstance(mcp_live, list)
+    browse_names = [n for n, s in configured.items() if s.get("browser")]
+    for name in live:  # a server OpenCode reports that Dridh's config reading did not find (a plugin's, a remote one)
+        if name not in configured and name.lower() == mcp.BROWSE_NAME:
+            browse_names.append(name)
+    others = []
+    for name in sorted(set(configured) | set(live)):
+        if name in browse_names:
+            continue
+        entry = live.get(name)
+        state = entry["state"] if entry else ("disabled" if name in configured and not configured[name].get("enabled") else "unknown")
+        others.append({"name": name, "state": state, "error": (entry or {}).get("error", ""),
+                       "note": f"{name}: {state}" + (f" — {entry['error']}" if entry and entry.get("error") else "")})
+    other_note = f" {len(others)} other MCP server(s) are listed in the details." if others else ""
+    browse_state = None
+    if browse_names:
+        name = browse_names[0]
+        entry = live.get(name)
+        if entry:
+            browse_state = entry["state"]
+        elif name in configured and not configured[name].get("enabled"):
+            browse_state = "disabled"
+        else:
+            browse_state = "pending"  # configured, but OpenCode has not said (or is still connecting)
+    if browse_state == "connected":
+        item("browse", "Browse", "ok", f"Browse ({browse_names[0]}) is connected in OpenCode. The Researcher uses it only in research, "
+             "after the brief is agreed." + other_note, details=others)
+    elif browse_state in ("failed", "needs_auth"):
+        why = live[browse_names[0]]["error"] or ("it needs you to sign in" if browse_state == "needs_auth" else "it failed to start")
+        item("browse", "Browse", "attention", f"Browse ({browse_names[0]}) is {browse_state.replace('_', ' ')}: {why}. Open OpenCode's MCP "
+             "list, fix the server (is the Browse extension installed and its browser open?) and reconnect it." + other_note,
+             details=others)
+    elif browse_state == "disabled":
+        item("browse", "Browse", "off", f"Browse ({browse_names[0]}) is switched off in OpenCode." + other_note, details=others)
+    elif browse_state == "pending":
+        item("browse", "Browse", "unknown", f"Browse ({browse_names[0]}) is configured; " +
+             ("it is still connecting." if live_known and browse_names[0] in live else "OpenCode has not reported whether it is connected.") +
+             other_note, details=others)
     else:
-        item("browse", "Browse", "off", "No browser MCP server is configured; the Researcher still reads public pages itself." +
-             (f" {len(servers)} other MCP server(s) are available." if servers else ""))
+        item("browse", "Browse", "off", "OpenCode Browse is not configured; the Researcher still reads public pages itself." + other_note,
+             details=others)
 
     # Docker: optional too (Dridh's SearXNG can run natively). Its health check, when it ran, is the evidence.
     docker = checks.get("docker")

@@ -22,3 +22,9 @@ test("search keeps its own command, run as given", () => {
   assert.deepEqual(statusAction(["searxng", "install"]), { kind: "searxng", command: ["searxng", "install"] })
   assert.deepEqual(statusAction(["something", "else"]), { kind: "none" })
 })
+
+test("rebuilding or moving the workspace is a decision the person types, and nothing else under `workspace` is", () => {
+  assert.deepEqual(statusAction(["workspace", "recreate"]), { kind: "workspace", command: ["workspace", "recreate"] })
+  assert.deepEqual(statusAction(["workspace", "relocate"]), { kind: "workspace", command: ["workspace", "relocate"] })
+  assert.deepEqual(statusAction(["workspace", "diagnose"]), { kind: "none" })
+})

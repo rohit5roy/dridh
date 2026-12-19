@@ -27,6 +27,8 @@ def dispatch_jev(request: BridgeRequest) -> dict[str, Any]:
         return _status(request)
     if request.operation == "jev.select":
         return _select(request)
+    if request.operation == "jev.check":
+        return _check(request)
     # O-01 remains configurable; default access is restricted to the Coordinator.
     # Operators may opt in all Dridh agents or a named allowlist explicitly.
     access = os.environ.get("DRIDH_JEV_AGENT_ACCESS", "coordinator").strip().lower()
@@ -116,7 +118,7 @@ def _status(request: BridgeRequest) -> dict[str, Any]:
     state = providers.status(workspace)
     state["presets"] = [{"id": key, "label": value["label"], "kind": value["kind"]} for key, value in providers.PRESETS.items()]
     state["ask"] = ("Ask the person which evaluator to use: offer the configured providers and their models, or the fixed fallback. "
-                    "Apply their answer with jev.select; to add a new provider they must run `dridh jev setup` or use Settings in the panel."
+                    "Apply their answer with jev.select; to add a new provider they choose one with `dridh jev setup`, /dridh-evaluator in the terminal panel, or Evaluator (Jev) → Change… in the desktop app."
                     if state["needs_choice"] else None)
     return state
 
@@ -139,3 +141,29 @@ def _select(request: BridgeRequest) -> dict[str, Any]:
     with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
         append_ledger(connection, "JEV_PROVIDER_SELECTED", f"agent:{caller.agent}", {"provider": name, "model": chosen[0].model})
     return providers.status(workspace)
+
+
+def _check(request: BridgeRequest) -> dict[str, Any]:
+    """A live test of the evaluator the person chose, with sample text only. Read-only: it changes no setting and returns
+    no key, only whether it answered, what the key's source is and what to do. A condition such as "only research if Jev
+    works" is checked with this, before the work starts."""
+    from dridh.jev import providers
+    from dridh.workspace.layout import open_workspace
+    from dridh.workspace.paths import validate_workspace_root
+
+    info = open_workspace(validate_workspace_root(request.workspace_root))
+    spec = providers.specs(info)[0]
+    if not spec.chosen:
+        return {"ok": False, "passed": False, "status": "NOT_CONFIGURED", "provider": spec.name, "model": spec.model,
+                "detail": "No evaluator has been chosen, so nothing was tested.",
+                "fix": "The person chooses one: `dridh jev setup`, /dridh-evaluator in the terminal panel, or Evaluator (Jev) → "
+                       "Change… in the desktop app. The free SystemOne model needs no key."}
+    result = providers.probe(spec, timeout=10.0)
+    providers.record_probe(info, spec, result)
+    fix = None
+    if not result["ok"]:
+        fix = ("The person saves the key with `dridh jev key " + spec.name + "` or Set key… in the panel, or chooses the free model."
+               if result.get("status") in ("KEY_MISSING", "KEY_REFUSED") else
+               "Check the address and that the service is reachable, or choose another evaluator.")
+    return {"ok": True, "passed": bool(result["ok"]), "status": result["status"], "provider": spec.name, "model": spec.model,
+            "key_source": result.get("key_source"), "latency_ms": result.get("latency_ms"), "detail": result["detail"], "fix": fix}

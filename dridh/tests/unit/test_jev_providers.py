@@ -189,8 +189,9 @@ def listed(info) -> list[str]:
 
 def test_without_a_list_the_built_in_default_is_used_and_needs_credentials(workspace, monkeypatch: pytest.MonkeyPatch) -> None:
     first = jev_providers.specs(workspace)[0]
-    assert (first.name, first.kind, first.model, first.base_url, first.builtin) == ("opencode", "systemone", "jev-1.13-free", None, True)
-    assert jev_providers.status(workspace)["configured"] is False
+    assert (first.name, first.kind, first.model, first.base_url, first.builtin) == ("opencode", "systemone", "jev-1.13-free", "https://opencode.ai", True)
+    assert first.key_status() == "optional"  # the free model needs no key, but nothing is sent until the person chooses it
+    assert jev_providers.status(workspace)["configured"] is False and first.chosen is False
     monkeypatch.setenv("OPENCODE_PROVIDER_CREDENTIAL", "synthetic")
     assert jev_providers.specs(workspace)[0].base_url == "https://opencode.ai"
     monkeypatch.setenv("DRIDH_JEV_MODEL", "other-model")

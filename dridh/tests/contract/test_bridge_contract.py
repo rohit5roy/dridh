@@ -262,7 +262,7 @@ def test_jev_status_is_read_only_and_offers_the_configured_providers(tmp_path, m
     assert response["ok"] is True
     data = response["data"]
     assert data["configured"] is False and data["needs_choice"] is False and data["ask"] is None
-    assert [p["id"] for p in data["presets"]][:2] == ["opencode", "openrouter"]
+    assert [p["id"] for p in data["presets"]][:3] == ["opencode", "openrouter-decision", "openrouter"]
     assert all("key" not in str(p.get("api_key", "")) for p in data["providers"])  # no key material, only whether one is found
     assert _invoke(_wire(project, operation="jev.status"))[0]["error"]["code"] == "AUTHORIZATION_DENIED"
 

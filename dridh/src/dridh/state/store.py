@@ -787,8 +787,9 @@ def unsupported_version(found: str | None) -> DridhError:
         "This workspace was created by an unsupported Dridh version. Dridh upgrades workspaces from schema "
         f"{MIN_MIGRATABLE_SCHEMA} onwards; older workspace state is not migrated and cannot be resumed.",
         details=(f"found schema {found or 'none'}, supported {STATE_SCHEMA_VERSION}",),
-        recovery="Back up the project, then re-create the workspace: move .opencode/dridh aside and run `dridh init`. "
-                 "Your code and the feature documents under docs/dridh/ are not part of the workspace and are kept.",
+        recovery="Run `dridh workspace diagnose` for the exact next command. `dridh workspace recreate` backs the workspace up, "
+                 "moves it aside (never deletes it) and creates a fresh one at the same place. Your code and the feature "
+                 "documents under docs/dridh/ are not part of the workspace and are kept.",
     )
 
 
@@ -1018,6 +1019,11 @@ class StateStore:
             raise
         else:
             self.connection.execute("COMMIT")
+            workspace_dir = self._workspace_dir()
+            if workspace_dir is not None:  # tell the panels something changed: a file they read, not a process they start
+                from dridh.state import stamp as _stamp
+
+                _stamp.write(workspace_dir, self.connection)
 
     def read(self) -> sqlite3.Connection:
         if self.connection is None:

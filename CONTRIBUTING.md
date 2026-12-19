@@ -54,3 +54,12 @@ Releases need the maintainer's approval and never lower the version.
    next version: `0.7.9` → `0.8.0rc1` → `0.8.0rc2` … → `0.8.0` → `0.9.0rc1` (`dridh/scripts/version.py`).
 
 Never edit the version by hand except to start a new minor or major line (raise it; CI refuses a lower one).
+
+### The next-version pull request is signed by GitHub
+
+`main` requires signed commits, and the runner has no signing key. The "Start the next version" commit is therefore not made
+with `git commit`: `.github/scripts/signed_commit.sh` creates the branch and makes the commit through the GitHub API
+(GraphQL `createCommitOnBranch`, with `RELEASE_BOT_TOKEN`), which GitHub signs. The version file
+(`dridh/src/dridh/__init__.py`) is the only change; the script refuses any other, and fails the release step if the commit is
+not `verified`. `.github/scripts/release_pr.sh` (with `RELEASE_PR_NO_PUSH=1`, because the branch already exists) opens the
+pull request, which merges by itself once CI and the CLA check pass. How releases are tagged and approved does not change.

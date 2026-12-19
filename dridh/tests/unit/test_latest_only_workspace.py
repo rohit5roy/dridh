@@ -47,7 +47,7 @@ def test_any_other_version_is_refused_and_left_byte_for_byte_unchanged(tmp_path,
     with pytest.raises(DridhError) as refused:
         StateStore(info.state_db, info.workspace_id).open()
     assert refused.value.code is ErrorCode.SCHEMA_UNSUPPORTED
-    assert "re-create the workspace" in refused.value.recovery and "dridh init" in refused.value.recovery
+    assert "dridh workspace diagnose" in refused.value.recovery and "dridh workspace recreate" in refused.value.recovery
     assert f"found schema {version}" in refused.value.details[0]
     assert _digest(info.state_db) == before  # not even the journal mode was switched
     assert sorted(p.name for p in info.state_db.parent.iterdir()) == siblings  # no -wal / -shm files appeared

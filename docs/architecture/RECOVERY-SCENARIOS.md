@@ -36,3 +36,32 @@ Test paths are relative to `dridh/`. Scenarios marked as Docker tests need a Doc
 | 28 | A person pauses a running execution run | VERIFIED | `dridh execute pause` (or Pause in either panel) records the pause; the process driving the run sees it within seconds (`STATUS_POLL_SECONDS`), interrupts the agents at work (their processes are killed), marks the interrupted attempts as such, and returns their stories to not started; worktrees and commits are kept. `dridh execute resume` continues in the same worktrees (`--background` drives it in a detached process for the desktop app). A stop also takes effect within seconds and stays final. `tests/integration/test_executor_controller.py`: `test_a_person_pauses_a_running_run_and_resume_continues_where_it_stopped`, `test_a_stop_also_takes_effect_while_an_agent_is_working`; both real-app smokes (`21a`–`21f`, `18b`–`18h`) |
 
 Scenarios 1 to 26 and 28 are covered by automated tests; 27 is described, not tested.
+
+## Diagnose, rebuild in place, and move a workspace
+
+`dridh workspace diagnose [--json]` only reads. It reports the resolved project root and the descriptor's recorded root, the
+descriptor and database schemas, the workspace ID, the integrity and foreign-key checks, and one verdict with the exact next
+command:
+
+| Verdict | Meaning | Next |
+|---|---|---|
+| `ok` | healthy | none |
+| `migratable` | schema 20–23: upgraded on open, after a verified backup | any Dridh command |
+| `too_old` | older than 20, or no version | `dridh workspace recreate` |
+| `too_new` | a newer Dridh wrote it | `dridh update` (never reset) |
+| `corrupt_descriptor`, `corrupt_database` | unreadable descriptor, failed integrity checks, or a database of another workspace | `dridh workspace recreate` |
+| `root_mismatch` | the project moved or was renamed (its own error code, `WORKSPACE_ROOT_MISMATCH`) | `dridh workspace relocate` |
+
+`dridh workspace recreate [--force]` (typed confirmation; refused in an agent session): makes a verified backup outside the
+project (the normal backup, or a file-by-file verified copy when the database cannot be snapshotted), **moves** `.opencode/dridh`
+to `.opencode/dridh-archive-<time>/` (never deleted) and creates a fresh workspace at the same root. It never touches source
+files, `.git`, `docs/dridh/`, settings or other repositories, and refuses `too_new`. A journal outside the project records the
+stage, so a run interrupted after archiving is finished by running the command again, with the same backup.
+
+`dridh workspace relocate [--accept-unverified]` (typed confirmation): for `root_mismatch`. It checks the database and the
+descriptor name the same workspace and the project's Git root commit (or origin) equals the one recorded at `init`; a workspace
+copied from a different project is refused. After a verified backup only the recorded root changes. A workspace made before
+Dridh recorded a Git identity, or a project with no Git history, needs `--accept-unverified`.
+
+The panels show the verdict as the Workspace item of the status row, with this command as its action, when the workspace cannot
+be opened.

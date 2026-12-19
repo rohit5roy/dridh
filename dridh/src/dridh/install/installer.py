@@ -23,7 +23,9 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping
@@ -187,6 +189,37 @@ def resolve_layout(config_dir: str | Path | None = None, config_file: str | None
     )
 
 
+RUNE_MINIMUM = (2, 6)
+RUNE_EXPORT = "./rune/plugin.toml"
+ELECTRON_EXPORT = "./gui/gui-experimental.cjs"
+
+
+def opencode_version() -> tuple[int, int] | None:
+    """The installed OpenCode's major and minor version, or None when it cannot be found or read."""
+
+    found = shutil.which("opencode")
+    if not found:
+        return None
+    try:
+        out = subprocess.run([found, "--version"], capture_output=True, text=True, timeout=10, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"(\d+)\.(\d+)\.\d+", out)
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def desktop_export() -> str:
+    """What the package's ./gui-experimental export points at: OpenCode 2.6+ loads a plugin folder (rune/), older desktop
+    apps load one bundle (gui/). DRIDH_DESKTOP_PLUGIN=rune|electron decides explicitly; otherwise the installed
+    OpenCode decides, and without one the newest layout is used."""
+
+    chosen = os.environ.get("DRIDH_DESKTOP_PLUGIN", "").strip().lower()
+    if chosen in ("rune", "electron"):
+        return RUNE_EXPORT if chosen == "rune" else ELECTRON_EXPORT
+    version = opencode_version()
+    return ELECTRON_EXPORT if version is not None and version < RUNE_MINIMUM else RUNE_EXPORT
+
+
 def _plugin_files(source: Path) -> dict[str, bytes]:
     package = source / "package.json"
     dist = source / "dist"
@@ -197,9 +230,12 @@ def _plugin_files(source: Path) -> dict[str, bytes]:
             details=(f"expected {package} and {dist / 'index.js'}",),
             recovery="Build the plugin with npm run build, or reinstall the Dridh wheel that contains it.",
         )
-    files = {"package.json": package.read_bytes()}
-    # tui/: the terminal UI part, compiled by OpenCode at load time; gui/: the desktop app part, one prebuilt bundle.
-    for folder in (dist, source / "tui", source / "gui"):
+    manifest = json.loads(package.read_text(encoding="utf-8"))
+    manifest.setdefault("exports", {})["./gui-experimental"] = desktop_export()
+    files = {"package.json": (json.dumps(manifest, indent=2) + "\n").encode("utf-8")}
+    # tui/: the terminal UI part, compiled by OpenCode at load time; gui/: the desktop part for OpenCode up to 2.5, one
+    # prebuilt bundle; rune/: the desktop part for OpenCode 2.6 and later, a plugin folder.
+    for folder in (dist, source / "tui", source / "gui", source / "rune"):
         for path in sorted(folder.rglob("*")) if folder.is_dir() else ():
             if path.is_file():
                 files[path.relative_to(source).as_posix()] = path.read_bytes()
@@ -240,6 +276,8 @@ def desired_files(layout: Layout, plugin_source: Path, agent_source: Path, glow:
     for relative, content in _plugin_files(plugin_source).items():
         desired[f"dridh/plugin/{PLUGIN_NAME}/{relative}"] = content
     desired[f"dridh/plugin/{PLUGIN_NAME}/{EXECUTABLE_FILE}"] = (_dridh_executable() + "\n").encode("utf-8")
+    # The 2.6 desktop plugin is plain JavaScript and cannot read the extensionless file above: the same path, as JSON.
+    desired[f"dridh/plugin/{PLUGIN_NAME}/rune/dridh-bin.json"] = (json.dumps({"bin": _dridh_executable()}) + "\n").encode("utf-8")
     if glow:
         desired[f"dridh/plugin/{PLUGIN_NAME}/{GLOW_FILE}"] = (glow + "\n").encode("utf-8")
     for name, content in _agent_files(agent_source).items():
@@ -407,11 +445,7 @@ def apply_install(plan: InstallPlan, *, force: bool = False) -> dict[str, Any]:
         )
     layout = plan.layout
     # A forced run must still replace/remove conflicting files even when nothing else changed.
-    forced = (
-        [FileAction(relative, "replace" if relative in plan.desired else "remove", "forced over a conflicting file")
-         for relative in plan.conflict_paths]
-        if force else []
-    )
+    forced = [FileAction(relative, "replace" if relative in plan.desired else "remove", "forced over a conflicting file") for relative in plan.conflict_paths] if force else []
     if not plan.changes and not forced:
         return {"status": "unchanged", "changed": [], "backup": None}
 
@@ -638,10 +672,7 @@ def status(layout: Layout) -> dict[str, Any]:
 
         document = load_jsonc(text).value
         plugins = document.get("plugins", []) if isinstance(document, dict) else []
-        report["plugin_entry_present"] = any(
-            item == str(layout.plugin_dir) or (isinstance(item, dict) and item.get("package") == str(layout.plugin_dir))
-            for item in plugins
-        )
+        report["plugin_entry_present"] = any(item == str(layout.plugin_dir) or (isinstance(item, dict) and item.get("package") == str(layout.plugin_dir)) for item in plugins)
         if isinstance(document, dict) and "default_agent" in document:
             report["default_agent"] = document["default_agent"]
             report["default_agent_is_coordinator"] = document["default_agent"] == COORDINATOR_AGENT

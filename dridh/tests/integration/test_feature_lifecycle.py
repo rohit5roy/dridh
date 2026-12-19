@@ -338,8 +338,9 @@ def test_bridge_validates_its_inputs(workspace):
     assert _call("coordinator.status", root, {"feature": "missing"}, caller=COORDINATOR)["ok"] is False
     _call("coordinator.create_feature", root, {"name": "one"}, caller=COORDINATOR)
     _call("coordinator.create_feature", root, {"name": "two"}, caller=COORDINATOR)
-    ambiguous = _call("coordinator.status", root, caller=COORDINATOR)  # two features and none named
-    assert ambiguous["ok"] is False
+    ambiguous = _call("coordinator.status", root, caller=COORDINATOR)  # two features and none named: the list, not a failure
+    assert ambiguous["ok"] is True and ambiguous["data"]["next_action"] == "choose_feature" and len(ambiguous["data"]["features"]) == 2
+    assert _call("coordinator.sync", root, caller=COORDINATOR)["ok"] is False  # sync and transition still need a feature
     assert _call("coordinator.transition", root, {"feature": "one", "idempotency_key": ""}, caller=COORDINATOR)["ok"] is False
 
 

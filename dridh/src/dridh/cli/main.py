@@ -245,6 +245,40 @@ def _parse_mode_answer(answer: str) -> str:
     return value
 
 
+workspace_app = typer.Typer(help="Check, rebuild or move this project's Dridh workspace.", no_args_is_help=True)
+app.add_typer(workspace_app, name="workspace")
+
+
+@workspace_app.command("diagnose")
+def workspace_diagnose(project: str = PROJECT_OPTION) -> None:
+    """Read-only: what state this project's workspace is in (ok, migratable, too_old, too_new, corrupt_descriptor,
+    corrupt_database or root_mismatch) and the exact next command. Changes nothing."""
+    from dridh.workspace import repair
+
+    _emit(repair.diagnose(_project(project)), "workspace-diagnose")
+
+
+@workspace_app.command("recreate")
+def workspace_recreate(force: bool = typer.Option(False, "--force", help="Rebuild even a workspace that is ok or upgradable."),
+                       project: str = PROJECT_OPTION) -> None:
+    """Back the workspace up (verified, outside the project), MOVE it aside (never deleted) and create a fresh one at the same
+    root. Needs your typed confirmation. Source files, .git, docs/dridh/ and your settings are not touched."""
+    from dridh.workspace import repair
+
+    _emit(repair.recreate(_project(project), _confirm, force=force), "workspace-change")
+
+
+@workspace_app.command("relocate")
+def workspace_relocate(accept_unverified: bool = typer.Option(False, "--accept-unverified", help="Move it although Dridh cannot confirm "
+                                                              "the project is the same (no Git history to compare)."),
+                       project: str = PROJECT_OPTION) -> None:
+    """After a project moved or was renamed: point its workspace at the new folder, after checking it is the same project.
+    Needs your typed confirmation. A workspace copied from a different project is refused."""
+    from dridh.workspace import repair
+
+    _emit(repair.relocate(_project(project), _confirm, accept_unverified=accept_unverified), "workspace-change")
+
+
 @app.command("init")
 def init_command(project: str = PROJECT_OPTION, mode: str | None = MODE_OPTION) -> None:
     """Create the project-local workspace under .opencode/dridh/ (idempotent)."""
@@ -2799,12 +2833,36 @@ def ui_jev(project: str = PROJECT_OPTION) -> None:
     _emit({**providers.status(_workspace(project)), "presets": providers.preset_list()})
 
 
+def _mcp_live(raw: str | None, project: str | None = None) -> object:
+    """OpenCode's live MCP list: what a panel passed, else the file the server plugin keeps (.opencode/dridh/mcp-live.json),
+    else None (nothing known). A value that is not a JSON list counts as nothing known."""
+    try:
+        if raw:
+            value = json.loads(raw)
+        else:
+            value = json.loads((_project(project) / ".opencode" / "dridh" / "mcp-live.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, list) else None
+
+
 @ui_app.command("state")
-def ui_state(feature: str | None = typer.Option(None, "--feature"), project: str = PROJECT_OPTION) -> None:
+def ui_state(feature: str | None = typer.Option(None, "--feature"),
+             mcp_live: str | None = typer.Option(None, "--mcp-live", help="OpenCode's live MCP status as JSON (McpServer[]), read by the "
+                                                 "panel; Dridh never connects to an MCP server itself."),
+             project: str = PROJECT_OPTION) -> None:
     """Feature, stages, documents, reviews, runs and the next human action."""
     from dridh.ui.state import dump, workspace_state
 
-    typer.echo(dump(workspace_state(_workspace(project), feature)))
+    from dridh.ui.state import workspace_problem_view
+
+    try:
+        document = workspace_state(_workspace(project), feature, _mcp_live(mcp_live, project))
+    except DridhError as exc:  # a workspace that cannot be opened is shown as a status the person can act on, not an error
+        if exc.code not in (ErrorCode.WORKSPACE_ROOT_MISMATCH, ErrorCode.STATE_CORRUPT, ErrorCode.SCHEMA_UNSUPPORTED):
+            raise
+        document = workspace_problem_view(_project(project), exc)
+    typer.echo(dump(document))
 
 
 @ui_app.command("document")
@@ -2846,11 +2904,12 @@ def ui_coverage(project: str = PROJECT_OPTION) -> None:
 
 
 @ui_app.command("status")
-def ui_status(project: str = PROJECT_OPTION) -> None:
+def ui_status(mcp_live: str | None = typer.Option(None, "--mcp-live", help="OpenCode's live MCP status as JSON (McpServer[])."),
+              project: str = PROJECT_OPTION) -> None:
     """The compact status both panels show: Jev, Search, Browse, Docker and Workspace, each with its reason and fix."""
     from dridh.ui.state import dump, status_view
 
-    typer.echo(dump(status_view(_workspace(project))))
+    typer.echo(dump(status_view(_workspace(project), _mcp_live(mcp_live, project))))
 
 
 @ui_app.command("lot")
@@ -3108,6 +3167,8 @@ def jev_check(provider: str | None = typer.Option(None, "--provider", help="Test
 
     _workspace_value, chosen = _jev_spec(project, provider)
     results = [providers.probe(spec) for spec in chosen]
+    for spec, result in zip(chosen, results, strict=True):
+        providers.record_probe(_workspace_value, spec, result)  # status shows "passed" or "refused" from now on
     _emit({"ok": True, "passed": all(item["ok"] for item in results), "results": results}, "jev-check")
 
 
@@ -3117,6 +3178,7 @@ def jev_models(
     preset: str | None = typer.Option(None, "--preset", help="Or a provider not saved yet: opencode, openrouter, litellm, ollama or custom."),
     base_url: str | None = typer.Option(None, "--base-url"),
     key_env: str | None = typer.Option(None, "--key-env", help="NAME of the environment variable that holds the key."),
+    no_key_env: bool = typer.Option(False, "--no-key-env", help="Use no environment variable (a saved key, or no key)."),
     contains: str = typer.Option("", "--contains", help="Only models whose name has this text."),
     project: str = PROJECT_OPTION,
 ) -> None:
@@ -3127,7 +3189,7 @@ def jev_models(
 
     if preset:
         try:
-            spec = providers.draft_spec(preset, base_url=base_url, key_env=key_env)
+            spec = providers.draft_spec(preset, base_url=base_url, key_env="" if no_key_env else key_env)
         except ValidationError as exc:
             raise DridhError(ErrorCode.CONFIGURATION_ERROR, "That provider setting is not valid.", details=(providers.describe(exc)[:300],)) from None
     else:
@@ -3164,7 +3226,8 @@ def jev_add(
                                                          "(test which it is). Default: the preset's; auto for custom."),
     path: str | None = typer.Option(None, "--path", help="Where a decision model answers under the address. "
                                                          "Default: /inference/systemone/v1/systemone. Not for chat models."),
-    key_env: str | None = typer.Option(None, "--key-env", help="NAME of the environment variable that holds the key."),
+    key_env: str | None = typer.Option(None, "--key-env", help="NAME of the environment variable that holds the key. Give an empty value (or --no-key-env) for none."),
+    no_key_env: bool = typer.Option(False, "--no-key-env", help="Use no environment variable: a saved key (`dridh jev key`) or no key."),
     fallback: bool = typer.Option(False, "--fallback", help="Add as a fallback instead of the first choice."),
     test: bool = typer.Option(True, "--test/--no-test", help="Test before saving (sample text only)."),
     test_only: bool = typer.Option(False, "--test-only", help="Test and report; save nothing."),
@@ -3177,6 +3240,8 @@ def jev_add(
     from dridh.jev import providers
 
     _jev_human_only()
+    if no_key_env:
+        key_env = ""
     if kind is not None and kind not in JEV_KINDS:
         raise DridhError(ErrorCode.VALIDATION_FAILED, f"Unknown kind '{kind}'.", details=("choose decision, chat or auto",))
     try:
@@ -3192,11 +3257,10 @@ def jev_add(
     from dridh.config.dridh_yaml import load_user_config
 
     known = {item.name: item for item in providers.specs(_workspace(project))}
-    if not spec.key_env:  # a key already saved for this provider is used for the test (project first, then your own file)
-        if spec.name in known and known[spec.name].api_key_ref:
-            spec = _replace(spec, api_key_ref=known[spec.name].api_key_ref, key_from=known[spec.name].key_from)
-        elif load_user_config().jev.keys.get(spec.name):
-            spec = _replace(spec, api_key_ref=load_user_config().jev.keys[spec.name], key_from="user")
+    if spec.name in known and known[spec.name].api_key_ref and not known[spec.name].key_saved:  # a key set in dridh.yaml
+        spec = _replace(spec, api_key_ref=known[spec.name].api_key_ref, key_from=known[spec.name].key_from)
+    elif load_user_config().jev.keys.get(spec.name):  # the key saved for this provider name wins over key_env
+        spec = _replace(spec, api_key_ref=load_user_config().jev.keys[spec.name], key_from="user", key_saved=True)
     workspace = _workspace(project)
     result = providers.probe(spec) if (test or test_only) else None
     if test_only:
@@ -3463,11 +3527,18 @@ def ui_stamp(project: str = PROJECT_OPTION) -> None:
     """A short value that changes when research or the ledger changes. The panels check it every second or two and
     reload their view only when it changed."""
     from dridh.research import view
+    from dridh.state import stamp as stamp_file
     from dridh.state.store import StateStore as _Store
 
     info = _workspace(project)
+    recorded = stamp_file.read(info.root)  # the file Dridh writes on every change: the same value, no database read
+    if recorded:
+        typer.echo(json.dumps({"stamp": recorded}))
+        return
     with _Store(info.state_db, info.workspace_id) as store:
-        typer.echo(json.dumps({"stamp": view.stamp(store.read())}))
+        value = view.stamp(store.read())
+        stamp_file.write(info.root, store.read())
+        typer.echo(json.dumps({"stamp": value}))
 
 
 @ui_app.command("research-dossier")

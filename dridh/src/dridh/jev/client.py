@@ -86,6 +86,7 @@ class JevStatus(str, Enum):
     QUOTA_EXHAUSTED = "QUOTA_EXHAUSTED"
     PROVIDER_FAILURE = "PROVIDER_FAILURE"
     MALFORMED = "MALFORMED"
+    KEY_REFUSED = "KEY_REFUSED"  # the service answered 401/403: it did not accept the key (or wants one)
 
 
 @dataclass(frozen=True)
@@ -212,6 +213,7 @@ class JevClient:
         kind: str = "systemone",
         name: str = DEFAULT_PROVIDER_NAME,
         path: str | None = None,
+        key_source: str | None = None,
     ) -> None:
         if kind not in ("systemone", "openai_compatible"):
             raise DridhError(ErrorCode.CONFIGURATION_ERROR, f"Unknown Jev provider kind '{kind}'.")
@@ -226,6 +228,7 @@ class JevClient:
         self.base_url, self.address_notes = normalise_address(configured, kind, self.path)
         self.model = model
         self.api_key = api_key if api_key is not None else builtin_key()
+        self.key_source = key_source or ("given" if self.api_key else "none")  # where the key came from, never the key
         raw_timeout = timeout_seconds if timeout_seconds is not None else float(os.environ.get("DRIDH_JEV_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS))
         if not 0 < raw_timeout <= MAX_TIMEOUT_SECONDS:
             raise DridhError(
@@ -317,6 +320,8 @@ class JevClient:
                 return JevStatus.QUOTA_EXHAUSTED, "Jev rate limit was reached.", retry_after if retry_after is not None else 0.0, True
             if exc.code in (402, 403) and b"quota" in error_body.lower():
                 return JevStatus.QUOTA_EXHAUSTED, "Jev quota is exhausted.", None, False
+            if exc.code in (401, 403):
+                return JevStatus.KEY_REFUSED, self._refused_detail(exc.code, url, safe_detail), None, False
             if exc.code >= 500:
                 detail = f"Jev returned HTTP {exc.code} from {url}."
                 if safe_detail:
@@ -346,6 +351,23 @@ class JevClient:
             return JevStatus.MALFORMED, "Jev returned a body that is not an object.", None, False
         return parsed
 
+    def _refused_detail(self, code: int, url: str, provider_detail: str) -> str:
+        """What a 401/403 means for this key, and how to fix it. Names where the key came from, never the key."""
+        source = self.key_source
+        where = {"none": "no key", "given": "the key it was given", "saved": "the key saved in your Dridh settings", "reference": "the key set in dridh.yaml"}.get(
+            source, f"the key from {source[4:]}" if source.startswith("env:") else "the key")
+        gateway = _is_opencode_gateway(url) or self.name == DEFAULT_PROVIDER_NAME  # SystemOne: its free model takes no key
+        service = "SystemOne" if self.kind == "systemone" and gateway else self.name
+        if source == "none":
+            text = (f"{service} answered HTTP {code}: it needs a key for {self.model}. Save one with `dridh jev key {self.name}` "
+                    f"(or the panel's Set key…)" + (", or choose a free model, which needs none." if gateway else "."))
+        elif gateway:
+            text = (f"{service} refused {where}. The free model needs no key: unset it, choose 'No key', or save the right key "
+                    f"with `dridh jev key {self.name}`.")
+        else:
+            text = f"{service} refused {where}. Save the right key with `dridh jev key {self.name}`, or fix the variable."
+        return text + (f" Provider detail: {provider_detail}" if provider_detail else "")
+
     def _parse(self, document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any] | None:
         if self.kind == "openai_compatible":
             return _parse_chat_completion(document, questions)
@@ -353,7 +375,7 @@ class JevClient:
 
     @staticmethod
     def _parse_systemone(document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any] | None:
-        if set(document) - {"model", "answers", "usage"}:
+        if set(document) - {"model", "answers", "usage", "id", "provider"}:  # id and provider: a gateway's own bookkeeping (OpenRouter)
             return None
         answers = document.get("answers")
         expected_keys = {question.key for question in questions}

@@ -285,7 +285,7 @@ def main() -> int:
                 break
             time.sleep(3)
         if created is None or created.returncode != 0:
-            raise Failed(f"could not create a session: {created.stderr[-400:] if created else ''}")
+            raise Failed(f"could not create a session: {created.stderr[-2500:] if created else ''}")
         click(SESSIONS, 3)
         click(FIRST_SESSION, 6)
         click(SIDE_PANEL, 8)
@@ -313,6 +313,41 @@ def main() -> int:
         if dialog_open():
             keys("Escape", wait=2)
         step("2-dridh-tab-overview")
+
+        # 2a: the terminal panel's /dridh-evaluator and /dridh-jev-key are palette commands here too, and the second opens the
+        # same secure key dialog, for the built-in provider (it takes a key like any other).
+        def palette(filter_text: str) -> str:
+            for shortcut in ("ctrl+shift+p", "ctrl+k"):
+                keys(shortcut, wait=2)
+                type_text(filter_text, wait=1.5)
+                shown = screen_text()
+                if "Dridh" in shown:
+                    return shown
+                keys("Escape", wait=1)
+            return screen_text()
+
+        palette_text = palette("Jev")
+        # OCR reads the highlighted match ("Jev", blue) unevenly, so the commands are found by the words around it
+        has_evaluator = bool(re.search(r"Dridh:\s*Choose the\s+(?:\S{2,6}\s+)?evaluator", palette_text))
+        has_key = bool(re.search(r"Dridh:\s*Set the\s+(?:\S{2,6}\s+)?key", palette_text))
+        step("2a-palette-jev-commands", has_evaluator and has_key, f"evaluator {has_evaluator}; key {has_key}")
+        keys("Escape", wait=1)
+        palette("Set the Jev key")
+        keys("Return", wait=3)
+        key_dialog = screen_text()
+        step("2b-set-key-dialog-for-the-built-in-provider", "Key for opencode" in key_dialog and "settings file" in key_dialog,
+             f"key dialog open: {'Key for opencode' in key_dialog}")
+        keys("Escape", wait=1)
+        if dialog_open():
+            keys("Escape", wait=1)
+        details = word_at("Details")
+        if details:
+            click(details, 2)
+        shown = screen_text()
+        step("2c-status-details", all(word in shown for word in ("Jev", "Search", "Browse", "Docker", "Workspace")),
+             f"status row words on screen; details opened {bool(details)}")
+        if details:
+            click(word_at("Hide") or details, 1)
 
         # "Review the technical design" found by its words (a fixed point missed it in the newest release, and the
         # step passed anyway because it asserted nothing): both words on one row, the second right of the first.
@@ -435,7 +470,7 @@ def main() -> int:
         if delivered.returncode != 0:
             raise Failed(f"delivery failed: {delivered.stderr[-1500:]}")
         result = json.loads(delivered.stdout)
-        time.sleep(7)  # the panel refreshes every 5 seconds
+        time.sleep(12)  # the panel follows Dridh's stamp within a few seconds; the delivery just wrote a lot
         scroll_to_end()
         step("16-pull-requests-to-merge", state().get("delivery", {}).get("to_merge") == result["to_merge"],
              f"{result['to_merge']} PRs: {', '.join(result['order'])}")
@@ -456,7 +491,7 @@ def main() -> int:
         automation = run([python, fixture, "automation", str(home)], env=env, timeout=120)
         if automation.returncode != 0:
             raise Failed(f"automation seeding failed: {automation.stderr[-1200:]}")
-        time.sleep(7)  # the panel refreshes every 5 seconds
+        time.sleep(12)  # the panel follows Dridh's stamp within a few seconds; the delivery just wrote a lot
         scroll_to_end()
         auto = state().get("automation") or {}
         step("18a-automation-waiting", auto.get("mode") == "post_approval" and auto.get("open") == 3 and auto.get("qualified") is False,
@@ -565,7 +600,7 @@ def main() -> int:
             made = run([python, "-c", seed_run, str(home), REVIEWER], env=env, timeout=60)
             if made.returncode != 0:
                 raise Failed(f"seeding a running run failed: {made.stderr[-800:]}")
-            time.sleep(7)  # the panel refreshes every 5 seconds
+            time.sleep(12)  # the panel follows Dridh's stamp within a few seconds; the delivery just wrote a lot
             return made.stdout.strip().splitlines()[-1]
 
         def latest_run() -> dict:
@@ -611,7 +646,9 @@ def main() -> int:
              f"run {first[:8]}: {latest_run().get('badge')!r}, controls {latest_run().get('controls')}")
         if pause is None:
             raise Failed("no Pause button on the running run's card")
-        click(pause, 4)
+        click(pause, 1.5)
+        run(["import", "-window", "root", str(out / "18c-just-after-pause-click.png")], env=env)  # what the click did, before anything else moves
+        time.sleep(2.5)
         paused = until_state(lambda: latest_run().get("status") == "PAUSED", 30)
         time.sleep(6)
         shown = bring_into_view(r"Paused by you")

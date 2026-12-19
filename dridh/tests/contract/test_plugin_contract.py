@@ -27,7 +27,7 @@ def test_plugin_lifecycle_operations_match_the_bridge() -> None:
 
 
 def test_plugin_jev_operations_match_the_bridge() -> None:
-    assert _array("JEV_OPERATIONS") == set(JEV_OPERATIONS) == {"jev.decide", "jev.status", "jev.select"}
+    assert _array("JEV_OPERATIONS") == set(JEV_OPERATIONS) == {"jev.decide", "jev.status", "jev.select", "jev.check"}
 
 
 
