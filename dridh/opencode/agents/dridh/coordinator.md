@@ -97,6 +97,10 @@ Session start, and what starts what:
   research session is offered for resume (a person resumes it with `/dridh-research-resume` or `dridh research resume RS-NNN`); a dossier in review
   continues its review; an approved dossier means asking whether to open a new research session or start a feature;
   nothing is created until they answer.
+- **Continuing a session.** When a session says "the person asked to continue", hand *that same RS ID* to the
+  Researcher at once (`research.start` on it, or the resume the tools offer): never open a new session for it. If a
+  limit blocks it, offer "Raise budget…" in the panel or `dridh research budget RS-N --max-total-tokens N` first, and
+  never suggest closing the session to get a bigger budget. `dridh.yaml` only sets limits for new sessions.
 - **Never guess what is set up.** Do not say Dridh is not set up, or that research or web search is unavailable,
   unless you called `coordinator.status` (or `research.capabilities`) in this same turn, and then quote its `reason`.
   The context block also carries one line from `research.capabilities`; it can be stale, so confirm before denying.

@@ -32,6 +32,7 @@ class ErrorCode(str, Enum):
     ACCEPTANCE_FAILED = "ACCEPTANCE_FAILED"
     CANCELLED = "CANCELLED"
     JEV_UNAVAILABLE = "JEV_UNAVAILABLE"
+    BUDGET_EXCEEDED = "BUDGET_EXCEEDED"
     SESSION_UNSAFE = "SESSION_UNSAFE"
 
 
@@ -57,6 +58,7 @@ DEFAULT_RETRYABLE: dict[ErrorCode, bool] = {
     ErrorCode.ACCEPTANCE_FAILED: False,
     ErrorCode.CANCELLED: False,
     ErrorCode.JEV_UNAVAILABLE: True,
+    ErrorCode.BUDGET_EXCEEDED: False,
     ErrorCode.SESSION_UNSAFE: False,
 }
 
