@@ -30,10 +30,12 @@ export const TERMINAL_COMMANDS: readonly TerminalCommand[] = [
   { path: ["workspace", "recreate"], project: true, about: "Back up, move aside and rebuild this project's workspace" },
   { path: ["workspace", "relocate"], project: true, about: "Point a moved project's workspace at its new folder" },
   { path: ["research", "accept"], project: true, about: "Make approved findings available to a feature" },
+  { path: ["research", "budget"], project: true, about: "Raise a paused session's limits until a date" },
   { path: ["research", "confirm"], project: true, about: "Confirm a comparison's options, criteria and weights" },
   { path: ["research", "approve"], project: true, about: "Approve a research dossier revision" },
   { path: ["research", "reject"], project: true, about: "Reject a research dossier revision" },
   { path: ["research", "request-changes"], project: true, about: "Send a research dossier back for changes" },
+  { path: ["update"], project: false, about: "Update Dridh itself (a tool, not a project)" },
 ]
 
 /** The entry for the command `args` starts with. Throws when there is none: a new terminal command needs one. */

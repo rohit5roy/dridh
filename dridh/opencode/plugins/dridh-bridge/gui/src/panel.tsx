@@ -472,6 +472,40 @@ export function ResearchPanel(props: { env: Env; session: MountedSession; screen
   )
 }
 
+/** Raise one paused session's limit: the new number, then Dridh's own typed confirmation in the helper terminal. */
+function RaiseBudgetDialog(props: { env: Env; project: string; session: Json; close: () => void; done: () => Promise<void> }) {
+  const ui = props.env.ctx.ui
+  const current = () => props.session.budget?.total_tokens?.limit ?? ""
+  const [tokens, setTokens] = createSignal(String(current()))
+  const [typed, setTyped] = createSignal(false)
+  const value = () => Number(String(tokens()).replace(/[^0-9]/g, ""))
+  const raise = () => {
+    const limit = value()
+    if (!limit || !props.session.session_id) return
+    setTyped(true)
+  }
+  return (
+    <Switch>
+      <Match when={typed()}>
+        <TypedDecisionDialog env={props.env} project={props.project} args={["research", "budget", props.session.session_id, "--max-total-tokens", String(value())]}
+          title={`Raise ${props.session.session_id}'s token limit`} action="Raise it" done="The limit was raised"
+          description="Only a person can raise a session's budget; it is recorded under your name, and Resume continues the same session afterwards."
+          close={props.close} />
+      </Match>
+      <Match when={!typed()}>
+        <ui.Dialog title={`Raise ${props.session.session_id}'s token limit`} description={`It was created with ${current() || "its own"} tokens and keeps that limit: editing dridh.yaml does not change an existing session.`} size="fit"
+          footer={<><ui.Button variant="ghost" onClick={props.close}>Cancel</ui.Button>
+            <ui.Button variant="contrast" disabled={!value() || value() <= Number(current() || 0)} onClick={raise}>Continue</ui.Button></>}>
+          <label class="dridh-field"><span class="dridh-field__label">New token limit</span>
+            <ui.TextInput value={tokens()} onInput={setTokens} label="New token limit" placeholder="8000000" size="large" class="dridh-wide dridh-mono" autofocus /></label>
+          <p class="dridh-muted dridh-small">It can only be raised, never lowered. A reason is asked with the confirmation.</p>
+        </ui.Dialog>
+      </Match>
+    </Switch>
+  )
+}
+
+
 function ResearchTab(props: { env: Env; project: string; state: Json; refresh: () => Promise<void>; screen?: SessionScreen }) {
   const { ctx } = props.env
   const ui = ctx.ui
@@ -511,7 +545,8 @@ function ResearchTab(props: { env: Env; project: string; state: Json; refresh: (
       ))}>Start research</ui.Button></div>
       <section class="dridh-stack dridh-stack--tight" aria-labelledby="dridh-research-sessions">
         <h2 class="dridh-h2" id="dridh-research-sessions">Sessions</h2>
-        <Show when={sessions().length} fallback={<p class="dridh-muted">No research yet. Start research, or ask the Coordinator: it suggests research when a question needs evidence.</p>}>
+        <Show when={props.state.research?.error}><p class="dridh-small dridh-repo__reason">Research could not be read: {String(props.state.research.error)}. Try again in a moment.</p></Show>
+        <Show when={sessions().length} fallback={<Show when={!props.state.research?.error}><p class="dridh-muted">No research yet. Start research, or ask the Coordinator: it suggests research when a question needs evidence.</p></Show>}>
           <For each={sessions()}>
             {(r: Json) => <ResearchCard env={props.env} project={props.project} session={r} refresh={props.refresh} open={() => setOpened({ session: r.session_id })} />}
           </For>
@@ -890,6 +925,11 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
     // in view, under the person's eyes, instead of leaving them where it was.
     setTimeout(() => document.querySelector(`[data-research="${id}"]`)?.scrollIntoView({ block: "nearest" }), 50)
   }
+    // A paused session keeps the budget it was created with: raising it is a human decision, typed in the helper
+    // terminal like every other (the panel never records it). Then Resume continues the same session.
+    const raiseBudget = () => ctx.dialogs.open((dialog) => (
+      <RaiseBudgetDialog env={props.env} project={props.project} session={r()} close={() => dialog.close()} done={props.refresh} />
+    ))
   const close = () => ctx.dialogs.open((dialog) => (
     <ui.Dialog title={`Close ${r().session_id}?`} description="It becomes read-only and cannot be resumed. Its evidence, findings and any dossier are kept." size="fit"
       footer={<><ui.Button variant="ghost" onClick={() => dialog.close()}>Keep it</ui.Button>
@@ -925,6 +965,7 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
         </Show>
         <Show when={(r().controls ?? []).includes("stop")}><ui.Button variant="ghost" size="small" busy={busy() === "stop"} onClick={() => void run("stop")}>Stop</ui.Button></Show>
         <Show when={(r().controls ?? []).includes("resume")}><ui.Button variant="contrast" size="small" busy={busy() === "resume"} onClick={() => void run("resume")}>Resume</ui.Button></Show>
+        <Show when={r().state === "PAUSED"}><ui.Button variant="ghost" size="small" onClick={raiseBudget}>Raise budget…</ui.Button></Show>
         <Show when={(r().controls ?? []).includes("close")}><ui.Button variant="ghost" size="small" busy={busy() === "close"} onClick={close}>Close…</ui.Button></Show>
       </div>
     </div>

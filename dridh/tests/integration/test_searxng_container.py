@@ -90,4 +90,4 @@ def test_the_status_row_says_search_is_running_when_it_is(searxng: str, tmp_path
     items = {item["id"]: item for item in status_view(info)["items"]}
     assert items["search"]["state"] == "ok"
     assert "running" in items["search"]["reason"]
-    assert items["search"]["action"] == {"label": "Prepare search", "command": ["searxng", "install"]}
+    assert items["search"]["action"] == {"label": "Prepare search", "command": ["searxng", "first-run"]}

@@ -22,6 +22,8 @@
 import { briefAnswerNote, briefAnswerRequest, type Recorded, type ToolAfter } from "./brief-answer.js"
 import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
+import { watch } from "node:fs"
+import { resolve } from "node:path"
 import { createHash } from "node:crypto"
 import { ResearchEvents, subscriptionLoop } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
@@ -604,7 +606,25 @@ export default Plugin.define({
       },
     }))
 
+    // Dridh's own files change when `dridh install` or an update runs: watch them and reload what OpenCode can
+    // reload, so a change does not need a restart. What cannot (this plugin's code, the TUI bundle) is never claimed.
+    const configDir = resolve(workspaceRoot(ctx), ".opencode", "dridh")
+    let reloadTimer: ReturnType<typeof setTimeout> | undefined
+    const reloadDridh = () => {
+      clearTimeout(reloadTimer)
+      reloadTimer = setTimeout(() => {
+        void Promise.allSettled([ctx.agent.reload(), ctx.command.reload(), ctx.skill.reload(), ctx.tool.reload(),
+          ctx.mcp.reload(), ctx.reference.reload()])
+      }, 500)
+    }
+    let dridhWatcher: ReturnType<typeof watch> | undefined
+    try {
+      dridhWatcher = watch(configDir, { recursive: true }, reloadDridh)
+    } catch { /* no workspace yet, or the platform cannot watch it: nothing to reload */ }
+
     return async () => {
+      dridhWatcher?.close()
+      clearTimeout(reloadTimer)
       events.abort()
       // Let pending audit records finish (bounded), so a short `opencode run` does not drop its last events.
       await Promise.race([Promise.allSettled([...inFlight]), new Promise((resolve) => setTimeout(resolve, 3_000))])

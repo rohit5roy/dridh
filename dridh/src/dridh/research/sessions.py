@@ -325,10 +325,13 @@ def stop(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[st
 
 
 def resume(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[str, Any]:
-    """Human-only: a paused session (whatever the reason) reopens where it stopped; the active execution is cleared."""
+    """Human-only: a paused session (whatever the reason) reopens where it stopped; the active execution is cleared.
+    An already-open session is a no-op, not an error: "continue" is idempotent, and the person may run it twice."""
     row = get(connection, session_id)
+    if row["state"] == "OPEN":
+        return {**status(connection, session_id), "resumed": False, "detail": "It is already open; nothing changed."}
     if row["state"] != "PAUSED":
-        raise _error("Only a paused session can be resumed.", f"{session_id} is {row['state']}",
+        raise _error("Only a paused or open session can be resumed.", f"{session_id} is {row['state']}",
                      code=ErrorCode.INVALID_TRANSITION)
     connection.execute("UPDATE research_execution SET active=0 WHERE session_id=? AND active=1", (session_id,))
     # resuming goes on with the tokens and cost as they stand: what was incomplete so far no longer pauses it, while
@@ -337,7 +340,38 @@ def resume(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[
         if state["unsettled"]:
             record_usage(connection, session_id, _MODEL_METRICS[name], 0, USAGE_ACCEPTED)
     _transition(connection, session_id, to="OPEN", reason=None, actor=actor, allowed_from=("PAUSED",))
-    return status(connection, session_id)
+    return {**status(connection, session_id), "resumed": True}
+
+
+def extend_budget(connection: sqlite3.Connection, session_id: str, updates: dict[str, Any], actor: str) -> dict[str, Any]:
+    """Human-only: raise an existing session's limits (never lower them). A session's budget is a snapshot taken when
+    it was created; raising dridh.yaml does not change it, so this is how a paused session continues. The change is
+    recorded as an event and in the ledger, with what each limit was raised from and to."""
+    row = get(connection, session_id)
+    if row["state"] == "CLOSED":
+        raise _error("The session is closed; its budget cannot change.", session_id, code=ErrorCode.INVALID_TRANSITION)
+    current = json.loads(row["budget_json"] or "{}")
+    fields = {"max_total_tokens", "max_model_cost_usd", "max_duration_minutes", "max_turn_minutes", "max_captures",
+              "max_captured_bytes", "max_operations"}
+    unknown = sorted(set(updates) - fields)
+    if unknown:
+        raise _error("Unknown budget limit.", *unknown, ", ".join(sorted(fields)))
+    changed = {}
+    for name, value in updates.items():
+        if value is None:
+            continue
+        old = current.get(name)
+        if old is not None and float(value) <= float(old):
+            raise _error("A budget can only be raised, never lowered.", f"{name}: {old} -> {value}")
+        current[name] = value
+        changed[name] = {"from": old, "to": value}
+    if not changed:
+        return {**status(connection, session_id), "changed": {}}
+    connection.execute("UPDATE research_session SET budget_json=?, updated_at=? WHERE id=?",
+                       (canonical_json(current), utc_now(), session_id))
+    _event(connection, session_id, "budget", actor, detail={"changed": changed})
+    append_ledger(connection, "RESEARCH_BUDGET_RAISED", actor, {"session_id": session_id, "changed": changed})
+    return {**status(connection, session_id), "changed": changed}
 
 
 def close(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[str, Any]:

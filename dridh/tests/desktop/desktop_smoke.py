@@ -267,7 +267,11 @@ def main() -> int:
             recording.append(time.time())
         flags = ["--no-sandbox", "--disable-gpu", "--force-device-scale-factor=1", *(["--force-dark-mode"] if args.dark else []),
                  *([f"--remote-debugging-port={os.environ['DRIDH_SMOKE_CDP']}"] if os.environ.get("DRIDH_SMOKE_CDP") else [])]
-        app_process = subprocess.Popen([str(app / "ai.opencode"), *flags],  # noqa: S603
+        # The app's own entry point, wherever a release puts it: AppRun is the AppImage's standard link (2.6.4 keeps
+        # its program in usr/bin/opencode); older releases had ai.opencode at the root.
+        executable = next((candidate for candidate in (app / "AppRun", app / "ai.opencode", app / "usr" / "bin" / "opencode")
+                           if candidate.exists()), app / "ai.opencode")
+        app_process = subprocess.Popen([str(executable), *flags],  # noqa: S603
                                        cwd=app, env=env, stdout=log, stderr=subprocess.STDOUT)
         deadline = time.time() + 120
         while time.time() < deadline and not run(["xdotool", "search", "--name", "OpenCode"], env=env).stdout.strip():
@@ -276,7 +280,9 @@ def main() -> int:
         step("1-app-started")
 
         # A session in the project (the HOME), created through the app's own server, then opened in the app.
-        cli = app / "resources" / "opencode-cli"
+        # The bundled CLI moved from resources/ to usr/share/opencode/ in 2.6.4: find it either way.
+        cli = next((candidate for candidate in (app / "resources" / "opencode-cli", app / "usr" / "share" / "opencode" / "opencode-cli")
+                    if candidate.exists()), app / "resources" / "opencode-cli")
         created = None
         for _ in range(10):
             created = run([str(cli), "api", "POST", "/api/session", "-d", json.dumps({"title": "Order intake design review"})],
@@ -1199,7 +1205,7 @@ def main() -> int:
         for process in (app_process, xvfb, stub):
             if process is not None:
                 process.terminate()
-        run(["pkill", "-f", str(app / "resources" / "opencode-cli")])
+        run(["pkill", "-f", str(cli)])
         for leftover in (home, *home.parent.glob(f"{home.name}-*"), *home.parent.glob(f"*-for-{home.name}")):
             shutil.rmtree(leftover, ignore_errors=True)
     return code
