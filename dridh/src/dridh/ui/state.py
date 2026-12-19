@@ -723,19 +723,19 @@ def status_view(info: WorkspaceInfo, mcp_live: Any = None) -> dict[str, Any]:
     if not listed:
         # A choice is "off" (this process turned it off, or the project did); only a missing setup is "attention".
         item("search", "Search", "off" if deliberately_off or not config.search.dridh_searxng else "attention",
-             f"No search provider: {why}.", {"label": "Prepare search", "command": ["searxng", "install"]})
+             f"No search provider: {why}.", {"label": "Prepare search", "command": ["searxng", "first-run"]})
     elif searxng_local.is_managed(listed[0]):
         try:
             state = searxng_local.status()
         except Exception:  # noqa: BLE001 - an unreadable state is unknown, never ok
             item("search", "Search", "unknown", "Dridh's SearXNG state could not be read.",
-                 {"label": "Prepare search", "command": ["searxng", "install"]})
+                 {"label": "Prepare search", "command": ["searxng", "first-run"]})
         else:
             item("search", "Search", "ok" if state["prepared"] else "attention",
                  ("Dridh's SearXNG is running." if state["running"] else
                   "Dridh's SearXNG is prepared and stopped: it starts on the first search." if state["prepared"] else
                   f"Dridh's SearXNG is not prepared: the first web search prepares it ({state['how'] or 'no Docker or native install yet'})."),
-                 {"label": "Prepare search", "command": ["searxng", "install"]})
+                 {"label": "Prepare search", "command": ["searxng", "first-run"]})
     else:
         item("search", "Search", "ok", f"Web search through {listed[0].name} ({listed[0].kind}).")
 

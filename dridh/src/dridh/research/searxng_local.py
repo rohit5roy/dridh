@@ -114,7 +114,10 @@ DOCKER_CACHE_SECONDS = 60.0  # the panels read health every few seconds; Docker'
 
 
 def docker_usable(run: Runner = _run) -> bool:
-    if shutil.which("docker") is None:
+    from dridh.common.docker import docker_binary
+
+    binary = docker_binary()
+    if binary is None:
         return False
     cache = home() / "docker-status.json"
     if run is _run:
@@ -125,7 +128,7 @@ def docker_usable(run: Runner = _run) -> bool:
         except (OSError, ValueError, KeyError, TypeError):
             pass
     try:
-        usable = run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=15).returncode == 0
+        usable = run([binary, "info", "--format", "{{.ServerVersion}}"], timeout=15).returncode == 0
     except (OSError, subprocess.SubprocessError):
         usable = False
     if run is _run:

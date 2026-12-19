@@ -19,7 +19,6 @@ import hashlib
 import os
 import re
 import shlex
-import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -126,9 +125,12 @@ class ContainerPlan:
 
 
 async def _docker(*args: str, timeout: float = 120.0, stdin: str | None = None) -> tuple[int, str]:
+    from dridh.common.docker import docker_binary, docker_env
+
+    binary = docker_binary() or "docker"
     process = await asyncio.create_subprocess_exec(
-        "docker", *args, stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env={**os.environ, "DOCKER_CLI_HINTS": "false"})
+        binary, *args, stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=docker_env())
     try:
         out, _ = await asyncio.wait_for(process.communicate(stdin.encode() if stdin is not None else None), timeout=timeout)
     except TimeoutError:
@@ -139,10 +141,16 @@ async def _docker(*args: str, timeout: float = 120.0, stdin: str | None = None) 
 
 
 async def docker_available() -> tuple[bool, str]:
-    if shutil.which("docker") is None:
-        return False, "docker is not installed"
+    from dridh.common.docker import NOT_INSTALLED, docker_binary
+
+    if docker_binary() is None:
+        return False, NOT_INSTALLED
     code, out = await _docker("info", "--format", "{{.ServerVersion}}", timeout=15)
-    return (code == 0, out.strip()[:200] if code == 0 else "the Docker daemon is not reachable")
+    if code == 0:
+        return True, out.strip()[:200]
+    if code == 124:
+        return False, "Docker did not answer within 15 s: it may be starting"
+    return False, "the Docker daemon is not reachable (is Docker Desktop running?)"
 
 
 async def remove_labelled(workspace_id: str, *, run_id: str | None = None, story_id: str | None = None) -> dict[str, int]:

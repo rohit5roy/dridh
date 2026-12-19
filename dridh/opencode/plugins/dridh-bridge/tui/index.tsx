@@ -1160,7 +1160,7 @@ export default Plugin.define({
     function ResearchLines(props: { session: Json; number?: number }) {
       const r = () => props.session
       const colour = () => (r().state === "PAUSED" ? (["failed", "outcome_unknown"].includes(r().pause_reason) ? c.bad : c.warn) : r().running ? c.ok : c.muted)
-      const hint = () => (r().controls ?? []).map((x: string) => `/dridh-research-${x}`).join(" · ")
+      const hint = () => [...(r().controls ?? []), ...(r().state === "PAUSED" ? ["budget"] : [])].map((x: string) => `/dridh-research-${x}`).join(" · ")
       // One header line (from the UX review: the state was said three times): number, session, badge, then the revision
       // or the step. Below it only what applies: the plain explanation, one line of what is established, then detail.
       return (
@@ -1270,6 +1270,29 @@ export default Plugin.define({
       }
     }
 
+    /** Raise a session's limits: it keeps the budget it was created with, so this is how a paused one continues.
+     *  A person's decision, typed on the terminal; then resume it. */
+    async function researchBudget(raw?: string) {
+      const words = String(raw ?? "").replace(/^\/?dridh-research-budget\s*/, "").trim().split(/\s+/)
+      const wanted = (words[0] ?? "").toUpperCase()
+      const sessions: Json[] = state()?.research?.sessions ?? []
+      const target = wanted ? sessions.find((s) => s.session_id === wanted) : sessions.find((s) => s.state === "PAUSED")
+      if (!target) return ctx.ui.toast.show({ message: "No paused research session to raise.", variant: "info" })
+      const current = Number(target.budget?.total_tokens?.limit ?? 0)
+      const given = words[1]
+      const value = given ?? (await dialogs.prompt({
+        title: `Raise ${target.session_id}'s token limit`,
+        description: `It keeps the ${current || "budget"} it was created with unless you raise it (never lowered): editing dridh.yaml does not change an existing session.`,
+        value: String(current || ""), placeholder: "8000000" }))?.trim()
+      if (!value || !/^[0-9]+$/.test(value) || Number(value) <= current) {
+        return ctx.ui.toast.show({ message: "The new limit is a whole number above the current one.", variant: "warning" })
+      }
+      await onTerminal(`Raise ${target.session_id}'s budget`, [`Token limit ${current} -> ${value}`,
+        "Only a person can raise it; it is recorded under your name. Resume the session afterwards."],
+        ["research", "budget", target.session_id, "--max-total-tokens", value])
+      await refresh()
+    }
+
     /** Before the first feature: where setup stands, the step in progress and the one thing to do next. */
     const SetupSteps = () => (
       <Show when={!error() && !unset() && state()?.setup} fallback={<text fg={c.muted}>{error() ?? (unset() ? "Type /dridh to set up Dridh here." : "")}</text>}>
@@ -1320,10 +1343,12 @@ export default Plugin.define({
           return
         }
         if (action.command[0] === "searxng") {
+          // first-run: starts Dridh's SearXNG if needed and asks one real search; its result is what the person sees.
           try {
-            await busyWith("preparing search", () => dridhJson(action.command, root(), 20 * 60_000))
+            const result = await busyWith("preparing search", () => dridhJson(action.command, root(), 20 * 60_000))
             await refresh()
-            ctx.ui.toast.show({ title: "Dridh", message: "Web search is prepared.", variant: "success" })
+            ctx.ui.toast.show({ title: "Dridh", message: String(result?.detail ?? "Web search is prepared.").slice(0, 180),
+              variant: result?.status === "failed" ? "warning" : "success" })
           } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
         }
       }
@@ -2587,6 +2612,10 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-research-resume", arguments: true }, run: (raw?: string) => void researchControl("resume", raw) },
         { id: "dridh.research.close", title: "Dridh: close research", description: "End a research session for good (asks first)",
           group: "Dridh", palette: true, slash: { name: "dridh-research-close", arguments: true }, run: (raw?: string) => void researchControl("close", raw) },
+        { id: "dridh.update", title: "Dridh: update Dridh", description: "Check for and install a newer release (rollback with dridh update rollback)",
+          group: "Dridh", palette: true, slash: { name: "dridh-update" }, run: () => void onTerminal("Update Dridh", ["It checks for a newer release and installs it if it is safe for your projects.", "You can roll back with dridh update rollback."], ["update"]) },
+        { id: "dridh.research.budget", title: "Dridh: raise a research session's budget", description: "A session keeps its creation budget; raise it (a person's decision), then resume it",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-budget" }, run: (raw?: string) => void researchBudget(raw) },
         { id: "dridh.run.pause", title: "Dridh: pause the execution run", description: "Stop starting stories and interrupt the agents at work; their worktrees are kept and resume continues",
           group: "Dridh", palette: true, slash: { name: "dridh-run-pause" }, run: () => void runControl("pause") },
         { id: "dridh.run.resume", title: "Dridh: resume the execution run", description: "Continue a paused run where it stopped, here in the terminal",

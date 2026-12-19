@@ -1,0 +1,54 @@
+"""`dridh config`: show what is in force, read one setting, and edit the file with validation."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from dridh.workspace.layout import init_workspace
+
+
+@pytest.fixture()
+def project(tmp_path: Path) -> Path:
+    root = tmp_path / "orders"
+    root.mkdir()
+    init_workspace(root, mode="new")
+    return root
+
+
+def cli(project: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    clean = {k: v for k, v in os.environ.items() if k != "DRIDH_AGENT_SESSION"}
+    return subprocess.run([sys.executable, "-m", "dridh", *args, "--project", str(project)], capture_output=True,
+                          text=True, timeout=120, env={**clean, "DRIDH_NO_COLOR": "1", **env})
+
+
+def test_show_and_get_read_the_settings_in_force(project: Path) -> None:
+    got = json.loads(cli(project, "config", "get", "research.budget.max_total_tokens").stdout)
+    assert got == {"key": "research.budget.max_total_tokens", "value": 400_000}
+    shown = json.loads(cli(project, "config", "show").stdout)
+    assert shown["project_file_exists"] is True and shown["project_file"].endswith(".opencode/dridh/dridh.yaml")
+    assert shown["settings"]["research"]["budget"]["max_total_tokens"] == 400_000
+    assert shown["settings"]["standards"]["duplicate_blocking"] == 0.95
+    missing = cli(project, "config", "get", "research.no_such_thing")
+    assert missing.returncode != 0 and "No setting named research.no_such_thing" in (missing.stdout + missing.stderr)
+
+
+def test_edit_validates_and_keeps_the_invalid_file_with_its_backup(project: Path, tmp_path: Path) -> None:
+    original = (project / ".opencode" / "dridh" / "dridh.yaml").read_text()
+    good = cli(project, "config", "edit", EDITOR="true")  # an editor that changes nothing
+    assert good.returncode == 0 and json.loads(good.stdout)["validated"] is True
+    backup = project / ".opencode" / "dridh" / "dridh.yaml.bak"
+    assert backup.read_text() == original
+
+    bad_editor = tmp_path / "bad-editor.sh"
+    bad_editor.write_text("#!/bin/sh\nprintf 'research:\\n  budget:\\n    max_total_tokens: 1\\n' > \"$1\"\n")
+    bad_editor.chmod(0o755)
+    bad = cli(project, "config", "edit", EDITOR=str(bad_editor))
+    assert bad.returncode != 0 and "not valid" in (bad.stdout + bad.stderr)
+    assert "VALIDATION_FAILED" in (bad.stdout + bad.stderr)  # Dridh names the error, not a crash
+    assert backup.read_text() == original  # the previous one is beside it

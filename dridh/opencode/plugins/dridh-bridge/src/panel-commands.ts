@@ -37,6 +37,8 @@ export const PANEL_COMMANDS: readonly PanelCommand[] = [
   { terminal: "dridh-metrics", reason: "shown in the desktop panel's Feature tab" },
   { terminal: "dridh-health", reason: "the desktop panel's status row and health list" },
   { terminal: "dridh-status", reason: "the desktop panel's status row is always visible (Details expands it)" },
+  { terminal: "dridh-research-budget", reason: "the desktop raises a session's budget from its research card's \"Raise budget…\" button" },
+  { terminal: "dridh-update", reason: "the desktop app is updated through its own installation, not a project command" },
   { terminal: "dridh-index", reason: "the desktop panel indexes the code on its own and shows the progress" },
   { terminal: "dridh-repo-add", reason: "the desktop panel's Repositories section" },
   { terminal: "dridh-repo-clone", reason: "the desktop panel's Repositories section" },
