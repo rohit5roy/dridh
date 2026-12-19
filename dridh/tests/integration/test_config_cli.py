@@ -29,10 +29,12 @@ def cli(project: Path, *args: str, **env: str) -> subprocess.CompletedProcess[st
 
 def test_show_and_get_read_the_settings_in_force(project: Path) -> None:
     got = json.loads(cli(project, "config", "get", "research.budget.max_total_tokens").stdout)
-    assert got == {"key": "research.budget.max_total_tokens", "value": 400_000}
+    from dridh.config.dridh_yaml import ResearchBudgetConfig
+
+    assert got == {"key": "research.budget.max_total_tokens", "value": ResearchBudgetConfig().max_total_tokens}
     shown = json.loads(cli(project, "config", "show").stdout)
     assert shown["project_file_exists"] is True and shown["project_file"].endswith(".opencode/dridh/dridh.yaml")
-    assert shown["settings"]["research"]["budget"]["max_total_tokens"] == 400_000
+    assert shown["settings"]["research"]["budget"]["max_total_tokens"] == ResearchBudgetConfig().max_total_tokens
     assert shown["settings"]["standards"]["duplicate_blocking"] == 0.95
     missing = cli(project, "config", "get", "research.no_such_thing")
     assert missing.returncode != 0 and "No setting named research.no_such_thing" in (missing.stdout + missing.stderr)

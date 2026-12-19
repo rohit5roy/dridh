@@ -137,6 +137,9 @@ RECOVERY_GUIDANCE.update(
         ErrorCode.JEV_UNAVAILABLE: (
             "The optional Jev service did not answer within its bounds. The deterministic fallback was used."
         ),
+        ErrorCode.BUDGET_EXCEEDED: (
+            "Raise the session's limit with `dridh research budget RS-N --max-total-tokens N` (or Raise budget… in the panel), then resume."
+        ),
     }
 )
 

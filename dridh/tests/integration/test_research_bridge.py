@@ -291,7 +291,7 @@ def test_a_model_steps_tokens_and_cost_reach_the_budget_through_the_hook_and_not
                        session="ses_researcher_0001"))
     assert recorded["conclusion"] == "usage recorded"
     status = ok(call(project, "research.status", {"session_id": sid}))
-    assert status["budget"]["total_tokens"]["used"] == 5550 and status["budget"]["model_cost_usd"]["used"] == 0.0042
+    assert status["budget"]["total_tokens"]["used"] == 1550 and status["budget"]["model_cost_usd"]["used"] == 0.0042  # cache reads are not counted
     assert status["budget"]["total_tokens"]["completeness"] == "complete" == status["budget"]["model_cost_usd"]["completeness"]
     assert model_request(project, "opencode/m1")["allowed"] is True and status["state"] == "OPEN"
     with StateStore(project.state_db, project.workspace_id) as store:
