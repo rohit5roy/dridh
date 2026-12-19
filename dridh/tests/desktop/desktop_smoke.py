@@ -279,6 +279,12 @@ def main() -> int:
         time.sleep(25)  # the app starts its background server and loads the plugin's desktop part
         step("1-app-started")
 
+        # A new release asks the person to enable the Dridh plugin once ("Enable plugin Dridh?"). OCR cannot read its
+        # buttons, so the keyboard answers it: Return activates the primary button (Enable).
+        click((WIDTH // 2, HEIGHT // 2 - 80), 2)  # the dialog's own text: focus it first
+        keys("Return", wait=6)
+        step("1a-plugin-enabled", dialog_open() is False)
+
         # A session in the project (the HOME), created through the app's own server, then opened in the app.
         # The bundled CLI moved from resources/ to usr/share/opencode/ in 2.6.4: find it either way.
         cli = next((candidate for candidate in (app / "resources" / "opencode-cli", app / "usr" / "share" / "opencode" / "opencode-cli")
@@ -1205,7 +1211,7 @@ def main() -> int:
         for process in (app_process, xvfb, stub):
             if process is not None:
                 process.terminate()
-        run(["pkill", "-f", str(cli)])
+        run(["pkill", "-f", str(locals().get("cli", app / "resources" / "opencode-cli"))])  # cli may not be set yet
         for leftover in (home, *home.parent.glob(f"{home.name}-*"), *home.parent.glob(f"*-for-{home.name}")):
             shutil.rmtree(leftover, ignore_errors=True)
     return code
