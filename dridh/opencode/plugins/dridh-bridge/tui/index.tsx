@@ -1397,6 +1397,7 @@ export default Plugin.define({
       })
       return (
         <Show when={feature()} fallback={<SetupSteps />}>
+          <Show when={state()?.reload_needed}><text fg={c.warn}>Dridh was updated: /reload (or restart OpenCode) to use the new panel.</text></Show>
           <box flexDirection={props.narrow ? "column" : "row"} gap={props.narrow ? 1 : 4} flexGrow={1}>
             <box flexDirection="column" width={props.narrow ? undefined : 30} flexShrink={0}>
               <text fg={c.muted}>STAGES</text>
