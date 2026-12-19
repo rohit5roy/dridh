@@ -38,6 +38,7 @@ def test_all_stable_error_categories_exist() -> None:
         "ACCEPTANCE_FAILED",
         "CANCELLED",
         "JEV_UNAVAILABLE",
+        "BUDGET_EXCEEDED",
         "SESSION_UNSAFE",
     ]
     assert set(DEFAULT_RETRYABLE) == set(ErrorCode)
