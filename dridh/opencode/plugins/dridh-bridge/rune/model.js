@@ -105,4 +105,12 @@ async function compositeStamp(project, readText, stat) {
     return [String((stamp && stamp.text) || "").trim(), mcp, database, wal].join("|");
 }
 
-module.exports = { WATCHED, compositeStamp, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };
+/** How the panel keeps ticking: the host's own scheduler when it provides one, a timer otherwise, or "none"
+ * (said once, and the panel keeps working). A half-provided task API is not used. */
+function tickStrategy(host) {
+    const task = host && host.task;
+    if (task && typeof task.spawn === "function" && typeof task.wait === "function") return "task";
+    return typeof setInterval === "function" ? "timer" : "none";
+}
+
+module.exports = { WATCHED, compositeStamp, tickStrategy, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };
