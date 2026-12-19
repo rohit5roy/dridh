@@ -32,6 +32,7 @@ EXIT_CODE_BY_ERROR: dict[ErrorCode, int] = {
     ErrorCode.INVALID_TRANSITION: CONFLICT,
     ErrorCode.DEPENDENCY_NOT_READY: CONFLICT,
     ErrorCode.SESSION_UNSAFE: CONFLICT,
+    ErrorCode.BUDGET_EXCEEDED: CONFLICT,  # a reached limit: the state conflicts until it is raised
     ErrorCode.CANCELLED: CONFLICT,
     ErrorCode.INTERNAL_ERROR: INTERNAL_FAILURE,
     ErrorCode.STATE_CORRUPT: INTERNAL_FAILURE,

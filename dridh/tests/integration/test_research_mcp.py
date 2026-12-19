@@ -157,3 +157,21 @@ def test_a_another_servers_tool_needs_its_name_in_the_brief_and_a_read_only_list
         handle.write("\nresearch:\n  mcp:\n    read_only: [docs-search.navigate]\n")
     assert check(other_server, "docs-search_navigate")["allowed"] is True  # named and listed as read-only
     assert check(other_server, "docs-search_click")["allowed"] is False
+
+
+def test_a_nested_block_is_not_a_server_named_servers(project) -> None:
+    """A config with "mcp": {"servers": {...}} must not list a server called "servers": only entries with type,
+    command or url are servers, and the rest is reported once."""
+    from dridh.research import mcp
+
+    config = project.project_root / "opencode.json"
+    config.write_text(json.dumps({"mcp": {
+        "servers": {"inner": {"type": "remote", "url": "https://inner.example/mcp"}},
+        "browse": {"type": "local", "command": ["browse", "mcp"]}}}))
+    notices: list[str] = []
+    found = mcp.servers(project.project_root, notices)
+    assert [server["name"] for server in found] == ["browse"]
+    assert notices == ["not an MCP server entry: servers"]
+    again: list[str] = []
+    mcp.servers(project.project_root, again)
+    assert again == ["not an MCP server entry: servers"]  # told once per read, never listed as a server
