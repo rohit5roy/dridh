@@ -2969,17 +2969,64 @@ config_app = typer.Typer(help="Your Dridh settings: show what is in force, read 
 app.add_typer(config_app, name="config")
 
 
+def _dotted(data: Any, prefix: str = "") -> dict[str, Any]:
+    """Every leaf of a nested setting as "a.b.c" -> value."""
+    if not isinstance(data, dict):
+        return {prefix: data} if prefix else {}
+    out: dict[str, Any] = {}
+    for key, value in data.items():
+        out.update(_dotted(value, f"{prefix}.{key}" if prefix else str(key)))
+    return out
+
+
+def _schema_limits(schema: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Per dotted setting, what the schema allows: its minimum/maximum (or enum), from the pydantic JSON schema."""
+    defs = schema.get("$defs") or {}
+    out: dict[str, dict[str, Any]] = {}
+
+    def walk(node: dict[str, Any], prefix: str, seen: frozenset[str]) -> None:
+        if "$ref" in node:
+            name = str(node["$ref"]).rsplit("/", 1)[-1]
+            if name in seen or name not in defs:
+                return
+            node = defs[name]
+            seen = seen | {name}
+        limits = {key: node[key] for key in ("minimum", "maximum", "minItems", "maxItems", "pattern") if key in node}
+        if "enum" in node:
+            limits["enum"] = node["enum"]
+        if limits and prefix:
+            out[prefix] = limits
+        for key, child in (node.get("properties") or {}).items():
+            walk(child, f"{prefix}.{key}" if prefix else str(key), seen)
+        if isinstance(node.get("items"), dict):
+            walk(node["items"], f"{prefix}[]", seen)
+
+    walk(schema, "", frozenset())
+    return out
+
+
 @config_app.command("show")
 def config_show(project: str = PROJECT_OPTION) -> None:
-    """Every setting in force, the files it comes from, and whether each exists."""
-    from dridh.config.dridh_yaml import CONFIG_FILENAME, load_config, user_config_path
+    """Every setting in force, where each value comes from (project, user or default) and what the schema allows."""
+    import yaml
+
+    from dridh.config.dridh_yaml import CONFIG_FILENAME, DridhConfig, load_config, user_config_path
 
     workspace = _workspace(project)
     path = workspace.root / CONFIG_FILENAME
-    config = load_config(path) if path.is_file() else None
+    config = load_config(path)
+    project_set = set(_dotted(yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}))
+    user_path = user_config_path()
+    user_set = set(_dotted(yaml.safe_load(user_path.read_text(encoding="utf-8")) if user_path.is_file() else {}))
+    limits = _schema_limits(DridhConfig.model_json_schema())
+    values = [{"key": key, "value": value,
+               "source": "project" if key in project_set or any(k.startswith(key + ".") for k in project_set)
+               else "user" if key in user_set or any(k.startswith(key + ".") for k in user_set) else "default",
+               **limits.get(key, {})}
+              for key, value in sorted(_dotted(config.model_dump(mode="json")).items())]
     _emit({"project_file": str(path), "project_file_exists": path.is_file(),
-           "user_file": str(user_config_path()), "user_file_exists": user_config_path().is_file(),
-           "settings": config.model_dump(mode="json") if config else None})
+           "user_file": str(user_path), "user_file_exists": user_path.is_file(),
+           "settings": config.model_dump(mode="json"), "values": values})
 
 
 @config_app.command("get")

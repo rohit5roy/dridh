@@ -35,6 +35,13 @@ def test_show_and_get_read_the_settings_in_force(project: Path) -> None:
     shown = json.loads(cli(project, "config", "show").stdout)
     assert shown["project_file_exists"] is True and shown["project_file"].endswith(".opencode/dridh/dridh.yaml")
     assert shown["settings"]["research"]["budget"]["max_total_tokens"] == ResearchBudgetConfig().max_total_tokens
+    # every value with where it comes from and what the schema allows (what a settings view shows)
+    values = {item["key"]: item for item in shown["values"]}
+    assert values["research.budget.max_total_tokens"]["value"] == ResearchBudgetConfig().max_total_tokens
+    assert values["research.budget.max_total_tokens"]["minimum"] == 1000
+    assert values["research.budget.max_total_tokens"]["source"] == "project"  # init_workspace writes the file
+    assert values["standards.duplicate_blocking"]["minimum"] == 0.9 and values["standards.duplicate_blocking"]["maximum"] == 1.0
+    assert values["execution.max_parallel_stories"]["maximum"] == 5
     assert shown["settings"]["standards"]["duplicate_blocking"] == 0.95
     missing = cli(project, "config", "get", "research.no_such_thing")
     assert missing.returncode != 0 and "No setting named research.no_such_thing" in (missing.stdout + missing.stderr)
