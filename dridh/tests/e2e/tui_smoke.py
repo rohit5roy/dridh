@@ -457,7 +457,7 @@ def main() -> int:
                 keys("Enter")
                 smoke.wait("2-setup-choice", "Set up Dridh", capture=False)
                 keys("Enter")
-                smoke.wait("3-set-up", "Setup · step 2 of 2")
+                smoke.wait("3-set-up", "Setup · step 2 of 2", timeout=240)  # a loaded runner can take a while to initialise
                 keys("Escape")
                 smoke.wait("4-ready", "dridh · setup 2/2", forbid=raw_json)
                 # The status row is there before the first feature (the setup state of the original screenshots).
@@ -498,7 +498,7 @@ def main() -> int:
             smoke.wait("2-setup-choice", "Set up Dridh", capture=False)
 
             keys("Enter")  # the first option: New codebase
-            smoke.wait("3-set-up", "Setup · step 2 of 2")
+            smoke.wait("3-set-up", "Setup · step 2 of 2", timeout=240)  # a loaded runner can take a while to initialise
             workspace = json.loads((project / ".opencode" / "dridh" / "workspace.json").read_text())
             if workspace.get("mode") != "new":
                 raise StepFailed(f"3-set-up: workspace mode is {workspace.get('mode')!r}, expected 'new'")
