@@ -20,7 +20,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git jq python3 python3-venv \
-      xvfb xdotool imagemagick tesseract-ocr ffmpeg libnss3 libgbm1 libasound2t64 libgtk-3-0t64 libxss1 \
+      xvfb xdotool imagemagick tesseract-ocr ffmpeg libnss3 libgbm1 libasound2t64 libgtk-3-0t64 libxss1 libxkbcommon-x11-0 \
       squashfs-tools fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/*
 

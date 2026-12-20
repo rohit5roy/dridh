@@ -50,7 +50,7 @@ def test_every_emitted_command_is_routed_by_the_2_6_and_electron_panels(tmp_path
     source = Path(ui_state.__file__).read_text(encoding="utf-8")
     literals = [m.replace('str(first.get("name"))', '"openrouter"') for m in re.findall(r'"command": (\[[^\]]*\])', source)]
     emitted += [json.loads(m) for m in literals if m.startswith('["') and "(" not in m]
-    assert {tuple(c[:2]) for c in emitted} >= {("jev", "setup"), ("jev", "key"), ("jev", "check"), ("searxng", "install")}, emitted
+    assert {tuple(c[:2]) for c in emitted} >= {("jev", "setup"), ("jev", "key"), ("jev", "check"), ("searxng", "first-run")}, emitted
     script = (
         "const m=require(process.argv[1]);const e=import(process.argv[2]);"
         "e.then((x)=>{const c=JSON.parse(process.argv[3]);"

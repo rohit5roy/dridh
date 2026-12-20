@@ -176,6 +176,12 @@ def test_the_person_answers_the_brief_in_the_conversation_and_dridh_records_it(p
     asked = recorded["ask"]["questions"][0]
     assert [o["label"] for o in asked["options"]] == ["Start research", "Change the brief", "Cancel research"]
     assert asked["question"].startswith(f"{session}, brief revision 1: What refund subtracts")
+    # What the person is agreeing to is in the question itself, not only its title.
+    for part in ("Find what the refund function subtracts and why.", "Sub-questions (2):", "1. What is subtracted?",
+                 "2. Where does the value come from?", "Where the evidence comes from:", "code: the refund code is in this repository",
+                 "What it produces:", "the answer with the code", "Out of scope:", "chargebacks",
+                 "How: Read the refund function and its history.", "Start the research with this brief?"):
+        assert part in asked["question"], part
     # A reworded question is not Dridh's: nothing is recorded, whatever the answer.
     reworded = [{**asked, "question": asked["question"].replace("Start the research", "Shall we begin")}]
     assert answer_in_chat(project, reworded, [["Start research"]])["data"]["recorded"] == []

@@ -102,6 +102,10 @@ def context_text(state: dict[str, Any], capabilities: dict[str, Any] | None = No
     line = research_line(capabilities)
     if line:
         lines.append(line)
+    for session in (state.get("research") or {}).get("sessions") or []:
+        if session.get("continue_requested"):
+            lines.append(f"{session['session_id']}: the person asked to continue; hand it to the Researcher now "
+                         "(the same session, never a new one).")
     lines.append("Dridh's state is authoritative: read it with coordinator.get_context before acting. Approvals, checklist "
                  "ticks, starting execution and completing a feature are human-only; never claim them.")
     return "\n".join(lines)[:MAX_CONTEXT_CHARS]

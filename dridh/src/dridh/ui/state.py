@@ -308,6 +308,8 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_liv
     # One status calculation for both paths: the setup state (no feature yet) shows the same row as later ones.
     # (Not named `status`: the feature path uses that name for the lifecycle status.)
     status_row = _guarded(lambda: status_view(info, mcp_live))
+    # The plugin wrote this when an update replaced its own code under the running one: only /reload applies that.
+    reload_needed = (info.root / "state" / "panel-reload-needed").is_file()
     if not features:
         setup = _setup(info)
         current = next((step for step in setup["steps"] if step["state"] == "current"), None)
@@ -317,7 +319,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_liv
                 "setup": setup, "human_action": action, "code_index": _code_index(info), "metrics": _metrics_summary(info), "models": _models_headline(info),
                 "repositories": _repositories_summary(info), "automation": _automation_summary(info), "jev": _jev_summary(info),
                 "health": health, "activity": activity(info), "discovery": None, "trigger": trigger(info, None, None, ready, why_not),
-                "research": research_summary(info), "status": status_row}
+                "research": research_summary(info), "status": status_row, "reload_needed": reload_needed}
     active = [f for f in features if f["stage"] != "COMPLETED"]
     chosen = next((f for f in features if f["slug"] == feature_ref), None) if feature_ref else (active or features)[-1]
     if chosen is None:
@@ -356,6 +358,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_liv
         "research": research_summary(info),
         "engineering": _guarded(lambda: _engineering_summary(info)),
         "status": status_row,
+        "reload_needed": reload_needed,
     }
 
 
@@ -698,7 +701,7 @@ def status_view(info: WorkspaceInfo, mcp_live: Any = None) -> dict[str, Any]:
     checked = row[0] if row else None
     name = f"{first.get('name')} · {first.get('model')}"
     if not jev.get("configured"):
-        item("jev", "Jev", "off", "Not configured: reviews use the fixed fallback, without Jev's advice.",
+        item("jev", "Jev", "off", "Not chosen yet: Set up Jev to use OpenCode's free model (no key needed).",
              {"label": "Set up Jev", "command": ["jev", "setup"]})
     elif first.get("key") == "missing":
         item("jev", "Jev", "attention", f"{name}: this model needs a key and none was found ({first.get('key_hint')}).",
@@ -723,19 +726,19 @@ def status_view(info: WorkspaceInfo, mcp_live: Any = None) -> dict[str, Any]:
     if not listed:
         # A choice is "off" (this process turned it off, or the project did); only a missing setup is "attention".
         item("search", "Search", "off" if deliberately_off or not config.search.dridh_searxng else "attention",
-             f"No search provider: {why}.", {"label": "Prepare search", "command": ["searxng", "install"]})
+             f"No search provider: {why}.", {"label": "Prepare search", "command": ["searxng", "first-run"]})
     elif searxng_local.is_managed(listed[0]):
         try:
             state = searxng_local.status()
         except Exception:  # noqa: BLE001 - an unreadable state is unknown, never ok
             item("search", "Search", "unknown", "Dridh's SearXNG state could not be read.",
-                 {"label": "Prepare search", "command": ["searxng", "install"]})
+                 {"label": "Prepare search", "command": ["searxng", "first-run"]})
         else:
             item("search", "Search", "ok" if state["prepared"] else "attention",
                  ("Dridh's SearXNG is running." if state["running"] else
                   "Dridh's SearXNG is prepared and stopped: it starts on the first search." if state["prepared"] else
                   f"Dridh's SearXNG is not prepared: the first web search prepares it ({state['how'] or 'no Docker or native install yet'})."),
-                 {"label": "Prepare search", "command": ["searxng", "install"]})
+                 {"label": "Prepare search", "command": ["searxng", "first-run"]})
     else:
         item("search", "Search", "ok", f"Web search through {listed[0].name} ({listed[0].kind}).")
 

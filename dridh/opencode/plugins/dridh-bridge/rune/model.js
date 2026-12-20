@@ -6,6 +6,23 @@ const WORDS = { ok: "ok", attention: "check", off: "off", unknown: "?" };
 const TONES = { ok: "success", attention: "warning", off: undefined, unknown: undefined };
 
 /** A bridge reply as `dridh ... --json` prints it: the data, or Dridh's own error. Never throws. */
+/** The last line of a terminal error that says something: the CLI draws errors in boxes (│ text │, ╰────╯), and the box's
+ *  last line is not a message. */
+function lastMessageLine(text) {
+    const lines = String(text || "").split("\n")
+        .map((line) => line.replace(/^[\s│┃|]+|[\s│┃|]+$/g, "").trim())
+        .filter((line) => /[A-Za-z0-9]/.test(line));
+    return lines.pop() || "";
+}
+
+/** The result of `dridh jev check` ({ok, passed, results: [...]}) for one provider (else the first), as one result; a reply that is
+ *  already one result is returned as it is. */
+function pickCheck(data, provider) {
+    const results = data && Array.isArray(data.results) ? data.results : null;
+    if (!results) return data || { ok: false, status: "FAILED", detail: "Dridh did not say." };
+    return results.find((r) => r && r.name === provider) || results[0] || { ok: false, status: "FAILED", detail: "No provider was checked." };
+}
+
 function parseResult(stdout, stderr, failed) {
     const text = String(stdout || "").trim();
     let value;
@@ -15,8 +32,7 @@ function parseResult(stdout, stderr, failed) {
         return { ok: false, error: { code: e.code, message: String(e.message || "Dridh refused."), recovery: e.recovery || "", details: e.details || [] } };
     }
     if (value !== undefined && !failed) return { ok: true, data: value };
-    const last = String(stderr || "").trim().split("\n").filter(Boolean).pop();
-    return { ok: false, error: { code: undefined, message: last || "Dridh did not answer.", recovery: "", details: [] } };
+    return { ok: false, error: { code: undefined, message: lastMessageLine(stderr) || "Dridh did not answer.", recovery: "", details: [] } };
 }
 
 /** The status row's items as the panel draws them: symbol, word, tone and the lines under a row (other MCP servers). */
@@ -57,8 +73,67 @@ function checkWord(result) {
     return "failed";
 }
 
+/** A provider's answer in the check's detail: "... Provider detail: {json}". The JSON is the provider's own and may be cut
+ *  short; it is shown as the message it carries, or not at all, never raw. */
+function cleanDetail(text) {
+    const found = /\s*Provider detail:\s*([\s\S]*)$/.exec(String(text || ""));
+    if (!found) return String(text || "").trim();
+    const head = String(text).slice(0, found.index).trim();
+    let said = "";
+    try {
+        const value = JSON.parse(found[1]);
+        const error = value && value.error;
+        said = typeof error === "string" ? error : (error && error.message) || (value && value.message) || "";
+    } catch (_e) { said = ""; }
+    return typeof said === "string" && said.trim() ? `The provider says: ${said.trim().replace(/[.\s]+$/, "")}. ${head}` : head;
+}
+
 function checkMessage(result) {
-    return `${result.key_hint || "no key"} · check: ${checkWord(result)}${result.ok ? ` (${(Number(result.latency_ms || 0) / 1000).toFixed(1)} s)` : `. ${result.detail || ""}`}`;
+    return `${result.key_hint || "no key"} · check: ${checkWord(result)}${result.ok ? ` (${(Number(result.latency_ms || 0) / 1000).toFixed(1)} s)` : `. ${cleanDetail(result.detail)}`}`;
+}
+
+/** The body of the toast after a key was saved: the title says whether it worked; this says why not, in the provider's own
+ *  words first and short enough to show whole. */
+function keyToastBody(result) {
+    return result.ok ? checkMessage(result) : cleanDetail(result.detail) || checkMessage(result);
+}
+
+/** The service a check talked to, as a person names it. */
+function serviceName(result) {
+    if (result.kind === "systemone" && (result.builtin || /opencode\.ai/.test(String(result.base_url || "")))) return "SystemOne";
+    if (/openrouter\.ai/.test(String(result.base_url || ""))) return "OpenRouter";
+    return result.name || "the provider";
+}
+
+/** What the toast after saving a key says first: saved, and whether the service took it. */
+function keySavedTitle(result, provider) {
+    if (result.ok) return `Key saved for ${provider}`;
+    if (result.status === "KEY_REFUSED") return `Key saved, but ${serviceName(result)} refused it`;
+    if (result.status === "UNAVAILABLE" || result.status === "TIMEOUT") return `Key saved, but ${serviceName(result)} could not be reached`;
+    return "Key saved, but the check failed";
+}
+
+/** 4000000 as 4,000,000 (0.2 and 5 stay as they are). */
+function groupNumber(value) {
+    if (value === null || value === undefined || value === "") return "";
+    const n = Number(value);
+    if (!Number.isFinite(n)) return String(value);
+    const [whole, fraction] = String(n).split(".");
+    return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (fraction ? `.${fraction}` : "");
+}
+
+/** A setting's value as the settings page shows it: an empty list is "none", an unset value "not set". */
+function settingValue(value) {
+    if (Array.isArray(value)) return value.length ? value.map(settingValue).join(", ") : "none";
+    if (value === null || value === undefined) return "not set";
+    if (typeof value === "object") return JSON.stringify(value);
+    return String(value);
+}
+
+/** "Stopped by you." + "Resume when you want…" as one line, without a full stop before the colon. */
+function needLine(need) {
+    const title = String((need && need.title) || "").replace(/[.:\s]+$/, "");
+    return need && need.detail ? `${title}: ${need.detail}` : title;
 }
 
 /** Flags for `dridh jev add`/`jev models`: an environment variable only when the person chose one; otherwise "none" is said out loud. */
@@ -105,4 +180,55 @@ async function compositeStamp(project, readText, stat) {
     return [String((stamp && stamp.text) || "").trim(), mcp, database, wal].join("|");
 }
 
-module.exports = { WATCHED, compositeStamp, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };
+/** How the panel keeps ticking: the host's own scheduler when it provides one, a timer otherwise, or "none"
+ * (said once, and the panel keeps working). A half-provided task API is not used. */
+function tickStrategy(host) {
+    const task = host && host.task;
+    if (task && typeof task.spawn === "function" && typeof task.wait === "function") return "task";
+    return typeof setInterval === "function" ? "timer" : "none";
+}
+
+/** Which exit event to believe: the helper's own line when it arrives within 2 s of the host's exit signal
+ * (the host's fallback can arrive first, but it carries no output), else the host's. */
+function chooseExit(host, helper, waitedMs) {
+    if (helper && (waitedMs === undefined || waitedMs <= 2000)) return helper;
+    return host;
+}
+
+/** The first meaningful error line of terminal text: box-drawing borders and blank lines stripped, an error
+ * line preferred over whatever comes first. Never the generic fallback. */
+function firstErrorLine(text) {
+    const cleaned = String(text || "").split("\n")
+        .map((line) => line.replace(/[│┃┌┐└┘├┤┬┴┼─━╭╮╰╯╹▀╻╽]/g, " ").replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+    return cleaned.find((line) => /error|no such option|failed|refused|invalid|requires|unexpected/i.test(line)) || cleaned[0] || "";
+}
+
+/** What `dridh searxng first-run` answered, as the toast says it: ready and checked are good news; off and failed are not,
+ *  and say why (the CLI's own words) instead of "ready". */
+/** The host's toast tones are default, success, error and loading: anything else (a "warning") makes the host refuse the
+ *  toast, and the message is lost. A warning is shown as an error toast: it is something the person has to act on. */
+const TOAST_VARIANTS = ["default", "success", "error", "loading"];
+function toastVariant(variant) {
+    if (TOAST_VARIANTS.includes(variant)) return variant;
+    return variant === "warning" || variant === "danger" ? "error" : "default";
+}
+
+/** What `dridh update` answered ({action, ok?, reason, version, from}), as the toast says it: only "updated" is an update. */
+function updateOutcome(data) {
+    const action = String((data && data.action) || "");
+    const reason = String((data && data.reason) || "").slice(0, 200);
+    if (action === "updated") return { title: "Dridh updated", text: `${data.from ? `${data.from} → ` : ""}${data.version || ""}. /reload (or restart OpenCode) to use the new plugin.`, variant: "success" };
+    if (action === "up_to_date") return { title: "Dridh is up to date", text: `Version ${(data && data.version) || ""}.`, variant: "default" };
+    return { title: "Dridh was not updated", text: reason || `The update said: ${action || "nothing"}.`, variant: "error" };
+}
+
+function searchOutcome(data) {
+    const status = String((data && data.status) || "");
+    const detail = String((data && (data.detail || data.fix)) || "").slice(0, 180);
+    if (status === "ready" || status === "checked") return { title: "Search is ready", text: detail || "Dridh's SearXNG answered a real search.", variant: "success" };
+    if (status === "failed") return { title: "Search could not be prepared", text: detail || "Dridh's SearXNG did not answer.", variant: "error" };
+    return { title: "Search is not available here", text: detail || "Web search is off.", variant: "default" };
+}
+
+module.exports = { keyToastBody, cleanDetail, serviceName, keySavedTitle, groupNumber, settingValue, needLine, updateOutcome, pickCheck, lastMessageLine, searchOutcome, toastVariant, TOAST_VARIANTS, WATCHED, compositeStamp, tickStrategy, chooseExit, firstErrorLine, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };

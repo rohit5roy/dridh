@@ -62,3 +62,24 @@ test("every onTerminal call in the terminal panel is in the table", () => {
     assert.ok(entry, `onTerminal uses "${first}${second ? " " + second : ""}", which is not in src/terminal-commands.ts`)
   }
 })
+
+test("every command the native panel hands to the terminal is in the table with its --project rule", () => {
+  // rune/ builds a decision as decide(project, [...]) (always on the terminal, with --project) and an ordinary command
+  // as run(project, [...]) - of those, the ones that pass no project (Jev's key, the update) are the terminal table's
+  // too. A read such as `ui state` is not a terminal command and is not in it; a call whose arguments are built at
+  // runtime is skipped here and still refused at runtime by terminalArgs when it is not in the table.
+  const source = readFileSync(new URL("../rune/init.js", import.meta.url), "utf8")
+  const starts = [...source.matchAll(/(run|decide)\(project, ?\["/g)]
+  assert.ok(starts.length >= 6, `only ${starts.length} calls found: the scan is wrong`)
+  for (const [n, match] of starts.entries()) {
+    const segment = source.slice(match.index, starts[n + 1]?.index ?? source.length)
+    const found = segment.match(/\[\s*"([a-z][a-z-]*)"(?:\s*,\s*"([a-z][a-z-]*)")?/)
+    const entry = found && TERMINAL_COMMANDS.find((c) => c.path[0] === found[1] && (found[2] === undefined || c.path[1] === found[2]))
+    if (match[1] === "decide") {
+      assert.ok(entry, `rune decides with "${found[1]} ${found[2] ?? ""}", which is not in src/terminal-commands.ts`)
+      assert.equal(entry.project, true, `"${found[1]} ${found[2] ?? ""}" is run with --project in rune, the table says otherwise`)
+    } else if (/noProject:\s*true/.test(segment)) {
+      assert.ok(entry && entry.project === false, `rune runs "${found[1]} ${found[2] ?? ""}" without --project, the table says otherwise`)
+    }
+  }
+})

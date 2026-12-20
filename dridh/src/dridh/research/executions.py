@@ -112,8 +112,8 @@ def on_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_:
     if _lost_since_last(connection, opencode_session_id, continuous_from):
         sessions.record_usage_gap(connection, session_id)  # a lost event may have been a model step
     if type_ == STEP_ENDED:
-        tokens, cost = step_usage(data)
-        sessions.record_step_usage(connection, session_id, tokens, cost)
+        tokens, cache_read, cost = step_usage(data)
+        sessions.record_step_usage(connection, session_id, tokens, cost, cache_read=cache_read)
         return done("usage recorded" if tokens is not None and tokens[1] and cost is not None else "usage recorded in part")
     if type_ == STARTED:
         previous = _active(connection, session_id, opencode_session_id)
@@ -159,21 +159,27 @@ def on_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_:
     return done("ignored: that execution already has an outcome")
 
 
-def step_usage(data: dict[str, Any]) -> tuple[tuple[float, bool] | None, float | None]:
-    """The tokens and cost (USD) of one model step, as OpenCode reports them. Tokens are (the sum of the parts given,
-    whether all five were: input, output, reasoning, cache read and write), so a partial breakdown is never taken for
-    the whole; None for what is missing or not a plain non-negative number, so an absent figure is never taken for 0."""
+def step_usage(data: dict[str, Any]) -> tuple[tuple[float, bool] | None, float | None, float | None]:
+    """The counted tokens, the cache reads and the cost (USD) of one model step, as OpenCode reports them.
+
+    Counted tokens are input + output + reasoning + cache write: what the model actually processed anew. Cache reads
+    are reported separately (they are cheap and, with most of a long context cached, they would otherwise use up the
+    budget several times over while little research happened) and are never added to the total. The completeness rule
+    is unchanged: a step is complete only when all five parts were reported, so a missing part is never taken for 0.
+    None stands for what is missing or not a plain non-negative number."""
     def number(value: Any) -> float | None:
         return float(value) if isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value < 1e12 else None
 
     raw = data.get("tokens") if isinstance(data.get("tokens"), dict) else None
-    tokens = None
+    tokens = cache_read = None
     if raw is not None:
         cache = raw.get("cache") if isinstance(raw.get("cache"), dict) else {}
-        parts = [number(raw.get(k)) for k in ("input", "output", "reasoning")] + [number(cache.get(k)) for k in ("read", "write")]
-        given = [p for p in parts if p is not None]
-        tokens = (sum(given), len(given) == len(parts)) if given else None
-    return tokens, number(data.get("cost"))
+        counted = [number(raw.get(k)) for k in ("input", "output", "reasoning")] + [number(cache.get("write"))]
+        every = [*counted, number(cache.get("read"))]
+        given = [p for p in counted if p is not None]
+        cache_read = number(cache.get("read"))
+        tokens = (sum(given), all(p is not None for p in every)) if given else None
+    return tokens, cache_read, number(data.get("cost"))
 
 
 def _lost_since_last(connection: sqlite3.Connection, opencode_session_id: str, continuous_from: int | None) -> bool:
@@ -249,8 +255,8 @@ def on_operation(connection: sqlite3.Connection, *, session_id: str, opencode_se
                  source="operation", seq=started[1], event_id=started[0], conclusion="held start adopted at binding")
         if not was_bound:
             for held in _held_steps(connection, opencode_session_id, started[1] if started else None):
-                tokens, cost = step_usage(json.loads(held["detail_json"]))
-                sessions.record_step_usage(connection, session_id, tokens, cost)
+                tokens, cache_read, cost = step_usage(json.loads(held["detail_json"]))
+                sessions.record_step_usage(connection, session_id, tokens, cost, cache_read=cache_read)
                 _log(connection, session_id=session_id, opencode_session_id=opencode_session_id, type_=STEP_ENDED,
                      source="operation", seq=held["seq"], event_id=held["event_id"], conclusion="held usage adopted at binding")
         return

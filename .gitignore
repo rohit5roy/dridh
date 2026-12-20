@@ -18,3 +18,4 @@ dridh/e2e-evidence/
 
 # Local Docker test evidence (scripts/test-local.sh)
 .local-evidence/
+.opencode/dridh/mcp-live.*

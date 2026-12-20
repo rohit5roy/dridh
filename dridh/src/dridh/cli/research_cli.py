@@ -199,6 +199,66 @@ def research_resume(session: str = typer.Argument(...), project: str | None = PR
     _lifecycle("resume", session, project)
 
 
+def _limits_preview(current: dict, updates: dict) -> str:
+    """Each limit being raised, from what it is now (a session's budget is keyed total_tokens, the option max_total_tokens)."""
+    def now(name: str):  # type: ignore[no-untyped-def]
+        return (current.get(name.removeprefix("max_")) or current.get(name) or {}).get("limit")
+
+    return "\n".join(f"  {name}: {now(name)} -> {value}" for name, value in sorted(updates.items()))
+
+
+@research_app.command("budget")
+def research_budget(
+    session: str = typer.Argument(..., help="RS-NNN."),
+    max_total_tokens: int = typer.Option(None, "--max-total-tokens", help="New model-token limit (raise only)."),
+    max_model_cost_usd: float = typer.Option(None, "--max-model-cost-usd", help="New cost limit in USD (raise only)."),
+    max_duration_minutes: int = typer.Option(None, "--max-duration-minutes", help="New research-time limit (raise only)."),
+    max_turn_minutes: int = typer.Option(None, "--max-turn-minutes", help="New limit for one Researcher turn (raise only)."),
+    max_captures: int = typer.Option(None, "--max-captures", help="New capture limit (raise only)."),
+    max_operations: int = typer.Option(None, "--max-operations", help="New operation limit (raise only)."),
+    project: str | None = PROJECT,
+) -> None:
+    """Raise a session's limits (never lower them) with your typed confirmation. A session keeps the budget it was
+    created with, so editing dridh.yaml does not change a running one; this does. Then resume it."""
+    from dridh.research import sessions
+
+    updates = {"max_total_tokens": max_total_tokens, "max_model_cost_usd": max_model_cost_usd,
+               "max_duration_minutes": max_duration_minutes, "max_turn_minutes": max_turn_minutes,
+               "max_captures": max_captures, "max_operations": max_operations}
+    updates = {name: value for name, value in updates.items() if value is not None}
+    if not updates:
+        raise typer.BadParameter("Give at least one limit to raise (for example --max-total-tokens 8000000).")
+    _human_only()
+    info, store = _store(project)
+    with store:
+        current = sessions.status(store.read(), session)["budget"]
+    shown = _limits_preview(current, updates)
+    expected = f"raise budget {session} " + " ".join(f"{name}={value}" for name, value in sorted(updates.items()))
+    _cli()._confirm(expected, f"{session} keeps the budget it was created with; these limits will be raised:\n{shown}\n"
+                              "It is recorded under your name. Continue picks the session up afterwards.")
+    with store, store.transaction() as connection:
+        result = sessions.extend_budget(connection, session, updates, _cli()._operator())
+    _cli()._emit(result)
+
+
+@research_app.command("continue")
+def research_continue(session: str = typer.Argument(..., help="RS-NNN."), project: str | None = PROJECT) -> None:
+    """Continue the same session: resume it if paused and within its budget, then ask the Coordinator to hand it
+    to the Researcher again. Never a new session."""
+    from dridh.research import sessions
+
+    _human_only()
+    info, store = _store(project)
+    with store:
+        current = sessions.status(store.read(), session)
+    _cli()._confirm(f"continue {session}", f"{session} is {str(current.get('shown_as') or current['state']).lower()}.\n"
+                    "It resumes if it is paused and within its budget, and the Coordinator is told to hand it to the Researcher again: "
+                    "the same session, never a new one.")
+    with store, store.transaction() as connection:
+        result = sessions.continue_session(connection, session, _cli()._operator())
+    _cli()._emit(result)
+
+
 @research_app.command("close")
 def research_close(session: str = typer.Argument(...), yes: bool = typer.Option(False, "--yes", "-y"),
                    project: str | None = PROJECT) -> None:

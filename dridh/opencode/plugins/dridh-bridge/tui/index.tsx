@@ -1042,7 +1042,7 @@ export default Plugin.define({
 
     // ------------------------------------------------------------------ where a view opens
 
-    type View = { name: "overview" | "document" | "checklist" | "lot" | "metrics" | "coverage" | "files" | "research" | "status"; data?: Record<string, any> }
+    type View = { name: "overview" | "document" | "checklist" | "lot" | "metrics" | "coverage" | "files" | "research" | "status" | "config"; data?: Record<string, any> }
     const [panelView, setPanelView] = createSignal<View>({ name: "overview" })
 
     /**
@@ -1160,7 +1160,7 @@ export default Plugin.define({
     function ResearchLines(props: { session: Json; number?: number }) {
       const r = () => props.session
       const colour = () => (r().state === "PAUSED" ? (["failed", "outcome_unknown"].includes(r().pause_reason) ? c.bad : c.warn) : r().running ? c.ok : c.muted)
-      const hint = () => (r().controls ?? []).map((x: string) => `/dridh-research-${x}`).join(" · ")
+      const hint = () => [...(r().controls ?? []), ...(r().state === "PAUSED" ? ["budget"] : [])].map((x: string) => `/dridh-research-${x}`).join(" · ")
       // One header line (from the UX review: the state was said three times): number, session, badge, then the revision
       // or the step. Below it only what applies: the plain explanation, one line of what is established, then detail.
       return (
@@ -1270,6 +1270,43 @@ export default Plugin.define({
       }
     }
 
+    /** Raise a session's limits: it keeps the budget it was created with, so this is how a paused one continues.
+     *  A person's decision, typed on the terminal; then resume it. */
+    async function researchBudget(raw?: string) {
+      const words = String(raw ?? "").replace(/^\/?dridh-research-budget\s*/, "").trim().split(/\s+/)
+      const wanted = (words[0] ?? "").toUpperCase()
+      const sessions: Json[] = state()?.research?.sessions ?? []
+      const target = wanted ? sessions.find((s) => s.session_id === wanted) : sessions.find((s) => s.state === "PAUSED")
+      if (!target) return ctx.ui.toast.show({ message: "No paused research session to raise.", variant: "info" })
+      const current = Number(target.budget?.total_tokens?.limit ?? 0)
+      const given = words[1]
+      const value = given ?? (await dialogs.prompt({
+        title: `Raise ${target.session_id}'s token limit`,
+        description: `It keeps the ${current || "budget"} it was created with unless you raise it (never lowered): editing dridh.yaml does not change an existing session.`,
+        value: String(current || ""), placeholder: "8000000" }))?.trim()
+      if (!value || !/^[0-9]+$/.test(value) || Number(value) <= current) {
+        return ctx.ui.toast.show({ message: "The new limit is a whole number above the current one.", variant: "warning" })
+      }
+      await onTerminal(`Raise ${target.session_id}'s budget`, [`Token limit ${current} -> ${value}`,
+        "Only a person can raise it; it is recorded under your name. Resume the session afterwards."],
+        ["research", "budget", target.session_id, "--max-total-tokens", value])
+      await refresh()
+    }
+
+    /** Continue the same session: it resumes within budget and the Coordinator hands it back to the Researcher. */
+    async function researchContinue(raw?: string) {
+      const wanted = String(raw ?? "").replace(/^\/?dridh-research-continue\s*/, "").trim().toUpperCase()
+      const sessions: Json[] = state()?.research?.sessions ?? []
+      const target = wanted ? sessions.find((s) => s.session_id === wanted)
+        : sessions.find((s) => s.continue_requested || s.state === "PAUSED" || s.state === "OPEN")
+      if (!target) return ctx.ui.toast.show({ message: "No open research session to continue.", variant: "info" })
+      await onTerminal(`Continue ${target.session_id}`,
+        [`${target.session_id} is ${target.state} (${target.shown_as}).`,
+         "It resumes if it is paused and within its budget; the Coordinator then hands it back to the Researcher, the same session."],
+        ["research", "continue", target.session_id])
+      await refresh()
+    }
+
     /** Before the first feature: where setup stands, the step in progress and the one thing to do next. */
     const SetupSteps = () => (
       <Show when={!error() && !unset() && state()?.setup} fallback={<text fg={c.muted}>{error() ?? (unset() ? "Type /dridh to set up Dridh here." : "")}</text>}>
@@ -1320,10 +1357,12 @@ export default Plugin.define({
           return
         }
         if (action.command[0] === "searxng") {
+          // first-run: starts Dridh's SearXNG if needed and asks one real search; its result is what the person sees.
           try {
-            await busyWith("preparing search", () => dridhJson(action.command, root(), 20 * 60_000))
+            const result = await busyWith("preparing search", () => dridhJson(action.command, root(), 20 * 60_000))
             await refresh()
-            ctx.ui.toast.show({ title: "Dridh", message: "Web search is prepared.", variant: "success" })
+            ctx.ui.toast.show({ title: "Dridh", message: String(result?.detail ?? "Web search is prepared.").slice(0, 180),
+              variant: result?.status === "ready" || result?.status === "checked" ? "success" : "warning" })
           } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
         }
       }
@@ -1354,6 +1393,44 @@ export default Plugin.define({
       )
     }
 
+    /** The settings in force, read-only, from `dridh config show`: each value, its source and allowed range, grouped by
+     *  section; e edits the file on the terminal (the panels never write it). */
+    function ConfigBody(props: { active: () => boolean }) {
+      const [data, setData] = createSignal<Json>()
+      const [problem, setProblem] = createSignal<string>()
+      const load = () => dridhJson(["config", "show"], root()).then((v: Json) => { setData(v); setProblem(undefined) })
+        .catch((e) => setProblem((e as Error).message))
+      void load()
+      useKeyboard((key) => { if (props.active() && key.name === "e") void onTerminal("Edit the settings", ["The file opens in your editor; Dridh validates it when you save and keeps the previous one as .bak."], ["config", "edit"]) })
+      const grouped = createMemo(() => {
+        const out = new Map<string, Json[]>()
+        for (const value of data()?.values ?? []) {
+          const group = String(value.key).split(".")[0]
+          out.set(group, [...(out.get(group) ?? []), value])
+        }
+        return [...out.entries()]
+      })
+      const range = (v: Json) => [v.minimum !== undefined ? `>= ${v.minimum}` : "", v.maximum !== undefined ? `<= ${v.maximum}` : "", v.enum ? `one of ${v.enum.join(", ")}` : ""].filter(Boolean).join(" ")
+      return (
+        <box flexDirection="column" gap={1}>
+          <Show when={problem()}><text fg={c.bad}>{problem()}</text></Show>
+          <For each={grouped()}>{(group: [string, Json[]]) => (
+            <box flexDirection="column">
+              <text fg={c.heading}>{group[0]}</text>
+              <For each={group[1]}>{(v: Json) => (
+                <text><span style={{ fg: c.text }}>{`  ${String(v.key).slice(group[0].length + 1).padEnd(28)}`}</span>
+                  <span style={{ fg: c.accent }}>{String(v.value).slice(0, 40).padEnd(42)}</span>
+                  <span style={{ fg: v.source === "project" ? c.ok : v.source === "user" ? c.warn : c.muted }}>{v.source.padEnd(9)}</span>
+                  <span style={{ fg: c.dim }}>{range(v)}</span></text>
+              )}</For>
+            </box>
+          )}</For>
+          <text fg={c.muted}>{`Project file: ${data()?.project_file ?? "?"} · user file: ${data()?.user_file ?? "?"}`}</text>
+          <text fg={c.muted}>Read-only here: e edits the file on the terminal, and Dridh validates it on save.</text>
+        </box>
+      )
+    }
+
     function OverviewBody(props: { active: () => boolean; narrow?: boolean }) {
       useKeyboard((key) => {
         if (!props.active()) return
@@ -1372,6 +1449,7 @@ export default Plugin.define({
       })
       return (
         <Show when={feature()} fallback={<SetupSteps />}>
+          <Show when={state()?.reload_needed}><text fg={c.warn}>Dridh was updated: /reload (or restart OpenCode) to use the new panel.</text></Show>
           <box flexDirection={props.narrow ? "column" : "row"} gap={props.narrow ? 1 : 4} flexGrow={1}>
             <box flexDirection="column" width={props.narrow ? undefined : 30} flexShrink={0}>
               <text fg={c.muted}>STAGES</text>
@@ -2455,6 +2533,8 @@ export default Plugin.define({
                 </box>
                 <Show when={panelView().name === "overview"}><OverviewBody active={active} narrow={input.width < 110} /></Show>
                 <Show when={panelView().name === "status"}><StatusBody active={active} /></Show>
+
+                <Show when={panelView().name === "config"}><ConfigBody active={active} /></Show>
                 <Show when={panelView().name === "checklist"}><ChecklistBody stage={panelView().data?.stage} active={active} /></Show>
                 <Show when={panelView().name === "metrics"}><MetricsBody active={active} /></Show>
                 <Show when={panelView().name === "coverage"}><CoverageBody active={active} narrow={input.width < 110} /></Show>
@@ -2500,6 +2580,7 @@ export default Plugin.define({
     const always = () => true
     ctx.ui.router.register({ name: "overview", render: () => <Page title="overview"><OverviewBody active={always} /></Page> })
     ctx.ui.router.register({ name: "status", render: () => <Page title="status"><StatusBody active={always} /></Page> })
+    ctx.ui.router.register({ name: "config", render: () => <Page title="config"><ConfigBody active={always} /></Page> })
     ctx.ui.router.register({ name: "checklist", render: (input) => <Page title="checklist"><ChecklistBody stage={input.data?.stage} active={always} /></Page> })
     ctx.ui.router.register({ name: "document", render: (input) => <Page title="document"><DocumentBody stage={input.data?.stage ?? "use_cases"} active={always} width={() => (ctx.renderer.width ?? 160) - 4} /></Page> })
     ctx.ui.router.register({ name: "lot", render: (input) => <Page title="execution"><LotBody run={input.data?.run} lot={input.data?.lot} active={always} /></Page> })
@@ -2554,6 +2635,8 @@ export default Plugin.define({
         { id: "dridh.approve", title: "Dridh: approve the document under review", group: "Dridh", palette: true, slash: { name: "dridh-approve" }, run: () => void approveDocument() },
         { id: "dridh.lot", title: "Dridh: execution lot review", group: "Dridh", palette: true, slash: { name: "dridh-lot" }, run: () => openLot() },
         // alt+s works wherever the keyboard is (the panel does not always keep focus), and never types a letter.
+        { id: "dridh.config", title: "Dridh: settings", description: "Every setting in force, where it comes from and what it allows (read-only; e edits the file)",
+          group: "Dridh", palette: true, slash: { name: "dridh-config" }, run: () => show({ name: "config" }) },
         { id: "dridh.status", title: "Dridh: status", description: "Jev, Search, Browse, Docker and Workspace, with each reason and fix",
           group: "Dridh", palette: true, bind: "alt+s", slash: { name: "dridh-status" }, run: () => show({ name: "status" }) },
         { id: "dridh.research.this", title: "Dridh: start research on this", description: "Research the last message that asked for it (you agree the brief next)",
@@ -2587,6 +2670,12 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-research-resume", arguments: true }, run: (raw?: string) => void researchControl("resume", raw) },
         { id: "dridh.research.close", title: "Dridh: close research", description: "End a research session for good (asks first)",
           group: "Dridh", palette: true, slash: { name: "dridh-research-close", arguments: true }, run: (raw?: string) => void researchControl("close", raw) },
+        { id: "dridh.update", title: "Dridh: update Dridh", description: "Check for and install a newer release (rollback with dridh update rollback)",
+          group: "Dridh", palette: true, slash: { name: "dridh-update" }, run: () => void onTerminal("Update Dridh", ["It checks for a newer release and installs it if it is safe for your projects.", "You can roll back with dridh update rollback."], ["update"]) },
+        { id: "dridh.research.continue", title: "Dridh: continue a research session", description: "Resume it within budget and hand it back to the Researcher (the same session, never a new one)",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-continue" }, run: (raw?: string) => void researchContinue(raw) },
+        { id: "dridh.research.budget", title: "Dridh: raise a research session's budget", description: "A session keeps its creation budget; raise it (a person's decision), then resume it",
+          group: "Dridh", palette: true, slash: { name: "dridh-research-budget" }, run: (raw?: string) => void researchBudget(raw) },
         { id: "dridh.run.pause", title: "Dridh: pause the execution run", description: "Stop starting stories and interrupt the agents at work; their worktrees are kept and resume continues",
           group: "Dridh", palette: true, slash: { name: "dridh-run-pause" }, run: () => void runControl("pause") },
         { id: "dridh.run.resume", title: "Dridh: resume the execution run", description: "Continue a paused run where it stopped, here in the terminal",

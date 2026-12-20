@@ -2964,6 +2964,137 @@ jev_app = typer.Typer(
 app.add_typer(jev_app, name="jev")
 
 
+config_app = typer.Typer(help="Your Dridh settings: show what is in force, read one, or edit the file safely.",
+                         no_args_is_help=True)
+app.add_typer(config_app, name="config")
+
+
+def _dotted(data: Any, prefix: str = "") -> dict[str, Any]:
+    """Every leaf of a nested setting as "a.b.c" -> value."""
+    if not isinstance(data, dict):
+        return {prefix: data} if prefix else {}
+    out: dict[str, Any] = {}
+    for key, value in data.items():
+        out.update(_dotted(value, f"{prefix}.{key}" if prefix else str(key)))
+    return out
+
+
+def _schema_limits(schema: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Per dotted setting, what the schema allows: its minimum/maximum (or enum), from the pydantic JSON schema."""
+    defs = schema.get("$defs") or {}
+    out: dict[str, dict[str, Any]] = {}
+
+    def walk(node: dict[str, Any], prefix: str, seen: frozenset[str]) -> None:
+        if "$ref" in node:
+            name = str(node["$ref"]).rsplit("/", 1)[-1]
+            if name in seen or name not in defs:
+                return
+            node = defs[name]
+            seen = seen | {name}
+        limits = {key: node[key] for key in ("minimum", "maximum", "minItems", "maxItems", "pattern") if key in node}
+        if "enum" in node:
+            limits["enum"] = node["enum"]
+        if limits and prefix:
+            out[prefix] = limits
+        for key, child in (node.get("properties") or {}).items():
+            walk(child, f"{prefix}.{key}" if prefix else str(key), seen)
+        if isinstance(node.get("items"), dict):
+            walk(node["items"], f"{prefix}[]", seen)
+
+    walk(schema, "", frozenset())
+    return out
+
+
+@config_app.command("show")
+def config_show(project: str = PROJECT_OPTION) -> None:
+    """Every setting in force, where each value comes from (default, or project/user when it was changed) and what the schema allows."""
+    import yaml
+
+    from dridh.config.dridh_yaml import CONFIG_FILENAME, DridhConfig, load_config, user_config_path
+
+    workspace = _workspace(project)
+    path = workspace.root / CONFIG_FILENAME
+    config = load_config(path)
+    project_set = set(_dotted(yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}))
+    user_path = user_config_path()
+    user_set = set(_dotted(yaml.safe_load(user_path.read_text(encoding="utf-8")) if user_path.is_file() else {}))
+    limits = _schema_limits(DridhConfig.model_json_schema())
+    # what the schema itself says; the workspace's own identity (name, mode...) has no default, so it is judged by its file
+    defaults = _dotted(DridhConfig.model_validate({"workspace": config.workspace.model_dump(mode="json")}).model_dump(mode="json"))
+
+    def source_of(key: str, value: Any) -> str:
+        # `dridh init` writes every value to the project file, so being in a file proves nothing: a value is "project" or "user"
+        # only when it differs from the schema's default and that file is where it was set.
+        if not key.startswith("workspace.") and key in defaults and value == defaults[key]:
+            return "default"
+        if key in project_set or any(k.startswith(key + ".") for k in project_set):
+            return "project"
+        if key in user_set or any(k.startswith(key + ".") for k in user_set):
+            return "user"
+        return "default"
+
+    values = [{"key": key, "value": value, "source": source_of(key, value), **limits.get(key, {})}
+              for key, value in sorted(_dotted(config.model_dump(mode="json")).items())]
+    _emit({"project_file": str(path), "project_file_exists": path.is_file(),
+           "user_file": str(user_path), "user_file_exists": user_path.is_file(),
+           "settings": config.model_dump(mode="json"), "values": values})
+
+
+@config_app.command("get")
+def config_get(key: str = typer.Argument(..., help="A dotted setting, for example research.budget.max_total_tokens."),
+               project: str = PROJECT_OPTION) -> None:
+    """One setting's value, as it is in force."""
+    from dridh.config.dridh_yaml import CONFIG_FILENAME, load_config
+
+    workspace = _workspace(project)
+    value: Any = load_config(workspace.root / CONFIG_FILENAME).model_dump(mode="json")
+    for part in key.split("."):
+        if not isinstance(value, dict) or part not in value:
+            raise DridhError(ErrorCode.VALIDATION_FAILED, f"No setting named {key}.",
+                             recovery="Run dridh config show to list every setting.")
+        value = value[part]
+    _emit({"key": key, "value": value})
+
+
+@config_app.command("edit")
+def config_edit(user: bool = typer.Option(False, "--user", help="Edit your own settings file instead of the project's."),
+                project: str = PROJECT_OPTION) -> None:
+    """Open the settings file in your editor ($VISUAL or $EDITOR), and validate it when you save. An invalid file is
+    kept for you to fix, with the previous one beside it as .bak."""
+    import os
+    import shlex
+    import shutil
+    import subprocess
+
+    import yaml
+
+    from dridh.config.dridh_yaml import CONFIG_FILENAME, UserConfig, load_config, user_config_path
+
+    workspace = _workspace(project)
+    path = user_config_path() if user else workspace.root / CONFIG_FILENAME
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}\n" if user else load_config(workspace.root / CONFIG_FILENAME).model_dump_json(indent=2) + "\n", encoding="utf-8")
+    backup = path.with_name(path.name + ".bak")
+    shutil.copy2(path, backup)
+    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ("notepad" if os.name == "nt" else "vi")
+    code = subprocess.run([*shlex.split(editor), str(path)], check=False).returncode
+    if code != 0:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "The editor exited with an error; the file was not checked.",
+                         details=(editor, str(code)))
+    try:
+        text = path.read_text(encoding="utf-8")
+        if user:
+            UserConfig.model_validate(yaml.safe_load(text) or {})
+        else:
+            load_config(path)
+    except Exception as exc:  # noqa: BLE001 - any invalid setting is reported, not raised as a crash
+        raise DridhError(ErrorCode.VALIDATION_FAILED,
+                         "The settings are not valid. The file was kept for you to fix; the previous one is the .bak beside it.",
+                         details=(str(exc)[:600],)) from None
+    _emit({"ok": True, "file": str(path), "backup": str(backup), "validated": True})
+
+
 quality_app = typer.Typer(
     help="The engineering checks: what the Executor enforced, what it measured, and the exceptions a person accepts.",
     no_args_is_help=True)

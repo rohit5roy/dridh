@@ -158,6 +158,12 @@ def _files(workspace: WorkspaceInfo, status: dict[str, Any]) -> list[dict[str, A
     return out
 
 
+def _number(value: Any) -> str:
+    from dridh.research.sessions import number
+
+    return number(value)
+
+
 def _budget(status: dict[str, Any]) -> list[dict[str, Any]]:
     labels = {"operations": "operations", "duration_minutes": "minutes", "captures": "captures", "total_tokens": "tokens",
               "model_cost_usd": "USD"}
@@ -179,9 +185,13 @@ def _budget(status: dict[str, Any]) -> list[dict[str, Any]]:
                         "completeness": state, "text": f"{labels.get(name, name)}: at least {number(used)}"
                         f"{'' if limit is None else f' of {number(limit)}'} ({COMPLETENESS_TEXT[state]})"})
             continue
+        cache = value.get("cache_reads")
         out.append({"name": name, "label": labels.get(name, name), "used": used, "limit": limit,
                     "share": None if share is None else round(min(share, 1.0), 3),
-                    "tone": None if share is None else "danger" if share >= 0.9 else "attention" if share >= 0.75 else "neutral"})
+                    "tone": None if share is None else "danger" if share >= 0.9 else "attention" if share >= 0.75 else "neutral",
+                    **({"cache_reads": cache or 0} if name == "total_tokens" else {}),
+                    **({"text": f"{labels.get(name, name)}: {_number(used)} of {_number(limit)} · cache reads {_number(cache)} (not counted)"}
+                       if name == "total_tokens" and cache else {})})
     return out
 
 

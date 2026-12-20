@@ -113,11 +113,14 @@ At a limit it pauses and says what is unanswered.
 | You | Command | Terminal panel | Desktop app |
 |---|---|---|---|
 | Stop now | `dridh research stop RS-001` | `/dridh-research-stop` | **Stop** |
-| Resume | `dridh research resume RS-001` | `/dridh-research-resume` | **Resume** |
+| Resume | `dridh research resume RS-001` (also on an OPEN one: it does nothing then) | `/dridh-research-resume` | **Resume** |
+| Raise the limits | `dridh research budget RS-001 --max-total-tokens N` (your typed confirmation) | `/dridh-research-budget` | **Raise budget…** |
 | Close for good | `dridh research close RS-001` | `/dridh-research-close` | **Close…** |
 
 Stop is recorded first, then OpenCode is asked to interrupt the turn; every research call is refused from that moment.
-A turn OpenCode interrupts or that fails pauses the session with that reason. If Dridh cannot tell how a turn ended, it
+A session keeps the budget it was created with: editing `research.budget` in `dridh.yaml` changes new sessions only.
+`dridh research budget` raises an existing one's limits (never lowers them), recorded under your name, and resume
+continues it. A turn OpenCode interrupts or that fails pauses the session with that reason. If Dridh cannot tell how a turn ended, it
 pauses with "outcome unknown" rather than guess.
 
 ## Where research is in the panels
