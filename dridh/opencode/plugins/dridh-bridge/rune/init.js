@@ -92,7 +92,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // A long command's own progress line (Prepare search), shown while it runs: the panel re-renders on changed.Fire.
     let panelWork = "";
-    const toast = (title, description, variant) => Toast.Show({ title, description, variant: variant || "default" });
+    const toast = (title, description, variant) => Toast.Show({ title, description, variant: model.toastVariant(variant) });
     const refuse = (title, error) => toast(title, [error.message, error.recovery].filter(Boolean).join(" "), "error");
 
     async function record(project, args, done) {
@@ -147,9 +147,12 @@ module.exports = plugin.defineWindow((ctx) => {
         });
         const next = () => new Promise((resolve) => (events.length ? resolve(events.shift()) : waiting.push(resolve)));
         let event = await next();
+        let cancelled = false;
         if (event.event === "prompt") {
-            const typed = await Dialog.PromptAsync({ title, body: `${event.summary}\n\nTo confirm, type exactly:\n${event.expected}`, placeholder: event.expected, confirmLabel: "Confirm", secret: Boolean(event.secret) });
-            child.Write(`${typed === null || typed === undefined ? "" : typed}\n`, true);
+            cancelled = false;
+            const typed = await ask({ title, body: `${event.summary}\n\nTo confirm, type exactly:\n${event.expected}`, placeholder: event.expected, confirmLabel: "Confirm", secret: Boolean(event.secret) });
+            cancelled = typed === null || typed === undefined;
+            child.Write(`${cancelled ? "" : typed}\n`, true);
             event = await next();
         }
         if (event.event !== "exit") { child.Kill(); return { ok: false, error: { message: "Dridh asked for a second confirmation." } }; }
@@ -161,6 +164,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const line = model.firstErrorLine(event.tty);
             reply = line ? { ok: false, error: { message: line } } : model.parseResult(event.stdout, event.tty, true);
         }
+        if (!reply.ok && cancelled) return toast(`${title}: cancelled`, "Nothing was recorded.", "default"), Object.assign(reply, { cancelled: true });
         if (!reply.ok) return refuse(`${title}: nothing was recorded`, reply.error), reply;
         await readerFor(project).refresh();
         return reply;
@@ -172,7 +176,7 @@ module.exports = plugin.defineWindow((ctx) => {
         changed.Fire();
         try {
             const reply = await run(project, command);
-            if (reply.ok) toast("Search is ready", String(reply.data.detail || reply.data.status || "Dridh's SearXNG is prepared.").slice(0, 180), "success");
+            if (reply.ok) { const out = model.searchOutcome(reply.data); toast(out.title, out.text, out.variant); }
             else refuse("Prepare search", reply.error);
         } finally {
             panelWork = "";
@@ -181,21 +185,35 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    /** A text prompt that says so, in the console and a toast, when it cannot open (a host that lacks it, a failure in it)
+     *  instead of leaving the person with nothing. A secret prompt is always asked with `secret: true` and never falls back
+     *  to a plain one: if it cannot open, nothing is typed, nothing is saved, and the toast says how to do it in a terminal. */
+    async function ask(spec) {
+        try {
+            return await Dialog.PromptAsync(spec);
+        } catch (error) {
+            const why = String((error && error.message) || error || "unknown error");
+            console.warn(`dridh: the "${spec.title}" prompt could not open: ${why}`);
+            toast("The prompt could not open", `${spec.title}: ${why}. Nothing was changed.${spec.secret ? " Save the key in a terminal instead: dridh jev key NAME." : ""}`, "error");
+            return undefined;
+        }
+    }
+
     async function approveDocument(project, doc, noun) {
         if (!doc || !Array.isArray(doc.approve)) return;
-        const who = await Dialog.PromptAsync({ title: `Approve the ${noun}`, body: "Your approval is recorded under your name. Agents cannot approve; only you can, by typing the confirmation.", placeholder: "Your name", confirmLabel: "Continue" });
+        const who = await ask({ title: `Approve the ${noun}`, body: "Your approval is recorded under your name. Agents cannot approve; only you can, by typing the confirmation.", placeholder: "Your name", confirmLabel: "Continue" });
         if (!who || !who.trim()) return;
         const reply = await decide(project, [...doc.approve, "--reviewer", who.trim()], `Approve the ${noun}`);
         if (reply.ok) toast(`${noun[0].toUpperCase()}${noun.slice(1)} approved`, `Recorded by Dridh under ${who.trim()}.`, "success");
     }
 
     async function setKey(project, provider) {
-        const key = await Dialog.PromptAsync({ title: `Key for ${provider}`, body: "Saved by Dridh on this computer. It is passed to Dridh's terminal command and never shown or logged.", confirmLabel: "Save key", secret: true });
+        const key = await ask({ title: `Key for ${provider}`, body: "Saved by Dridh on this computer. It is passed to Dridh's terminal command and never shown or logged.", confirmLabel: "Save key", secret: true });
         if (!key) return;
         const keyReply = await run(project, ["jev", "key", provider], { stdin: `${key}\n`, noProject: true });
         if (!keyReply.ok) return refuse("The key was not saved", keyReply.error);
-        const check = await run(project, ["jev", "check", provider]);
-        const result = check.ok ? check.data : { ok: false, status: "FAILED", detail: check.error.message };
+        const check = await run(project, ["jev", "check", "--provider", provider]);
+        const result = check.ok ? model.pickCheck(check.data, provider) : { ok: false, status: "FAILED", detail: check.error.message };
         toast(`Key saved for ${provider}`, model.checkMessage(result), result.ok ? "success" : "warning");
         await readerFor(project).refresh();
     }
@@ -222,8 +240,9 @@ module.exports = plugin.defineWindow((ctx) => {
             const used = await record(project, ["jev", "use", name], `Jev now uses ${name}`);
             if (!used.ok) return;
         }
-        const check = await run(project, ["jev", "check", name]);
-        if (check.ok) toast(`Check: ${model.checkWord(check.data)}`, model.checkMessage(check.data), check.data.ok ? "success" : "warning");
+        const check = await run(project, ["jev", "check", "--provider", name]);
+        if (check.ok) { const result = model.pickCheck(check.data, name); toast(`Check: ${model.checkWord(result)}`, model.checkMessage(result), result.ok ? "success" : "warning"); }
+        else refuse("The check", check.error);
         await readerFor(project).refresh();
     }
 
@@ -253,7 +272,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const act = model.statusAction(entry.action && entry.action.command);
             const pressed = () => {
                 if (act.kind === "key") return setKey(project, act.provider);
-                if (act.kind === "check") return run(project, ["jev", "check"]).then((r) => { toast(r.ok ? `Check: ${model.checkWord(r.data)}` : "Check failed", r.ok ? model.checkMessage(r.data) : r.error.message, r.ok && r.data.ok ? "success" : "warning"); return readerFor(project).refresh(); });
+                if (act.kind === "check") return run(project, ["jev", "check"]).then((r) => { const result = r.ok ? model.pickCheck(r.data) : undefined; toast(result ? `Check: ${model.checkWord(result)}` : "Check failed", result ? model.checkMessage(result) : r.error.message, result && result.ok ? "success" : "warning"); return readerFor(project).refresh(); });
                 if (act.kind === "setup") return chooseEvaluator(project);
                 if (act.kind === "searxng") return prepareSearch(project, act.command);
                 if (act.kind === "workspace") return decide(project, act.command, entry.action.label || "Fix it");
@@ -382,17 +401,22 @@ module.exports = plugin.defineWindow((ctx) => {
         const controls = Array.isArray(view.controls) ? view.controls : [];
         const buttons = [];
         const after = () => openResearch(project, session);
-        if (controls.includes("resume")) buttons.push(button("Resume", ctxHandler(() => decide(project, ["research", "resume", session], "Resume research").then(after)), { variant: "primary" }));
+        const offeredResume = (view.needs_you || []).some((need) => [need.action, ...(need.also || [])].some((a) => a && a.verb === "resume"));
+        if (controls.includes("resume") && !offeredResume) buttons.push(button("Resume", ctxHandler(() => record(project, ["research", "resume", session], `${session} resumed`).then(after)), { variant: "primary" }));
         if (view.state === "PAUSED" || view.state === "OPEN") buttons.push(button("Continue", ctxHandler(() => decide(project, ["research", "continue", session], "Continue research").then(after))));
         if (view.state !== "CLOSED") buttons.push(button("Raise budget…", ctxHandler(async () => {
-            const typed = await Dialog.PromptAsync({ title: `Raise ${session}'s token limit`,
+            const typed = await ask({ title: `Raise ${session}'s token limit`,
                 body: "It keeps the budget it was created with (dridh.yaml only sets limits for new sessions). A whole number above the current one: it can never be lowered.",
                 placeholder: "8000000", confirmLabel: "Continue" });
             const value = String(typed || "").replace(/[^0-9]/g, "");
             if (!value) return;
             await decide(project, ["research", "budget", session, "--max-total-tokens", value], "Raise the budget").then(after);
         })));
-        if (view.state !== "CLOSED") buttons.push(button("Close…", ctxHandler(() => decide(project, ["research", "close", session], "Close research").then(() => { openedResearch = null; changed.Fire(); }))));
+        if (view.state !== "CLOSED") buttons.push(button("Close…", ctxHandler(async () => {
+            if (!(await Dialog.ConfirmAsync({ title: `Close ${session}?`, body: "It becomes read-only and cannot be resumed. Its evidence, findings and any dossier are kept.", confirmLabel: "Close it", destructive: true }))) return;
+            const closed = await record(project, ["research", "close", session, "--yes"], `${session} closed`);
+            if (closed.ok) { openedResearch = null; changed.Fire(); }
+        })));
         return buttons.length ? [ui.row({ gap: 6 }, buttons)] : [];
     }
 
@@ -410,8 +434,17 @@ module.exports = plugin.defineWindow((ctx) => {
             ui.pill({ text: view.shown_as || view.state, tone: RESEARCH_TONE[view.state] || "status-warning" }),
             muted([view.session_id, view.stage].filter(Boolean).join(" · ")),
         ]));
-        for (const need of view.needs_you || []) nodes.push(ui.text(`⚠ ${need.title}${need.detail ? `: ${need.detail}` : ""}`, { size: 12 }));
-        if (view.next_action) nodes.push(muted(view.next_action));
+        const after = () => openResearch(project, view.session_id);
+        // an action Dridh offers (verb, args, typed): a decision runs with the typed confirmation, anything else is recorded
+        const offered = (action, primary) => button(String(action.label || action.verb), ctxHandler(() => (action.typed
+            ? decide(project, action.args, String(action.label || action.verb).replace(/…$/, "")) : record(project, action.args)).then(after)),
+            Object.assign({ disabled: Boolean(action.disabled) }, primary ? { variant: "primary" } : {}));
+        for (const need of view.needs_you || []) {
+            nodes.push(ui.text(`⚠ ${need.title}${need.detail ? `: ${need.detail}` : ""}`, { size: 12 }));
+            const row = [need.action, ...(need.also || [])].filter(Boolean).map((a, n) => offered(a, n === 0));
+            if (row.length) nodes.push(ui.row({ gap: 6 }, row));
+        }
+        if (view.now && !(view.needs_you || []).length) nodes.push(muted(String(view.now)));
         const brief = view.brief;
         if (brief) {  // the whole brief, always: it is what the person is agreeing (before anything is gathered)
             nodes.push(ui.divider());
@@ -543,7 +576,7 @@ module.exports = plugin.defineWindow((ctx) => {
         run: async () => {
             const project = directoryOf() || ".";
             const reply = await run(project, ["update"], { noProject: true });
-            if (reply.ok) toast("Dridh updated", "/reload (or restart OpenCode) to use the new plugin.", "success");
+            if (reply.ok) { const out = model.updateOutcome(reply.data); toast(out.title, out.text, out.variant); }
             else refuse("Update", reply.error);
         } });
     ctx.AddCommand({ id: "research-budget", title: "Dridh: Research budget…", description: "Raise a session's limits (a person's decision)",
@@ -553,7 +586,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const sessions = reply.ok ? ((reply.data.research || {}).sessions || []) : [];
             const target = sessions.find((s) => s.state === "PAUSED") || sessions[0];
             if (!target) return toast("No research session", "Start research first.", "default");
-            const typed = await Dialog.PromptAsync({ title: `Raise ${target.session_id}'s token limit`,
+            const typed = await ask({ title: `Raise ${target.session_id}'s token limit`,
                 body: "It keeps the budget it was created with (dridh.yaml only sets limits for new sessions). A whole number above the current one.",
                 placeholder: "8000000", confirmLabel: "Continue" });
             const value = String(typed || "").replace(/[^0-9]/g, "");

@@ -1362,7 +1362,7 @@ export default Plugin.define({
             const result = await busyWith("preparing search", () => dridhJson(action.command, root(), 20 * 60_000))
             await refresh()
             ctx.ui.toast.show({ title: "Dridh", message: String(result?.detail ?? "Web search is prepared.").slice(0, 180),
-              variant: result?.status === "failed" ? "warning" : "success" })
+              variant: result?.status === "ready" || result?.status === "checked" ? "success" : "warning" })
           } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
         }
       }

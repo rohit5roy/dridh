@@ -116,3 +116,45 @@ test("the first meaningful error line is read from terminal text, borders and al
   assert.equal(model.firstErrorLine("\n\n│ No such option: --project │\n"), "No such option: --project")
   assert.equal(model.firstErrorLine(""), "")
 })
+
+test("the search toast says ready only when search is ready", () => {
+  assert.deepEqual(model.searchOutcome({ status: "ready", detail: "answered" }), { title: "Search is ready", text: "answered", variant: "success" })
+  assert.equal(model.searchOutcome({ status: "checked" }).variant, "success")
+  const off = model.searchOutcome({ status: "off", detail: "Web search is off: Dridh's own SearXNG needs Docker running." })
+  assert.equal(off.variant, "default")
+  assert.notEqual(off.title, "Search is ready")
+  assert.match(off.text, /needs Docker/)
+  assert.equal(model.searchOutcome({ status: "failed", detail: "no answer" }).title, "Search could not be prepared")
+  for (const data of [{ status: "ready" }, { status: "off" }, { status: "failed" }, undefined]) assert.ok(model.TOAST_VARIANTS.includes(model.searchOutcome(data).variant))
+  assert.equal(model.searchOutcome(undefined).variant, "default")
+})
+
+test("every toast is shown in a tone the host knows: a warning is an error toast, never refused", () => {
+  assert.equal(model.toastVariant("warning"), "error")
+  assert.equal(model.toastVariant("success"), "success")
+  assert.equal(model.toastVariant(undefined), "default")
+  assert.equal(model.toastVariant("nonsense"), "default")
+  // the host refuses a toast with any other tone ("unknown ToastVariant `warning`"): the one place that shows toasts maps it
+  const source = readFileSync(new URL("../rune/init.js", import.meta.url), "utf8")
+  assert.match(source, /variant: model\.toastVariant\(variant\)/)
+  assert.doesNotMatch(source, /Toast\.Show\(\{[^}]*variant: "warning"/)
+})
+
+test("a jev check reply is read for the provider asked about, and a terminal error box is not a message", () => {
+  const reply = { ok: true, passed: false, results: [{ name: "opencode", ok: true, status: "ANSWERED" }, { name: "x", ok: false, status: "KEY_REFUSED" }] }
+  assert.equal(model.pickCheck(reply, "x").status, "KEY_REFUSED")
+  assert.equal(model.pickCheck(reply).name, "opencode")
+  assert.equal(model.pickCheck({ ok: false, status: "FAILED" }).status, "FAILED")
+  const box = "Usage: dridh jev check [OPTIONS]\n╭─ Error ───╮\n│ Got unexpected extra argument(s) (opencode) │\n╰───────────╯\n"
+  assert.equal(model.parseResult("", box, true).error.message, "Got unexpected extra argument(s) (opencode)")
+})
+
+test("the update toast says updated only when it was", () => {
+  assert.equal(model.updateOutcome({ action: "updated", from: "0.18.0", version: "0.18.1" }).variant, "success")
+  assert.equal(model.updateOutcome({ action: "up_to_date", version: "0.18.0" }).title, "Dridh is up to date")
+  const skipped = model.updateOutcome({ ok: false, action: "skipped", reason: "Dridh was not installed by the install command" })
+  assert.equal(skipped.title, "Dridh was not updated")
+  assert.equal(skipped.variant, "error")
+  assert.match(skipped.text, /not installed/)
+  for (const data of [{ action: "offline" }, { action: "busy", reason: "work is running" }, undefined]) assert.equal(model.updateOutcome(data).title, "Dridh was not updated")
+})

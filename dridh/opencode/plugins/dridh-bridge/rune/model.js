@@ -6,6 +6,23 @@ const WORDS = { ok: "ok", attention: "check", off: "off", unknown: "?" };
 const TONES = { ok: "success", attention: "warning", off: undefined, unknown: undefined };
 
 /** A bridge reply as `dridh ... --json` prints it: the data, or Dridh's own error. Never throws. */
+/** The last line of a terminal error that says something: the CLI draws errors in boxes (│ text │, ╰────╯), and the box's
+ *  last line is not a message. */
+function lastMessageLine(text) {
+    const lines = String(text || "").split("\n")
+        .map((line) => line.replace(/^[\s│┃|]+|[\s│┃|]+$/g, "").trim())
+        .filter((line) => /[A-Za-z0-9]/.test(line));
+    return lines.pop() || "";
+}
+
+/** The result of `dridh jev check` ({ok, passed, results: [...]}) for one provider (else the first), as one result; a reply that is
+ *  already one result is returned as it is. */
+function pickCheck(data, provider) {
+    const results = data && Array.isArray(data.results) ? data.results : null;
+    if (!results) return data || { ok: false, status: "FAILED", detail: "Dridh did not say." };
+    return results.find((r) => r && r.name === provider) || results[0] || { ok: false, status: "FAILED", detail: "No provider was checked." };
+}
+
 function parseResult(stdout, stderr, failed) {
     const text = String(stdout || "").trim();
     let value;
@@ -15,8 +32,7 @@ function parseResult(stdout, stderr, failed) {
         return { ok: false, error: { code: e.code, message: String(e.message || "Dridh refused."), recovery: e.recovery || "", details: e.details || [] } };
     }
     if (value !== undefined && !failed) return { ok: true, data: value };
-    const last = String(stderr || "").trim().split("\n").filter(Boolean).pop();
-    return { ok: false, error: { code: undefined, message: last || "Dridh did not answer.", recovery: "", details: [] } };
+    return { ok: false, error: { code: undefined, message: lastMessageLine(stderr) || "Dridh did not answer.", recovery: "", details: [] } };
 }
 
 /** The status row's items as the panel draws them: symbol, word, tone and the lines under a row (other MCP servers). */
@@ -129,4 +145,31 @@ function firstErrorLine(text) {
     return cleaned.find((line) => /error|no such option|failed|refused|invalid|requires|unexpected/i.test(line)) || cleaned[0] || "";
 }
 
-module.exports = { WATCHED, compositeStamp, tickStrategy, chooseExit, firstErrorLine, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };
+/** What `dridh searxng first-run` answered, as the toast says it: ready and checked are good news; off and failed are not,
+ *  and say why (the CLI's own words) instead of "ready". */
+/** The host's toast tones are default, success, error and loading: anything else (a "warning") makes the host refuse the
+ *  toast, and the message is lost. A warning is shown as an error toast: it is something the person has to act on. */
+const TOAST_VARIANTS = ["default", "success", "error", "loading"];
+function toastVariant(variant) {
+    if (TOAST_VARIANTS.includes(variant)) return variant;
+    return variant === "warning" || variant === "danger" ? "error" : "default";
+}
+
+/** What `dridh update` answered ({action, ok?, reason, version, from}), as the toast says it: only "updated" is an update. */
+function updateOutcome(data) {
+    const action = String((data && data.action) || "");
+    const reason = String((data && data.reason) || "").slice(0, 200);
+    if (action === "updated") return { title: "Dridh updated", text: `${data.from ? `${data.from} → ` : ""}${data.version || ""}. /reload (or restart OpenCode) to use the new plugin.`, variant: "success" };
+    if (action === "up_to_date") return { title: "Dridh is up to date", text: `Version ${(data && data.version) || ""}.`, variant: "default" };
+    return { title: "Dridh was not updated", text: reason || `The update said: ${action || "nothing"}.`, variant: "error" };
+}
+
+function searchOutcome(data) {
+    const status = String((data && data.status) || "");
+    const detail = String((data && (data.detail || data.fix)) || "").slice(0, 180);
+    if (status === "ready" || status === "checked") return { title: "Search is ready", text: detail || "Dridh's SearXNG answered a real search.", variant: "success" };
+    if (status === "failed") return { title: "Search could not be prepared", text: detail || "Dridh's SearXNG did not answer.", variant: "error" };
+    return { title: "Search is not available here", text: detail || "Web search is off.", variant: "default" };
+}
+
+module.exports = { updateOutcome, pickCheck, lastMessageLine, searchOutcome, toastVariant, TOAST_VARIANTS, WATCHED, compositeStamp, tickStrategy, chooseExit, firstErrorLine, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };
