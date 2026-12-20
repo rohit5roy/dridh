@@ -101,15 +101,20 @@ def main() -> int:
             print(f"{tool} is required", file=sys.stderr)
             return 2
 
+    # Two kinds of app are driven by this file: the Electron releases (up to 2.5, the root holds ai.opencode) with their
+    # own panel, and the native app (2.6 and later). The 2.5 journey is the one that was green; everything written for
+    # the native app (the light-theme request, the plugin modal, the measured dimming) applies to the native app only.
+    native = not (app / "ai.opencode").exists()
     steps: list[dict[str, object]] = []
     home = Path(tempfile.mkdtemp(prefix="dridh-desktop-"))
     env = {**{k: v for k, v in os.environ.items() if k not in ("OPENCODE_CONFIG_DIR", "NODE_OPTIONS")},
            "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local/share"),
            "XDG_STATE_HOME": str(home / ".local/state"), "XDG_CACHE_HOME": str(home / ".cache"), "DISPLAY": DISPLAY,
-           # The smoke's OCR and colour checks are written for the light theme; the newest release follows the
-           # system, which is dark under Xvfb. Asking GTK for the light variant keeps them meaningful.
-           "GTK_THEME": "Adwaita:light",
            "DRIDH_SEARXNG": "off"}  # never a real web search from the smoke; Dridh's SearXNG has its own container test
+    if native:
+        # The smoke's OCR and colour checks are written for the light theme; the native app follows the system, which is
+        # dark under Xvfb. Asking GTK for the light variant keeps them meaningful.
+        env["GTK_THEME"] = "Adwaita:light"
     xvfb = app_process = recorder = stub = None
     recording: list[float] = []  # when --record started: each step's time in the video, to cut it by step
     code = 1
@@ -230,9 +235,13 @@ def main() -> int:
             return same_row[0]
         if label == "Close":
             return close
-        # OCR does not read white text on a dark (contrast) button: find the dark button just left of "Close…"
-        for x in range(close[0] - 40, close[0] - 240, -4):
-            if max(colour((x, close[1]))) < 90:
+        # OCR does not read white text on a dark (contrast) button: it is the dark button left of every button OCR can
+        # read on the row ("Raise budget…", "Change…", "Close…": a card's ghost buttons come right of its contrast one).
+        # A button is dark above and below its label (its fill); a ghost button's label strokes are not.
+        row = [x for w, x, y in words if abs(y - close[1]) <= 6 and close[0] - 300 <= x <= close[0] and w.strip(".,:…") not in ("", "|")]
+        start = min(row) if row else close[0]
+        for x in range(start - 30, start - 260, -4):
+            if all(max(colour((x, close[1] + dy))) < 90 for dy in (-9, 9)):
                 return (x - 20, close[1])
         return None
 
@@ -304,8 +313,10 @@ def main() -> int:
         # the dialog is waited for, its Enable button clicked, and the result re-checked - retried, never assumed
         # (a single early pixel check once said "closed" while the dialog was still opening, and everything after
         # it was blocked by the modal).
+        if not native:
+            time.sleep(25)  # the Electron app starts its background server and loads the plugin's desktop part
         seen = False
-        for _ in range(3):
+        for _ in range(3 if native else 0):  # the Electron releases never ask
             for _ in range(60):
                 if plugin_modal_open():
                     seen = True
@@ -320,7 +331,7 @@ def main() -> int:
                 time.sleep(1)
             if not plugin_modal_open():
                 break
-        step("1a-plugin-enabled", not plugin_modal_open())
+        step("1a-plugin-enabled", not native or not plugin_modal_open())
 
         # A session in the project (the HOME), created through the app's own server, then opened in the app.
         # The bundled CLI moved from resources/ to usr/share/opencode/ in 2.6.4: find it either way.
@@ -349,7 +360,10 @@ def main() -> int:
             return "dridh" in words and bool(words & {"stage", "stages", "documents", "evaluator", "research"})
 
         mode = None  # "menu" for 2.6+, "panel" for 2.5
-        for _ in range(6):  # a cold start loads the plugin in its own time: bounded, and retried, never a fixed sleep
+        if not native:
+            click(SIDE_PANEL, 8)  # the Electron panel opens directly (one click: a second would close it)
+            mode = "panel"
+        for _ in range(6 if native else 0):  # a cold start loads the plugin in its own time: bounded, and retried, never a fixed sleep
             click(SIDE_PANEL, 2)
             for _ in range(15):
                 if menu_shown():
@@ -380,11 +394,15 @@ def main() -> int:
         record = home / ".opencode" / "dridh" / "state" / "jev-first-run.json"
         recorded = json.loads(record.read_text()) if record.is_file() else {}
         jev_listed = state().get("jev", {}).get("configured")
-        shown = dialog_shown()
-        # The dialog's presence is measured (OCR cannot read it in the dark theme) and the record proves the
-        # first-run hook ran; the OCR title is only reported.
-        step("1b-jev-first-run-asks", shown and bool(recorded) and not jev_listed,
-             f"picker measured {shown} (title OCR {asked}); recorded {sorted(recorded)}; configured {jev_listed}")
+        if native:
+            # The native picker's small text is not OCR-readable in the dark theme: its presence is measured (the page dims
+            # behind it) and the record proves the first-run hook ran; the OCR title is only reported.
+            shown = dialog_shown()
+            step("1b-jev-first-run-asks", shown and bool(recorded) and not jev_listed,
+                 f"picker measured {shown} (title OCR {asked}); recorded {sorted(recorded)}; configured {jev_listed}")
+        else:
+            step("1b-jev-first-run-asks", asked and dialog_open() and bool(recorded) and not jev_listed,
+                 f"picker shown {asked}; recorded {sorted(recorded)}; configured {jev_listed}")
         # 1c: the picker's own next step, per panel: the Electron one asks a decision model's path; the native one
         # lists what it can use.
         systemone = sorted((x, y) for w, x, y in screen_words() if w.strip(".,:…") == "SystemOne")
@@ -423,14 +441,19 @@ def main() -> int:
         step("2a-palette-jev-commands", has_evaluator and has_key, f"evaluator {has_evaluator}; key {has_key}")
         keys("Escape", wait=1)
         palette("Set the Jev key")
-        before = colour((640, 700))
+        page_before = colour((640, 700))
         keys("Return", wait=3)
         # The key prompt is a dialog whose small text OCR cannot read in the dark theme: its presence is measured
         # (the page dims behind it), and the provider it is for comes from the panel's own state.
         providers = [p["name"] for p in (state().get("jev") or {}).get("providers") or []]
-        opened = dialog_shown(before)
-        step("2b-set-key-dialog-for-the-built-in-provider", opened and "opencode" in providers,
-             f"key dialog measured {opened}; providers {providers}")
+        if native:
+            opened = dialog_shown(page_before)
+            step("2b-set-key-dialog-for-the-built-in-provider", opened and "opencode" in providers,
+                 f"key dialog measured {opened}; providers {providers}")
+        else:
+            key_dialog = screen_text()
+            step("2b-set-key-dialog-for-the-built-in-provider", "Key for opencode" in key_dialog and "settings file" in key_dialog,
+                 f"key dialog open: {'Key for opencode' in key_dialog}")
         keys("Escape", wait=1)
         if dialog_open():
             keys("Escape", wait=1)

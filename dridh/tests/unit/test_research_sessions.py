@@ -414,6 +414,29 @@ def test_the_cli_stop_and_resume_work_for_a_person(project) -> None:
     assert resumed.returncode == 0 and json.loads(resumed.stdout)["state"] == "OPEN"
 
 
+def test_a_session_stopped_by_the_person_and_resumed_from_the_panel_is_open_with_stop_change_close(project) -> None:
+    """The desktop card's Resume runs exactly `research resume RS-N` (the command table lists it): afterwards both panels read
+    the session as Open, with the controls of an open session. (A 2.5 desktop journey step checks the same on the screen.)"""
+    from dridh.ui.state import workspace_state
+
+    start(project)
+    dridh = Path(sys.executable).with_name("dridh")
+    env = {k: v for k, v in os.environ.items() if k != "DRIDH_AGENT_SESSION"}
+    with tx(project) as connection:
+        sessions.stop(connection, "RS-001", "cli:person")
+    before = workspace_state(project)["research"]["sessions"][0]
+    assert (before["shown_as"], before["controls"]) == ("Stopped by you", ["resume", "change", "close"])
+    resumed = subprocess.run([str(dridh), "research", "resume", "RS-001", "--json", "--project", str(project.project_root)],
+                             capture_output=True, text=True, timeout=60, env=env)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    after = workspace_state(project)["research"]["sessions"][0]
+    assert (after["state"], after["shown_as"], after["controls"]) == ("OPEN", "Open", ["stop", "change", "close"])
+    # resuming again is a no-op, not an error: the person may press it twice
+    again = subprocess.run([str(dridh), "research", "resume", "RS-001", "--json", "--project", str(project.project_root)],
+                           capture_output=True, text=True, timeout=60, env=env)
+    assert again.returncode == 0 and json.loads(again.stdout)["resumed"] is False
+
+
 # ----------------------------------------------------------------------------- execution events (§3.2)
 
 
