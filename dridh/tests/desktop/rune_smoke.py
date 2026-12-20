@@ -217,14 +217,39 @@ def main() -> int:
         step("03-launcher-lists-dridh", "Dridh - Research" in launcher or "Dridh Research" in launcher, "the + menu lists the Dridh panels")
         click(LAUNCHER_DRIDH, 8)
 
-        wanted = ("Order intake", "Status", "Workspace", "Documents", "Evaluator")
+        # The first time the panel opens in a project with no working evaluator, it runs Dridh's first health check, which
+        # asks once which evaluator to use (as the Electron panel does): the picker sits over the middle of the overview, so
+        # it is answered with "Not now" (Escape) before the overview is read. Nothing is saved by that.
+        asked = ""
+        for _ in range(15):
+            asked = dialog_text("480x340+460+300")
+            if "choose the jev evaluator" in asked.lower():
+                break
+            time.sleep(2)
+        step("04a-first-run-picker", "choose the jev evaluator" in asked.lower(), "the first health check asks which evaluator to use, once")
+        run(["xdotool", "key", "Escape"], env=env)
+        time.sleep(2)
+        step("04b-picker-dismissed", "choose the jev evaluator" not in dialog_text("480x340+460+300").lower(), "Not now closes it and saves nothing")
+
+        # The overview's order is the product's: the status row (with Workspace), then the documents, then the evaluator. The
+        # section headings are dim grey and OCR does not read them reliably, so the bright rows stand for their sections.
+        wanted = ("Order intake", "Workspace", "technical", "opencode")
         panel = wait_for(wanted, 60)
-        missing = [p for p in wanted if p.lower() not in panel.lower()]
+        missing = []
+        for phrase in wanted:
+            if phrase.lower() in panel.lower():
+                continue
+            try:  # the page-layout read dropped it: look for the word itself (OCR drops a word now and then)
+                word_at(phrase.split()[0], left_of=700)
+            except Failed:
+                missing.append(phrase)
         step(
             "04-dridh-panel",
-            len(missing) <= 1,
-            f"(OCR drops a word now and then) the panel shows the feature, status row, documents and the evaluator, read from `dridh ui state` (missing: {missing})",
+            not missing,
+            f"the panel shows the feature, the status row with Workspace, the documents and the evaluator, read from `dridh ui state` (missing: {missing})",
         )
+        rows = {name: word_at(name, left_of=700)[1] for name in ("Workspace", "technical", "opencode")}
+        step("04c-overview-order", rows["Workspace"] < rows["technical"] < rows["opencode"], f"top to bottom: {sorted(rows, key=rows.get)} (status row, documents, evaluator)")
         state = json.loads(run([str(dridh), "ui", "state", "--json", "--project", str(project)], env=env).stdout)
         names = {item["label"] for item in state["status"]["items"]}
         step(
