@@ -701,7 +701,7 @@ def status_view(info: WorkspaceInfo, mcp_live: Any = None) -> dict[str, Any]:
     checked = row[0] if row else None
     name = f"{first.get('name')} · {first.get('model')}"
     if not jev.get("configured"):
-        item("jev", "Jev", "off", "Not configured: reviews use the fixed fallback, without Jev's advice.",
+        item("jev", "Jev", "off", "Not chosen yet: Set up Jev to use OpenCode's free model (no key needed).",
              {"label": "Set up Jev", "command": ["jev", "setup"]})
     elif first.get("key") == "missing":
         item("jev", "Jev", "attention", f"{name}: this model needs a key and none was found ({first.get('key_hint')}).",

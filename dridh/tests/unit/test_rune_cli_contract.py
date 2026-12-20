@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -17,7 +18,8 @@ from dridh.workspace.layout import init_workspace
 
 PLUGIN = Path(__file__).resolve().parents[2] / "opencode" / "plugins" / "dridh-bridge"
 DRIDH = str(Path(sys.executable).with_name("dridh"))
-ENV = {k: v for k, v in os.environ.items() if k != "DRIDH_AGENT_SESSION"}
+ENV = {**{k: v for k, v in os.environ.items() if k != "DRIDH_AGENT_SESSION"}, "NO_COLOR": "1", "DRIDH_NO_COLOR": "1", "TERM": "dumb"}
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def cli(*args: str) -> subprocess.CompletedProcess:
@@ -25,9 +27,9 @@ def cli(*args: str) -> subprocess.CompletedProcess:
 
 
 def test_jev_check_takes_the_provider_as_an_option_and_the_panel_passes_it_so() -> None:
-    assert "--provider" in cli("jev", "check", "--help").stdout
+    assert "--provider" in ANSI.sub("", cli("jev", "check", "--help").stdout)
     refused = cli("jev", "check", "opencode")  # what the panel used to send
-    assert refused.returncode != 0 and "unexpected extra argument" in (refused.stdout + refused.stderr).lower()
+    assert refused.returncode != 0 and "unexpected extra argument" in ANSI.sub("", refused.stdout + refused.stderr).lower()
     source = (PLUGIN / "rune" / "init.js").read_text(encoding="utf-8")
     assert '["jev", "check", "--provider"' in source and '["jev", "check", name]' not in source and '["jev", "check", provider]' not in source
 

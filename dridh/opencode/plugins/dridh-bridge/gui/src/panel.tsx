@@ -493,7 +493,7 @@ function RaiseBudgetDialog(props: { env: Env; project: string; session: Json; cl
       <Match when={typed()}>
         <TypedDecisionDialog env={props.env} project={props.project} args={["research", "budget", props.session.session_id, "--max-total-tokens", String(value())]}
           title={`Raise ${props.session.session_id}'s token limit`} action="Raise it" done="The limit was raised"
-          description="Only a person can raise a session's budget; it is recorded under your name, and Resume continues the same session afterwards."
+          description="Only a person can raise a session's budget; it is recorded under your name. Continue picks the session up afterwards."
           close={props.close} />
       </Match>
       <Match when={!typed()}>
@@ -930,7 +930,7 @@ function ResearchCard(props: { env: Env; project: string; session: Json; refresh
     setTimeout(() => document.querySelector(`[data-research="${id}"]`)?.scrollIntoView({ block: "nearest" }), 50)
   }
     // A paused session keeps the budget it was created with: raising it is a human decision, typed in the helper
-    // terminal like every other (the panel never records it). Then Resume continues the same session.
+    // terminal like every other (the panel never records it). Then Continue picks the session up.
     const raiseBudget = () => ctx.dialogs.open((dialog) => (
       <RaiseBudgetDialog env={props.env} project={props.project} session={r()} close={() => dialog.close()} done={props.refresh} />
     ))

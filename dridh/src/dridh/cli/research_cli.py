@@ -235,7 +235,7 @@ def research_budget(
     shown = _limits_preview(current, updates)
     expected = f"raise budget {session} " + " ".join(f"{name}={value}" for name, value in sorted(updates.items()))
     _cli()._confirm(expected, f"{session} keeps the budget it was created with; these limits will be raised:\n{shown}\n"
-                              "It is recorded under your name, and resume continues it afterwards.")
+                              "It is recorded under your name. Continue picks the session up afterwards.")
     with store, store.transaction() as connection:
         result = sessions.extend_budget(connection, session, updates, _cli()._operator())
     _cli()._emit(result)
@@ -251,9 +251,9 @@ def research_continue(session: str = typer.Argument(..., help="RS-NNN."), projec
     info, store = _store(project)
     with store:
         current = sessions.status(store.read(), session)
-    _cli()._confirm(f"continue {session}", f"{session} is {current['state']} ({current.get('shown_as')}).\n"
-                   "It resumes if it is paused and within its budget, and the Coordinator is told to hand it to the\n"
-                   "Researcher again - the same session, never a new one.")
+    _cli()._confirm(f"continue {session}", f"{session} is {str(current.get('shown_as') or current['state']).lower()}.\n"
+                    "It resumes if it is paused and within its budget, and the Coordinator is told to hand it to the Researcher again: "
+                    "the same session, never a new one.")
     with store, store.transaction() as connection:
         result = sessions.continue_session(connection, session, _cli()._operator())
     _cli()._emit(result)

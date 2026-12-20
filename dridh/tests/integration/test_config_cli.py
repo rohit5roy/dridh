@@ -39,7 +39,10 @@ def test_show_and_get_read_the_settings_in_force(project: Path) -> None:
     values = {item["key"]: item for item in shown["values"]}
     assert values["research.budget.max_total_tokens"]["value"] == ResearchBudgetConfig().max_total_tokens
     assert values["research.budget.max_total_tokens"]["minimum"] == 1000
-    assert values["research.budget.max_total_tokens"]["source"] == "project"  # init_workspace writes the file
+    # init_workspace writes every value to the file, but none of them was changed: all are the schema's default
+    assert values["research.budget.max_total_tokens"]["source"] == "default"
+    assert {item["source"] for item in shown["values"] if not item["key"].startswith("workspace.")} == {"default"}
+    assert values["workspace.mode"]["source"] == "project"  # the project's own identity has no default
     assert values["standards.duplicate_blocking"]["minimum"] == 0.9 and values["standards.duplicate_blocking"]["maximum"] == 1.0
     assert values["execution.max_parallel_stories"]["maximum"] == 5
     assert shown["settings"]["standards"]["duplicate_blocking"] == 0.95
@@ -61,3 +64,23 @@ def test_edit_validates_and_keeps_the_invalid_file_with_its_backup(project: Path
     assert bad.returncode != 0 and "not valid" in (bad.stdout + bad.stderr)
     assert "VALIDATION_FAILED" in (bad.stdout + bad.stderr)  # Dridh names the error, not a crash
     assert backup.read_text() == original  # the previous one is beside it
+
+
+def test_a_value_is_project_or_user_only_when_it_was_changed(project: Path, tmp_path: Path) -> None:
+    from dridh.config.dridh_yaml import ResearchBudgetConfig
+
+    file = project / ".opencode" / "dridh" / "dridh.yaml"
+    import yaml
+
+    data = yaml.safe_load(file.read_text())
+    data["research"]["budget"]["max_total_tokens"] = ResearchBudgetConfig().max_total_tokens * 2
+    file.write_text(yaml.safe_dump(data))
+    shown = {item["key"]: item for item in json.loads(cli(project, "config", "show").stdout)["values"]}
+    assert shown["research.budget.max_total_tokens"]["source"] == "project"
+    assert shown["research.budget.max_captures"]["source"] == "default"  # in the file, unchanged
+    # a value set in the user's file that equals the default is still the default
+    user = tmp_path / "xdg" / "dridh"
+    user.mkdir(parents=True)
+    (user / "dridh.yaml").write_text(f"research:\n  budget:\n    max_captures: {ResearchBudgetConfig().max_captures}\n")
+    again = {item["key"]: item for item in json.loads(cli(project, "config", "show", XDG_CONFIG_HOME=str(tmp_path / "xdg")).stdout)["values"]}
+    assert again["research.budget.max_captures"]["source"] == "default"

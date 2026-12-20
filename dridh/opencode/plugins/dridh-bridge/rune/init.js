@@ -214,7 +214,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (!keyReply.ok) return refuse("The key was not saved", keyReply.error);
         const check = await run(project, ["jev", "check", "--provider", provider]);
         const result = check.ok ? model.pickCheck(check.data, provider) : { ok: false, status: "FAILED", detail: check.error.message };
-        toast(`Key saved for ${provider}`, model.checkMessage(result), result.ok ? "success" : "warning");
+        toast(model.keySavedTitle(result, provider), model.keyToastBody(result), result.ok ? "success" : "warning");
         await readerFor(project).refresh();
     }
 
@@ -401,9 +401,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const controls = Array.isArray(view.controls) ? view.controls : [];
         const buttons = [];
         const after = () => openResearch(project, session);
-        const offeredResume = (view.needs_you || []).some((need) => [need.action, ...(need.also || [])].some((a) => a && a.verb === "resume"));
-        if (controls.includes("resume") && !offeredResume) buttons.push(button("Resume", ctxHandler(() => record(project, ["research", "resume", session], `${session} resumed`).then(after)), { variant: "primary" }));
-        if (view.state === "PAUSED" || view.state === "OPEN") buttons.push(button("Continue", ctxHandler(() => decide(project, ["research", "continue", session], "Continue research").then(after))));
+        if (view.state === "PAUSED" || view.state === "OPEN") buttons.push(button("Continue", ctxHandler(() => decide(project, ["research", "continue", session], "Continue research").then(after)), { variant: "primary" }));
         if (view.state !== "CLOSED") buttons.push(button("Raise budget…", ctxHandler(async () => {
             const typed = await ask({ title: `Raise ${session}'s token limit`,
                 body: "It keeps the budget it was created with (dridh.yaml only sets limits for new sessions). A whole number above the current one: it can never be lowered.",
@@ -440,8 +438,10 @@ module.exports = plugin.defineWindow((ctx) => {
             ? decide(project, action.args, String(action.label || action.verb).replace(/…$/, "")) : record(project, action.args)).then(after)),
             Object.assign({ disabled: Boolean(action.disabled) }, primary ? { variant: "primary" } : {}));
         for (const need of view.needs_you || []) {
-            nodes.push(ui.text(`⚠ ${need.title}${need.detail ? `: ${need.detail}` : ""}`, { size: 12 }));
-            const row = [need.action, ...(need.also || [])].filter(Boolean).map((a, n) => offered(a, n === 0));
+            nodes.push(ui.text(`⚠ ${model.needLine(need)}`, { size: 12 }));
+            // Continue (below) is the way back for a paused session: it resumes it within its budget and hands it back, so the
+            // plain Resume is not offered beside it
+            const row = [need.action, ...(need.also || [])].filter((a) => a && a.verb !== "resume").map((a, n) => offered(a, n === 0));
             if (row.length) nodes.push(ui.row({ gap: 6 }, row));
         }
         if (view.now && !(view.needs_you || []).length) nodes.push(muted(String(view.now)));
@@ -465,7 +465,8 @@ module.exports = plugin.defineWindow((ctx) => {
             nodes.push(ui.divider());
             nodes.push(heading("Budget"));
             for (const b of view.budget) {
-                nodes.push(ui.text(`${b.label}: ${b.used} of ${b.limit}${b.cache_reads ? ` · cache reads ${b.cache_reads} (not counted)` : ""}`, { size: 12, color: b.tone === "danger" || b.tone === "attention" ? `status-${b.tone === "danger" ? "danger" : "warning"}` : "text-weak" }));
+                nodes.push(ui.text(`${b.label}: ${model.groupNumber(b.used)} of ${model.groupNumber(b.limit)}`, { size: 12, color: b.tone === "danger" || b.tone === "attention" ? `status-${b.tone === "danger" ? "danger" : "warning"}` : "text-weak" }));
+                if (b.name === "total_tokens" && b.cache_reads !== undefined) nodes.push(muted(`cache reads: ${model.groupNumber(b.cache_reads)}, not counted`));
             }
         }
         const activity = (view.activity || []).slice(-5);
@@ -539,7 +540,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 value.enum ? `one of ${value.enum.join(", ")}` : ""].filter(Boolean).join(" ");
             nodes.push(ui.row({ gap: 8, align: "center", w: "full" }, [
                 ui.text(String(value.key).slice(top.length + 1), { size: 12 }),
-                muted(String(value.value)),
+                muted(model.settingValue(value.value)),
                 ui.text(value.source, { size: 11, color: value.source === "project" ? "status-success" : value.source === "user" ? "status-warning" : "text-weak" }),
                 muted(range),
             ]));

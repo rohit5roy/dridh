@@ -73,8 +73,67 @@ function checkWord(result) {
     return "failed";
 }
 
+/** A provider's answer in the check's detail: "... Provider detail: {json}". The JSON is the provider's own and may be cut
+ *  short; it is shown as the message it carries, or not at all, never raw. */
+function cleanDetail(text) {
+    const found = /\s*Provider detail:\s*([\s\S]*)$/.exec(String(text || ""));
+    if (!found) return String(text || "").trim();
+    const head = String(text).slice(0, found.index).trim();
+    let said = "";
+    try {
+        const value = JSON.parse(found[1]);
+        const error = value && value.error;
+        said = typeof error === "string" ? error : (error && error.message) || (value && value.message) || "";
+    } catch (_e) { said = ""; }
+    return typeof said === "string" && said.trim() ? `The provider says: ${said.trim().replace(/[.\s]+$/, "")}. ${head}` : head;
+}
+
 function checkMessage(result) {
-    return `${result.key_hint || "no key"} · check: ${checkWord(result)}${result.ok ? ` (${(Number(result.latency_ms || 0) / 1000).toFixed(1)} s)` : `. ${result.detail || ""}`}`;
+    return `${result.key_hint || "no key"} · check: ${checkWord(result)}${result.ok ? ` (${(Number(result.latency_ms || 0) / 1000).toFixed(1)} s)` : `. ${cleanDetail(result.detail)}`}`;
+}
+
+/** The body of the toast after a key was saved: the title says whether it worked; this says why not, in the provider's own
+ *  words first and short enough to show whole. */
+function keyToastBody(result) {
+    return result.ok ? checkMessage(result) : cleanDetail(result.detail) || checkMessage(result);
+}
+
+/** The service a check talked to, as a person names it. */
+function serviceName(result) {
+    if (result.kind === "systemone" && (result.builtin || /opencode\.ai/.test(String(result.base_url || "")))) return "SystemOne";
+    if (/openrouter\.ai/.test(String(result.base_url || ""))) return "OpenRouter";
+    return result.name || "the provider";
+}
+
+/** What the toast after saving a key says first: saved, and whether the service took it. */
+function keySavedTitle(result, provider) {
+    if (result.ok) return `Key saved for ${provider}`;
+    if (result.status === "KEY_REFUSED") return `Key saved, but ${serviceName(result)} refused it`;
+    if (result.status === "UNAVAILABLE" || result.status === "TIMEOUT") return `Key saved, but ${serviceName(result)} could not be reached`;
+    return "Key saved, but the check failed";
+}
+
+/** 4000000 as 4,000,000 (0.2 and 5 stay as they are). */
+function groupNumber(value) {
+    if (value === null || value === undefined || value === "") return "";
+    const n = Number(value);
+    if (!Number.isFinite(n)) return String(value);
+    const [whole, fraction] = String(n).split(".");
+    return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (fraction ? `.${fraction}` : "");
+}
+
+/** A setting's value as the settings page shows it: an empty list is "none", an unset value "not set". */
+function settingValue(value) {
+    if (Array.isArray(value)) return value.length ? value.map(settingValue).join(", ") : "none";
+    if (value === null || value === undefined) return "not set";
+    if (typeof value === "object") return JSON.stringify(value);
+    return String(value);
+}
+
+/** "Stopped by you." + "Resume when you want…" as one line, without a full stop before the colon. */
+function needLine(need) {
+    const title = String((need && need.title) || "").replace(/[.:\s]+$/, "");
+    return need && need.detail ? `${title}: ${need.detail}` : title;
 }
 
 /** Flags for `dridh jev add`/`jev models`: an environment variable only when the person chose one; otherwise "none" is said out loud. */
@@ -172,4 +231,4 @@ function searchOutcome(data) {
     return { title: "Search is not available here", text: detail || "Web search is off.", variant: "default" };
 }
 
-module.exports = { updateOutcome, pickCheck, lastMessageLine, searchOutcome, toastVariant, TOAST_VARIANTS, WATCHED, compositeStamp, tickStrategy, chooseExit, firstErrorLine, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };
+module.exports = { keyToastBody, cleanDetail, serviceName, keySavedTitle, groupNumber, settingValue, needLine, updateOutcome, pickCheck, lastMessageLine, searchOutcome, toastVariant, TOAST_VARIANTS, WATCHED, compositeStamp, tickStrategy, chooseExit, firstErrorLine, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };

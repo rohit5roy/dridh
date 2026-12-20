@@ -3007,7 +3007,7 @@ def _schema_limits(schema: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 @config_app.command("show")
 def config_show(project: str = PROJECT_OPTION) -> None:
-    """Every setting in force, where each value comes from (project, user or default) and what the schema allows."""
+    """Every setting in force, where each value comes from (default, or project/user when it was changed) and what the schema allows."""
     import yaml
 
     from dridh.config.dridh_yaml import CONFIG_FILENAME, DridhConfig, load_config, user_config_path
@@ -3019,10 +3019,21 @@ def config_show(project: str = PROJECT_OPTION) -> None:
     user_path = user_config_path()
     user_set = set(_dotted(yaml.safe_load(user_path.read_text(encoding="utf-8")) if user_path.is_file() else {}))
     limits = _schema_limits(DridhConfig.model_json_schema())
-    values = [{"key": key, "value": value,
-               "source": "project" if key in project_set or any(k.startswith(key + ".") for k in project_set)
-               else "user" if key in user_set or any(k.startswith(key + ".") for k in user_set) else "default",
-               **limits.get(key, {})}
+    # what the schema itself says; the workspace's own identity (name, mode...) has no default, so it is judged by its file
+    defaults = _dotted(DridhConfig.model_validate({"workspace": config.workspace.model_dump(mode="json")}).model_dump(mode="json"))
+
+    def source_of(key: str, value: Any) -> str:
+        # `dridh init` writes every value to the project file, so being in a file proves nothing: a value is "project" or "user"
+        # only when it differs from the schema's default and that file is where it was set.
+        if not key.startswith("workspace.") and key in defaults and value == defaults[key]:
+            return "default"
+        if key in project_set or any(k.startswith(key + ".") for k in project_set):
+            return "project"
+        if key in user_set or any(k.startswith(key + ".") for k in user_set):
+            return "user"
+        return "default"
+
+    values = [{"key": key, "value": value, "source": source_of(key, value), **limits.get(key, {})}
               for key, value in sorted(_dotted(config.model_dump(mode="json")).items())]
     _emit({"project_file": str(path), "project_file_exists": path.is_file(),
            "user_file": str(user_path), "user_file_exists": user_path.is_file(),

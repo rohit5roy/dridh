@@ -189,7 +189,8 @@ def _budget(status: dict[str, Any]) -> list[dict[str, Any]]:
         out.append({"name": name, "label": labels.get(name, name), "used": used, "limit": limit,
                     "share": None if share is None else round(min(share, 1.0), 3),
                     "tone": None if share is None else "danger" if share >= 0.9 else "attention" if share >= 0.75 else "neutral",
-                    **({"cache_reads": cache, "text": f"{labels.get(name, name)}: {_number(used)} of {_number(limit)} · cache reads {_number(cache)} (not counted)"}
+                    **({"cache_reads": cache or 0} if name == "total_tokens" else {}),
+                    **({"text": f"{labels.get(name, name)}: {_number(used)} of {_number(limit)} · cache reads {_number(cache)} (not counted)"}
                        if name == "total_tokens" and cache else {})})
     return out
 

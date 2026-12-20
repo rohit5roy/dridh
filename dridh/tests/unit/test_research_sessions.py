@@ -977,3 +977,14 @@ def test_continue_records_the_request_and_hands_the_same_session_back(project) -
         sessions.pause(connection, "RS-001", "interrupted", "agent")
         again = sessions.continue_session(connection, "RS-001", "cli:person")
     assert again["resumed"] is True and again["state"] == "OPEN"
+
+
+def test_the_research_page_always_carries_the_cache_reads_beside_the_tokens(project) -> None:
+    from dridh.research import view
+
+    start(project)
+    with tx(project) as connection:
+        page = view.build(connection, project, "RS-001")
+    tokens = next(row for row in page["budget"] if row["name"] == "total_tokens")
+    assert tokens["cache_reads"] == 0  # zero is said, so a panel can write "cache reads: 0, not counted"
+    assert all("cache_reads" not in row for row in page["budget"] if row["name"] != "total_tokens")

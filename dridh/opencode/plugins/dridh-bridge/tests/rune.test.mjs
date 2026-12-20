@@ -158,3 +158,33 @@ test("the update toast says updated only when it was", () => {
   assert.match(skipped.text, /not installed/)
   for (const data of [{ action: "offline" }, { action: "busy", reason: "work is running" }, undefined]) assert.equal(model.updateOutcome(data).title, "Dridh was not updated")
 })
+
+test("numbers, settings values, the key toast and a need's line read as sentences", () => {
+  assert.equal(model.groupNumber(4000000), "4,000,000")
+  assert.equal(model.groupNumber(20000000), "20,000,000")
+  assert.equal(model.groupNumber(0.2), "0.2")
+  assert.equal(model.groupNumber(5), "5")
+  assert.equal(model.groupNumber(999), "999")
+  assert.equal(model.settingValue([]), "none")
+  assert.equal(model.settingValue([25, 50, 100]), "25, 50, 100")
+  assert.equal(model.settingValue(null), "not set")
+  assert.equal(model.settingValue(true), "true")
+  assert.equal(model.needLine({ title: "Stopped by you.", detail: "Resume when you want it to continue, or close it." }), "Stopped by you: Resume when you want it to continue, or close it.")
+  assert.equal(model.needLine({ title: "Decide on the dossier" }), "Decide on the dossier")
+})
+
+test("a refused key says so first, and the provider's JSON is a sentence or nothing", () => {
+  const refused = { ok: false, status: "KEY_REFUSED", kind: "systemone", builtin: true, name: "opencode", key_hint: "key: saved in your Dridh settings",
+    detail: "SystemOne refused the key saved in your Dridh settings. The free model needs no key. Provider detail: {\"error\":{\"message\":\"Invalid API key\"}}" }
+  assert.equal(model.keySavedTitle(refused, "opencode"), "Key saved, but SystemOne refused it")
+  assert.match(model.checkMessage(refused), /The provider says: Invalid API key/)
+  assert.match(model.keyToastBody(refused), /^The provider says: Invalid API key\. SystemOne refused/)
+  assert.ok(model.keyToastBody(refused).length < 220, "short enough for the toast to show it whole")
+  assert.doesNotMatch(model.checkMessage(refused), /\{|\}/)
+  const cut = { ...refused, detail: "SystemOne refused the key. Provider detail: {\"erro" }
+  assert.equal(model.cleanDetail(cut.detail), "SystemOne refused the key.")
+  assert.doesNotMatch(model.checkMessage(cut), /\{|Provider detail/)
+  assert.equal(model.keySavedTitle({ ok: true }, "opencode"), "Key saved for opencode")
+  assert.equal(model.keySavedTitle({ ok: false, status: "UNAVAILABLE", name: "x", base_url: "https://example.org" }, "x"), "Key saved, but x could not be reached")
+  assert.equal(model.keySavedTitle({ ok: false, status: "WHATEVER" }, "x"), "Key saved, but the check failed")
+})
