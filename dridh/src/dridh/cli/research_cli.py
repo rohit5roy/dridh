@@ -199,6 +199,14 @@ def research_resume(session: str = typer.Argument(...), project: str | None = PR
     _lifecycle("resume", session, project)
 
 
+def _limits_preview(current: dict, updates: dict) -> str:
+    """Each limit being raised, from what it is now (a session's budget is keyed total_tokens, the option max_total_tokens)."""
+    def now(name: str):  # type: ignore[no-untyped-def]
+        return (current.get(name.removeprefix("max_")) or current.get(name) or {}).get("limit")
+
+    return "\n".join(f"  {name}: {now(name)} -> {value}" for name, value in sorted(updates.items()))
+
+
 @research_app.command("budget")
 def research_budget(
     session: str = typer.Argument(..., help="RS-NNN."),
@@ -224,7 +232,7 @@ def research_budget(
     info, store = _store(project)
     with store:
         current = sessions.status(store.read(), session)["budget"]
-    shown = "\n".join(f"  {name}: {current.get(name, {}).get('limit')} -> {value}" for name, value in sorted(updates.items()))
+    shown = _limits_preview(current, updates)
     expected = f"raise budget {session} " + " ".join(f"{name}={value}" for name, value in sorted(updates.items()))
     _cli()._confirm(expected, f"{session} keeps the budget it was created with; these limits will be raised:\n{shown}\n"
                               "It is recorded under your name, and resume continues it afterwards.")
