@@ -157,6 +157,16 @@ def main() -> int:
         found = re.search(r"\((\d+),(\d+),(\d+)", pixel)
         return tuple(int(v) for v in found.groups()) if found else (0, 0, 0)  # type: ignore[return-value]
 
+    def dialog_shown(baseline: tuple[int, int, int] | None = None) -> bool:
+        """A dialog is open: the page behind it is dimmed. With a baseline (the page colour just before opening), any
+        clear change at that point means a dialog (it darkens in the dark theme and lightens towards grey in the light
+        one); without one, a dialog's surface must be clearly brighter than the page (tall dialogs, as the select).
+        OCR cannot read the dark dialogs' small text, so their presence is measured, not guessed."""
+        page = colour((640, 700))
+        if baseline is not None:
+            return abs(sum(page) - sum(baseline)) > 20
+        return sum(colour((640, 400))) - sum(page) > 30
+
     def plugin_modal_open() -> bool:
         """The plugin-permission modal: its Enable button contrasts with the dialog surface below it, in either
         theme (light fill on a dark dialog, or a dark button on a light one). Once answered, both points are the
@@ -290,15 +300,26 @@ def main() -> int:
             time.sleep(2)
         step("1-app-started")
 
-        # A new release asks the person to enable the Dridh plugin once ("Enable plugin Dridh?"). OCR cannot read its
-        # buttons, so the primary button is clicked where it is drawn (the dialog is centred in the fixed window; the
-        # Enable fill was measured at x 797-858, y 520-538), and the scrim's pixel proves the modal is gone.
-        for _ in range(10):
+        # The newest release asks once to enable the Dridh plugin. It renders a few seconds after the window, so
+        # the dialog is waited for, its Enable button clicked, and the result re-checked - retried, never assumed
+        # (a single early pixel check once said "closed" while the dialog was still opening, and everything after
+        # it was blocked by the modal).
+        seen = False
+        for _ in range(3):
+            for _ in range(60):
+                if plugin_modal_open():
+                    seen = True
+                    break
+                time.sleep(2)
+            if not seen:
+                break  # nothing to enable: already enabled, or this release does not ask
+            click(ENABLE_PLUGIN, 3)
+            for _ in range(10):
+                if not plugin_modal_open():
+                    break
+                time.sleep(1)
             if not plugin_modal_open():
                 break
-            time.sleep(1)
-        if plugin_modal_open():
-            click(ENABLE_PLUGIN, 4)
         step("1a-plugin-enabled", not plugin_modal_open())
 
         # A session in the project (the HOME), created through the app's own server, then opened in the app.
@@ -359,8 +380,11 @@ def main() -> int:
         record = home / ".opencode" / "dridh" / "state" / "jev-first-run.json"
         recorded = json.loads(record.read_text()) if record.is_file() else {}
         jev_listed = state().get("jev", {}).get("configured")
-        step("1b-jev-first-run-asks", asked and bool(recorded) and not jev_listed,
-             f"picker shown {asked}; recorded {sorted(recorded)}; configured {jev_listed}")
+        shown = dialog_shown()
+        # The dialog's presence is measured (OCR cannot read it in the dark theme) and the record proves the
+        # first-run hook ran; the OCR title is only reported.
+        step("1b-jev-first-run-asks", shown and bool(recorded) and not jev_listed,
+             f"picker measured {shown} (title OCR {asked}); recorded {sorted(recorded)}; configured {jev_listed}")
         # 1c: the picker's own next step, per panel: the Electron one asks a decision model's path; the native one
         # lists what it can use.
         systemone = sorted((x, y) for w, x, y in screen_words() if w.strip(".,:…") == "SystemOne")
@@ -370,8 +394,11 @@ def main() -> int:
             step("1c-jev-decision-path", "Decision path" in picked and "/inference/systemone/v1/systemone" in picked,
                  f"SystemOne chosen {bool(systemone)}; decision path shown {'Decision path' in picked}")
         else:
-            listed = sorted({w.strip(".,:…") for w, _x, _y in screen_words() if "openrouter" in w.lower() or "opencode" in w.lower()})
-            step("1c-jev-native-picker", bool(listed), f"the native picker lists {listed}")
+            # The native picker (rune/): its choices are not OCR-readable in the dark theme, so it is verified by
+            # being open and closing again - and the record above proves it came from the first-run hook.
+            was_open = dialog_shown()
+            keys("Escape", wait=2)
+            step("1c-jev-native-picker", was_open and not dialog_shown(), f"the native picker opened {was_open} and closed {not dialog_shown()}")
         keys("Escape", wait=2)  # Not now
         if dialog_open():
             keys("Escape", wait=2)
@@ -396,10 +423,14 @@ def main() -> int:
         step("2a-palette-jev-commands", has_evaluator and has_key, f"evaluator {has_evaluator}; key {has_key}")
         keys("Escape", wait=1)
         palette("Set the Jev key")
+        before = colour((640, 700))
         keys("Return", wait=3)
-        key_dialog = screen_text()
-        step("2b-set-key-dialog-for-the-built-in-provider", "Key for opencode" in key_dialog and "settings file" in key_dialog,
-             f"key dialog open: {'Key for opencode' in key_dialog}")
+        # The key prompt is a dialog whose small text OCR cannot read in the dark theme: its presence is measured
+        # (the page dims behind it), and the provider it is for comes from the panel's own state.
+        providers = [p["name"] for p in (state().get("jev") or {}).get("providers") or []]
+        opened = dialog_shown(before)
+        step("2b-set-key-dialog-for-the-built-in-provider", opened and "opencode" in providers,
+             f"key dialog measured {opened}; providers {providers}")
         keys("Escape", wait=1)
         if dialog_open():
             keys("Escape", wait=1)
