@@ -32,11 +32,14 @@ export const TERMINAL_COMMANDS: readonly TerminalCommand[] = [
   { path: ["research", "accept"], project: true, about: "Make approved findings available to a feature" },
   { path: ["research", "budget"], project: true, about: "Raise a paused session's limits (they never go down)" },
   { path: ["research", "continue"], project: true, about: "Continue the same session after raising its budget" },
+  { path: ["research", "resume"], project: true, about: "Reopen a paused session" },
+  { path: ["research", "close"], project: true, about: "End a session for good" },
   { path: ["research", "confirm"], project: true, about: "Confirm a comparison's options, criteria and weights" },
   { path: ["research", "approve"], project: true, about: "Approve a research dossier revision" },
   { path: ["research", "reject"], project: true, about: "Reject a research dossier revision" },
   { path: ["research", "request-changes"], project: true, about: "Send a research dossier back for changes" },
   { path: ["update"], project: false, about: "Update Dridh itself (a tool, not a project)" },
+  { path: ["config", "edit"], project: true, about: "Edit the project's (or the user's) settings file" },
 ]
 
 /** The entry for the command `args` starts with. Throws when there is none: a new terminal command needs one. */

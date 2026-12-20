@@ -90,6 +90,8 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.Disposing.Connect(() => { ticking = false; if (tickTimer) clearInterval(tickTimer); });
     keepTicking();
 
+    // A long command's own progress line (Prepare search), shown while it runs: the panel re-renders on changed.Fire.
+    let panelWork = "";
     const toast = (title, description, variant) => Toast.Show({ title, description, variant: variant || "default" });
     const refuse = (title, error) => toast(title, [error.message, error.recovery].filter(Boolean).join(" "), "error");
 
@@ -115,10 +117,34 @@ module.exports = plugin.defineWindow((ctx) => {
             while ((at = buffer.indexOf("\n")) >= 0) {
                 const event = model.parseHelperLine(buffer.slice(0, at));
                 buffer = buffer.slice(at + 1);
-                if (event) deliver(event);
+                if (!event) continue;
+                if (event.event === "exit") {
+                    helperExit = event;
+                    if (hostExit) finish(helperExit);
+                    else finish(event);
+                    continue;
+                }
+                deliver(event);
             }
         });
-        child.Exited.Connect((exit) => deliver({ event: "exit", code: exit.code === undefined ? -1 : exit.code, stdout: "", tty: exit.error || "The confirmation helper stopped before Dridh answered." }));
+        // The host's Exited signal can arrive before the helper's own {"event":"exit",…} line (which has the output):
+        // the host's is used only if the helper's does not come within 2 s.
+        let hostExit = null;
+        let helperExit = null;
+        let exited = false;
+        let settle = null;
+        const finish = (event) => {
+            if (exited) return;
+            exited = true;
+            clearTimeout(settle);
+            deliver(event);
+        };
+        child.Exited.Connect((exit) => {
+            hostExit = { event: "exit", code: exit.code === undefined ? -1 : exit.code, stdout: "",
+                         tty: exit.error || "The confirmation helper stopped before Dridh answered." };
+            if (helperExit) finish(helperExit);
+            else settle = setTimeout(() => finish(hostExit), 2000);
+        });
         const next = () => new Promise((resolve) => (events.length ? resolve(events.shift()) : waiting.push(resolve)));
         let event = await next();
         if (event.event === "prompt") {
@@ -131,10 +157,28 @@ module.exports = plugin.defineWindow((ctx) => {
         const inTty = (event.tty || "").slice((event.tty || "").indexOf("{"), (event.tty || "").lastIndexOf("}") + 1);
         let reply = model.parseResult(event.stdout, "", event.code !== 0);
         if (!reply.ok && !reply.error.code && inTty) reply = model.parseResult(inTty, event.tty, true);
-        if (!reply.ok && !reply.error.code) reply = model.parseResult(event.stdout, event.tty, true);
+        if (!reply.ok && !reply.error.code) {  // the real error line of the terminal, never the generic fallback
+            const line = model.firstErrorLine(event.tty);
+            reply = line ? { ok: false, error: { message: line } } : model.parseResult(event.stdout, event.tty, true);
+        }
         if (!reply.ok) return refuse(`${title}: nothing was recorded`, reply.error), reply;
         await readerFor(project).refresh();
         return reply;
+    }
+
+    /** Prepare Dridh's SearXNG as an ordinary command: progress while it runs, then the CLI's own result or error. */
+    async function prepareSearch(project, command) {
+        panelWork = "Preparing search… (downloading the search image)";
+        changed.Fire();
+        try {
+            const reply = await run(project, command);
+            if (reply.ok) toast("Search is ready", String(reply.data.detail || reply.data.status || "Dridh's SearXNG is prepared.").slice(0, 180), "success");
+            else refuse("Prepare search", reply.error);
+        } finally {
+            panelWork = "";
+            changed.Fire();
+            await readerFor(project).refresh();
+        }
     }
 
     async function approveDocument(project, doc, noun) {
@@ -163,7 +207,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const options = saved.map((p) => ({ value: `use:${p.name}`, label: p.name, description: p.key_label || p.base_url || "" }));
         options.push({ value: "free", label: "Use OpenCode's free model (jev-1.13-free)", description: "No key. Requests go to opencode.ai once you choose this; nothing is sent before." });
         options.push({ value: "openrouter", label: "Use an OpenRouter free decision model", description: "Needs an OpenRouter key: set it after choosing (Set key…)." });
-        const picked = await Dialog.SelectAsync({ title: "Choose the Jev evaluator", body: "Jev advises at each checkpoint. It never approves anything.", options });
+        const picked = await Dialog.SelectAsync({ title: "Choose the Jev evaluator", body: "Set up Jev: it advises at each checkpoint and never approves anything. Pick what answers.", options });
         if (!picked) return;
         let name = picked.startsWith("use:") ? picked.slice(4) : undefined;
         if (picked === "free") {
@@ -183,6 +227,20 @@ module.exports = plugin.defineWindow((ctx) => {
         await readerFor(project).refresh();
     }
 
+    /** The first health check of a project sets Jev up from what already works (`dridh jev first-run`), once per
+     *  project in this app run: a provider that answers is saved and announced; when none does, the picker opens. */
+    const firstRunAsked = new Set();
+    function firstRunJev(project) {
+        if (!project || firstRunAsked.has(project)) return;
+        firstRunAsked.add(project);
+        run(project, ["jev", "first-run"]).then((reply) => {
+            if (!reply.ok) return;
+            if (reply.data.status === "set_up") toast("Jev is set up", String(reply.data.detail || "").slice(0, 160), "success");
+            else if (reply.data.status === "needs_choice") void chooseEvaluator(project);
+            return readerFor(project).refresh();
+        }).catch(() => undefined);
+    }
+
     // ---- views -------------------------------------------------------------------------------------------------
 
     const muted = (text, props) => ui.text(text, Object.assign({ size: 12, color: "text-weak" }, props || {}));
@@ -197,7 +255,8 @@ module.exports = plugin.defineWindow((ctx) => {
                 if (act.kind === "key") return setKey(project, act.provider);
                 if (act.kind === "check") return run(project, ["jev", "check"]).then((r) => { toast(r.ok ? `Check: ${model.checkWord(r.data)}` : "Check failed", r.ok ? model.checkMessage(r.data) : r.error.message, r.ok && r.data.ok ? "success" : "warning"); return readerFor(project).refresh(); });
                 if (act.kind === "setup") return chooseEvaluator(project);
-                if (act.kind === "workspace" || act.kind === "searxng") return decide(project, act.command, entry.action.label || "Fix it");
+                if (act.kind === "searxng") return prepareSearch(project, act.command);
+                if (act.kind === "workspace") return decide(project, act.command, entry.action.label || "Fix it");
                 return undefined;
             };
             rows.push(ui.row({ gap: 8, align: "center", w: "full" }, [
@@ -229,6 +288,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const feature = state.feature;
         nodes.push(ui.text("Dridh", { size: 12, weight: "semibold", color: "text-weak" }));
         nodes.push(ui.text(feature ? feature.name : "No feature yet", { size: 16, weight: "semibold" }));
+        if (panelWork) nodes.push(muted(panelWork));
         if (feature) nodes.push(muted(feature.stage_label));
         if (state.status) { nodes.push(ui.divider()); nodes.push(heading("Status")); nodes.push(...statusRows(project, state.status)); }
         if (state.human_action) {
@@ -302,17 +362,160 @@ module.exports = plugin.defineWindow((ctx) => {
         return ui.col({ w: "full", pad: 16, gap: 10 }, nodes);
     }
 
+    // ---- research: the list, and each session's detail page (the same payload as the terminal panel) -----------
+    const RESEARCH_TONE = { OPEN: "status-success", PAUSED: "status-warning", BRIEFING: "status-warning", IN_REVIEW: "status-warning",
+        APPROVED: "status-success", REJECTED: "status-danger", CLOSED: "status-muted" };
+    let openedResearch = null;  // the session whose detail page is shown (null: the list)
+    let researchView = null;    // its `dridh ui research-view` payload, or { error }
+
+    async function openResearch(project, session) {
+        openedResearch = session;
+        researchView = null;
+        changed.Fire();
+        const reply = await run(project, ["ui", "research-view", session]);
+        researchView = reply.ok ? reply.data : { error: reply.error.message };
+        changed.Fire();
+    }
+
+    function researchControls(project, view) {
+        const session = view.session_id;
+        const controls = Array.isArray(view.controls) ? view.controls : [];
+        const buttons = [];
+        const after = () => openResearch(project, session);
+        if (controls.includes("resume")) buttons.push(button("Resume", ctxHandler(() => decide(project, ["research", "resume", session], "Resume research").then(after)), { variant: "primary" }));
+        if (view.state === "PAUSED" || view.state === "OPEN") buttons.push(button("Continue", ctxHandler(() => decide(project, ["research", "continue", session], "Continue research").then(after))));
+        if (view.state !== "CLOSED") buttons.push(button("Raise budget…", ctxHandler(async () => {
+            const typed = await Dialog.PromptAsync({ title: `Raise ${session}'s token limit`,
+                body: "It keeps the budget it was created with (dridh.yaml only sets limits for new sessions). A whole number above the current one: it can never be lowered.",
+                placeholder: "8000000", confirmLabel: "Continue" });
+            const value = String(typed || "").replace(/[^0-9]/g, "");
+            if (!value) return;
+            await decide(project, ["research", "budget", session, "--max-total-tokens", value], "Raise the budget").then(after);
+        })));
+        if (view.state !== "CLOSED") buttons.push(button("Close…", ctxHandler(() => decide(project, ["research", "close", session], "Close research").then(() => { openedResearch = null; changed.Fire(); }))));
+        return buttons.length ? [ui.row({ gap: 6 }, buttons)] : [];
+    }
+
+    function researchDetail(project) {
+        const view = researchView;
+        const nodes = [button("← All research", ctxHandler(() => { openedResearch = null; changed.Fire(); }))];
+        if (!view) return ui.col({ w: "full", pad: 16, gap: 8 }, [...nodes, muted(`Opening ${openedResearch}…`)]);
+        if (view.error) {
+            return ui.col({ w: "full", pad: 16, gap: 8 }, [...nodes,
+                muted(`Dridh could not read ${openedResearch}: ${view.error}`),
+                button("Try again", ctxHandler(() => openResearch(project, openedResearch)))]);
+        }
+        nodes.push(ui.text(view.title || view.question || view.session_id, { size: 16, weight: "semibold" }));
+        nodes.push(ui.row({ gap: 8, align: "center", w: "full" }, [
+            ui.pill({ text: view.shown_as || view.state, tone: RESEARCH_TONE[view.state] || "status-warning" }),
+            muted([view.session_id, view.stage].filter(Boolean).join(" · ")),
+        ]));
+        for (const need of view.needs_you || []) nodes.push(ui.text(`⚠ ${need.title}${need.detail ? `: ${need.detail}` : ""}`, { size: 12 }));
+        if (view.next_action) nodes.push(muted(view.next_action));
+        const brief = view.brief;
+        if (brief) {  // the whole brief, always: it is what the person is agreeing (before anything is gathered)
+            nodes.push(ui.divider());
+            nodes.push(heading(`Brief, revision ${brief.revision}${view.state === "BRIEFING" ? " (waiting for you)" : ""}`));
+            if (brief.restated) nodes.push(ui.text(brief.restated, { size: 13 }));
+            for (const q of brief.questions || []) nodes.push(muted(`- ${q.text}`));
+            for (const s of brief.sources || []) nodes.push(muted(`- source ${s.kind}${s.name ? ` (${s.name})` : ""}: ${s.why || ""}`));
+            if ((brief.deliverables || []).length) nodes.push(muted(`- produces: ${brief.deliverables.join("; ")}`));
+            if (brief.scope && (brief.scope.out || []).length) nodes.push(muted(`- out of scope: ${brief.scope.out.join("; ")}`));
+            if (brief.method) nodes.push(muted(`- method: ${brief.method}`));
+        }
+        if ((view.progress || []).length) {
+            nodes.push(ui.divider());
+            nodes.push(heading("Sub-questions"));
+            for (const q of view.progress) nodes.push(ui.text(`${q.symbol || "·"} ${q.text}`, { size: 12 }), muted(`    ${q.state}${q.findings ? ` · ${q.findings} finding(s)` : ""}`));
+        }
+        if ((view.budget || []).length) {
+            nodes.push(ui.divider());
+            nodes.push(heading("Budget"));
+            for (const b of view.budget) {
+                nodes.push(ui.text(`${b.label}: ${b.used} of ${b.limit}${b.cache_reads ? ` · cache reads ${b.cache_reads} (not counted)` : ""}`, { size: 12, color: b.tone === "danger" || b.tone === "attention" ? `status-${b.tone === "danger" ? "danger" : "warning"}` : "text-weak" }));
+            }
+        }
+        const activity = (view.activity || []).slice(-5);
+        if (activity.length) {
+            nodes.push(ui.divider());
+            nodes.push(heading("Recent activity"));
+            for (const a of activity) nodes.push(muted(`${String(a.at).slice(11, 16)} ${a.text}`));
+        }
+        nodes.push(ui.divider());
+        nodes.push(...researchControls(project, view));
+        return ui.col({ w: "full", pad: 16, gap: 8 }, nodes);
+    }
+
     function researchList(project, snap) {
-        const sessions = (snap.state && snap.state.research && snap.state.research.sessions) || [];
+        if (openedResearch) return researchDetail(project);
+        const research = (snap.state && snap.state.research) || {};
+        const sessions = research.sessions || [];
         const nodes = [ui.text("Research", { size: 16, weight: "semibold" })];
-        if (!sessions.length) nodes.push(muted("No research yet. Ask the Research agent to start a session."));
+        if (research.error) {  // never "No research yet" when the read failed
+            nodes.push(muted(`Dridh could not read research: ${research.error}`));
+            nodes.push(button("Try again", ctxHandler(() => readerFor(project).refresh())));
+        } else if (!sessions.length) {
+            nodes.push(muted("No research yet. Ask the Research agent to start a session."));
+        }
         for (const r of sessions) {
             nodes.push(ui.col({ gap: 2, w: "full" }, [
-                ui.text(r.title || r.session_id, { size: 13, weight: "semibold" }),
+                ui.row({ gap: 8, align: "center", w: "full" }, [
+                    ui.text(r.title || r.session_id, { size: 13, weight: "semibold" }),
+                    ui.pill({ text: r.badge || r.shown_as || r.state, tone: RESEARCH_TONE[r.state] || "status-warning" }),
+                ]),
                 muted([r.session_id, r.state, r.shown_as].filter(Boolean).join(" · ")),
+                ...(r.next ? [muted(r.next)] : []),
+                ...(r.continue_requested ? [muted("The person asked to continue: the Coordinator hands it back.")] : []),
+                ui.row({ gap: 6 }, [button("Open", ctxHandler(() => openResearch(project, r.session_id)))]),
             ]));
         }
+        if (research.closed) {
+            nodes.push(ui.divider());
+            nodes.push(heading("Closed"));
+            const closed = research.closed;
+            nodes.push(ui.text(closed.title || closed.session_id, { size: 13, weight: "semibold" }));
+            nodes.push(muted([closed.session_id, closed.state, closed.shown_as].filter(Boolean).join(" · ")));
+            nodes.push(ui.row({ gap: 6 }, [button("Open", ctxHandler(() => openResearch(project, closed.session_id)))]));
+        }
         return ui.col({ w: "full", pad: 16, gap: 10 }, nodes);
+    }
+
+    // ---- settings (read-only) -------------------------------------------------------------------------------------
+    let settings = null;
+    let settingsLoading = false;
+
+    function settingsView(project) {
+        if (!settings && !settingsLoading) {  // loaded once, then shown from the cache
+            settingsLoading = true;
+            run(project, ["config", "show"]).then((reply) => {
+                settings = reply.ok ? reply.data : { error: reply.error.message };
+            }).finally(() => {
+                settingsLoading = false;
+                changed.Fire();
+            });
+        }
+        if (!settings) return ui.col({ w: "full", pad: 16, gap: 8 }, [ui.text("Settings", { size: 16, weight: "semibold" }), muted("Reading the settings…")]);
+        if (settings.error) return ui.col({ w: "full", pad: 16, gap: 8 }, [ui.text("Settings", { size: 16, weight: "semibold" }), muted(`Dridh could not read the settings: ${settings.error}`)]);
+        const nodes = [ui.text("Settings", { size: 16, weight: "semibold" }),
+            muted("Read-only here: each value, where it comes from and what it allows.")];
+        let group = "";
+        for (const value of settings.values || []) {
+            const top = String(value.key).split(".")[0];
+            if (top !== group) { group = top; nodes.push(ui.divider()); nodes.push(heading(top)); }
+            const range = [value.minimum !== undefined ? `>= ${value.minimum}` : "", value.maximum !== undefined ? `<= ${value.maximum}` : "",
+                value.enum ? `one of ${value.enum.join(", ")}` : ""].filter(Boolean).join(" ");
+            nodes.push(ui.row({ gap: 8, align: "center", w: "full" }, [
+                ui.text(String(value.key).slice(top.length + 1), { size: 12 }),
+                muted(String(value.value)),
+                ui.text(value.source, { size: 11, color: value.source === "project" ? "status-success" : value.source === "user" ? "status-warning" : "text-weak" }),
+                muted(range),
+            ]));
+        }
+        nodes.push(ui.divider());
+        nodes.push(muted(`Project file: ${settings.project_file} · user file: ${settings.user_file}`));
+        nodes.push(button("Edit…", ctxHandler(() => Toast.Show({ title: "Edit the settings",
+            description: `Open ${settings.project_file} in your editor: Dridh validates it when you save and keeps the previous file as .bak.` }))));
+        return ui.col({ w: "full", pad: 16, gap: 8 }, nodes);
     }
 
     function panel(build) {
@@ -320,6 +523,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const project = directoryOf(props && props.sessionId);
             if (!project) return ui.col({ w: "full", pad: 16 }, [muted("Open a session in a project to see Dridh.")]);
             const reader = readerFor(project);
+            firstRunJev(project);
             if (!reader.snapshot().at && !reader.stats.stateReads) void reader.refresh();
             currentView = view;
             const snap = reader.snapshot();
@@ -329,10 +533,35 @@ module.exports = plugin.defineWindow((ctx) => {
 
     ctx.AddPanel({ id: "main", title: "Dridh", description: "The feature's progress, documents, status and evaluator", icon: "checklist", first: true, render: panel(overview) });
     ctx.AddPanel({ id: "research", title: "Dridh - Research", description: "Research sessions and their findings", icon: "search", render: panel(researchList) });
+    ctx.AddPanel({ id: "settings", title: "Dridh - Settings", description: "Every setting in force, read-only", icon: "settings", render: panel(settingsView) });
 
     const withProject = (fn) => () => { const project = directoryOf(); if (project) return fn(project); toast("Open a session in a project first."); return undefined; };
     ctx.AddCommand({ id: "open", title: "Dridh: Open panel", description: "Show the feature's progress and status", keywords: "dridh status", slash: { name: "dridh" }, run: () => Layout.TogglePanel("main") });
     ctx.AddCommand({ id: "research", title: "Dridh: Open research", description: "Research sessions", keywords: "dridh research", run: () => Layout.TogglePanel("research") });
+    ctx.AddCommand({ id: "update", title: "Dridh: Update", description: "Update Dridh, then /reload to use the new plugin",
+        keywords: "dridh update upgrade",
+        run: async () => {
+            const project = directoryOf() || ".";
+            const reply = await run(project, ["update"], { noProject: true });
+            if (reply.ok) toast("Dridh updated", "/reload (or restart OpenCode) to use the new plugin.", "success");
+            else refuse("Update", reply.error);
+        } });
+    ctx.AddCommand({ id: "research-budget", title: "Dridh: Research budget…", description: "Raise a session's limits (a person's decision)",
+        keywords: "dridh research budget limit",
+        run: withProject(async (project) => {
+            const reply = await run(project, ["ui", "state"]);
+            const sessions = reply.ok ? ((reply.data.research || {}).sessions || []) : [];
+            const target = sessions.find((s) => s.state === "PAUSED") || sessions[0];
+            if (!target) return toast("No research session", "Start research first.", "default");
+            const typed = await Dialog.PromptAsync({ title: `Raise ${target.session_id}'s token limit`,
+                body: "It keeps the budget it was created with (dridh.yaml only sets limits for new sessions). A whole number above the current one.",
+                placeholder: "8000000", confirmLabel: "Continue" });
+            const value = String(typed || "").replace(/[^0-9]/g, "");
+            if (!value) return;
+            await decide(project, ["research", "budget", target.session_id, "--max-total-tokens", value], "Raise the budget");
+        }) });
+    ctx.AddCommand({ id: "settings", title: "Dridh: Settings", description: "Every setting in force, read-only",
+        keywords: "dridh config settings", run: () => Layout.TogglePanel("settings") });
     ctx.AddCommand({ id: "evaluator", title: "Dridh: Choose the Jev evaluator", description: "Pick which provider Jev uses", keywords: "dridh jev evaluator provider", run: withProject(chooseEvaluator) });
     ctx.AddCommand({
         id: "key", title: "Dridh: Set the Jev key", description: "Save a provider key (never shown)", keywords: "dridh jev key",

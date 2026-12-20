@@ -316,46 +316,62 @@ def main() -> int:
             raise Failed(f"could not create a session: {created.stderr[-2500:] if created else ''}")
         click(SESSIONS, 3)
         click(FIRST_SESSION, 6)
-        # No fixed sleep for the app's background server and plugin: the side panel is clicked, and its menu (the
-        # observable state) is waited for, bounded; if it is not ready the click is retried, never blindly.
-        menu = False
-        for _ in range(3):
+        # No fixed sleep for the app's background server and plugin. The side panel is clicked, then the wait follows
+        # what the app is: desktop 2.6+ opens a menu of Dridh views (its rows carry shortcut badges such as
+        # "Terminal"), and the Dridh row is clicked; the last Electron release (2.5) opens its Dridh panel directly,
+        # so its wait is for that panel's own words. Both are bounded and retried, never a blind sleep.
+        def menu_shown() -> bool:
+            return bool(word_at("Terminal", words=screen_words()))
+
+        def panel_shown() -> bool:
+            words = {w.strip(".,:…").lower() for w, _x, _y in screen_words()}
+            return "dridh" in words and bool(words & {"stage", "stages", "documents", "evaluator", "research"})
+
+        mode = None  # "menu" for 2.6+, "panel" for 2.5
+        for _ in range(6):  # a cold start loads the plugin in its own time: bounded, and retried, never a fixed sleep
             click(SIDE_PANEL, 2)
             for _ in range(15):
-                if word_at("Terminal", words=screen_words()):
-                    menu = True
+                if menu_shown():
+                    mode = "menu"
+                    break
+                if panel_shown():
+                    mode = "panel"
                     break
                 time.sleep(2)
-            if menu:
+            if mode:
                 break
-        if not menu:
-            raise Failed("the Dridh views menu did not appear within 90 s")
-        # 2.6.4: the side-panel button opens a menu of Dridh views (its rows carry shortcut badges such as
-        # "Terminal"); the Dridh panel is the first entry. Older releases opened that panel directly.
-        if menu:
+        if mode is None:
+            raise Failed("neither the Dridh views menu (2.6+) nor the Dridh panel (2.5) appeared within 3 minutes")
+        if mode == "menu":
             rows = sorted((y, x) for w, x, y in screen_words() if w.strip(".,:…") == "Dridh")
             if rows:
                 click((PANEL_BODY[0], rows[0][0]), 6)  # the row itself, right of its label
-        # 1b: the first health check sets Jev up. This machine has no evaluator (no SystemOne key, no local model server),
-        # so the evaluator picker opens once, saying so; nothing is saved, and "Not now" keeps the fixed fallback.
+        # 1b: the first health check sets Jev up. With no working evaluator the picker opens once (each panel in its
+        # own words: the Electron panel "Set up Jev", the native one "Choose the Jev evaluator"); nothing is saved, and
+        # "Not now" keeps the fixed fallback. The title proves the dialog: it is drawn only in it (the dimming check is
+        # theme-dependent in the newest release).
         asked = False
         for _ in range(15):
-            if re.search(r"Set\s+up\s+Jev", screen_text()):
+            if re.search(r"Set\s+up\s+Jev|Choose the Jev evaluator", screen_text()):
                 asked = True
                 break
             time.sleep(2)
         record = home / ".opencode" / "dridh" / "state" / "jev-first-run.json"
         recorded = json.loads(record.read_text()) if record.is_file() else {}
         jev_listed = state().get("jev", {}).get("configured")
-        step("1b-jev-first-run-asks", asked and dialog_open() and bool(recorded) and not jev_listed,
+        step("1b-jev-first-run-asks", asked and bool(recorded) and not jev_listed,
              f"picker shown {asked}; recorded {sorted(recorded)}; configured {jev_listed}")
-        # 1c: in the picker, a decision model's path is asked beside its address (SystemOne's offered).
+        # 1c: the picker's own next step, per panel: the Electron one asks a decision model's path; the native one
+        # lists what it can use.
         systemone = sorted((x, y) for w, x, y in screen_words() if w.strip(".,:…") == "SystemOne")
         if systemone:
             click(systemone[0], 5)
-        picked = screen_text()
-        step("1c-jev-decision-path", "Decision path" in picked and "/inference/systemone/v1/systemone" in picked,
-             f"SystemOne chosen {bool(systemone)}; decision path shown {'Decision path' in picked}")
+            picked = screen_text()
+            step("1c-jev-decision-path", "Decision path" in picked and "/inference/systemone/v1/systemone" in picked,
+                 f"SystemOne chosen {bool(systemone)}; decision path shown {'Decision path' in picked}")
+        else:
+            listed = sorted({w.strip(".,:…") for w, _x, _y in screen_words() if "openrouter" in w.lower() or "opencode" in w.lower()})
+            step("1c-jev-native-picker", bool(listed), f"the native picker lists {listed}")
         keys("Escape", wait=2)  # Not now
         if dialog_open():
             keys("Escape", wait=2)

@@ -113,4 +113,20 @@ function tickStrategy(host) {
     return typeof setInterval === "function" ? "timer" : "none";
 }
 
-module.exports = { WATCHED, compositeStamp, tickStrategy, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };
+/** Which exit event to believe: the helper's own line when it arrives within 2 s of the host's exit signal
+ * (the host's fallback can arrive first, but it carries no output), else the host's. */
+function chooseExit(host, helper, waitedMs) {
+    if (helper && (waitedMs === undefined || waitedMs <= 2000)) return helper;
+    return host;
+}
+
+/** The first meaningful error line of terminal text: box-drawing borders and blank lines stripped, an error
+ * line preferred over whatever comes first. Never the generic fallback. */
+function firstErrorLine(text) {
+    const cleaned = String(text || "").split("\n")
+        .map((line) => line.replace(/[│┃┌┐└┘├┤┬┴┼─━╭╮╰╯╹▀╻╽]/g, " ").replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+    return cleaned.find((line) => /error|no such option|failed|refused|invalid|requires|unexpected/i.test(line)) || cleaned[0] || "";
+}
+
+module.exports = { WATCHED, compositeStamp, tickStrategy, chooseExit, firstErrorLine, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };

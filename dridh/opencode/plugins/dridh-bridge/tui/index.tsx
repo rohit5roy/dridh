@@ -1042,7 +1042,7 @@ export default Plugin.define({
 
     // ------------------------------------------------------------------ where a view opens
 
-    type View = { name: "overview" | "document" | "checklist" | "lot" | "metrics" | "coverage" | "files" | "research" | "status"; data?: Record<string, any> }
+    type View = { name: "overview" | "document" | "checklist" | "lot" | "metrics" | "coverage" | "files" | "research" | "status" | "config"; data?: Record<string, any> }
     const [panelView, setPanelView] = createSignal<View>({ name: "overview" })
 
     /**
@@ -1389,6 +1389,44 @@ export default Plugin.define({
           <Show when={!statusAttention(payload()).length}>
             <text fg={c.muted}>Nothing needs attention. Each action hands the decision to Dridh; nothing changes without you.</text>
           </Show>
+        </box>
+      )
+    }
+
+    /** The settings in force, read-only, from `dridh config show`: each value, its source and allowed range, grouped by
+     *  section; e edits the file on the terminal (the panels never write it). */
+    function ConfigBody(props: { active: () => boolean }) {
+      const [data, setData] = createSignal<Json>()
+      const [problem, setProblem] = createSignal<string>()
+      const load = () => dridhJson(["config", "show"], root()).then((v: Json) => { setData(v); setProblem(undefined) })
+        .catch((e) => setProblem((e as Error).message))
+      void load()
+      useKeyboard((key) => { if (props.active() && key.name === "e") void onTerminal("Edit the settings", ["The file opens in your editor; Dridh validates it when you save and keeps the previous one as .bak."], ["config", "edit"]) })
+      const grouped = createMemo(() => {
+        const out = new Map<string, Json[]>()
+        for (const value of data()?.values ?? []) {
+          const group = String(value.key).split(".")[0]
+          out.set(group, [...(out.get(group) ?? []), value])
+        }
+        return [...out.entries()]
+      })
+      const range = (v: Json) => [v.minimum !== undefined ? `>= ${v.minimum}` : "", v.maximum !== undefined ? `<= ${v.maximum}` : "", v.enum ? `one of ${v.enum.join(", ")}` : ""].filter(Boolean).join(" ")
+      return (
+        <box flexDirection="column" gap={1}>
+          <Show when={problem()}><text fg={c.bad}>{problem()}</text></Show>
+          <For each={grouped()}>{(group: [string, Json[]]) => (
+            <box flexDirection="column">
+              <text fg={c.heading}>{group[0]}</text>
+              <For each={group[1]}>{(v: Json) => (
+                <text><span style={{ fg: c.text }}>{`  ${String(v.key).slice(group[0].length + 1).padEnd(28)}`}</span>
+                  <span style={{ fg: c.accent }}>{String(v.value).slice(0, 40).padEnd(42)}</span>
+                  <span style={{ fg: v.source === "project" ? c.ok : v.source === "user" ? c.warn : c.muted }}>{v.source.padEnd(9)}</span>
+                  <span style={{ fg: c.dim }}>{range(v)}</span></text>
+              )}</For>
+            </box>
+          )}</For>
+          <text fg={c.muted}>{`Project file: ${data()?.project_file ?? "?"} · user file: ${data()?.user_file ?? "?"}`}</text>
+          <text fg={c.muted}>Read-only here: e edits the file on the terminal, and Dridh validates it on save.</text>
         </box>
       )
     }
@@ -2495,6 +2533,8 @@ export default Plugin.define({
                 </box>
                 <Show when={panelView().name === "overview"}><OverviewBody active={active} narrow={input.width < 110} /></Show>
                 <Show when={panelView().name === "status"}><StatusBody active={active} /></Show>
+
+                <Show when={panelView().name === "config"}><ConfigBody active={active} /></Show>
                 <Show when={panelView().name === "checklist"}><ChecklistBody stage={panelView().data?.stage} active={active} /></Show>
                 <Show when={panelView().name === "metrics"}><MetricsBody active={active} /></Show>
                 <Show when={panelView().name === "coverage"}><CoverageBody active={active} narrow={input.width < 110} /></Show>
@@ -2540,6 +2580,7 @@ export default Plugin.define({
     const always = () => true
     ctx.ui.router.register({ name: "overview", render: () => <Page title="overview"><OverviewBody active={always} /></Page> })
     ctx.ui.router.register({ name: "status", render: () => <Page title="status"><StatusBody active={always} /></Page> })
+    ctx.ui.router.register({ name: "config", render: () => <Page title="config"><ConfigBody active={always} /></Page> })
     ctx.ui.router.register({ name: "checklist", render: (input) => <Page title="checklist"><ChecklistBody stage={input.data?.stage} active={always} /></Page> })
     ctx.ui.router.register({ name: "document", render: (input) => <Page title="document"><DocumentBody stage={input.data?.stage ?? "use_cases"} active={always} width={() => (ctx.renderer.width ?? 160) - 4} /></Page> })
     ctx.ui.router.register({ name: "lot", render: (input) => <Page title="execution"><LotBody run={input.data?.run} lot={input.data?.lot} active={always} /></Page> })
@@ -2594,6 +2635,8 @@ export default Plugin.define({
         { id: "dridh.approve", title: "Dridh: approve the document under review", group: "Dridh", palette: true, slash: { name: "dridh-approve" }, run: () => void approveDocument() },
         { id: "dridh.lot", title: "Dridh: execution lot review", group: "Dridh", palette: true, slash: { name: "dridh-lot" }, run: () => openLot() },
         // alt+s works wherever the keyboard is (the panel does not always keep focus), and never types a letter.
+        { id: "dridh.config", title: "Dridh: settings", description: "Every setting in force, where it comes from and what it allows (read-only; e edits the file)",
+          group: "Dridh", palette: true, slash: { name: "dridh-config" }, run: () => show({ name: "config" }) },
         { id: "dridh.status", title: "Dridh: status", description: "Jev, Search, Browse, Docker and Workspace, with each reason and fix",
           group: "Dridh", palette: true, bind: "alt+s", slash: { name: "dridh-status" }, run: () => show({ name: "status" }) },
         { id: "dridh.research.this", title: "Dridh: start research on this", description: "Research the last message that asked for it (you agree the brief next)",

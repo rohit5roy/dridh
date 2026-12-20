@@ -100,3 +100,19 @@ test("the tick loop uses the host's scheduler when it has one, a timer otherwise
   assert.equal(model.tickStrategy({ task: { spawn() {} } }), "timer")  // no wait: not usable
   assert.equal(model.tickStrategy(undefined), "timer")
 })
+
+
+test("the helper's own exit line wins over the host's fallback when it arrives in time", () => {
+  const host = { event: "exit", code: 2, stdout: "", tty: "The confirmation helper stopped before Dridh answered." }
+  const helper = { event: "exit", code: 2, stdout: '{"ok":false,"error":{"code":"VALIDATION_FAILED","message":"No such option: --project"}}', tty: "" }
+  assert.equal(model.chooseExit(host, helper, 300), helper)   // the real error, 300 ms later
+  assert.equal(model.chooseExit(host, helper, 5000), host)     // too late: the host's is what there is
+  assert.equal(model.chooseExit(host, null, 100), host)
+})
+
+test("the first meaningful error line is read from terminal text, borders and all", () => {
+  const tty = "╭──────────────────────────╮\n│ Error (INVALID_TRANSITION): Only a paused session can be resumed. │\n│   - RS-002 is OPEN          │\n╰──────────────────────────╯"
+  assert.match(model.firstErrorLine(tty), /^Error \(INVALID_TRANSITION\): Only a paused session can be resumed\./)
+  assert.equal(model.firstErrorLine("\n\n│ No such option: --project │\n"), "No such option: --project")
+  assert.equal(model.firstErrorLine(""), "")
+})
