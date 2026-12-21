@@ -19,6 +19,7 @@ async function started() {
   const toolHooks = new Map()
   const sessionHooks = new Map()
   const ctx = {
+    app: { version: "2.6.4" },
     location: { directory: mkdtempSync(join(tmpdir(), "dridh-code-search-")) },
     tool: {
       transform: async (build) => {
@@ -27,7 +28,9 @@ async function started() {
       },
       hook: async (name, fn) => { toolHooks.set(name, fn); return { dispose: async () => {} } },
     },
-    session: { hook: async (name, fn) => { sessionHooks.set(name, fn); return { dispose: async () => {} } } },
+    session: { hook: async (name, fn) => { sessionHooks.set(name, fn); return { dispose: async () => {} } },
+      form: { create: async () => ({ id: "frm_test" }), list: async () => [], get: async () => ({}) } },
+    permission: { hook: async () => ({ dispose: async () => {} }) },
     event: { subscribe: () => ({ async *[Symbol.asyncIterator]() {} }) },
   }
   const stop = await plugin.default.setup(ctx)
@@ -193,4 +196,17 @@ test("MCP tools are told apart from OpenCode's and Dridh's own, and a captured r
   assert.equal(resultText({ output: { title: "x" } }), '{"title":"x"}')
   assert.deepEqual(appendNote({ content: "page" }, " [EV-001]"), { content: "page [EV-001]" })
   assert.equal(appendNote({ content: [{ type: "text", text: "page" }] }, " [EV-001]").content.at(-1).text, " [EV-001]")
+})
+
+
+test("an OpenCode older than 2.6 is refused at startup, with what to do", async () => {
+  const previous = process.env.DRIDH_BIN
+  process.env.DRIDH_BIN = join(pluginRoot, "tests", "fake-bridge.mjs")
+  const ctx = { app: { version: "2.5.1" }, location: { directory: mkdtempSync(join(tmpdir(), "dridh-old-")) },
+    tool: { transform: async () => ({ dispose: async () => {} }), hook: async () => ({ dispose: async () => {} }) },
+    session: { hook: async () => ({ dispose: async () => {} }), form: {} },
+    permission: { hook: async () => ({ dispose: async () => {} }) },
+    event: { subscribe: () => ({ async *[Symbol.asyncIterator]() {} }) } }
+  await assert.rejects(plugin.default.setup(ctx), /Update OpenCode to 2\.6 or later \(this is 2\.5\.1\)/)
+  if (previous === undefined) delete process.env.DRIDH_BIN; else process.env.DRIDH_BIN = previous
 })

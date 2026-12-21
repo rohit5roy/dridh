@@ -22,7 +22,10 @@ def test_the_rune_reader_watches_the_layouts_own_database_paths(tmp_path: Path) 
     assert watched["stamp"].endswith("/" + STAMP_FILE)
 
 
-def test_the_terminal_and_electron_readers_use_the_same_paths() -> None:
-    for relative in ("tui/index.tsx", "gui/src/main.ts"):
-        text = (PLUGIN / relative).read_text(encoding="utf-8")
-        assert 'join(dir, "state", "dridh.sqlite")' in text and 'join(dir, "state", "dridh.sqlite-wal")' in text, relative
+def test_the_terminal_and_native_readers_use_the_same_paths() -> None:
+    """The terminal panel builds them with join(dir, …), the native one lists them relative to the project: both
+    must name the same files (the database and its WAL), or one panel would watch something else."""
+    tui = (PLUGIN / "tui/index.tsx").read_text(encoding="utf-8")
+    native = (PLUGIN / "rune/model.js").read_text(encoding="utf-8")
+    for name in ("dridh.sqlite", "dridh.sqlite-wal"):
+        assert name in tui and name in native, name

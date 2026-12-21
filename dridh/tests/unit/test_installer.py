@@ -72,17 +72,18 @@ def test_fresh_install_creates_managed_layout(tmp_path: Path, sources) -> None:
     assert current["default_agent"] is None
 
 
-def test_terminal_and_desktop_parts_are_installed_with_the_plugin(tmp_path: Path, sources) -> None:
+def test_terminal_and_native_desktop_parts_are_installed_with_the_plugin(tmp_path: Path, sources) -> None:
     plugin = sources[0]
     (plugin / "tui").mkdir()
     (plugin / "tui" / "index.tsx").write_text("export default {}\n")
-    (plugin / "gui").mkdir()
-    (plugin / "gui" / "gui-experimental.cjs").write_text("module.exports = {}\n")
+    (plugin / "rune").mkdir(exist_ok=True)
+    (plugin / "rune" / "plugin.toml").write_text('id = "dridh"\n')
     config = tmp_path / "cfg"
     apply_install(install(config, sources)[1])
     installed = config / "dridh" / "plugin" / "dridh-bridge"
     assert (installed / "tui" / "index.tsx").is_file()
-    assert (installed / "gui" / "gui-experimental.cjs").read_text() == "module.exports = {}\n"
+    assert (installed / "rune" / "plugin.toml").is_file()
+    assert json.loads((installed / "package.json").read_text())["exports"]["./gui-experimental"] == "./rune/plugin.toml"
 
 
 def test_nested_worker_profiles_are_installed_and_idempotent(tmp_path: Path, sources) -> None:

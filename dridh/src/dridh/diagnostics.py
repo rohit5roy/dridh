@@ -74,7 +74,7 @@ def _first_line(text: str) -> str:
     return ""
 
 
-OPENCODE_MINIMUM = (2, 2, 5)  # oldest supported OpenCode V2 release; CI tests it and the newest release
+OPENCODE_MINIMUM = (2, 6, 0)  # oldest supported OpenCode V2 release; CI tests the newest 2.6.x release
 
 
 def _version_tuple(text: str) -> tuple[int, ...] | None:
@@ -98,7 +98,7 @@ def check_opencode(env: Mapping[str, str], run: Runner) -> Check:
     minimum = ".".join(map(str, OPENCODE_MINIMUM))
     if found < OPENCODE_MINIMUM:
         return Check("opencode", "OpenCode V2 CLI", FAIL, f"{executable} is {version}; Dridh needs OpenCode {minimum} or later.",
-                     f"Upgrade OpenCode: npm install -g @opencode/cli@latest (any V2 release from {minimum} on).")
+                     "Update OpenCode to 2.6 or later: npm install -g @opencode/cli@latest")
     return Check("opencode", "OpenCode V2 CLI", PASS, f"{executable} ({version})")
 
 

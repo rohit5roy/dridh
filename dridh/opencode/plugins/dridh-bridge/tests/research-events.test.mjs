@@ -60,7 +60,7 @@ test("after a re-subscription the next event starts a new continuous run", () =>
 test("the idle observation contract classifies each case exactly", () => {
   const r = new ResearchEvents()
   const info = (time) => ({ id: "A", time })
-  const ok = (time, version = "2.4.4") => ({ ok: true, version, info: info(time) })
+  const ok = (time, version = "2.6.4") => ({ ok: true, version, info: info(time) })
   assert.deepEqual(r.classify("A", ok({ created: 1, updated: 2 })), { state: "unset" })
   assert.deepEqual(r.classify("A", ok({ created: 1, updated: 2, idle: 500 })), { state: "value", value: 500 })
   // a value seen before, idle now absent: contradicts the schema, never a reset to unset
@@ -71,14 +71,15 @@ test("the idle observation contract classifies each case exactly", () => {
   assert.deepEqual(fresh.classify("B", ok({ created: 1, updated: 2, idle: "yesterday" })), { state: "unavailable" })
   assert.deepEqual(fresh.classify("B", ok({ created: 1, updated: 2, idle: 1.5 })), { state: "unavailable" })
   assert.deepEqual(fresh.classify("B", { ok: false }), { state: "unavailable" })
-  assert.deepEqual(fresh.classify("B", { ok: true, version: "2.4.4", info: { id: "B" } }), { state: "unavailable" })
-  assert.deepEqual(fresh.classify("B", { ok: true, version: "2.4.4", info: "nonsense" }), { state: "unavailable" })
+  assert.deepEqual(fresh.classify("B", { ok: true, version: "2.6.4", info: { id: "B" } }), { state: "unavailable" })
+  assert.deepEqual(fresh.classify("B", { ok: true, version: "2.6.4", info: "nonsense" }), { state: "unavailable" })
 })
 
 test("supported OpenCode versions and growing re-subscription delays", () => {
-  assert.equal(supported("2.2.5"), true)
-  assert.equal(supported("2.4.4"), true)
-  assert.equal(supported("2.2.4"), false)
+  assert.equal(supported("2.6.0"), true)
+  assert.equal(supported("2.6.4"), true)
+  assert.equal(supported("2.5.9"), false)  // OpenCode 2.6 or later
+  assert.equal(supported("2.2.5"), false)
   assert.equal(supported(undefined), false)
   assert.deepEqual([0, 1, 2, 3, 10].map(backoff), [1000, 2000, 4000, 8000, 60000])
 })

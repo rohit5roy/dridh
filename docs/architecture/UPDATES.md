@@ -1,5 +1,10 @@
 # Updates
 
+> **Breaking change (0.19):** Dridh now needs **OpenCode 2.6 or later**. The Electron desktop panel (OpenCode 2.5 and
+> older) was removed; the native desktop panel (`rune/`) is the desktop one. `dridh install`, the plugin's startup,
+> `dridh health` and `dridh doctor` refuse an older OpenCode with "Update OpenCode to 2.6 or later".
+
+
 Dridh keeps itself up to date. An update that cannot break anything installs by itself, including one that upgrades
 your projects' database (after a verified backup); one that would stop your current projects from opening waits for
 you.

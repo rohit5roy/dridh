@@ -3,7 +3,7 @@
 **Path:** `dridh/opencode/plugins/dridh-bridge/`  
 **Plugin ID:** `dridh.bridge`  
 **Tools:** `dridh_bridge` (Code Mode: `tools.dridh.bridge`) and `dridh_code`, the read-only code search  
-**SDK:** `@opencode/plugin` is lock-pinned for the shipped build; runs on OpenCode 2.2.5 or later. CI always tests the newest OpenCode release (CLI, plugin SDK and desktop app, resolved when a job runs) plus the oldest supported, 2.2.6 and 2.2.5. Node 24 is required to build and test it.
+**SDK:** `@opencode/plugin` is lock-pinned for the shipped build; runs on OpenCode 2.6 or later. CI always tests the newest OpenCode release (CLI, plugin SDK and desktop app, resolved when a job runs) plus the oldest supported, 2.2.6 and 2.2.5. Node 24 is required to build and test it.
 
 The plugin is the OpenCode side of Dridh. It registers a tool that forwards calls to the Python runtime through the [bridge protocol](BRIDGE-PROTOCOL.md), a read-only code search tool, a terminal UI (TUI) that shows the state of a Dridh feature inside OpenCode, and the same for the OpenCode desktop app.
 
@@ -114,11 +114,10 @@ modified, and the terminal UI is unchanged: the server, terminal and desktop par
 `init.js` and its modules in plain CommonJS JavaScript, no build step) that draws the panel with the app's own UI nodes
 and runs `dridh ... --json` through the app's Process service (the one capability it asks for, shown in the app's
 "Enable plugin" prompt). `model.js` and `reader.js` are its pure logic (tested with node's test runner); `helper.js` is
-generated from `gui/src/confirm.py` by `scripts/sync-helper.mjs`, so typed confirmations work the same way. The
-installer ships both parts and points `./gui-experimental` at `./rune/plugin.toml` for OpenCode 2.6 or later (or when
-OpenCode is not found) and at the bundle for 2.5 and earlier; `DRIDH_DESKTOP_PLUGIN=rune|electron` decides explicitly. It
-also writes `rune/dridh-bin.json` with the `dridh` command's absolute path, because the app's scripts cannot read the
-extensionless `dridh-bin` file.
+the pty helper that relays Dridh's one question, so the person's answer reaches the CLI unchanged. The installer ships
+the TUI and native parts and points `./gui-experimental` at `./rune/plugin.toml` (OpenCode 2.6 or later, the only
+supported versions). It also writes `rune/dridh-bin.json` with the `dridh` command's absolute path, because the app's
+scripts cannot read the extensionless `dridh-bin` file.
 
 - **Side panel.** Projects with a Dridh workspace get a pinned *Dridh* tab in each session's side panel (the palette
   command *Dridh: Open panel* opens it anywhere). The overview shows the feature, a stage track, the next step ("Your
@@ -244,6 +243,4 @@ Where the panel gets its keys differs per host, and only one of them has a gap:
   `ui.surface({ captureKeys: true })`. Dridh's panel does not, so ordinary typing goes to the composer and there is
   nothing to fix. Its dialogs are the host's (`Dialog.PromptAsync`, `Dialog.SelectAsync`), and `focusReturn` on the
   dialog's root frame returns focus to the trigger when they close.
-- **Desktop app, Electron panel (`gui/`, OpenCode up to 2.5):** a DOM sidebar; typing in the composer is unaffected.
-
 The retries in the desktop smoke are for OCR and click timing, not swallowed keystrokes.

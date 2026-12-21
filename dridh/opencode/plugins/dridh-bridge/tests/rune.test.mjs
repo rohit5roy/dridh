@@ -58,11 +58,6 @@ test("the reader backs off after a failure", async () => {
   assert.equal(reader.snapshot().state, 1)
 })
 
-test("the pty helper is the one the 2.5 desktop plugin ships", () => {
-  const source = readFileSync(new URL("../gui/src/confirm.py", import.meta.url), "utf8")
-  assert.equal(helper.SOURCE, source)
-})
-
 test("the plugin folder declares what it needs and nothing else", () => {
   const toml = readFileSync(new URL("../rune/plugin.toml", import.meta.url), "utf8")
   assert.match(toml, /capabilities = \["process"\]/)

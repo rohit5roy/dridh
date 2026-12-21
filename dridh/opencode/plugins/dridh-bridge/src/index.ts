@@ -28,7 +28,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { RELOAD_NEEDED, codeChanged, registryFor, reloadScope, type Registry } from "./reload-scope.js"
-import { ResearchEvents, subscriptionLoop } from "./research-events.js"
+import { MIN_SUPPORTED_OPENCODE, ResearchEvents, subscriptionLoop, supported } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
@@ -163,6 +163,11 @@ export function startUpdateCheck(executable: string, env: NodeJS.ProcessEnv = pr
 export default Plugin.define({
   id: "dridh.bridge",
   async setup(ctx) {
+    // OpenCode 2.6 or later: the form API and the permission domain this plugin uses exist from 2.6, and so does
+    // the native desktop panel. An older host is refused clearly instead of half-working.
+    if (!supported(ctx.app.version)) {
+      throw new Error(`Update OpenCode to ${MIN_SUPPORTED_OPENCODE.split(".").slice(0, 2).join(".")} or later (this is ${ctx.app.version || "an unknown version"}).`)
+    }
     // The form handler's secret: regenerated every start, kept in memory, and given to the bridge process over
     // stdin (one call), never in the environment or on a command line, so it is not in `ps` or /proc/environ.
     const formSecret = randomBytes(32).toString("hex")
@@ -506,16 +511,13 @@ export default Plugin.define({
         if (reply?.allowed !== true) throw new Error(modelRefusal(model, reply?.message))
       }),
       // Agents may never read or edit the form handler's secret or Dridh's state database (agent-guard.ts): denied
-      // for every tool, on any path at or under them, whatever the tool is. A server without the permission domain
-      // (older OpenCode) skips it: the tools are still refused by name, and decisions fall back to the panels and CLI.
-      ...(ctx.permission && typeof ctx.permission.hook === "function"
-        ? [await ctx.permission.hook("evaluate", (evaluation) => {
-            if (protects(evaluation.action, evaluation.resources, workspaceRoot(ctx), homedir())) {
-              evaluation.effect = "deny"
-              evaluation.message = PROTECTED_REASON
-            }
-          })]
-        : []),
+      // for every tool, on any path at or under them, whatever the tool is.
+      await ctx.permission.hook("evaluate", (evaluation) => {
+        if (protects(evaluation.action, evaluation.resources, workspaceRoot(ctx), homedir())) {
+          evaluation.effect = "deny"
+          evaluation.message = PROTECTED_REASON
+        }
+      }),
       await ctx.session.hook("context", async (input) => {
         if (!isDridh(input.agent)) return
         markDridh(input.sessionID, input.agent)
@@ -613,20 +615,16 @@ export default Plugin.define({
     const RECORDED_EVENTS = ["session.execution.started", "session.execution.succeeded", "session.execution.failed",
       "session.execution.interrupted", "session.idle", "session.compaction.started", "session.compaction.ended",
       "session.compaction.failed"] as const
-    // ---- decision forms (OpenCode 2.6+ only) -------------------------------------------------------------------
+    // ---- decision forms ----------------------------------------------------------------------------------------
     // Dridh posts a form for each pending decision itself - no agent has to remember to ask - and records the
-    // person's answer when they submit it. Without ctx.session.form (the oldest supported servers, 2.2.5/2.2.6),
-    // the panels and the CLI [y/N] decide instead, and the panel says so.
-    type FormApi = { create: (input: never) => Promise<unknown>; list: (input: never) => Promise<unknown>; get: (input: never) => Promise<unknown> }
-    const formApi = (ctx.session as unknown as { form?: Partial<FormApi> }).form
-    const canForm = Boolean(formApi && typeof formApi.create === "function" && typeof formApi.list === "function" && typeof formApi.get === "function")
-    const forms = canForm ? (formApi as FormApi) : undefined
+    // person's answer when they submit it. Forms are the decision path everywhere (OpenCode 2.6+); the CLI keeps
+    // its [y/N] for a person at a terminal.
+    const forms = ctx.session.form
     const postedForms = new Set<string>()             // formKey: posted in this run (or found already waiting)
     const formDecisions = new Map<string, { decision: PendingDecision; sessionID: string; reviewer: string }>()
     const formTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
     function scheduleDecisionForms(sessionID: string, agent?: string): void {
-        if (!canForm) return
         clearTimeout(formTimers.get(sessionID))
         formTimers.set(sessionID, setTimeout(() => { formTimers.delete(sessionID); void postDecisionForms(sessionID) }, 1500))
     }
