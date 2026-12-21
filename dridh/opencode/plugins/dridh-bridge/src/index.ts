@@ -32,7 +32,7 @@ import { ResearchEvents, subscriptionLoop } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
-import { answerFrom, formFields, formKey, formMetadata, isCurrent, wakeText, type PendingDecision } from "./decision-forms.js"
+import { answerFrom, formFields, formKey, formMetadata, formSession, isCurrent, wakeText, type PendingDecision } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
@@ -162,17 +162,19 @@ export function startUpdateCheck(executable: string, env: NodeJS.ProcessEnv = pr
 export default Plugin.define({
   id: "dridh.bridge",
   async setup(ctx) {
-    const formSecret = randomBytes(32).toString("hex")  // regenerated every start, kept in memory
+    // The form handler's secret: regenerated every start, kept in memory, and given to the bridge process over
+    // stdin (one call), never in the environment or on a command line, so it is not in `ps` or /proc/environ.
+    const formSecret = randomBytes(32).toString("hex")
     const client = new BridgeClient({
       executable: process.env.DRIDH_BIN,
       workspaceRoot: workspaceRoot(ctx),
       timeoutMs: positiveNumberFromEnvironment("DRIDH_BRIDGE_TIMEOUT_MS", DEFAULT_RUNTIME_TIMEOUT_MS),
-      // Every bridge call comes from an agent (so Dridh refuses decisions in it), plus a secret only this process's
-      // form handler holds: approval.record needs it and the caller source "plugin-form", which no tool can send.
-      env: { DRIDH_AGENT_SESSION: "1", DRIDH_FORM_SECRET: formSecret },
+      env: { DRIDH_AGENT_SESSION: "1" }, // every bridge call comes from an agent: Dridh refuses decisions in it
     })
     const workflowTimeoutMs = positiveNumberFromEnvironment("DRIDH_WORKFLOW_TIMEOUT_MS", DEFAULT_WORKFLOW_TIMEOUT_MS)
     startUpdateCheck(client.executable)
+    void client.call("approval.secret", { secret: formSecret }, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+      .catch(() => undefined)
     // OpenCode's live MCP state (is Browse connected?) for Dridh's read-only status view: names and states only.
     startLiveWriter(async () => (ctx as unknown as { mcp?: { list?: () => Promise<unknown> } }).mcp?.list?.(), workspaceRoot(ctx))
 
@@ -424,6 +426,8 @@ export default Plugin.define({
     // ---------------------------------------------------------------- hooks
     const isDridh = (agent: unknown): agent is string => typeof agent === "string" && agent.startsWith("dridh/")
     const dridhSessions = new Map<string, string>() // sessionID -> agent, learned from Dridh agents' requests and tool calls
+    // The latest Coordinator session of this project: a decision form goes there when the work started elsewhere.
+    let coordinatorSession: string | undefined
     const contextCache = new Map<string, { at: number; text: string }>()
     const CONTEXT_TTL_MS = 20_000
     const hookCaller = (agent: string, sessionID: string) => ({ source: "plugin" as const, agent, session_id: sessionID })
@@ -469,6 +473,7 @@ export default Plugin.define({
     })())
     const callerModels = new Map<string, string>() // OpenCode session -> the model its Dridh agent last called
     const markDridh = (sessionID: string, agent: string) => {
+      if (agent === "dridh/coordinator") coordinatorSession = sessionID
       if (agent === "dridh/researcher" && !research.bound.has(sessionID)) {
         research.bind(sessionID)
         for (const raw of pendingDurable.get(sessionID) ?? []) forwardResearch(raw)
@@ -608,14 +613,17 @@ export default Plugin.define({
     const formDecisions = new Map<string, { decision: PendingDecision; sessionID: string; reviewer: string }>()
     const formTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-    function scheduleDecisionForms(sessionID: string): void {
+    function scheduleDecisionForms(sessionID: string, agent?: string): void {
         if (!canForm) return
         clearTimeout(formTimers.get(sessionID))
         formTimers.set(sessionID, setTimeout(() => { formTimers.delete(sessionID); void postDecisionForms(sessionID) }, 1500))
     }
 
-    async function postDecisionForms(sessionID: string): Promise<void> {
+    async function postDecisionForms(triggering: string): Promise<void> {
         if (!forms) return
+        // One session for every form of the project: where the work started (the Coordinator's), never several.
+        const sessionID = formSession(triggering, coordinatorSession, dridhSessions.get(triggering))
+        if (!sessionID) return
         const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
             .catch(() => undefined) as { decisions?: PendingDecision[]; reviewer?: string } | undefined
         const reviewer = String(reply?.reviewer ?? "")
@@ -666,7 +674,8 @@ export default Plugin.define({
             return
         }
         const wake = wakeText(known.decision, chosen)
-        if (wake) await ctx.session.prompt({ sessionID, text: wake }).catch(() => undefined)  // only when work goes on
+        // As Dridh's own message (synthetic), never as the person's - and only when work goes on.
+        if (wake) await ctx.session.synthetic({ sessionID, text: wake }).catch(() => undefined)
     }
 
     const events = new AbortController()

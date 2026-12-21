@@ -32,8 +32,17 @@ test("an answer is read from the form's reply, and an outdated one is refused", 
   assert.equal(forms.isCurrent({ ...forms.formMetadata(decision), sha256: "b".repeat(64) }, decision), false)
 })
 
-test("the Coordinator is woken only when the answer moves work on", () => {
-  assert.equal(forms.wakeText(decision, "start"), 'RS-900: the person answered "Start research with this plan". Continue RS-900.')
+test("the Coordinator is woken only when the answer moves work on, in Dridh's own voice", () => {
+  assert.equal(forms.wakeText(decision, "start"),
+    'Dridh: you answered "Start research with this plan" for RS-900 - Continue RS-900.')
   assert.equal(forms.wakeText(decision, null), null)
   assert.equal(forms.wakeText({ ...decision, continues: undefined }, "start"), null)
+})
+
+test("one form, in one session: where the work started, else the latest Coordinator session", () => {
+  assert.equal(forms.formSession("ses_work", "ses_coordinator", "dridh/coordinator"), "ses_work")
+  assert.equal(forms.formSession("ses_researcher", "ses_coordinator", "dridh/researcher"), "ses_coordinator")
+  assert.equal(forms.formSession("ses_researcher", undefined, "dridh/researcher"), "ses_researcher")
+  assert.equal(forms.formSession(undefined, "ses_coordinator", "dridh/researcher"), "ses_coordinator")
+  assert.equal(forms.formSession(undefined, undefined), undefined)
 })

@@ -56,11 +56,21 @@ export function answerFrom(reply: unknown): string | null {
   return typeof first === "string" && first ? first : null
 }
 
-/** What the Coordinator is told after the reply, or null: only when the answer moves work on. */
+/** What the Coordinator is told after the reply, or null: only when the answer moves work on. It reads as
+ *  Dridh's own message, never as the person's ("Dridh: you approved the plan for RS-7 - continue"). */
 export function wakeText(decision: PendingDecision, chosen: string | null): string | null {
   if (!chosen || !decision.continues) return null
   const label = decision.answers.find((answer) => answer.value === chosen)?.label ?? chosen
-  return `${decision.subject}: the person answered "${label}". ${decision.continues}`
+  return `Dridh: you answered "${label}" for ${decision.subject} - ${decision.continues}`
+}
+
+/** Which session a decision form goes to: the one where the work started (a Coordinator turn's own session), or,
+ *  without one, the latest Coordinator session of the project, or else the session that triggered it. One form per
+ *  decision (the caller keys them), so other sessions get the /dridh-decisions card, never a second form. */
+export function formSession(triggering: string | undefined, coordinator: string | undefined,
+                           agent?: string): string | undefined {
+  if (agent === "dridh/coordinator" && triggering) return triggering
+  return coordinator ?? triggering
 }
 
 /** Whether a reply is for the revision on screen: the form's metadata must still match the decision's. */

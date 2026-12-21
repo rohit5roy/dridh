@@ -232,9 +232,18 @@ as the delivery check. The overview shows a one-line summary once stories exist.
 
 ### Keyboard focus in the panel
 
-The session panel is an OpenCode surface: when it has keyboard focus, OpenCode sends it the keys, and a plugin
-cannot hand focus back to the message box or add text to it (the `tui.prompt.append` event exists, but nothing in
-the 2.6 plugin API lets a plugin emit it; the TUI context has slots, dialogs, toasts, routes, keymap, tabs, model and
-storage, and no prompt or focus accessor). Dridh's panel never calls `stopPropagation` or `preventDefault`: it reacts
-to its own keys (`o`, `e`, `d`, `h`, `l`, the tab row) only while `input.focused` is true. To type a message, click
-the message box; the panel says so in one line under the tabs. This is an OpenCode API gap, tracked upstream.
+Where the panel gets its keys differs per host, and only one of them has a gap:
+
+- **Terminal UI (OpenCode's TUI):** when the session panel has keyboard focus, OpenCode sends it the keys, and a plugin
+  cannot hand focus back to the message box or add text to it. The `tui.prompt.append` event exists, but nothing in the
+  2.6 TUI plugin API lets a plugin emit it (its context has slots, dialogs, toasts, routes, keymap, tabs, model and
+  storage, with no prompt or focus accessor). Dridh's panel never calls `stopPropagation` or `preventDefault`: it reacts
+  to its own keys (`o`, `e`, `d`, `h`, `l`, the tab row) only while `input.focused` is true. To type a message, click
+  the message box; the panel says so in one line under the tabs. This is an OpenCode TUI API gap.
+- **Desktop app, native panel (`rune/`):** the host forwards keys to a plugin only where it opts in with
+  `ui.surface({ captureKeys: true })`. Dridh's panel does not, so ordinary typing goes to the composer and there is
+  nothing to fix. Its dialogs are the host's (`Dialog.PromptAsync`, `Dialog.SelectAsync`), and `focusReturn` on the
+  dialog's root frame returns focus to the trigger when they close.
+- **Desktop app, Electron panel (`gui/`, OpenCode up to 2.5):** a DOM sidebar; typing in the composer is unaffected.
+
+The retries in the desktop smoke are for OCR and click timing, not swallowed keystrokes.

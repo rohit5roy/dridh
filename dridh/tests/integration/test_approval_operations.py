@@ -27,13 +27,16 @@ BRIEF = {"title": "Job queues for a small service", "restated": "Which job queue
          "deliverables": ["a shortlist with reasons"], "method": "Read the docs and compare."}
 
 
-SECRET = "form-secret-the-handler-holds"
+SECRET = "form-secret-the-handler-holds-0123456789abcdef"
 
 
 @pytest.fixture(autouse=True)
 def form_secret(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The secret the plugin generates at start and gives to its bridge process only (never to a tool)."""
-    monkeypatch.setenv("DRIDH_FORM_SECRET", SECRET)
+    """The secret the plugin generates at start and gives to its bridge process over stdin (never to a tool, never
+    in the environment). Each test starts from none, as a fresh bridge process does."""
+    from dridh.approvals import pending as approvals_module
+
+    monkeypatch.setattr(approvals_module, "_FORM_SECRET", None)
 
 
 def form(info, payload: dict, *, secret: str | None = SECRET, source: str = "plugin-form") -> dict:
@@ -109,7 +112,14 @@ def _plan(project) -> dict:
     return next(item for item in ok(call(project, "approval.pending"))["decisions"] if item["kind"] == "research.plan")
 
 
+def test_the_secret_is_given_once_at_startup_and_never_replaced(project) -> None:
+    assert ok(call(project, "approval.secret", {"secret": SECRET})) == {"stored": True}
+    refused(call(project, "approval.secret", {"secret": "another-secret-that-is-long-enough-xx"}), "already set")
+    refused(call(project, "approval.secret", {"secret": SECRET}, agent=COORDINATOR), "not available to")
+
+
 def test_an_agent_can_never_record_a_decision_not_with_its_agent_nor_by_another_source(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
     plan = _plan(project)
     payload = {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"], "sha256": plan["sha256"],
                "answer": "start", "reviewer": "Rohit Roy"}
@@ -127,6 +137,7 @@ def test_an_agent_can_never_record_a_decision_not_with_its_agent_nor_by_another_
 
 
 def test_the_form_handler_records_the_answer_and_a_replay_is_refused(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
     plan = _plan(project)
     payload = {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"], "sha256": plan["sha256"],
                "answer": "start", "reviewer": "Rohit Roy"}
@@ -139,6 +150,7 @@ def test_the_form_handler_records_the_answer_and_a_replay_is_refused(project) ->
 
 
 def test_an_outdated_form_is_refused_and_says_so(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
     plan = _plan(project)
     with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
         brief.record(connection, project, "RS-001", {**BRIEF, "title": "Job queues, revised"}, "agent:dridh/researcher")
@@ -152,6 +164,7 @@ def test_an_outdated_form_is_refused_and_says_so(project) -> None:
 
 
 def test_an_answer_the_decision_does_not_allow_is_refused(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
     plan = _plan(project)
     refused(form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
                            "sha256": plan["sha256"], "answer": "merge it", "reviewer": "Rohit Roy"}),
@@ -159,6 +172,7 @@ def test_an_answer_the_decision_does_not_allow_is_refused(project) -> None:
 
 
 def test_a_decision_needs_the_persons_name(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
     plan = _plan(project)
     refused(form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
                            "sha256": plan["sha256"], "answer": "start"}), "person's name")

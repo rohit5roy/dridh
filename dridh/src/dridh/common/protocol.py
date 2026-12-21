@@ -306,8 +306,14 @@ def _dispatch(request: BridgeRequest) -> BridgeSuccess:
         agent = request.caller.agent if request.caller else None
         source = request.caller.source if request.caller else None
         approvals._check_caller(request.operation, agent, source)
-        data = (approvals.pending(info, agent) if request.operation == approvals.PENDING
-                else approvals.record(info, request.payload, request.caller))
+        if request.operation == approvals.SECRET:
+            if agent is not None:
+                raise DridhError(ErrorCode.AUTHORIZATION_DENIED, f"{approvals.SECRET} is not available to {agent}.")
+            approvals.set_form_secret(str(request.payload.get("secret") or ""))
+            data = {"stored": True}
+        else:
+            data = (approvals.pending(info, agent) if request.operation == approvals.PENDING
+                    else approvals.record(info, request.payload, request.caller))
     elif request.operation in ORCHESTRATION_OPERATIONS:
         from dridh.orchestration.bridge_ops import dispatch_orchestration
 

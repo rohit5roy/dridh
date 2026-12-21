@@ -17,7 +17,6 @@ An outdated decision (the object moved) and a replayed one (already recorded) ar
 from __future__ import annotations
 
 import hmac
-import os
 import sqlite3
 from typing import Any
 
@@ -25,8 +24,23 @@ from dridh.approvals.decisions import Answer, Decision
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.workspace.layout import WorkspaceInfo
 
-PENDING, RECORD = "approval.pending", "approval.record"
-APPROVAL_OPERATIONS = frozenset({PENDING, RECORD})
+PENDING, RECORD, SECRET = "approval.pending", "approval.record", "approval.secret"
+APPROVAL_OPERATIONS = frozenset({PENDING, RECORD, SECRET})
+
+# The form handler's secret, given once by the plugin at startup over stdin (the bridge protocol), never in the
+# environment or on a command line, so it is not in `ps` or /proc/environ. It guards the supported tools against
+# agents: a hostile process on the same machine can do anything a person can, and this does not claim otherwise.
+_FORM_SECRET: str | None = None
+
+
+def set_form_secret(secret: str) -> None:
+    """Store the handler's secret once per bridge process; a second call is refused (nothing can replace it)."""
+    global _FORM_SECRET
+    if _FORM_SECRET is not None:
+        raise _error("The form handler's secret is already set for this process.", code=ErrorCode.AUTHORIZATION_DENIED)
+    if not secret or len(secret) < 32:
+        raise _error("The form handler's secret is too short.", code=ErrorCode.VALIDATION_FAILED)
+    _FORM_SECRET = secret
 
 # The answers of each kind, as buttons (the form's multiselect options).
 YES_NO = (Answer("yes", "Yes, go ahead"), Answer("no", "No, leave it"))
@@ -46,6 +60,10 @@ def _check_caller(operation: str, agent: str | None, source: str | None = None) 
     if operation == PENDING:
         if agent not in (None, "dridh/coordinator"):
             raise _error(f"{PENDING} is not available to {agent}.", code=ErrorCode.AUTHORIZATION_DENIED)
+        return
+    if operation == SECRET:  # the plugin itself, at startup: no agent
+        if agent is not None:
+            raise _error(f"{SECRET} is not available to {agent}.", code=ErrorCode.AUTHORIZATION_DENIED)
         return
     if agent is not None:
         raise _error(f"{RECORD} is not available to any agent: the person answers the form, and the server records it.",
@@ -121,9 +139,8 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
     _check_caller(RECORD, agent, getattr(caller, "source", None))
     # The handler's secret, generated when the plugin starts and given to this bridge process only: a tool call
     # cannot know it, even if it claims the handler's source.
-    expected = os.environ.get("DRIDH_FORM_SECRET") or ""
     given = str(payload.get("form_secret") or "")
-    if not expected or not hmac.compare_digest(given, expected):
+    if not _FORM_SECRET or not hmac.compare_digest(given, _FORM_SECRET):
         raise _error(f"{RECORD} needs the form handler's secret.", code=ErrorCode.AUTHORIZATION_DENIED,
                      recovery="Answer the decision form in the chat; agents cannot record decisions.")
     kind, subject = str(payload.get("kind") or ""), str(payload.get("subject") or "")
