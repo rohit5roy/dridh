@@ -590,7 +590,7 @@ def main() -> int:
         click(MERGE_BUTTON, 6)
         into_dialog("17-merge-confirmation")
         step("17-merge-confirmation")
-        type_text(result["phrase"], wait=1.5)
+        type_text("y", wait=1.5)  # one [y/N]: y is Yes
         keys("Return", wait=30)
         merged = json.loads(run([python, fixture, "merged", str(home)], env=env).stdout)
         heads = [f"{m['repo'].split('/')[1]}:{m['head'].split('/')[-1]}" for m in merged["merges"]]
