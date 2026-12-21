@@ -148,7 +148,6 @@ def test_the_search_states_without_network(tmp_path: Path, monkeypatch: pytest.M
 def test_a_replaced_plugin_is_announced_not_claimed_reloaded(tmp_path: Path) -> None:
     """The marker the plugin writes when an update replaced its code under the running one: the panels say
     "/reload (or restart OpenCode)", in the setup state and after a feature."""
-    from dridh.approvals import decisions
     from dridh.coordinator.lifecycle import FeatureLifecycle
 
     info, _root = _project(tmp_path)
