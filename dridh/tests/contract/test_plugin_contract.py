@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from dridh.common.protocol import ALLOWED_OPERATIONS, DESIGNER_OPERATIONS, JEV_OPERATIONS, ORCHESTRATION_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS
+from dridh.common.protocol import ALLOWED_OPERATIONS, APPROVAL_OPERATIONS, DESIGNER_OPERATIONS, JEV_OPERATIONS, ORCHESTRATION_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS
 
 CLIENT = Path(__file__).resolve().parents[2] / "opencode" / "plugins" / "dridh-bridge" / "src" / "bridge-client.ts"
 
@@ -53,7 +53,7 @@ def test_plugin_never_exposes_approval_or_rejection() -> None:
     assert not {op for op in _array("RESEARCH_OPERATIONS") if "approve" in op or "reject" in op or "confirm" in op
                 or op.endswith((".stop", ".resume", ".close"))}
     assert ALLOWED_OPERATIONS == (set(RUNTIME_OPERATIONS) | set(JEV_OPERATIONS) | set(ORCHESTRATION_OPERATIONS)
-                                  | set(CODE_REACHER_OPERATIONS) | set(HOOK_OPERATIONS) | set(RESEARCH_OPERATIONS))
+                                  | set(CODE_REACHER_OPERATIONS) | set(HOOK_OPERATIONS) | set(RESEARCH_OPERATIONS) | set(APPROVAL_OPERATIONS))
 
 
 
