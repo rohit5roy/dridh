@@ -2974,6 +2974,19 @@ jev_app = typer.Typer(
 app.add_typer(jev_app, name="jev")
 
 
+approvals_app = typer.Typer(help="What is waiting for you, and how to answer it.", no_args_is_help=True)
+app.add_typer(approvals_app, name="approvals")
+
+
+@approvals_app.command("pending")
+def approvals_pending(project: str = PROJECT_OPTION) -> None:
+    """Every decision waiting for you, read-only: what it is, the object and its revision and hash, the answers,
+    and what continues after it. The panels show the same, and the chat posts a form for each."""
+    from dridh.approvals.pending import pending
+
+    _emit(pending(_workspace(project)))
+
+
 config_app = typer.Typer(help="Your Dridh settings: show what is in force, read one, or edit the file safely.",
                          no_args_is_help=True)
 app.add_typer(config_app, name="config")

@@ -73,6 +73,16 @@ export function formSession(triggering: string | undefined, coordinator: string 
   return coordinator ?? triggering
 }
 
+/** The waiting form of a decision, if it was posted: matched by the metadata (object, revision, hash), never by
+ *  position, so a form for an older revision is never answered. */
+export function findForm(forms: readonly { id?: string; metadata?: Record<string, unknown> }[] | undefined,
+                         decision: PendingDecision): { id: string; metadata: Record<string, unknown> } | null {
+  const wanted = formMetadata(decision)
+  const found = (forms ?? []).find((form) => form && typeof form.id === "string"
+    && Object.entries(wanted).every(([key, value]) => String(form.metadata?.[key] ?? "") === value))
+  return found ? { id: String(found.id), metadata: found.metadata ?? {} } : null
+}
+
 /** Whether a reply is for the revision on screen: the form's metadata must still match the decision's. */
 export function isCurrent(replyMetadata: Record<string, unknown> | undefined, decision: PendingDecision): boolean {
   const metadata = formMetadata(decision)

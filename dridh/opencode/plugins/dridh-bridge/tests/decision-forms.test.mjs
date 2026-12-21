@@ -46,3 +46,13 @@ test("one form, in one session: where the work started, else the latest Coordina
   assert.equal(forms.formSession(undefined, "ses_coordinator", "dridh/researcher"), "ses_coordinator")
   assert.equal(forms.formSession(undefined, undefined), undefined)
 })
+
+
+test("the waiting form is found by its metadata, never by position", () => {
+  const mine = { id: "frm_mine", metadata: forms.formMetadata(decision) }
+  const older = { id: "frm_older", metadata: { ...forms.formMetadata(decision), revision: "1" } }
+  assert.equal(forms.findForm([older, mine], decision).id, "frm_mine")
+  assert.equal(forms.findForm([older], decision), null)
+  assert.equal(forms.findForm([], decision), null)
+  assert.equal(forms.findForm(undefined, decision), null)
+})

@@ -32,6 +32,7 @@ import { ResearchEvents, subscriptionLoop } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
+import { PROTECTED_REASON, protects } from "./agent-guard.js"
 import { answerFrom, formFields, formKey, formMetadata, formSession, isCurrent, wakeText, type PendingDecision } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
@@ -504,6 +505,17 @@ export default Plugin.define({
         }
         if (reply?.allowed !== true) throw new Error(modelRefusal(model, reply?.message))
       }),
+      // Agents may never read or edit the form handler's secret or Dridh's state database (agent-guard.ts): denied
+      // for every tool, on any path at or under them, whatever the tool is. A server without the permission domain
+      // (older OpenCode) skips it: the tools are still refused by name, and decisions fall back to the panels and CLI.
+      ...(ctx.permission && typeof ctx.permission.hook === "function"
+        ? [await ctx.permission.hook("evaluate", (evaluation) => {
+            if (protects(evaluation.action, evaluation.resources, workspaceRoot(ctx), homedir())) {
+              evaluation.effect = "deny"
+              evaluation.message = PROTECTED_REASON
+            }
+          })]
+        : []),
       await ctx.session.hook("context", async (input) => {
         if (!isDridh(input.agent)) return
         markDridh(input.sessionID, input.agent)

@@ -25,6 +25,7 @@ import { createStateReader } from "../dist/state-reader.js"
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, groupSummary, shownFindings } from "../dist/engineering-view.js"
 import { terminalArgs } from "../dist/terminal-commands.js"
 import { inboxText, offerFor } from "../dist/research-offer.js"
+import { findForm } from "../dist/decision-forms.js"
 import { checkedLine, firstAction, statusAttention, statusEntries, statusRow, statusSymbol, statusTone } from "../dist/status-view.js"
 import { missingExecutableMessage, panelOpencode, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
 import { readCliResult, WORKSPACE_NOT_FOUND } from "../dist/cli-result.js"
@@ -1342,8 +1343,45 @@ export default Plugin.define({
     // ------------------------------------------------------------------ views (used by the session panel and the full pages)
 
     /** The status row's detail (Jev, Search, Browse, Docker, Workspace): each reason, its fix and its action. */
-    function StatusBody(props: { active: () => boolean }) {
+    function StatusBody(props: { active: () => boolean; sessionID?: string }) {
       const payload = () => state()?.status
+      // Decisions waiting for you: a button answers the chat form through OpenCode (the server's handler records it,
+      // with its secret, outdated and replay checks), or the terminal command is named when there is no form API.
+      const [decisions, setDecisions] = createSignal<Json[]>([])
+      const [waitingForms, setWaitingForms] = createSignal<Json[]>([])
+      const formApi = (ctx.data.session as unknown as { form?: { list?: Function; sync?: Function; reply?: Function } }).form
+      const hasForms = Boolean(formApi && typeof formApi.list === "function" && typeof formApi.reply === "function")
+      const loadDecisions = async () => {
+        try {
+          const listed = await dridhJson(["approvals", "pending"], root())
+          setDecisions(listed.decisions ?? [])
+          if (hasForms && props.sessionID) {
+            await formApi!.sync?.(props.sessionID)
+            setWaitingForms(formApi!.list(props.sessionID) ?? [])
+          }
+        } catch { /* the status page still shows the health */ }
+      }
+      void loadDecisions()
+      const choices = () => decisions().flatMap((decision: Json) => (decision.answers ?? []).map((answer: Json) => ({ decision, answer })))
+      const answer = async (decision: Json, value: string) => {
+        const form = findForm(waitingForms(), { kind: decision.kind, subject: decision.subject, title: decision.title, question: decision.question,
+          answers: decision.answers, revision: decision.revision, sha256: decision.sha256 })
+        if (!form || !props.sessionID || !hasForms) {
+          return ctx.ui.toast.show({ message: `Answer it on the terminal: dridh approvals pending lists the command for ${decision.subject}.`, variant: "info" })
+        }
+        try {
+          await formApi!.reply({ sessionID: props.sessionID, formID: form.id, answer: { answer: [value] } })
+          ctx.ui.toast.show({ message: `${decision.subject}: answered.`, variant: "success" })
+          await loadDecisions()
+          await refresh()
+        } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+      }
+      useKeyboard((key) => {
+        if (!props.active()) return
+        const number = Number(key.name)
+        const picked = Number.isInteger(number) && number >= 1 ? choices()[number - 1] : undefined
+        if (picked) void answer(picked.decision, picked.answer.value)
+      })
       const entries = () => statusEntries(payload())
       const runnable = () => firstAction(payload())
       const checked = (id: string) => checkedLine((payload()?.items ?? []).find((item: Json) => item.id === id))
@@ -1391,6 +1429,19 @@ export default Plugin.define({
           </Show>
           <Show when={!statusAttention(payload()).length}>
             <text fg={c.muted}>Nothing needs attention. Each action hands the decision to Dridh; nothing changes without you.</text>
+          </Show>
+          <Show when={decisions().length}>
+            <text fg={c.heading}>Decisions waiting for you</text>
+            <For each={decisions()}>{(decision: Json) => (
+              <box flexDirection="column">
+                <text>{`${decision.subject} · ${decision.title}`}</text>
+                <text fg={c.muted}>{`  ${String(decision.question).slice(0, 140)}`}</text>
+              </box>
+            )}</For>
+            <For each={choices()}>{(pick: Json, at: () => number) => (
+              <text><span style={{ fg: c.accent }}>{`[${at() + 1}] `}</span>{`${pick.answer.label} (${pick.decision.subject})`}</text>
+            )}</For>
+            <text fg={c.dim}>{hasForms ? "A number answers it here (the same record path as the chat)." : "No form API on this server: answer it on the terminal."}</text>
           </Show>
         </box>
       )
@@ -2535,7 +2586,7 @@ export default Plugin.define({
                 )}</Show>
                 </box>
                 <Show when={panelView().name === "overview"}><OverviewBody active={active} narrow={input.width < 110} /></Show>
-                <Show when={panelView().name === "status"}><StatusBody active={active} /></Show>
+                <Show when={panelView().name === "status"}><StatusBody active={active} sessionID={(input as { sessionID?: string }).sessionID} /></Show>
 
                 <Show when={panelView().name === "config"}><ConfigBody active={active} /></Show>
                 <Show when={panelView().name === "checklist"}><ChecklistBody stage={panelView().data?.stage} active={active} /></Show>
