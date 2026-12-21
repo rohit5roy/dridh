@@ -87,3 +87,64 @@ def test_the_channel_is_descriptive(monkeypatch: pytest.MonkeyPatch) -> None:
     assert decisions.channel() == "DESKTOP"
     monkeypatch.setenv("DRIDH_DECISION_SOURCE", "TEST")  # never a real channel
     assert decisions.channel() == "CLI"
+
+
+def test_saving_a_jev_key_keeps_the_remembered_name() -> None:
+    """Both live in the one user settings file: its one writer must never drop either."""
+    from dridh.jev import providers
+
+    decisions.remember("Rohit Roy")
+    providers.set_key("opencode", "{env:SYNTHETIC_JEV_KEY}")
+    assert decisions.remembered() == "Rohit Roy"
+    providers.clear_key("opencode")
+    assert decisions.remembered() == "Rohit Roy"
+
+
+def test_an_agent_session_neither_decides_nor_changes_the_remembered_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dridh.cli import research_cli
+
+    decisions.remember("Rohit Roy")
+    monkeypatch.setenv("DRIDH_AGENT_SESSION", "ses_agent")
+    assert research_cli._reviewer("Mallory") == "Mallory"  # no side effect
+    assert decisions.remembered() == "Rohit Roy"
+    with pytest.raises(DridhError):
+        research_cli._decide("APPROVED", "RS-900", "Mallory", "", None)
+    assert decisions.remembered() == "Rohit Roy"  # refused before anything was remembered
+
+
+def test_the_comparison_summary_is_a_readable_table() -> None:
+    from dridh.research import comparison
+
+    definition = {
+        "options": [{"id": "alpha", "label": "Alpha"}, {"id": "beta", "label": "Beta"}],
+        "criteria": [
+            {"id": "price", "definition": "The published price", "direction": "lower", "kind": "numeric", "unit": "USD"},
+            {"id": "licence", "definition": "How it is licensed", "direction": "higher", "kind": "categorical"},
+        ],
+        "weights": {"price": 60, "licence": 40},
+        "assumptions": [{"id": "volume", "rationale": "Messages a month", "value": "3000000", "unit": "messages"}],
+    }
+    assert comparison.summary_text(definition) == "\n".join([
+        "Options: Alpha, Beta",
+        "Criteria (2):",
+        "  ID      Weight  Direction  Unit        What it measures",
+        "  price       60  lower      USD         The published price",
+        "  licence     40  higher     -           How it is licensed",
+        "Assumptions (1):",
+        "  volume: Messages a month = 3000000 messages",
+    ])
+
+
+def test_nothing_passes_a_ready_answer_to_the_decision_question() -> None:
+    """decisions.ask(answer=...) skips the question, so no CLI option or bridge operation may fill it in: only the
+    panels' own records decide, after the person's action."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    pattern = re.compile(r"(?:decisions\.)?ask\([^)]*\banswer\s*=", re.S)
+    sources = [*root.glob("src/dridh/**/*.py"), *root.glob("opencode/**/*.ts"), *root.glob("opencode/**/*.js")]
+    offenders = [str(path.relative_to(root.parent)) for path in sources
+                 if "__pycache__" not in path.parts and "node_modules" not in path.parts
+                 and pattern.search(path.read_text(encoding="utf-8", errors="replace"))]
+    assert offenders == []

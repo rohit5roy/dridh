@@ -122,36 +122,22 @@ def _settings_path():
 
 def remembered() -> str | None:
     """The name the person gave once, from their own settings file."""
-    import yaml
+    from dridh.config.dridh_yaml import load_user_config
 
-    path = _settings_path()
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        name = ((data.get("person") or {}).get("name") or "").strip()
-        return name or None
-    except (OSError, ValueError, AttributeError):
-        return None
+    name = (load_user_config().person.name or "").strip()
+    return name or None
 
 
 def remember(name: str) -> str:
-    """Keep the name for next time, in the user's settings file (never in the project)."""
-    import yaml
+    """Keep the name for next time, in the user's settings file (never in the project), through its one writer:
+    atomic, readable only by them, and keeping every other setting (a saved Jev key included)."""
+    from dridh.config.dridh_yaml import load_user_config, save_user_config
 
     clean = (name or "").strip()
     if not clean:
         return ""
-    path = _settings_path()
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {} if path.is_file() else {}
-    except (OSError, ValueError):
-        data = {}
-    data.setdefault("person", {})["name"] = clean
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+    user = load_user_config()
+    save_user_config(user.model_copy(update={"person": user.person.model_copy(update={"name": clean})}))
     return clean
 
 

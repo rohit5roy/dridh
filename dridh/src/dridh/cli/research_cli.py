@@ -362,17 +362,29 @@ REVIEWER = typer.Option(None, "--reviewer", help="Your name, recorded as attribu
 
 
 def _reviewer(name: str | None) -> str:
-    """Who decides: the name given (remembered for next time), else the remembered one, else the OS user name."""
+    """Who decides: the name given, else the remembered one, else the OS user name. No side effect: the name is
+    remembered only after the decision is recorded (`_remember_name`), and an agent session is refused first."""
     from dridh.approvals import decisions
 
-    return decisions.remember(name) if name else decisions.reviewer()
+    return decisions.reviewer(name)
+
+
+def _remember_name(given: str | None, name: str) -> None:
+    """Remember the name the person typed, once the decision was recorded - never before (a refused or failed
+    decision changes nothing)."""
+    if given:
+        from dridh.approvals import decisions
+
+        decisions.remember(name)
 
 
 @research_app.command("approve")
 def research_approve(session: str = typer.Argument(...), reviewer: str = REVIEWER,
                      project: str | None = PROJECT) -> None:
     """Approve the dossier revision in review, after one [y/N]. It never changes after."""
-    _decide("APPROVED", session, _reviewer(reviewer), "", project)
+    name = _reviewer(reviewer)
+    _decide("APPROVED", session, name, "", project)
+    _remember_name(reviewer, name)
 
 
 @research_app.command("reject")
@@ -380,7 +392,9 @@ def research_reject(session: str = typer.Argument(...), reviewer: str = REVIEWER
                     reason: str = typer.Option(..., "--reason", help="Why the research does not stand."),
                     project: str | None = PROJECT) -> None:
     """Reject the dossier revision in review."""
-    _decide("REJECTED", session, _reviewer(reviewer), reason, project)
+    name = _reviewer(reviewer)
+    _decide("REJECTED", session, name, reason, project)
+    _remember_name(reviewer, name)
 
 
 @research_app.command("request-changes")
@@ -388,7 +402,9 @@ def research_request_changes(session: str = typer.Argument(...), reviewer: str =
                              reason: str = typer.Option(..., "--reason", help="What to investigate or correct."),
                              project: str | None = PROJECT) -> None:
     """Send the session back for more work. The revision in review stays exactly as it was; the next is new."""
-    _decide("CHANGES_REQUESTED", session, _reviewer(reviewer), reason, project)
+    name = _reviewer(reviewer)
+    _decide("CHANGES_REQUESTED", session, name, reason, project)
+    _remember_name(reviewer, name)
 
 
 @research_app.command("dossier")
@@ -412,10 +428,7 @@ def research_confirm(session: str = typer.Argument(...), reviewer: str = REVIEWE
     info, store = _store(project)
     with store:
         definition, revision, digest = comparison.current(store.read(), session)
-    # The definition readable, line by line (its lists as they are, never raw JSON as the only copy).
-    summary = "\n".join(f"{str(name).replace('_', ' ').capitalize()}: {value if not isinstance(value, list | dict) else ''}".rstrip()
-                        for name, value in definition.items())
-    summary += "\n" + "\n".join(f"  {name}: {value}" for name, value in definition.items() if isinstance(value, list | dict))
+    summary = comparison.summary_text(definition)
     _cli()._confirm(comparison.confirmation_text(session, revision, digest),
                     f"{session} comparison, plan revision {revision}, SHA-256 {digest}\n{summary}")
     with store, store.transaction() as connection:

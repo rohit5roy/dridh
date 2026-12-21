@@ -32,7 +32,6 @@ from dridh.config.dridh_yaml import (
     CONFIG_FILENAME,
     DridhConfig,
     JevProviderConfig,
-    UserConfig,
     decision_path,
     load_config,
     load_user_config,
@@ -619,13 +618,14 @@ def set_key(name: str, reference: str) -> Path:
                                       "api_key": reference})
     current = load_user_config()
     keys = {**current.jev.keys, name: reference.strip()}
-    return save_user_config(UserConfig.model_validate({"jev": {**current.jev.model_dump(), "keys": keys}}))
+    # Update in place: rebuilding the config from one section would drop the others (the remembered name).
+    return save_user_config(current.model_copy(update={"jev": current.jev.model_copy(update={"keys": keys})}))
 
 
 def clear_key(name: str) -> Path:
     current = load_user_config()
     keys = {k: v for k, v in current.jev.keys.items() if k != name}
-    return save_user_config(UserConfig.model_validate({"jev": {**current.jev.model_dump(), "keys": keys}}))
+    return save_user_config(current.model_copy(update={"jev": current.jev.model_copy(update={"keys": keys})}))
 
 
 def remove(workspace: WorkspaceInfo, name: str) -> list[ProviderSpec]:

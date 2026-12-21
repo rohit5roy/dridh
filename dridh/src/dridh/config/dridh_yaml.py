@@ -522,10 +522,18 @@ class UserJevConfig(BaseModel):
         return value
 
 
+class PersonConfig(BaseModel):
+    """Who the person is, remembered once so no decision asks for the name again."""
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=120)
+
+
 class UserConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     jev: UserJevConfig = Field(default_factory=UserJevConfig)
+    person: PersonConfig = Field(default_factory=PersonConfig)
 
 
 def user_config_path() -> Path:
@@ -551,7 +559,9 @@ def save_user_config(config: UserConfig) -> Path:
 
     path = user_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = {"jev": config.jev.model_dump(exclude_defaults=True)}
+    # Every section is written together: saving a key must never drop the remembered name (or the reverse).
+    data = {"jev": config.jev.model_dump(exclude_defaults=True), "person": config.person.model_dump(exclude_defaults=True)}
+    data = {name: value for name, value in data.items() if value}
     descriptor = os.open(path.with_suffix(".tmp"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(yaml.safe_dump(data, sort_keys=False, default_flow_style=False))

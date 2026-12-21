@@ -50,6 +50,29 @@ def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_F
     return DridhError(code, message, details=details)
 
 
+def summary_text(definition: dict[str, Any]) -> str:
+    """What the person confirms, as a short readable table: the options; each criterion with its direction, unit
+    and weight; each assumption with its value and unit. Never raw Python lists."""
+    options = definition.get("options") or []
+    criteria = definition.get("criteria") or []
+    weights = definition.get("weights") or {}
+    assumptions = definition.get("assumptions") or []
+    lines = ["Options: " + ", ".join(str(option.get("label") or option.get("id")) for option in options)]
+    lines.append(f"Criteria ({len(criteria)}):")
+    lines.append("  ID      Weight  Direction  Unit        What it measures")
+    for criterion in criteria:
+        weight = weights.get(criterion.get("id"), criterion.get("weight"))
+        lines.append(f"  {str(criterion.get('id')):<7} {str(weight):>6}  {str(criterion.get('direction') or '-'):<9}  "
+                     f"{str(criterion.get('unit') or '-'):<10}  {str(criterion.get('definition') or '')[:60]}")
+    if assumptions:
+        lines.append(f"Assumptions ({len(assumptions)}):")
+        for assumption in assumptions:
+            value, unit = assumption.get("value"), assumption.get("unit")
+            shown = f" = {value}{(' ' + str(unit)) if unit else ''}" if value is not None else ""
+            lines.append(f"  {assumption.get('id')}: {assumption.get('rationale')}{shown}")
+    return "\n".join(lines)
+
+
 def comparison_hash(comparison: dict[str, Any]) -> str:
     return hashlib.sha256(canonical_json(comparison).encode()).hexdigest()
 
