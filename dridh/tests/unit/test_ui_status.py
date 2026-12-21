@@ -96,6 +96,7 @@ def test_jev_missing_a_key_says_which_variable_and_offers_it(tmp_path: Path, mon
 
 def test_a_new_workspace_with_no_feature_has_the_status_row_too(tmp_path: Path) -> None:
     """Setup is a state the row must be in: the original screenshots were exactly this, before any feature."""
+    from dridh.approvals import decisions
     from dridh.coordinator.lifecycle import FeatureLifecycle
 
     info, _root = _project(tmp_path)
@@ -104,9 +105,13 @@ def test_a_new_workspace_with_no_feature_has_the_status_row_too(tmp_path: Path) 
     assert [item["id"] for item in state["status"]["items"]] == ["jev", "search", "browse", "docker", "workspace"]
     assert state["status"]["summary"]
 
+    assert state["person"] == {"name": ""}
+    decisions.remember("Rohit Roy")  # remembered once, in the person's own settings
+    assert workspace_state(info)["person"] == {"name": "Rohit Roy"}  # still the setup state
     FeatureLifecycle(info).create_feature("Add farewell", actor="test")
     after = workspace_state(info)
     assert after["feature"] is not None
+    assert after["person"] == {"name": "Rohit Roy"}
     assert [item["id"] for item in after["status"]["items"]] == ["jev", "search", "browse", "docker", "workspace"]
 
 
@@ -143,6 +148,7 @@ def test_the_search_states_without_network(tmp_path: Path, monkeypatch: pytest.M
 def test_a_replaced_plugin_is_announced_not_claimed_reloaded(tmp_path: Path) -> None:
     """The marker the plugin writes when an update replaced its code under the running one: the panels say
     "/reload (or restart OpenCode)", in the setup state and after a feature."""
+    from dridh.approvals import decisions
     from dridh.coordinator.lifecycle import FeatureLifecycle
 
     info, _root = _project(tmp_path)

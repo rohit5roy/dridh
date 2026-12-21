@@ -347,7 +347,10 @@ export default Plugin.define({
 
     async function reviewer(): Promise<string | undefined> {
       await keySettled()
-      const name = await dialogs.prompt({ title: "Reviewer", description: "Recorded with the decision as attribution. Use your own name.", placeholder: "Your name", value: settings.reviewer })
+      // The remembered name is the default, shown as "Deciding as <name> (change)": asked at most once.
+      const known = settings.reviewer?.trim() || String(state()?.person?.name ?? "").trim()
+      const name = await dialogs.prompt({ title: known ? `Deciding as ${known} (change)` : "Reviewer",
+        description: "Recorded with the decision as attribution. Use your own name.", placeholder: "Your name", value: known })
       if (!name?.trim()) return undefined
       await setSettings((draft) => { draft.reviewer = name.trim() })
       return name.trim()

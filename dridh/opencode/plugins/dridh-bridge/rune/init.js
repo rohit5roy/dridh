@@ -201,7 +201,11 @@ module.exports = plugin.defineWindow((ctx) => {
 
     async function approveDocument(project, doc, noun) {
         if (!doc || !Array.isArray(doc.approve)) return;
-        const who = await ask({ title: `Approve the ${noun}`, body: "Your approval is recorded under your name. Agents cannot approve; only you can, by typing the confirmation.", placeholder: "Your name", confirmLabel: "Continue" });
+        // The remembered name is the default, shown as "Deciding as <name> (change)": asked at most once.
+        const known = String(((readerFor(project).snapshot().state || {}).person || {}).name || "").trim();
+        const who = await ask({ title: known ? `Deciding as ${known} (change)` : `Approve the ${noun}`,
+            body: "Your approval is recorded under your name. Agents cannot approve; only you can, by answering its one question.",
+            value: known, placeholder: "Your name", confirmLabel: "Continue" });
         if (!who || !who.trim()) return;
         const reply = await decide(project, [...doc.approve, "--reviewer", who.trim()], `Approve the ${noun}`);
         if (reply.ok) toast(`${noun[0].toUpperCase()}${noun.slice(1)} approved`, `Recorded by Dridh under ${who.trim()}.`, "success");
