@@ -272,7 +272,14 @@ def main() -> int:
         step("07-key-dialog", "key for" in keydialog.lower(), "Set key opens a password-style prompt; nothing is typed")
         run(["xdotool", "key", "Escape"], env=env)
         time.sleep(1)
-        step("08-closed-again", "Choose evaluator" in text(), "closing the dialogs leaves the panel as it was")
+        # The panel redraws after the dialog closes: waited for, not assumed after one second.
+        back = ""
+        for _ in range(10):
+            back = text()
+            if "Choose evaluator" in back:
+                break
+            time.sleep(1)
+        step("08-closed-again", "Choose evaluator" in back, "closing the dialogs leaves the panel as it was")
 
         # --- approvals: the technical design, from the panel, with a typed confirmation -------------------------------------
         def design() -> dict:

@@ -1270,9 +1270,9 @@ def main() -> int:
             cont = word_at("Continue")
             if cont:
                 click(cont, 3)
-        asked = "type exactly" in screen_text().lower()
-        step("36c-engineering-challenge", asked, "Dridh asks for the typed confirmation")
-        type_text(f"accept {finding} until {expires}")
+        asked = dialog_open() or "revision" in screen_text().lower()
+        step("36c-engineering-challenge", asked, "Dridh's one question is shown, with its readable summary")
+        type_text("y")  # one [y/N]: y is Yes
         keys("Return", wait=8)
         recorded = run([str(dridh), "quality", "exceptions", "--project", str(home)], env=env).stdout
         accepted = "Rohit" in recorded or REVIEWER in recorded

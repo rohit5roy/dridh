@@ -805,7 +805,19 @@ def capture_run_controls(smoke: Smoke, project: Path, dridh: Path) -> None:
     command("/dridh-automation-pause")
     overview()
     smoke.wait("21e-automation-paused", "Automation paused", forbid=raw_json)
-    command("/dridh-automation-resume")
+    def automation_on() -> bool:
+        out = subprocess.run([str(dridh), "ui", "state", "--json", "--project", str(project)],  # noqa: S603
+                             capture_output=True, text=True, timeout=60)
+        try:
+            control = json.loads(out.stdout).get("automation_control") or {}
+        except ValueError:
+            return False
+        return str(control.get("state") or control.get("badge") or "").lower() in ("active", "on", "running")
+
+    for _ in range(3):  # the panel may not have focus: the command is retried until the stored state says on
+        command("/dridh-automation-resume")
+        if until(automation_on, 20):
+            break
     overview()
     smoke.wait("21f-automation-resumed", "Automation on", forbid=raw_json)
 
