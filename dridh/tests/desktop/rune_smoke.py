@@ -277,7 +277,7 @@ def main() -> int:
         back = False
         for _ in range(60):
             try:
-                word_at("evaluator")
+                word_at("Status")  # a section heading of the panel: larger than a button's label, so OCR reads it
                 back = True
                 break
             except Failed:

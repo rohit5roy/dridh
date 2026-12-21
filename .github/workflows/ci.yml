@@ -270,13 +270,9 @@ jobs:
           npm install --no-audit --no-fund --no-save "@opencode/plugin@$sdk"
           # The desktop part stays on its locked SDK: OpenCode 2.6 replaced the desktop app and its plugin API (plugin.toml and
           # native UI nodes; no more Vite/Solid plugin), so the Electron-era desktop plugin cannot be built against it.
-          (cd gui && npm ci --no-audit --no-fund)
-          echo "Plugin SDK under test: $sdk (the newest on npm); desktop part: the locked SDK (see the desktop E2E job's pin)" >> "$GITHUB_STEP_SUMMARY"
-          npx tsc -p tsconfig.json && npm --prefix gui run build  # not `npm run build`: it would reinstall the locked SDK in gui/
+          echo "Plugin SDK under test: $sdk (the newest on npm); the shipped one is locked in package.json" >> "$GITHUB_STEP_SUMMARY"
+          npx tsc -p tsconfig.json
           node --test --test-reporter=spec tests/*.test.mjs | tee "$RUNNER_TEMP/plugin-node.log"
-          # The desktop panel: what its main process may run (repositories, merge, approvals) and the clone folder rules.
-          npm --prefix gui run typecheck
-          npm --prefix gui test | tee -a "$RUNNER_TEMP/plugin-node.log"
 
       - name: Summarise plugin test results
         if: always()
