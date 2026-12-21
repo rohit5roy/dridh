@@ -117,7 +117,7 @@ def import_report(workspace: WorkspaceInfo, report: dict[str, Any], *, kind: str
 
 
 def sign_off(workspace: WorkspaceInfo, qualification_id: str, *, reviewer: str) -> dict[str, Any]:
-    """The human QUALIFICATION_SIGNOFF for one passing report (the CLI asks for the typed confirmation first)."""
+    """The human QUALIFICATION_SIGNOFF for one passing report (the CLI asks for the confirmation first)."""
     from dridh.approvals.human_approval import record_human_decision
 
     with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:

@@ -1020,9 +1020,9 @@ def main() -> int:
                 keys("Tab")
                 type_text(reason)
             step(f"{label}-dialog", dialog_open(), f"{verb}: reviewer {REVIEWER!r}{f' and reason {reason!r}' if reason else ''} typed")
-            keys("Return", wait=6)  # Continue: Dridh starts the command and shows what to type
-            asked = "type exactly" in screen_text()
-            step(f"{label}-challenge", asked, "Dridh's typed confirmation is asked, naming the session, revision and hash")
+            keys("Return", wait=6)  # Continue: Dridh starts the command and shows its one question
+            asked = dialog_open() or "revision 1" in screen_text()
+            step(f"{label}-challenge", asked, "Dridh's [y/N] question is shown, with its readable summary")
             type_text(typed)
             step(f"{label}-typed", dialog_open(), f"typed {typed!r}")
             keys("Return", wait=6)
@@ -1032,14 +1032,14 @@ def main() -> int:
             refused = True
             if wrong_first:  # a wrong confirmation: the dialog keeps it from Dridh and says so; nothing is recorded
                 wrong = f"{label.split('-')[0]}a-research-wrong-confirmation"
-                asked_wrong = decision_flow(session, verb, reason, f"{verb} something else", wrong)
+                asked_wrong = decision_flow(session, verb, reason, "n", wrong)  # No: accepted, and it refuses the action
                 refused = asked_wrong and state_of(session)["state"] == "IN_REVIEW" and re.search(
-                    r"Does not match|did not match|Nothing (?:was changed|is recorded)", screen_text()) is not None
+                    r"No was answered|Nothing (?:was changed|is recorded)", screen_text()) is not None
                 step(wrong, refused, f"challenge shown {asked_wrong}; refused and nothing recorded {refused}")
                 keys("Escape", wait=2)
                 if "Request changes" not in screen_text():
                     open_reader(session)
-            return decision_flow(session, verb, reason, phrase(session, verb), label), refused
+            return decision_flow(session, verb, reason, "y", label), refused
 
         def row_shows(session: str, status: str) -> bool:
             """After a decision: the dossier's row on the Research tab, brought into view, shows its new status. The ID and

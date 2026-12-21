@@ -7,7 +7,7 @@
   person's settings or another repository, and can be run again after an interruption.
 * ``relocate`` points a workspace that moved with its project at its new folder, after checking it is the same project.
 
-Both changing commands take a ``confirm`` callable (the typed confirmation of the CLI) and refuse an agent session.
+Both changing commands take a ``confirm`` callable (the confirmation of the CLI) and refuse an agent session.
 """
 from __future__ import annotations
 

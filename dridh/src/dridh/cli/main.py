@@ -155,10 +155,14 @@ def _operator() -> str:
     return f"cli:{getpass.getuser()}"
 
 
-def _confirm(expected: str, summary: str) -> None:
-    """Require a human to type ``expected`` on a terminal. A pipe or script cannot pass this; inside an agent session
-    (``DRIDH_AGENT_SESSION``) it is refused outright. Both are guards on the supported interfaces, not authentication."""
+def _confirm(expected: str, summary: str, *, answers: tuple[str, ...] = ("yes", "no")) -> str:
+    """Ask one decision: a short readable summary, then one ``[y/N]`` (an empty answer is No).
 
+    ``expected`` names the object being decided (``RS-900 dossier revision 3``); it is shown, never typed.
+    A pipe or script cannot answer; inside an agent session (``DRIDH_AGENT_SESSION``) it is refused outright.
+    Both are guards on the supported interfaces, not authentication. Returns the answer value.
+    """
+    from dridh.approvals import decisions
     from dridh.approvals.human_approval import refuse_agent_session
 
     refuse_agent_session()
@@ -166,19 +170,25 @@ def _confirm(expected: str, summary: str) -> None:
         raise DridhError(
             ErrorCode.AUTHORIZATION_DENIED,
             "Approval needs an interactive terminal. Scripts, pipes and agents cannot approve.",
-            recovery="Run the command in a terminal and type the confirmation shown.",
+            recovery="Run the command in a terminal and answer the question shown.",
         )
-    sys.stderr.write(summary + "\n")
-    sys.stderr.write(f"Type exactly: {expected}\n> ")
-    sys.stderr.flush()
-    typed = sys.stdin.readline().strip()
-    if typed != expected:
+    allowed = tuple(decisions.Answer(value, value.capitalize()) for value in answers)
+    # The summary already names the object and the state; a title only when there is nothing else to read.
+    request = decisions.Decision(kind="cli", subject="", title="" if summary.strip() else f"Decide: {expected}",
+                                 detail=summary, answers=allowed)
+    try:
+        answer = decisions.ask(request)
+    except ValueError as exc:
+        raise DridhError(ErrorCode.APPROVAL_REQUIRED, "The answer was not understood. Nothing was changed.",
+                         details=(str(exc),), recovery="Run the command again and answer y or n (empty is No).") from None
+    if answer != answers[0]:
         raise DridhError(
             ErrorCode.APPROVAL_REQUIRED,
-            "The confirmation did not match. Nothing was changed.",
-            details=(f"expected: {expected}", f"typed: {typed[:120]}"),
-            recovery="Run the command again and type the confirmation exactly as shown, on one line.",
+            "No was answered. Nothing was changed.",
+            details=(f"answer: {answer}",),
+            recovery="Run the command again when you want to proceed.",
         )
+    return answer
 
 
 @app.callback()
@@ -262,7 +272,7 @@ def workspace_diagnose(project: str = PROJECT_OPTION) -> None:
 def workspace_recreate(force: bool = typer.Option(False, "--force", help="Rebuild even a workspace that is ok or upgradable."),
                        project: str = PROJECT_OPTION) -> None:
     """Back the workspace up (verified, outside the project), MOVE it aside (never deleted) and create a fresh one at the same
-    root. Needs your typed confirmation. Source files, .git, docs/dridh/ and your settings are not touched."""
+    root. Needs your confirmation. Source files, .git, docs/dridh/ and your settings are not touched."""
     from dridh.workspace import repair
 
     _emit(repair.recreate(_project(project), _confirm, force=force), "workspace-change")
@@ -273,7 +283,7 @@ def workspace_relocate(accept_unverified: bool = typer.Option(False, "--accept-u
                                                               "the project is the same (no Git history to compare)."),
                        project: str = PROJECT_OPTION) -> None:
     """After a project moved or was renamed: point its workspace at the new folder, after checking it is the same project.
-    Needs your typed confirmation. A workspace copied from a different project is refused."""
+    Needs your confirmation. A workspace copied from a different project is refused."""
     from dridh.workspace import repair
 
     _emit(repair.relocate(_project(project), _confirm, accept_unverified=accept_unverified), "workspace-change")
@@ -588,7 +598,7 @@ def update_rollback(
     discard_changes: bool = typer.Option(False, "--discard-changes",
                                          help="Also roll back projects that changed since this version upgraded them. "
                                               "Their newer state is moved aside (state-discarded-…), never deleted, after "
-                                              "a typed confirmation naming each project."),
+                                              "a confirmation naming each project."),
 ) -> None:
     """Put back the version the last update replaced; the newer one is not installed again automatically.
 
@@ -942,7 +952,7 @@ def feature_complete(
     feature: str | None = typer.Argument(None),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Complete a feature in DELIVERY_REVIEW. Human only: needs an interactive terminal and a typed confirmation."""
+    """Complete a feature in DELIVERY_REVIEW. Human only: needs an interactive terminal and a confirmation."""
 
     lifecycle = _lifecycle(project)
     reference = _only_feature(lifecycle, feature)
@@ -1876,7 +1886,7 @@ def ledger_approve(
     ledger_file: str = typer.Option("", "--ledger-file", help=_LEDGER_FILE_HELP),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Approve a deviation. Requires an interactive terminal and a typed confirmation."""
+    """Approve a deviation. Requires an interactive terminal and a confirmation."""
 
     _ledger_decide(ledger_id, "approve", reviewer, "", ledger_file, project)
 
@@ -1889,7 +1899,7 @@ def ledger_reject(
     ledger_file: str = typer.Option("", "--ledger-file", help=_LEDGER_FILE_HELP),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Reject a deviation. Requires an interactive terminal and a typed confirmation."""
+    """Reject a deviation. Requires an interactive terminal and a confirmation."""
 
     _ledger_decide(ledger_id, "reject", reviewer, reason, ledger_file, project)
 
@@ -2500,7 +2510,7 @@ def execute_start(
     model: str = typer.Option("", "--model", help="Provider/model for the Executor agent."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Start an execution run (typed confirmation) and drive it until it completes or pauses for review."""
+    """Start an execution run (confirmation) and drive it until it completes or pauses for review."""
     controller = _controller(project, model or None)
     challenge = controller.challenge(feature)
     _confirm(
@@ -2758,7 +2768,7 @@ def deliver_merge(
     reviewer: str = typer.Option("", "--reviewer", help="Your name, recorded with the merge decision (default: your OS user)."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Merge the run's story PRs on GitHub in dependency order, then the feature's documents PR. Asks for a typed confirmation."""
+    """Merge the run's story PRs on GitHub in dependency order, then the feature's documents PR. Asks for a confirmation."""
     engine = _delivery(project)
     if not engine.config.merge:
         raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "Merging is off.", recovery="Set delivery.merge: true in .opencode/dridh/dridh.yaml.")
@@ -3131,7 +3141,7 @@ def quality_accept(
     expires: str = typer.Option(..., "--expires", help="The date it ends (YYYY-MM-DD); after it, the finding fails again."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Accept one engineering finding until a date. Human only: asks for a typed confirmation naming it."""
+    """Accept one engineering finding until a date. Human only: asks for a confirmation naming it."""
     from datetime import date
 
     from dridh.approvals.human_approval import refuse_agent_session
@@ -3574,7 +3584,7 @@ def automation_signoff(
     reviewer: str = typer.Option(..., "--reviewer", help="Your name, recorded with the sign-off."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Sign off a passing qualification report (QUALIFICATION_SIGNOFF). Needs your typed confirmation."""
+    """Sign off a passing qualification report (QUALIFICATION_SIGNOFF). Needs your confirmation."""
     from dridh.automation.qualification import sign_off, signoff_challenge
 
     workspace = _workspace(project)
@@ -3591,7 +3601,7 @@ def automation_dependency(
     reject: bool = typer.Option(False, "--reject", help="Reject the dependency change instead of approving it."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Show a story's pending dependency change, or decide it (DEPENDENCY_APPROVAL). Deciding needs your typed confirmation."""
+    """Show a story's pending dependency change, or decide it (DEPENDENCY_APPROVAL). Deciding needs your confirmation."""
     from dridh.automation import dependencies
 
     workspace = _workspace(project)

@@ -661,11 +661,11 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
     keys("Enter")
     smoke.wait("18a-merge-dialog", "OpenCode steps aside", capture=False)
     keys("Enter")
-    smoke.wait("18-merge-confirmation", f"Type exactly: {phrase}", timeout=90, capture=False)
+    smoke.wait("18-merge-confirmation", "Proceed? [y/N]", timeout=90, capture=False)
     smoke.save_plain("18-merge-confirmation")
     if "notifications #1" not in screen():
         raise StepFailed("18-merge-confirmation: the merge order does not list the notifications PR first")
-    tmux("send-keys", "-t", SESSION, "-l", phrase)
+    keys("y")
     keys("Enter")
     smoke.wait("19-merged", "[dridh exited 0]", timeout=300, capture=False)
     smoke.save_plain("19-merged")
@@ -904,10 +904,9 @@ def capture_engineering(smoke: Smoke, project: Path, dridh: Path) -> None:
     keys("Enter")
     smoke.wait("41-engineering-dialog", "OpenCode steps aside", capture=False)
     keys("Enter")
-    smoke.wait("41-engineering-confirmation", f"Type exactly: accept {finding} until {expires}", timeout=90, capture=False)
+    smoke.wait("41-engineering-confirmation", "Proceed? [y/N]", timeout=90, capture=False)
     smoke.save_plain("41-engineering-confirmation")
-    phrase = re.findall(r"Type exactly: (accept " + finding + r" until \d{4}-\d{2}-\d{2})", screen())[-1].strip()
-    tmux("send-keys", "-t", SESSION, "-l", phrase)
+    keys("y")
     keys("Enter")
     if not until(lambda: re.search(r"\[dridh exited 0\]", screen()) is not None, 120):
         raise StepFailed(f"41-engineering-accepted: [dridh exited 0] was not shown; screen ends {screen()[-800:]!r}")
@@ -1308,18 +1307,17 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         keys("Enter")
         verb = {"a": "approve", "c": "request changes", "x": "reject"}[key]
         # The terminal still shows earlier commands: read only what this decision's own confirmation printed.
-        smoke.wait(f"{step}-confirmation", f"Type exactly: {verb} {session} ", timeout=90, capture=False)
-        smoke.save_plain(f"{step}-confirmation")  # Dridh's challenge, before anything is typed
-        phrase = re.findall(rf"Type exactly: ({verb} {session} .+)", screen())[-1].strip()
-        if "revision 1" not in phrase:
-            raise StepFailed(f"{step}: the confirmation {phrase!r} does not name the revision")
-        command = [line for line in screen().splitlines() if f"dridh research {verb.replace(' ', '-')} {session}" in line]
+        smoke.wait(f"{step}-confirmation", "Proceed? [y/N]", timeout=90, capture=False)
+        smoke.save_plain(f"{step}-confirmation")  # Dridh's readable summary and its one question
+        if "revision 1" not in screen():
+            raise StepFailed(f"{step}: the summary does not name the revision")
+        command = [line for line in screen().splitlines() if f"dridh research {verb.replace(' ', '-')}" in line]
         if not command or f"--reviewer {REVIEWER}" not in command[-1]:  # this decision's own command, not an earlier one
             raise StepFailed(f"{step}: the command does not name the reviewer {REVIEWER!r}: {command[-1:]!r}")
-        tmux("send-keys", "-t", SESSION, "-l", (phrase + " please") if wrong else phrase)
+        keys("maybe" if wrong else "y")  # a wrong answer is refused; y is Yes
         keys("Enter")
         exit_line = r"\[dridh exited [1-9]\d*\]" if wrong else r"\[dridh exited 0\]"  # a refusal: any non-zero code
-        if not until(lambda: re.search(exit_line, screen().rsplit(f"Type exactly: {phrase}", 1)[-1]) is not None, 120):
+        if not until(lambda: re.search(exit_line, screen().rsplit("Proceed? [y/N]", 1)[-1]) is not None, 120):
             raise StepFailed(f"{step}: {exit_line} was not shown after the confirmation; screen ends {screen()[-800:]!r}")
         smoke.save_plain(step)
         if not wrong:  # what Dridh stored: exactly the reviewer and the reason typed, never anything else
@@ -1331,7 +1329,7 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         keys("Enter")
 
     decide(seeded["approve"], "a", "33-research-wrong-confirmation", wrong=True)
-    if "did not match" not in (smoke.out / "33-research-wrong-confirmation.txt").read_text():
+    if "was not understood" not in (smoke.out / "33-research-wrong-confirmation.txt").read_text():
         raise StepFailed("33-research-wrong-confirmation: the refusal is not shown")
     if research_state(database, seeded["approve"])[0] != "IN_REVIEW" or query(database, "SELECT count(*) FROM human_decision") != [(0,)]:
         raise StepFailed("33-research-wrong-confirmation: a wrong confirmation recorded something")
@@ -1447,9 +1445,9 @@ def cli_decide(dridh: Path, project: Path, args: list[str]) -> str:
         if not chunk:
             break
         seen += chunk
-        found = re.search(rb"Type exactly: (.+?)\r?\n", seen)
+        found = re.search(rb"Proceed\? \[(y/N|N/y)\]", seen)
         if found and not phrase:
-            phrase = found.group(1).decode().strip()
+            phrase = "y" if found.group(1) == b"y/N" else "n"
             os.write(fd, phrase.encode() + b"\n")
     os.waitpid(pid, 0)
     return phrase

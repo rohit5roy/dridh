@@ -697,7 +697,7 @@ def rollback(base: Path | None = None, runtime: Runtime | None = None, *, discar
 
     Projects that version upgraded are restored to their pre-migration state as one unit (RESEARCH.md §2.3): every
     project's lock is held through preflight, restore and the reinstall; nothing is touched unless every project is
-    unchanged since its upgrade (or ``discard_changes`` after a typed confirmation) and every backup verifies; an
+    unchanged since its upgrade (or ``discard_changes`` after a confirmation) and every backup verifies; an
     interrupted rollback resumes from its record."""
     from dridh.common.errors import DridhError
     from dridh.workspace.lock import rollback_marker
@@ -738,7 +738,7 @@ def rollback(base: Path | None = None, runtime: Runtime | None = None, *, discar
                 if changed:
                     if confirm is None:
                         return {"ok": False, "action": "refused", "version": current, "projects": checks,
-                                "reason": "discarding changes needs a typed confirmation in a terminal"}
+                                "reason": "discarding changes needs a confirmation in a terminal"}
                     summary = "\n".join(f"{c['project']}: {', '.join(c['changed'])}" for c in changed)
                     confirm(f"discard changes in {len(changed)} project{'s' if len(changed) != 1 else ''}",
                             "These projects changed since Dridh upgraded them. Their newer state is moved aside, not "

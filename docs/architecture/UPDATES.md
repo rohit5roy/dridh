@@ -92,8 +92,8 @@ several OpenCode windows starting together do not collide.
 | `dridh update status` | The version here, whether updates are automatic, the last check and update, and anything waiting. No network. |
 | `dridh update off` / `on` | Stop or restart automatic updates. `dridh update` still works when you run it. |
 | `dridh update rollback` | Put back the version the last update replaced. The newer one is then not installed again automatically; `dridh update` installs it when you want it. Projects that version upgraded are restored too (below). |
-| `dridh update rollback --discard-changes` | Also restore projects that changed since the upgrade; their newer state is moved aside, never deleted, after a typed confirmation naming each one. |
-| `dridh recovery migration --continue` | After an interrupted upgrade whose database changed since, accept the database as it is now as the upgrade's starting point (checks and a typed confirmation first). |
+| `dridh update rollback --discard-changes` | Also restore projects that changed since the upgrade; their newer state is moved aside, never deleted, after a confirmation naming each one. |
+| `dridh recovery migration --continue` | After an interrupted upgrade whose database changed since, accept the database as it is now as the upgrade's starting point (checks and a confirmation first). |
 | `dridh --version` | Includes whether updates are automatic and when Dridh last updated. |
 
 Automatic updates are also off when `DRIDH_NO_AUTO_UPDATE=1` is set, and in CI (`CI` set). An agent cannot run

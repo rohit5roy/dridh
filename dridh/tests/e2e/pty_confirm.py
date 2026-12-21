@@ -22,7 +22,7 @@ class ConfirmResult:
 
 
 def run_with_typed_confirmation(argv: list[str], *, timeout: float = 30.0, answer: str | None = None) -> ConfirmResult:
-    """Run ``argv`` in a pty, wait for the 'Type exactly:' prompt, and type the expected confirmation."""
+    """Run ``argv`` in a pty, wait for Dridh's one ``[y/N]`` question, and answer it (``answer``, default y)."""
 
     pid, descriptor = pty.fork()
     if pid == 0:
@@ -42,10 +42,10 @@ def run_with_typed_confirmation(argv: list[str], *, timeout: float = 30.0, answe
                 break
             collected += chunk
             text = collected.decode(errors="replace")
-            match = re.search(r"Type exactly: (.+)\r?\n", text)
+            match = re.search(r"Proceed\? \[(y/N|N/y)\]", text)
             if match and not prompted:
                 prompted = True
-                expected = match.group(1).strip()
+                expected = "y" if match.group(1) == "y/N" else "n"
                 typed = answer if answer is not None else expected
                 os.write(descriptor, (typed + "\n").encode())
     try:

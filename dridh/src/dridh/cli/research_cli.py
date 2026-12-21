@@ -1,7 +1,7 @@
 """`dridh research`: the person's commands for research sessions (RESEARCH.md §3.2, §6, §8, §9).
 
 Stop, resume and close are human-only: refused in an agent session. Approval, rejection, change requests and the
-comparison confirmation need a typed confirmation on an interactive terminal. Agents reach research only through the
+comparison confirmation need a confirmation on an interactive terminal. Agents reach research only through the
 restricted ``dridh_research`` tool, never these commands.
 """
 
@@ -218,7 +218,7 @@ def research_budget(
     max_operations: int = typer.Option(None, "--max-operations", help="New operation limit (raise only)."),
     project: str | None = PROJECT,
 ) -> None:
-    """Raise a session's limits (never lower them) with your typed confirmation. A session keeps the budget it was
+    """Raise a session's limits (never lower them) with your confirmation. A session keeps the budget it was
     created with, so editing dridh.yaml does not change a running one; this does. Then resume it."""
     from dridh.research import sessions
 
@@ -326,7 +326,7 @@ def research_prune(project: str | None = PROJECT) -> None:
 
 
 def _decide(decision: str, session: str, reviewer: str, reason: str, project: str | None) -> None:
-    """Every research decision: human-only, on an interactive terminal, with a typed confirmation that names the
+    """Every research decision: human-only, on an interactive terminal, with a confirmation that names the
     session, the dossier revision and its hash. A wrong or outdated confirmation records nothing."""
     from dridh.research import dossier as dossiers
 
@@ -358,14 +358,21 @@ def _decide(decision: str, session: str, reviewer: str, reason: str, project: st
     _cli()._emit({"session_id": session, **result}, "research-decision")
 
 
-REVIEWER = typer.Option(..., "--reviewer", help="Your name, recorded as attribution (not an authenticated identity).")
+REVIEWER = typer.Option(None, "--reviewer", help="Your name, recorded as attribution (default: the remembered name, then your OS user name).")
+
+
+def _reviewer(name: str | None) -> str:
+    """Who decides: the name given (remembered for next time), else the remembered one, else the OS user name."""
+    from dridh.approvals import decisions
+
+    return decisions.remember(name) if name else decisions.reviewer()
 
 
 @research_app.command("approve")
 def research_approve(session: str = typer.Argument(...), reviewer: str = REVIEWER,
                      project: str | None = PROJECT) -> None:
-    """Approve the dossier revision in review, after typing the confirmation that names it. It never changes after."""
-    _decide("APPROVED", session, reviewer, "", project)
+    """Approve the dossier revision in review, after one [y/N]. It never changes after."""
+    _decide("APPROVED", session, _reviewer(reviewer), "", project)
 
 
 @research_app.command("reject")
@@ -373,7 +380,7 @@ def research_reject(session: str = typer.Argument(...), reviewer: str = REVIEWER
                     reason: str = typer.Option(..., "--reason", help="Why the research does not stand."),
                     project: str | None = PROJECT) -> None:
     """Reject the dossier revision in review."""
-    _decide("REJECTED", session, reviewer, reason, project)
+    _decide("REJECTED", session, _reviewer(reviewer), reason, project)
 
 
 @research_app.command("request-changes")
@@ -381,7 +388,7 @@ def research_request_changes(session: str = typer.Argument(...), reviewer: str =
                              reason: str = typer.Option(..., "--reason", help="What to investigate or correct."),
                              project: str | None = PROJECT) -> None:
     """Send the session back for more work. The revision in review stays exactly as it was; the next is new."""
-    _decide("CHANGES_REQUESTED", session, reviewer, reason, project)
+    _decide("CHANGES_REQUESTED", session, _reviewer(reviewer), reason, project)
 
 
 @research_app.command("dossier")
@@ -398,15 +405,17 @@ def research_dossier(session: str = typer.Argument(...), project: str | None = P
 def research_confirm(session: str = typer.Argument(...), reviewer: str = REVIEWER, project: str | None = PROJECT) -> None:
     """Confirm the comparison exactly as proposed: options, criteria, rules, weights and assumptions, together.
     Any later change is a new plan revision that needs confirming again."""
-    import json as _json
-
     from dridh.research import comparison
 
+    reviewer = _reviewer(reviewer)
     _human_only()
     info, store = _store(project)
     with store:
         definition, revision, digest = comparison.current(store.read(), session)
-    summary = _json.dumps(definition, indent=2, sort_keys=True)
+    # The definition readable, line by line (its lists as they are, never raw JSON as the only copy).
+    summary = "\n".join(f"{str(name).replace('_', ' ').capitalize()}: {value if not isinstance(value, list | dict) else ''}".rstrip()
+                        for name, value in definition.items())
+    summary += "\n" + "\n".join(f"  {name}: {value}" for name, value in definition.items() if isinstance(value, list | dict))
     _cli()._confirm(comparison.confirmation_text(session, revision, digest),
                     f"{session} comparison, plan revision {revision}, SHA-256 {digest}\n{summary}")
     with store, store.transaction() as connection:

@@ -1,0 +1,89 @@
+"""The one decision service: the readable summary, the [y/N] rules, and the remembered name."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import pytest
+
+from dridh.approvals import decisions
+from dridh.common.errors import DridhError
+
+
+def decision(**changes) -> decisions.Decision:
+    base = decisions.Decision(kind="research.approve", subject="RS-900", title="Approve the research dossier",
+                              detail="2 findings, 1 verified.", revision=3, sha256="a" * 64)
+    return decisions.Decision(**{**base.__dict__, **changes})
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("DRIDH_AGENT_SESSION", raising=False)
+
+
+def test_the_summary_is_readable_never_json() -> None:
+    text = decisions.summary(decision())
+    assert text.splitlines()[0] == "Approve the research dossier"
+    assert "RS-900 · revision 3 · SHA-256 aaaaaaaaaaaaaaaa…" in text
+    assert "2 findings, 1 verified." in text
+    assert "{" not in text and '"' not in text
+
+
+def test_an_empty_answer_is_no_and_an_unknown_one_is_refused() -> None:
+    assert decisions.read(decision(), "") == decisions.NO
+    for typed in ("y", "YES", " yes "):
+        assert decisions.read(decision(), typed) == decisions.YES
+    for typed in ("n", "No"):
+        assert decisions.read(decision(), typed) == decisions.NO
+    with pytest.raises(ValueError):
+        decisions.read(decision(), "maybe")
+
+
+def test_a_numbered_choice_reads_its_number_or_its_value() -> None:
+    answers = (decisions.Answer("start", "Start research"), decisions.Answer("weights", "Use equal weights"),
+               decisions.Answer("change", "Change the plan"))
+    choice = decision(answers=answers)
+    assert decisions.read(choice, "2") == "weights"
+    assert decisions.read(choice, "change") == "change"
+    assert decisions.read(choice, "") == "change"  # the default is the last, never a silent yes
+    with pytest.raises(ValueError):
+        decisions.read(choice, "9")
+
+
+def test_ask_prints_the_summary_then_one_question() -> None:
+    out = io.StringIO()
+    answer = decisions.ask(decision(), input=io.StringIO("\n"), output=out)
+    assert answer == decisions.NO
+    shown = out.getvalue()
+    assert shown.startswith("Approve the research dossier") and shown.rstrip().endswith("[y/N]")
+    assert decisions.ask(decision(), input=io.StringIO("y\n"), output=io.StringIO()) == decisions.YES
+    with pytest.raises(ValueError):
+        decisions.ask(decision(), input=io.StringIO(""), output=io.StringIO())  # nothing at all
+
+
+def test_an_agent_session_can_never_decide(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DRIDH_AGENT_SESSION", "ses_agent")
+    with pytest.raises(DridhError):
+        decisions.ask(decision(), answer="yes")
+
+
+def test_the_name_is_asked_once_then_remembered() -> None:
+    assert decisions.remembered() is None
+    decisions.remember("Rohit Roy")
+    path = decisions._settings_path()
+    assert path.is_file() and oct(path.stat().st_mode)[-3:] == "600"
+    assert decisions.remembered() == "Rohit Roy"
+    assert decisions.reviewer() == "Rohit Roy"
+    assert decisions.reviewer("Someone Else") == "Someone Else"
+    assert decisions.remember("") == ""  # nothing to remember: unchanged
+    assert decisions.remembered() == "Rohit Roy"
+
+
+def test_the_channel_is_descriptive(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert decisions.channel() == "CLI"
+    monkeypatch.setenv("DRIDH_DECISION_SOURCE", "DESKTOP")
+    assert decisions.channel() == "DESKTOP"
+    monkeypatch.setenv("DRIDH_DECISION_SOURCE", "TEST")  # never a real channel
+    assert decisions.channel() == "CLI"

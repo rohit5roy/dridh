@@ -35,7 +35,7 @@ workflow:
 |---|---|---|
 | Table | `human_decision` | `system_decision` |
 | Who | The typed reviewer name. Attribution, not authentication. | `DRIDH-AUTO`, a reserved identity no person can use. |
-| Written by | The interactive commands (CLI, terminal panel, desktop panel), after a typed confirmation. | Only `automation/system_approval.py`, from evidence it loads itself. |
+| Written by | The interactive commands (CLI, terminal panel, desktop panel), after a confirmation. | Only `automation/system_approval.py`, from evidence it loads itself. |
 | Types | `HUMAN_APPROVAL` (Use Cases and Technical Design only, bound to revision and SHA-256), plan, run start, lot review, merge, deploy, dependency, exception, feature completion, qualification sign-off. | `PLAN_EXECUTION_READY`, `LOT_RELEASE`, `AUTOMATION_HOLD`, `AUTOMATION_BLOCK`. |
 
 Both tables are append-only (triggers refuse updates and deletes). A system decision carries the marker
@@ -66,7 +66,7 @@ progress, instead of spending every attempt.
 
 ```bash
 dridh automation dependency <run_id> <story_id>                       # show the diff
-dridh automation dependency <run_id> <story_id> --reviewer "Your Name" # approve it (typed confirmation)
+dridh automation dependency <run_id> <story_id> --reviewer "Your Name" # approve it (confirmation)
 ```
 
 The approval covers that exact diff (SHA-256). Rework the story afterwards.
@@ -154,7 +154,7 @@ What this mode does not do, stated plainly:
 - **Observed budgets, not provider caps.** Token and cost limits are read from Dridh's usage log between passes; a
   request already sent is not stopped, and a subscription provider may report a cost of 0 (the token limit still holds).
   Time limits are enforced by the supervisor.
-- **Guards, not authentication.** A person's approval is a typed confirmation with a typed name; Dridh records it, it
+- **Guards, not authentication.** A person's approval is a confirmation with a typed name; Dridh records it, it
   does not verify who typed it. Agents are kept from decisions by the supported interfaces (approval commands refuse
   agent sessions; the plugin refuses decision commands in agent shells), not by an OS boundary against a process of the
   same user.

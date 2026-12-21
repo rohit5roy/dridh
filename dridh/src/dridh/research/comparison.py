@@ -142,7 +142,7 @@ def confirmation_text(session_id: str, revision: int, digest: str) -> str:
 
 def confirm(connection: sqlite3.Connection, session_id: str, *, expected_revision: int, expected_sha256: str,
             reviewer: str) -> dict[str, Any]:
-    """Human-only (the CLI takes the typed confirmation): record the person's confirmation of this exact comparison."""
+    """Human-only (the CLI takes the confirmation): record the person's confirmation of this exact comparison."""
     from dridh.approvals.human_approval import check_reviewer, refuse_agent_session
 
     refuse_agent_session()

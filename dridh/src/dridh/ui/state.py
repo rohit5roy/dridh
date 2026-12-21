@@ -652,7 +652,7 @@ UPDATE_STEPS = ("Update Dridh in a terminal with `dridh update` (or reinstall it
 
 def workspace_problem_view(project_root: Any, error: Any = None) -> dict[str, Any]:
     """What a panel shows when the workspace cannot be opened: the verdict of ``dridh workspace diagnose`` as the Workspace item,
-    with the command that fixes it (run with your typed confirmation). Reads only."""
+    with the command that fixes it (run with your confirmation). Reads only."""
     from pathlib import Path
 
     from dridh.workspace import repair

@@ -5,7 +5,7 @@ never pass or fail a story or a delivery. Jev answers typed questions, so each o
 explicit criteria, bounded in number and in the text it receives. If Jev is not configured or does
 not answer, the review says so and delivery carries on.
 
-The exception path is not Jev's: only a person can accept a finding, through a typed confirmation.
+The exception path is not Jev's: only a person can accept a finding, through a confirmation.
 """
 
 from __future__ import annotations

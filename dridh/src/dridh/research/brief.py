@@ -7,7 +7,7 @@ evidence is gathered.
 * Nothing that gathers or records evidence runs until the person agrees: ``require_open`` refuses it while the session
   is ``BRIEFING`` (sessions.py). The person agrees, asks for changes (with a note the Researcher reads) or cancels, in
   either panel or with ``dridh research agree|change|cancel``. Agreeing is one action, recorded with who and when; it is
-  not a typed confirmation, because it decides nothing irreversible.
+  not a confirmation, because it decides nothing irreversible.
 * During the research the brief can change: the person asks (``change`` while open) or the Researcher proposes one at
   a checkpoint. Each change is a new revision, shown in both panels; the research continues.
 * Each revision also becomes the plan revision the rest of research uses, so findings name a brief question by its ID.

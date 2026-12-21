@@ -1,11 +1,11 @@
-"""Run one Dridh decision command for the desktop app, with the person's typed confirmation.
+"""Run one Dridh decision command for the desktop app, with the person's answer to its one question.
 
-Dridh asks for a typed confirmation on a terminal (stdin must be a TTY), so scripts and agents cannot approve. The
+Dridh asks its one question on a terminal (stdin must be a TTY), so scripts and agents cannot answer for the person. The
 desktop app has no terminal, so this helper gives the command a pseudo-terminal of its own and relays the prompt:
 
 1. The command runs with stdin and stderr on the pseudo-terminal and stdout on a pipe (its JSON result).
-2. When Dridh prints "Type exactly: <phrase>", the helper writes one JSON line to its own stdout:
-   {"event": "prompt", "summary": <what Dridh showed>, "expected": <phrase>}.
+2. When Dridh asks its one decision question ("Proceed? [y/N]"), the helper writes one JSON line to its own
+   stdout: {"event": "prompt", "summary": <what Dridh showed>, "expected": "y", "choices": ["y", "n"]}.
 3. The app shows that in a dialog. The person types the phrase; the app writes their text as one line to this helper's
    stdin, and the helper passes it to Dridh unchanged. Dridh compares it, exactly as on a terminal. An empty stdin
    (the person cancelled) stops the command, and nothing is recorded.
@@ -23,7 +23,8 @@ import signal
 import sys
 import time
 
-PROMPT = re.compile(r"Type exactly: (.+?)\r?\n")
+# One [y/N] for a decision (empty is No): the app shows the two answers as buttons, and sends the chosen one.
+PROMPT = re.compile(r"Proceed\? \[(y/N|N/y)\] *")
 # `dridh jev key NAME` asks for a key without echoing it; the app shows a password field and the key reaches Dridh
 # through this terminal only, never on a command line or in the app's records.
 SECRET = re.compile(r"Key for ([a-z][a-z0-9_-]*) \(not shown\): ")
@@ -85,7 +86,8 @@ def main():
                 continue
             if match:
                 prompted = True
-                emit({"event": "prompt", "summary": text[: match.start()].strip(), "expected": match.group(1).strip()})
+                choices = ["y", "n"] if match.group(1) == "y/N" else ["n", "y"]
+                emit({"event": "prompt", "summary": text[: match.start()].strip(), "expected": choices[0], "choices": choices})
                 typed = sys.stdin.readline()
                 if not typed:
                     os.kill(pid, signal.SIGTERM)

@@ -10,7 +10,7 @@ checked and composed by Dridh.
 * Dridh then composes the report deterministically, in the shape of its kind of research: the answer first, what to
   do, key numbers, the kind's own parts (with tables and Mermaid charts built only from recorded data), the requested
   deliverables, what could not be confirmed, and the question as asked. The same synthesis always gives the same file.
-* The decision binds both: the typed confirmation names the dossier and the report hash (dossier.py).
+* The decision binds both: the confirmation names the dossier and the report hash (dossier.py).
 """
 
 from __future__ import annotations
