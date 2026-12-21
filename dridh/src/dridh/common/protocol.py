@@ -39,10 +39,11 @@ ORCHESTRATION_OPERATIONS = WORKSPACE_OPERATIONS | IDEATOR_OPERATIONS | DESIGNER_
 HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event", "hook.research_event",
                              "hook.research_reconcile", "hook.research_model",
                              "hook.mcp_check", "hook.mcp_capture", "hook.brief_answer"})
+from dridh.approvals.pending import APPROVAL_OPERATIONS  # noqa: E402
 from dridh.research.bridge_ops import RESEARCH_OPERATIONS  # noqa: E402
 
 ALLOWED_OPERATIONS = (RUNTIME_OPERATIONS | JEV_OPERATIONS | ORCHESTRATION_OPERATIONS | CODE_REACHER_OPERATIONS | HOOK_OPERATIONS
-                      | RESEARCH_OPERATIONS)
+                      | RESEARCH_OPERATIONS | APPROVAL_OPERATIONS)
 _UNAVAILABLE_REQUEST_ID = "unavailable"
 
 
@@ -293,6 +294,20 @@ def _dispatch(request: BridgeRequest) -> BridgeSuccess:
         from dridh.workspace.layout import open_workspace
 
         data = dispatch_research(request, open_workspace(workspace_root))
+    elif request.operation in APPROVAL_OPERATIONS:
+        from dridh.approvals import pending as approvals
+        from dridh.workspace.layout import open_workspace, workspace_exists
+
+        if not workspace_exists(workspace_root):
+            raise DridhError(ErrorCode.WORKSPACE_NOT_FOUND, "The project has no Dridh workspace.",
+                             details=(str(workspace_root / ".opencode" / "dridh"),),
+                             recovery="Run dridh init in the project root first.")
+        info = open_workspace(workspace_root)
+        agent = request.caller.agent if request.caller else None
+        source = request.caller.source if request.caller else None
+        approvals._check_caller(request.operation, agent, source)
+        data = (approvals.pending(info, agent) if request.operation == approvals.PENDING
+                else approvals.record(info, request.payload, request.caller))
     elif request.operation in ORCHESTRATION_OPERATIONS:
         from dridh.orchestration.bridge_ops import dispatch_orchestration
 

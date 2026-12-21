@@ -1,0 +1,177 @@
+"""The decisions waiting for the person, and recording their answer from the chat.
+
+The same decision service as the CLI (``dridh.approvals.decisions``): a decision is one object at one
+revision with its hash, the answers allowed, and what happens next. Two bridge operations expose it:
+
+* ``approval.pending`` (read-only): the Coordinator may read it to point at the right button; no other
+  agent may. It changes nothing.
+* ``approval.record``: records the answer of a chat form. Only the server plugin's form-reply handler
+  calls it, as itself (``agent`` is None); the ``dridh.bridge`` and ``dridh.research`` tools refuse the
+  operation by name, and they can never set or override the caller they are given. The answer, the
+  revision and the hash are read from the settled form by the handler, never from a tool payload.
+
+An outdated decision (the object moved) and a replayed one (already recorded) are refused.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+from dridh.approvals.decisions import Answer, Decision
+from dridh.common.errors import DridhError, ErrorCode
+from dridh.workspace.layout import WorkspaceInfo
+
+PENDING, RECORD = "approval.pending", "approval.record"
+APPROVAL_OPERATIONS = frozenset({PENDING, RECORD})
+
+# The answers of each kind, as buttons (the form's multiselect options).
+YES_NO = (Answer("yes", "Yes, go ahead"), Answer("no", "No, leave it"))
+DOSSIER = (Answer("approve", "Approve the dossier"), Answer("request-changes", "Request changes"), Answer("reject", "Reject it"))
+PLAN = (Answer("start", "Start research with this plan"), Answer("weights", "Use equal weights"),
+        Answer("change", "Change the plan"))
+
+
+def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED, recovery: str | None = None) -> DridhError:
+    return DridhError(code, message, details=details, recovery=recovery)
+
+
+def _check_caller(operation: str, agent: str | None, source: str | None = None) -> None:
+    """Who may call each one: pending is the plugin's, also readable by the Coordinator; record is the plugin's
+    alone (the form handler calls it as itself: source plugin, no agent - what the tools never send, since they
+    always carry the agent of the session they run in). An agent is always refused for record."""
+    if operation == PENDING:
+        if agent not in (None, "dridh/coordinator"):
+            raise _error(f"{PENDING} is not available to {agent}.", code=ErrorCode.AUTHORIZATION_DENIED)
+        return
+    if source is not None and source != "plugin":
+        raise _error(f"{RECORD} is recorded by the server plugin only.", str(source), code=ErrorCode.AUTHORIZATION_DENIED)
+    if agent is not None:
+        raise _error(f"{RECORD} is not available to any agent: the person answers the form, and the server records it.",
+                     str(agent), code=ErrorCode.AUTHORIZATION_DENIED,
+                     recovery="Ask the person to answer the decision form in their chat.")
+
+
+def _store(info: WorkspaceInfo) -> sqlite3.Connection:
+    from dridh.state.store import StateStore
+
+    return StateStore(info.state_db, info.workspace_id).read()
+
+
+def _bound(decision: Decision, agent: str | None) -> dict[str, Any]:
+    return {"kind": decision.kind, "subject": decision.subject, "title": decision.title, "question": decision.title,
+            "revision": decision.revision, "sha256": decision.sha256,
+            "answers": [{"value": answer.value, "label": answer.label} for answer in decision.answers],
+            "continues": decision.extra.get("continues"),
+            "asked_by": agent}
+
+
+def pending(info: WorkspaceInfo, agent: str | None = None) -> dict[str, Any]:
+    """Every decision waiting for the person, read-only: the research plan, a comparison, a dossier, a budget
+    pause, and the documents in review. Each names its object, revision and hash, so a reply can be bound to it."""
+    from dridh.ui.state import workspace_state
+
+    state = workspace_state(info)
+    decisions: list[Decision] = []
+    for session in (state.get("research") or {}).get("sessions") or []:
+        if session.get("state") == "BRIEFING" and session.get("brief"):
+            brief = session["brief"]
+            decisions.append(Decision("research.plan", session["session_id"], "The research plan is waiting for you",
+                                      revision=brief.get("revision"), sha256=brief.get("sha256"), answers=PLAN,
+                                      extra={"continues": f"Continue {session['session_id']}."}))
+        if session.get("dossier") and session["dossier"].get("status") == "IN_REVIEW":
+            dossier = session["dossier"]
+            decisions.append(Decision("research.dossier", session["session_id"], "The research dossier is waiting for your decision",
+                                      revision=dossier.get("revision"), sha256=dossier.get("markdown_sha256"), answers=DOSSIER,
+                                      extra={"continues": f"Carry on after {session['session_id']}'s decision."}))
+        if session.get("state") == "PAUSED" and session.get("pause_reason") == "budget":
+            decisions.append(Decision("research.budget", session["session_id"],
+                                      f"{session['session_id']} paused at a limit: raise it and continue, or leave it",
+                                      answers=(Answer("continue", "Continue with the same limit"), Answer("raise", "Raise the limit…"),
+                                               Answer("no", "Leave it paused")),
+                                      extra={"continues": f"Continue {session['session_id']}."}))
+    for key, document in (state.get("documents") or {}).items():
+        review, summary = document.get("review") or {}, document.get("status")
+        if review.get("status") == "OPEN" and summary not in ("APPROVED",):
+            decisions.append(Decision(f"document.{key}", str(document.get("document")), f"The {key.replace('_', ' ')} is waiting for you",
+                                      revision=review.get("revision"), sha256=document.get("sha256"), answers=YES_NO,
+                                      extra={"continues": f"Carry on after the {key.replace('_', ' ')} approval."}))
+    from dridh.approvals import decisions as service
+
+    name = service.remembered()
+    return {"decisions": [_bound(decision, agent) for decision in decisions],
+            # the form asks for the name only when there is none yet (a string field), never a key
+            "reviewer": name or "", "reviewer_known": bool(name)}
+
+
+def current(info: WorkspaceInfo, kind: str, subject: str) -> dict[str, Any] | None:
+    """The pending decision as it is now (for the outdated check): its revision and hash, or None if gone."""
+    return next((item for item in pending(info)["decisions"] if item["kind"] == kind and item["subject"] == subject), None)
+
+
+def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[str, Any]:
+    """Record one form's answer, through the same domain functions as the CLI.
+
+    Refused: an agent caller; an answer for a decision that is gone or moved (outdated); the same form twice
+    (replayed); an answer the decision does not allow."""
+    agent = getattr(caller, "agent", None)
+    _check_caller(RECORD, agent, getattr(caller, "source", None))
+    kind, subject = str(payload.get("kind") or ""), str(payload.get("subject") or "")
+    revision, sha256 = payload.get("revision"), payload.get("sha256")
+    answer, reviewer = str(payload.get("answer") or ""), str(payload.get("reviewer") or "").strip()
+    if not reviewer:
+        raise _error("A decision needs the person's name (asked once, then remembered).")
+    now = current(info, kind, subject)
+    if now is None:
+        raise _error("That decision is no longer waiting: it was decided or the work moved on.", kind, subject,
+                     code=ErrorCode.INVALID_TRANSITION, recovery="Open the chat again: Dridh posts the current card.")
+    if str(now.get("revision") or "") != str(revision if revision is not None else "") or str(now.get("sha256") or "") != str(sha256 or ""):
+        raise _error("The object changed since this form was posted, so nothing was recorded.", kind, subject,
+                     code=ErrorCode.INVALID_TRANSITION, recovery="Dridh posts a fresh card with the new revision.")
+    if answer not in {item["value"] for item in now["answers"]}:
+        raise _error("The answer is not one this decision allows.", answer, ", ".join(item["value"] for item in now["answers"]))
+    from dridh.state.store import StateStore
+
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        result = _apply(connection, info, kind, subject, answer, reviewer, now)
+    return {"recorded": True, "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **result}
+
+
+def _already(connection: sqlite3.Connection, subject: str, kind: str) -> bool:
+    """Whether the same decision was already recorded (a replayed form)."""
+    row = connection.execute("SELECT 1 FROM human_decision WHERE subject_kind=? AND subject_id=? AND decision_type IN "
+                             "('RESEARCH_DECISION','HUMAN_APPROVAL','PLANNER_APPROVAL','LOT_REVIEW_APPROVAL') ORDER BY rowid DESC LIMIT 1",
+                             (kind, subject)).fetchone()
+    return row is not None
+
+
+def _apply(connection: sqlite3.Connection, info: WorkspaceInfo, kind: str, subject: str, answer: str, reviewer: str,
+           now: dict[str, Any]) -> dict[str, Any]:
+    """The one recording per kind, through the domain's own functions (the same the CLI calls)."""
+    if _already(connection, subject, kind) and kind.startswith("document."):
+        raise _error("This decision was already recorded (a replayed form).", kind, subject, code=ErrorCode.INVALID_TRANSITION)
+    if kind == "research.plan":
+        from dridh.research import brief
+
+        question = brief.ask(connection, subject)
+        if question is None:
+            raise _error("The plan is no longer waiting.", subject)
+        label = {"start": "Start research", "weights": "Use equal weights", "change": "Change the plan"}[answer]
+        recorded = brief.answer(connection, question["questions"], [[label]], actor=f"human:{reviewer}")
+        return {"recorded_brief": recorded}
+    if kind == "research.dossier":
+        from dridh.research import dossier
+
+        decision = {"approve": "APPROVED", "request-changes": "CHANGES_REQUESTED", "reject": "REJECTED"}[answer]
+        result = dossier.decide(connection, info, session_id=subject, decision=decision, reviewer=reviewer, reason="",
+                                expected_revision=int(now["revision"]), expected_sha256=str(now["sha256"]))
+        return {"dossier": result}
+    if kind == "research.budget":
+        from dridh.research import sessions
+
+        if answer == "raise":
+            raise _error("Give the new limit in the form's number field.", code=ErrorCode.VALIDATION_FAILED)
+        if answer == "no":
+            return {"left": "paused"}
+        return {"research": sessions.continue_session(connection, subject, reviewer)}
+    raise _error("That kind of decision is not recorded from the chat yet.", kind, code=ErrorCode.VALIDATION_FAILED)

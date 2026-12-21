@@ -31,12 +31,15 @@ import { RELOAD_NEEDED, codeChanged, registryFor, reloadScope, type Registry } f
 import { ResearchEvents, subscriptionLoop } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
+import { refuseFromTools } from "./tool-operations.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
 const DEFAULT_RUNTIME_TIMEOUT_MS = 30_000
 const DEFAULT_WORKFLOW_TIMEOUT_MS = 1_200_000
-const ALL_OPERATIONS = [...RUNTIME_OPERATIONS, ...JEV_OPERATIONS, ...WORKSPACE_OPERATIONS, ...IDEATOR_OPERATIONS, ...DESIGNER_OPERATIONS, ...PLANNER_OPERATIONS, ...COORDINATOR_OPERATIONS, ...CODE_REACHER_OPERATIONS]
+const ALL_OPERATIONS = [...RUNTIME_OPERATIONS, ...JEV_OPERATIONS, ...WORKSPACE_OPERATIONS, ...IDEATOR_OPERATIONS, ...DESIGNER_OPERATIONS, ...PLANNER_OPERATIONS, ...COORDINATOR_OPERATIONS, ...CODE_REACHER_OPERATIONS,
+  // read-only, for the Coordinator to point at the right button; Dridh refuses every other agent
+  "approval.pending"]
 const MAX_TIMEOUT_MS = 1_800_000
 
 type ToolContext = {
@@ -209,6 +212,7 @@ export default Plugin.define({
         },
         options: { namespace: "dridh" },
         execute: async (input, context: ToolContext) => {
+          refuseFromTools((input as { operation?: string }).operation)
           const args = input as {
             operation?: string
             payload?: Record<string, unknown>
@@ -256,6 +260,7 @@ export default Plugin.define({
         options: { namespace: "dridh" },
         execute: async (input, context: ToolContext) => {
           const { operation, payload = {} } = input as { operation: string; payload?: Record<string, unknown> }
+          refuseFromTools(operation)  // a decision is never recorded from a tool, whatever the schema says
           if (!(RESEARCH_OPERATIONS as readonly string[]).includes(operation)) throw new Error(`Not a research operation: ${operation}`)
           const sessionID = context.sessionID
           // The time.idle observation and the caller's model come from OpenCode, never from the model: anything the model

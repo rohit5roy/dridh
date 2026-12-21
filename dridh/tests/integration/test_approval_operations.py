@@ -1,0 +1,145 @@
+"""The two approval operations: listing what waits for the person (read-only), and recording a form's answer.
+
+Callers: approval.pending is the plugin's, and the Coordinator may read it; no other agent may.
+approval.record is the server plugin's alone - the form handler calls it as itself (source plugin,
+no agent), which the dridh.bridge and dridh.research tools can never send since they always carry
+the agent of the session they run in. Real workspace, real bridge protocol, no mocks.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import uuid
+from pathlib import Path
+
+import pytest
+
+from dridh.common.protocol import handle_request
+from dridh.research import brief, sessions
+from dridh.state.store import StateStore
+from dridh.workspace.layout import init_workspace
+
+COORDINATOR = "dridh/coordinator"
+RESEARCHER = "dridh/researcher"
+BRIEF = {"title": "Job queues for a small service", "restated": "Which job queue libraries suit a small Python service?",
+         "questions": ["Which libraries are maintained?", "Which fit Python and AWS?"],
+         "scope": {"in": ["app"], "out": ["mobile"]}, "sources": [{"kind": "web", "why": "the libraries' own docs"}],
+         "deliverables": ["a shortlist with reasons"], "method": "Read the docs and compare."}
+
+
+@pytest.fixture(autouse=True)
+def wait_for_the_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The brief waits for the person (the suite sets auto for the older tests): a plan decision is pending."""
+    monkeypatch.setenv("DRIDH_RESEARCH_BRIEF", "wait")
+
+
+@pytest.fixture
+def project(tmp_path: Path):
+    root = tmp_path / "orders"
+    (root / "app").mkdir(parents=True)
+    (root / "app" / "orders.py").write_text("def lookup(order_id):\n    return order_id\n")
+    subprocess.run(["git", "-C", str(root), "init", "-q", "-b", "main"], check=True)
+    info, _ = init_workspace(root, mode="existing")
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        sessions.start(connection, info, question="Which job queue libraries suit a small Python service?",
+                       mode="technology", actor="agent:dridh/coordinator")
+        brief.record(connection, info, "RS-001", BRIEF, "agent:dridh/researcher")
+    return info
+
+
+def call(info, operation: str, payload: dict | None = None, *, agent: str | None = None,
+         source: str = "plugin", session: str = "ses_plugin_0001") -> dict:
+    request = {"protocol_version": 1, "request_id": str(uuid.uuid4()), "workspace_root": str(info.project_root),
+               "operation": operation, "payload": payload or {},
+               "caller": {"source": source, **({"agent": agent} if agent else {}), "session_id": session}}
+    return handle_request(json.dumps(request)).model_dump()
+
+
+def ok(response: dict) -> dict:
+    assert response["ok"], response
+    return response["data"]
+
+
+def refused(response: dict, text: str = "") -> None:
+    assert not response["ok"], response
+    assert text in json.dumps(response["error"]), response["error"]
+
+
+# ---------------------------------------------------------------------------------- approval.pending (read-only)
+
+def test_the_plugin_and_the_coordinator_may_read_what_waits_but_no_other_agent(project) -> None:
+    listed = ok(call(project, "approval.pending"))
+    plan = next((item for item in listed["decisions"] if item["kind"] == "research.plan"), None)
+    assert plan is not None, listed
+    assert [answer["value"] for answer in plan["answers"]] == ["start", "weights", "change"]
+    assert plan["continues"] == "Continue RS-001."
+    assert ok(call(project, "approval.pending", agent=COORDINATOR))["decisions"]
+    # the Researcher is refused even earlier: it may use research operations only
+    refused(call(project, "approval.pending", agent=RESEARCHER), "can use only research operations")
+    for other in ("dridh/technical-designer", "build"):
+        refused(call(project, "approval.pending", agent=other), "is not available to")
+
+
+def test_reading_it_changes_nothing(project) -> None:
+    with StateStore(project.state_db, project.workspace_id) as store:
+        before = store.read().execute("SELECT count(*) FROM research_session_event").fetchone()[0]
+    ok(call(project, "approval.pending", agent=COORDINATOR))
+    ok(call(project, "approval.pending"))
+    with StateStore(project.state_db, project.workspace_id) as store:
+        assert store.read().execute("SELECT count(*) FROM research_session_event").fetchone()[0] == before
+
+
+# --------------------------------------------------------------------------------- approval.record (the form)
+
+def _plan(project) -> dict:
+    return next(item for item in ok(call(project, "approval.pending"))["decisions"] if item["kind"] == "research.plan")
+
+
+def test_an_agent_can_never_record_a_decision_not_with_its_agent_nor_by_another_source(project) -> None:
+    plan = _plan(project)
+    payload = {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"], "sha256": plan["sha256"],
+               "answer": "start", "reviewer": "Rohit Roy"}
+    # a tool call always carries the session's agent: refused by name (the Researcher even earlier, by its own rule)
+    refused(call(project, "approval.record", payload, agent=RESEARCHER), "can use only research operations")
+    for agent in (COORDINATOR, "dridh/executor"):
+        refused(call(project, "approval.record", payload, agent=agent), "not available to any agent")
+    # and the source is never the tools' to choose: only the plugin's own handler records
+    refused(call(project, "approval.record", payload, source="cli"), "recorded by the server plugin only")
+
+
+def test_the_form_handler_records_the_answer_and_a_replay_is_refused(project) -> None:
+    plan = _plan(project)
+    payload = {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"], "sha256": plan["sha256"],
+               "answer": "start", "reviewer": "Rohit Roy"}
+    recorded = ok(call(project, "approval.record", payload))
+    assert recorded["recorded"] is True and recorded["answer"] == "start" and recorded["reviewer"] == "Rohit Roy"
+    with StateStore(project.state_db, project.workspace_id) as store:
+        assert brief.current(store.read(), "RS-001")["decision"]["decision"] == "AGREED"
+    # the same form again: the decision is no longer waiting
+    refused(call(project, "approval.record", payload), "no longer waiting")
+
+
+def test_an_outdated_form_is_refused_and_says_so(project) -> None:
+    plan = _plan(project)
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        brief.record(connection, project, "RS-001", {**BRIEF, "title": "Job queues, revised"}, "agent:dridh/researcher")
+    refused(call(project, "approval.record", {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
+                                              "sha256": plan["sha256"], "answer": "start", "reviewer": "Rohit Roy"}),
+            "changed since this form was posted")
+    fresh = _plan(project)
+    assert fresh["revision"] == 2
+    ok(call(project, "approval.record", {**{"kind": fresh["kind"], "subject": fresh["subject"], "answer": "start",
+                                            "reviewer": "Rohit Roy"}, "revision": fresh["revision"], "sha256": fresh["sha256"]}))
+
+
+def test_an_answer_the_decision_does_not_allow_is_refused(project) -> None:
+    plan = _plan(project)
+    refused(call(project, "approval.record", {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
+                                              "sha256": plan["sha256"], "answer": "merge it", "reviewer": "Rohit Roy"}),
+            "not one this decision allows")
+
+
+def test_a_decision_needs_the_persons_name(project) -> None:
+    plan = _plan(project)
+    refused(call(project, "approval.record", {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
+                                              "sha256": plan["sha256"], "answer": "start"}), "person's name")

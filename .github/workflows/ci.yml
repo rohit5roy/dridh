@@ -457,7 +457,7 @@ jobs:
     name: "3 · OpenCode 2.5 desktop app E2E (last Electron release, full journey)"
     needs: [build]  # only the dridh-wheel artifact; build is skipped on a docs-only change, which skips this too
     runs-on: ubuntu-24.04
-    timeout-minutes: 90  # the whole journey in the real Electron app; it reached 60 minutes on a loaded runner
+    timeout-minutes: 60  # the whole journey in the real Electron app (21 minutes in run 50862179261)
     env:
       # The desktop app release under test, verified against the SHA-256 digest GitHub publishes for the asset. Pinned to the
       # last Electron release (2.5.1). OpenCode 2.6 replaced the desktop app with a native one (job desktop-e2e tests that,
