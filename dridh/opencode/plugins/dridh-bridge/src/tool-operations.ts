@@ -6,10 +6,12 @@
 // `approval.pending` is read-only and is not refused: the Coordinator may read it (other agents are refused in
 // Dridh), to point the person at the right button.
 
-export const NEVER_FROM_TOOLS: readonly string[] = ["approval.record"]
+export const NEVER_FROM_TOOLS: readonly string[] = ["approval.record", "approval.secret"]
 
 export function refuseFromTools(operation: string | undefined): void {
   if (operation && NEVER_FROM_TOOLS.includes(operation)) {
-    throw new Error(`${operation} is not available to any agent: the person answers the decision form, and the server records it.`)
+    throw new Error(operation === "approval.secret"
+      ? `${operation} is not available to any agent: only the server plugin sets its own secret at startup.`
+      : `${operation} is not available to any agent: the person answers the decision form, and the server records it.`)
   }
 }

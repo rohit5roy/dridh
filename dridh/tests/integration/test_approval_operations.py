@@ -31,12 +31,13 @@ SECRET = "form-secret-the-handler-holds-0123456789abcdef"
 
 
 @pytest.fixture(autouse=True)
-def form_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+def form_secret(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """The secret the plugin generates at start and gives to its bridge process over stdin (never to a tool, never
     in the environment). Each test starts from none, as a fresh bridge process does."""
     from dridh.approvals import pending as approvals_module
 
     monkeypatch.setattr(approvals_module, "_FORM_SECRET", None)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))  # never the person's real state folder
 
 
 def form(info, payload: dict, *, secret: str | None = SECRET, source: str = "plugin-form") -> dict:
@@ -176,3 +177,24 @@ def test_a_decision_needs_the_persons_name(project) -> None:
     plan = _plan(project)
     refused(form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
                            "sha256": plan["sha256"], "answer": "start"}), "person's name")
+
+
+def test_after_a_bridge_restart_the_new_secret_replaces_the_old(project) -> None:
+    """The bridge runs one process per call, so the secret is kept in the person's state file (0600): a restart
+    still checks it, and the plugin gives the new one at startup before any form is served."""
+    from dridh.approvals import pending as approvals_module
+
+    ok(call(project, "approval.secret", {"secret": SECRET}))  # this app start's secret
+    plan = _plan(project)
+    payload = {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
+               "sha256": plan["sha256"], "answer": "not an allowed answer", "reviewer": "Rohit Roy"}
+    assert approvals_module.form_secret_path().stat().st_mode & 0o777 == 0o600
+    # a restart: no memory of it, the file remains - the same secret passes the secret check (and fails the next one)
+    approvals_module._FORM_SECRET = None
+    refused(form(project, payload), "not one this decision allows")
+    # the next app start gives a new secret: the old one is refused from then on, the new one passes
+    fresh = "the-next-start-s-secret-0123456789abcdef"
+    ok(call(project, "approval.secret", {"secret": fresh}))
+    approvals_module._FORM_SECRET = None
+    refused(form(project, payload, secret=SECRET), "needs the form handler's secret")
+    refused(form(project, payload, secret=fresh), "not one this decision allows")

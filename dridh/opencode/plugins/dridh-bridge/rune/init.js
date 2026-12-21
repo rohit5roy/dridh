@@ -104,7 +104,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     /** A decision: Dridh asks for a typed phrase on a terminal; the person types it here and only the exact text goes back. */
-    async function decide(project, args, title) {
+    async function decide(project, args, title, options) {
         const child = Process.Spawn({ program: "python3", args: ["-I", "-c", helper.SOURCE, JSON.stringify([BIN, ...args, "--json", "--project", project])], cwd: project, keepStdin: true });
         const events = [];
         const waiting = [];
@@ -149,8 +149,12 @@ module.exports = plugin.defineWindow((ctx) => {
         let event = await next();
         let cancelled = false;
         if (event.event === "prompt") {
-            cancelled = false;
-            const typed = await ask({ title, body: `${event.summary}\n\nTo confirm, type exactly:\n${event.expected}`, placeholder: event.expected, confirmLabel: "Confirm", secret: Boolean(event.secret) });
+            // A button's own answer is written directly (the click is the decision); otherwise the person answers
+            // the one question here. Dridh checks everything again.
+            const given = options && options.answer;
+            const typed = given !== undefined ? given : await ask({ title,
+                body: `${event.summary}\n\n${event.choices ? `Answer one: ${event.choices.join(" / ")}` : "Proceed?"}`,
+                placeholder: String(event.expected || "y"), confirmLabel: "Confirm", secret: Boolean(event.secret) });
             cancelled = typed === null || typed === undefined;
             child.Write(`${cancelled ? "" : typed}\n`, true);
             event = await next();
@@ -405,14 +409,14 @@ module.exports = plugin.defineWindow((ctx) => {
         const controls = Array.isArray(view.controls) ? view.controls : [];
         const buttons = [];
         const after = () => openResearch(project, session);
-        if (view.state === "PAUSED" || view.state === "OPEN") buttons.push(button("Continue", ctxHandler(() => decide(project, ["research", "continue", session], "Continue research").then(after)), { variant: "primary" }));
+        if (view.state === "PAUSED" || view.state === "OPEN") buttons.push(button("Continue", ctxHandler(() => decide(project, ["research", "continue", session], "Continue research", { answer: "y" }).then(after)), { variant: "primary" }));
         if (view.state !== "CLOSED") buttons.push(button("Raise budget…", ctxHandler(async () => {
             const typed = await ask({ title: `Raise ${session}'s token limit`,
                 body: "It keeps the budget it was created with (dridh.yaml only sets limits for new sessions). A whole number above the current one: it can never be lowered.",
                 placeholder: "8000000", confirmLabel: "Continue" });
             const value = String(typed || "").replace(/[^0-9]/g, "");
             if (!value) return;
-            await decide(project, ["research", "budget", session, "--max-total-tokens", value], "Raise the budget").then(after);
+            await decide(project, ["research", "budget", session, "--max-total-tokens", value], "Raise the budget", { answer: "y" }).then(after);
         })));
         if (view.state !== "CLOSED") buttons.push(button("Close…", ctxHandler(async () => {
             if (!(await Dialog.ConfirmAsync({ title: `Close ${session}?`, body: "It becomes read-only and cannot be resumed. Its evidence, findings and any dossier are kept.", confirmLabel: "Close it", destructive: true }))) return;
@@ -596,7 +600,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 placeholder: "8000000", confirmLabel: "Continue" });
             const value = String(typed || "").replace(/[^0-9]/g, "");
             if (!value) return;
-            await decide(project, ["research", "budget", target.session_id, "--max-total-tokens", value], "Raise the budget");
+            await decide(project, ["research", "budget", target.session_id, "--max-total-tokens", value], "Raise the budget", { answer: "y" });
         }) });
     ctx.AddCommand({ id: "settings", title: "Dridh: Settings", description: "Every setting in force, read-only",
         keywords: "dridh config settings", run: () => Layout.TogglePanel("settings") });
