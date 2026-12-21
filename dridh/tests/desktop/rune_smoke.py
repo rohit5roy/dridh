@@ -284,20 +284,6 @@ def main() -> int:
                 run([str(dridh), "reviews", "checklist", review["id"], item["item"], "--checked", "--json", "--project", str(project)], env=env)
         ticked = design()["review"]
         step("09-checklist-complete", ticked["ticked"] == ticked["total"] == 10, f"{ticked['ticked']} of {ticked['total']} ticked")
-        challenge = run(
-            [
-                python,
-                "-c",
-                "import sys; from pathlib import Path; from dridh.workspace.layout import open_workspace;"
-                "from dridh.designer.service import DesignerService; s=DesignerService(open_workspace(Path(sys.argv[1])));"
-                "print(s.approval_challenge(sys.argv[2])['confirmation'])",
-                str(project),
-                design()["session_id"],
-            ],
-            env=env,
-        ).stdout.strip()
-        if not challenge:
-            raise Failed("could not read the confirmation phrase Dridh expects")
 
         def start_approval(label: str) -> None:
             time.sleep(4)  # the panel redraws after the ticks
@@ -319,8 +305,8 @@ def main() -> int:
         asked = dialog_text("480x420+460+250")
         step(
             "10-confirmation-asked",
-            any(w in asked.lower() for w in ("type exactly", "to confirm", "approve the technical", "sha-256")),
-            "Dridh's own phrase is shown for the person to type",
+            any(w in asked.lower() for w in ("proceed?", "approve the technical", "sha-256")),
+            "Dridh's one question is shown, with its readable summary",
         )
         run(["xdotool", "key", "Escape"], env=env)
         time.sleep(5)
@@ -340,7 +326,7 @@ def main() -> int:
 
         # 3) the exact phrase approves, under the reviewer's name
         start_approval("13-approve")
-        run(["xdotool", "type", "--delay", "30", challenge], env=env)
+        run(["xdotool", "type", "--delay", "30", "y"], env=env)  # one [y/N]: y is Yes
         time.sleep(1)
         run(["xdotool", "key", "Return"], env=env)
         time.sleep(8)

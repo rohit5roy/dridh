@@ -1,5 +1,5 @@
 // confirm.py: runs a decision command in a pseudo-terminal of its own and relays its typed confirmation.
-// A stand-in for Dridh asks the way Dridh does (stdin must be a terminal; "Type exactly: <phrase>"), then prints JSON.
+// A stand-in for Dridh asks the way Dridh does (stdin must be a terminal; one "[y/N]" question), then prints JSON.
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
@@ -14,9 +14,9 @@ if not sys.stdin.isatty():
     print(json.dumps({"ok": False, "error": {"code": "AUTHORIZATION_DENIED", "message": "needs a terminal"}}), file=sys.stderr); sys.exit(3)
 if sys.argv[1] == "refuse":
     print(json.dumps({"ok": False, "error": {"code": "VALIDATION_FAILED", "message": "checklist incomplete"}}), file=sys.stderr); sys.exit(2)
-sys.stderr.write("Approve doc.md for review R?\\nType exactly: APPROVE R 1234\\n> "); sys.stderr.flush()
+sys.stderr.write("Approve doc.md for review R?\\nProceed? [y/N] "); sys.stderr.flush()
 typed = sys.stdin.readline().strip()
-if typed != "APPROVE R 1234":
+if typed != "y":
     print(json.dumps({"ok": False, "error": {"code": "APPROVAL_REQUIRED", "message": "did not match"}}), file=sys.stderr); sys.exit(4)
 print(json.dumps({"ok": True, "data": {"approved_by": sys.argv[2]}}))
 `
@@ -49,16 +49,16 @@ function run(args: string[], answer: (prompt: Event) => string | undefined): Pro
   })
 }
 
-test("relays Dridh's summary and phrase, then passes the typed text through unchanged", async () => {
-  const events = await run(["approve", "Ada"], () => "APPROVE R 1234")
-  assert.deepEqual(events[0], { event: "prompt", summary: "Approve doc.md for review R?", expected: "APPROVE R 1234" })
+test("relays Dridh's summary and its one question, then passes the answer through unchanged", async () => {
+  const events = await run(["approve", "Ada"], () => "y")
+  assert.deepEqual(events[0], { event: "prompt", summary: "Approve doc.md for review R?", expected: "y", choices: ["y", "n"] })
   assert.equal(events[1].event, "exit")
   assert.equal(events[1].code, 0)
   assert.deepEqual(JSON.parse(events[1].stdout), { ok: true, data: { approved_by: "Ada" } })
 })
 
-test("a wrong phrase is refused by the command itself", async () => {
-  const [, exit] = await run(["approve", "Ada"], () => "APPROVE something else")
+test("an unrecognised answer is refused by the command itself", async () => {
+  const [, exit] = await run(["approve", "Ada"], () => "maybe")
   assert.equal(exit.code, 4)
   assert.equal(exit.stdout, "")
   assert.match(exit.tty, /did not match/)

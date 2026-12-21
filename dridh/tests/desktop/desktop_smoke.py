@@ -524,11 +524,6 @@ def main() -> int:
         review = state()["documents"]["design"]["review"]
         step("6-checklist-ticked", review["ticked"] == review["total"] == 10, f"{review['ticked']} of {review['total']} ticked")
 
-        challenge = run([str(dridh.with_name("python")), "-c",
-                         "import sys; from pathlib import Path; from dridh.workspace.layout import open_workspace;"
-                         "from dridh.designer.service import DesignerService; s=DesignerService(open_workspace(Path(sys.argv[1])));"
-                         "print(s.approval_challenge(sys.argv[2])['confirmation'])",
-                         str(home), str(before["documents"]["design"]["session_id"])], env=env).stdout.strip()
         click(APPROVE, 3)
         into_dialog("7-approve-name")
         keys("ctrl+a")
@@ -536,7 +531,7 @@ def main() -> int:
         step("7-approve-name")
         keys("Return", wait=7)
         step("8-approve-typed-confirmation")
-        type_text(challenge, wait=1.5)
+        type_text("y", wait=1.5)  # one [y/N]: y is Yes
         keys("Return", wait=7)
         after = state()
         approved_by = after["documents"]["design"]["review"].get("approved_by")
