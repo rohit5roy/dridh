@@ -6,15 +6,18 @@ revision with its hash, the answers allowed, and what happens next. Two bridge o
 * ``approval.pending`` (read-only): the Coordinator may read it to point at the right button; no other
   agent may. It changes nothing.
 * ``approval.record``: records the answer of a chat form. Only the server plugin's form-reply handler
-  calls it, as itself (``agent`` is None); the ``dridh.bridge`` and ``dridh.research`` tools refuse the
-  operation by name, and they can never set or override the caller they are given. The answer, the
-  revision and the hash are read from the settled form by the handler, never from a tool payload.
+  calls it, as itself (source ``plugin-form``, ``agent`` None) and with a secret generated when the
+  plugin starts and given to its bridge process only; the ``dridh.bridge`` and ``dridh.research`` tools
+  refuse the operation by name, and they can never set or override the caller they are given. The
+  answer, the revision and the hash are read from the settled form by the handler, never from a tool payload.
 
 An outdated decision (the object moved) and a replayed one (already recorded) are refused.
 """
 
 from __future__ import annotations
 
+import hmac
+import os
 import sqlite3
 from typing import Any
 
@@ -44,12 +47,12 @@ def _check_caller(operation: str, agent: str | None, source: str | None = None) 
         if agent not in (None, "dridh/coordinator"):
             raise _error(f"{PENDING} is not available to {agent}.", code=ErrorCode.AUTHORIZATION_DENIED)
         return
-    if source is not None and source != "plugin":
-        raise _error(f"{RECORD} is recorded by the server plugin only.", str(source), code=ErrorCode.AUTHORIZATION_DENIED)
     if agent is not None:
         raise _error(f"{RECORD} is not available to any agent: the person answers the form, and the server records it.",
                      str(agent), code=ErrorCode.AUTHORIZATION_DENIED,
                      recovery="Ask the person to answer the decision form in their chat.")
+    if source != "plugin-form":  # the form handler's own source: the tools always send "plugin"
+        raise _error(f"{RECORD} is recorded by the server plugin's form handler only.", str(source), code=ErrorCode.AUTHORIZATION_DENIED)
 
 
 def _store(info: WorkspaceInfo) -> sqlite3.Connection:
@@ -116,6 +119,13 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
     (replayed); an answer the decision does not allow."""
     agent = getattr(caller, "agent", None)
     _check_caller(RECORD, agent, getattr(caller, "source", None))
+    # The handler's secret, generated when the plugin starts and given to this bridge process only: a tool call
+    # cannot know it, even if it claims the handler's source.
+    expected = os.environ.get("DRIDH_FORM_SECRET") or ""
+    given = str(payload.get("form_secret") or "")
+    if not expected or not hmac.compare_digest(given, expected):
+        raise _error(f"{RECORD} needs the form handler's secret.", code=ErrorCode.AUTHORIZATION_DENIED,
+                     recovery="Answer the decision form in the chat; agents cannot record decisions.")
     kind, subject = str(payload.get("kind") or ""), str(payload.get("subject") or "")
     revision, sha256 = payload.get("revision"), payload.get("sha256")
     answer, reviewer = str(payload.get("answer") or ""), str(payload.get("reviewer") or "").strip()

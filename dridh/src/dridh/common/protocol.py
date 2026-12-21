@@ -52,7 +52,7 @@ class CallerContext(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    source: Literal["plugin", "cli"]
+    source: Literal["plugin", "cli", "plugin-form"]  # plugin-form: the server plugin's form handler, never a tool
     agent: str | None = None
     session_id: str | None = None
 

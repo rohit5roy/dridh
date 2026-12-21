@@ -27,6 +27,20 @@ BRIEF = {"title": "Job queues for a small service", "restated": "Which job queue
          "deliverables": ["a shortlist with reasons"], "method": "Read the docs and compare."}
 
 
+SECRET = "form-secret-the-handler-holds"
+
+
+@pytest.fixture(autouse=True)
+def form_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The secret the plugin generates at start and gives to its bridge process only (never to a tool)."""
+    monkeypatch.setenv("DRIDH_FORM_SECRET", SECRET)
+
+
+def form(info, payload: dict, *, secret: str | None = SECRET, source: str = "plugin-form") -> dict:
+    """A call as the server plugin's form handler makes it: its own source, and the secret it holds."""
+    return call(info, "approval.record", {**payload, **({"form_secret": secret} if secret is not None else {})}, source=source)
+
+
 @pytest.fixture(autouse=True)
 def wait_for_the_person(monkeypatch: pytest.MonkeyPatch) -> None:
     """The brief waits for the person (the suite sets auto for the older tests): a plan decision is pending."""
@@ -103,43 +117,48 @@ def test_an_agent_can_never_record_a_decision_not_with_its_agent_nor_by_another_
     refused(call(project, "approval.record", payload, agent=RESEARCHER), "can use only research operations")
     for agent in (COORDINATOR, "dridh/executor"):
         refused(call(project, "approval.record", payload, agent=agent), "not available to any agent")
-    # and the source is never the tools' to choose: only the plugin's own handler records
-    refused(call(project, "approval.record", payload, source="cli"), "recorded by the server plugin only")
+    # a tool call whose agent is missing is still refused: the plain plugin source is not the handler's
+    refused(call(project, "approval.record", payload), "form handler only")
+    # and the source is never the tools' to choose
+    refused(call(project, "approval.record", payload, source="cli"), "form handler only")
+    # the handler's source alone is not enough: it also needs the secret (which a tool cannot know)
+    refused(form(project, payload, secret=None), "needs the form handler's secret")
+    refused(form(project, payload, secret="guessed"), "needs the form handler's secret")
 
 
 def test_the_form_handler_records_the_answer_and_a_replay_is_refused(project) -> None:
     plan = _plan(project)
     payload = {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"], "sha256": plan["sha256"],
                "answer": "start", "reviewer": "Rohit Roy"}
-    recorded = ok(call(project, "approval.record", payload))
+    recorded = ok(form(project, payload))
     assert recorded["recorded"] is True and recorded["answer"] == "start" and recorded["reviewer"] == "Rohit Roy"
     with StateStore(project.state_db, project.workspace_id) as store:
         assert brief.current(store.read(), "RS-001")["decision"]["decision"] == "AGREED"
     # the same form again: the decision is no longer waiting
-    refused(call(project, "approval.record", payload), "no longer waiting")
+    refused(form(project, payload), "no longer waiting")
 
 
 def test_an_outdated_form_is_refused_and_says_so(project) -> None:
     plan = _plan(project)
     with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
         brief.record(connection, project, "RS-001", {**BRIEF, "title": "Job queues, revised"}, "agent:dridh/researcher")
-    refused(call(project, "approval.record", {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
-                                              "sha256": plan["sha256"], "answer": "start", "reviewer": "Rohit Roy"}),
+    refused(form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
+                           "sha256": plan["sha256"], "answer": "start", "reviewer": "Rohit Roy"}),
             "changed since this form was posted")
     fresh = _plan(project)
     assert fresh["revision"] == 2
-    ok(call(project, "approval.record", {**{"kind": fresh["kind"], "subject": fresh["subject"], "answer": "start",
-                                            "reviewer": "Rohit Roy"}, "revision": fresh["revision"], "sha256": fresh["sha256"]}))
+    ok(form(project, {**{"kind": fresh["kind"], "subject": fresh["subject"], "answer": "start",
+                         "reviewer": "Rohit Roy"}, "revision": fresh["revision"], "sha256": fresh["sha256"]}))
 
 
 def test_an_answer_the_decision_does_not_allow_is_refused(project) -> None:
     plan = _plan(project)
-    refused(call(project, "approval.record", {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
-                                              "sha256": plan["sha256"], "answer": "merge it", "reviewer": "Rohit Roy"}),
+    refused(form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
+                           "sha256": plan["sha256"], "answer": "merge it", "reviewer": "Rohit Roy"}),
             "not one this decision allows")
 
 
 def test_a_decision_needs_the_persons_name(project) -> None:
     plan = _plan(project)
-    refused(call(project, "approval.record", {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
-                                              "sha256": plan["sha256"], "answer": "start"}), "person's name")
+    refused(form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
+                           "sha256": plan["sha256"], "answer": "start"}), "person's name")

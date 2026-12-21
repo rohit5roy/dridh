@@ -2520,7 +2520,7 @@ export default Plugin.define({
                     <span style={{ fg: c.accent, attributes: 1 }}>{"Dridh  "}</span>
                     <For each={TABS}>{([name, label]) => <span style={{ fg: panelView().name === name ? c.accent : c.muted, attributes: panelView().name === name ? 1 : 0 }}>{` ${label} `}</span>}</For>
                   </text>
-                  <text fg={c.muted}>{`alt+s status · ${input.presentation === "fullscreen" ? "f panel" : "f full screen"} · esc close`}</text>
+                  <text fg={c.muted}>{`alt+s status · click the message box to type · ${input.presentation === "fullscreen" ? "f panel" : "f full screen"} · esc close`}</text>
                 </box>
                 {/* One line under the tabs, across the panel: each item's state in its own colour and symbol
                     (off = optional and not used; attention = something a feature needs is missing; unknown = not

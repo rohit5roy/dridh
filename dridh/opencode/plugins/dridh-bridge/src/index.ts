@@ -26,12 +26,13 @@ import { watch } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { RELOAD_NEEDED, codeChanged, registryFor, reloadScope, type Registry } from "./reload-scope.js"
 import { ResearchEvents, subscriptionLoop } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
+import { answerFrom, formFields, formKey, formMetadata, isCurrent, wakeText, type PendingDecision } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
@@ -161,11 +162,14 @@ export function startUpdateCheck(executable: string, env: NodeJS.ProcessEnv = pr
 export default Plugin.define({
   id: "dridh.bridge",
   async setup(ctx) {
+    const formSecret = randomBytes(32).toString("hex")  // regenerated every start, kept in memory
     const client = new BridgeClient({
       executable: process.env.DRIDH_BIN,
       workspaceRoot: workspaceRoot(ctx),
       timeoutMs: positiveNumberFromEnvironment("DRIDH_BRIDGE_TIMEOUT_MS", DEFAULT_RUNTIME_TIMEOUT_MS),
-      env: { DRIDH_AGENT_SESSION: "1" }, // every bridge call comes from an agent: Dridh refuses decisions in it
+      // Every bridge call comes from an agent (so Dridh refuses decisions in it), plus a secret only this process's
+      // form handler holds: approval.record needs it and the caller source "plugin-form", which no tool can send.
+      env: { DRIDH_AGENT_SESSION: "1", DRIDH_FORM_SECRET: formSecret },
     })
     const workflowTimeoutMs = positiveNumberFromEnvironment("DRIDH_WORKFLOW_TIMEOUT_MS", DEFAULT_WORKFLOW_TIMEOUT_MS)
     startUpdateCheck(client.executable)
@@ -592,6 +596,79 @@ export default Plugin.define({
     const RECORDED_EVENTS = ["session.execution.started", "session.execution.succeeded", "session.execution.failed",
       "session.execution.interrupted", "session.idle", "session.compaction.started", "session.compaction.ended",
       "session.compaction.failed"] as const
+    // ---- decision forms (OpenCode 2.6+ only) -------------------------------------------------------------------
+    // Dridh posts a form for each pending decision itself - no agent has to remember to ask - and records the
+    // person's answer when they submit it. Without ctx.session.form (the oldest supported servers, 2.2.5/2.2.6),
+    // the panels and the CLI [y/N] decide instead, and the panel says so.
+    type FormApi = { create: (input: never) => Promise<unknown>; list: (input: never) => Promise<unknown>; get: (input: never) => Promise<unknown> }
+    const formApi = (ctx.session as unknown as { form?: Partial<FormApi> }).form
+    const canForm = Boolean(formApi && typeof formApi.create === "function" && typeof formApi.list === "function" && typeof formApi.get === "function")
+    const forms = canForm ? (formApi as FormApi) : undefined
+    const postedForms = new Set<string>()             // formKey: posted in this run (or found already waiting)
+    const formDecisions = new Map<string, { decision: PendingDecision; sessionID: string; reviewer: string }>()
+    const formTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+    function scheduleDecisionForms(sessionID: string): void {
+        if (!canForm) return
+        clearTimeout(formTimers.get(sessionID))
+        formTimers.set(sessionID, setTimeout(() => { formTimers.delete(sessionID); void postDecisionForms(sessionID) }, 1500))
+    }
+
+    async function postDecisionForms(sessionID: string): Promise<void> {
+        if (!forms) return
+        const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+            .catch(() => undefined) as { decisions?: PendingDecision[]; reviewer?: string } | undefined
+        const reviewer = String(reply?.reviewer ?? "")
+        for (const decision of reply?.decisions ?? []) {
+            const key = formKey(decision)
+            if (postedForms.has(key)) continue
+            const listed = await forms.list({ sessionID } as never).catch(() => undefined)
+            const waiting = (Array.isArray(listed) ? listed : ((listed as { data?: unknown[] } | undefined)?.data ?? [])) as { metadata?: Record<string, unknown> }[]
+            // One form per decision, also across restarts: an existing unsettled one with the same metadata is it.
+            if (waiting.some((form) => form.metadata && formKey({ ...decision, revision: Number(form.metadata.revision), sha256: String(form.metadata.sha256) }) === key)) {
+                postedForms.add(key)
+                continue
+            }
+            const fields: Record<string, unknown> = formFields(decision)
+            if (!reviewer) fields.name = { type: "string", title: "Your name", placeholder: "Deciding as …", required: true }
+            try {
+                const made = await forms.create({ sessionID, title: decision.title, fields, metadata: formMetadata(decision) } as never)
+                const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
+                if (!madeID) continue
+                postedForms.add(key)
+                formDecisions.set(madeID, { decision, sessionID, reviewer })
+            } catch (error) {
+                console.warn(`dridh: could not post the decision form (${(error as Error).message})`)
+            }
+        }
+    }
+
+    async function settleDecisionForm(sessionID: string, formID: string): Promise<void> {
+        if (!forms) return
+        const known = formDecisions.get(formID)
+        if (!known) return
+        const detail = await forms.get({ sessionID, formID } as never).catch(() => undefined) as
+            { metadata?: Record<string, unknown>; answer?: Record<string, unknown> } | undefined
+        if (!detail) return
+        formDecisions.delete(formID)
+        postedForms.delete(formKey(known.decision))
+        if (!isCurrent(detail.metadata, known.decision)) return  // an older card: Dridh would refuse it too
+        const chosen = answerFrom({ answer: detail.answer })
+        if (!chosen) return
+        const reviewer = String(detail.answer?.name ?? "").trim() || known.reviewer
+        const recorded = await client.call("approval.record", {
+            kind: known.decision.kind, subject: known.decision.subject, revision: known.decision.revision,
+            sha256: known.decision.sha256, answer: chosen, reviewer, form_secret: formSecret,
+        }, { caller: { source: "plugin-form" } as never, timeoutMs: 60_000 }).catch((error) => ({ ok: false, error: { message: String(error) } })) as
+            { ok?: boolean; error?: { message?: string } }
+        if (recorded.ok === false) {
+            await ctx.session.synthetic({ sessionID, text: `Dridh did not record that: ${recorded.error?.message ?? "it was refused"}` }).catch(() => undefined)
+            return
+        }
+        const wake = wakeText(known.decision, chosen)
+        if (wake) await ctx.session.prompt({ sessionID, text: wake }).catch(() => undefined)  // only when work goes on
+    }
+
     const events = new AbortController()
     // The plugin owns the subscription: it never waits for server.connected (plugins do not receive it). When the stream
     // ends or fails it re-subscribes with a growing delay, treats that as a possible loss, and reconciles.
@@ -599,12 +676,15 @@ export default Plugin.define({
       subscribe: () => ctx.event.subscribe({ signal: events.signal } as never) as AsyncIterable<unknown>,
       research, reconcile, signal: events.signal,
       onEvent: (event) => {
-        const raw = event as { type: string; durable?: { aggregateID?: string }; data?: { sessionID?: string } }
+        const raw = event as { type: string; durable?: { aggregateID?: string }; data?: { sessionID?: string; id?: string } }
         const aggregate = raw.durable?.aggregateID
         if (aggregate && research.bound.has(aggregate)) forwardResearch(raw)
         else if (aggregate && !dridhSessions.has(aggregate) && pendingDurable.size < 100) {
           pendingDurable.set(aggregate, [...(pendingDurable.get(aggregate) ?? []), raw].slice(-200))
         }
+        // A decision form settles through the handler only; Dridh's own work settling may have posted new ones.
+        if (raw.type === "form.replied" && raw.data?.sessionID) void settleDecisionForm(String(raw.data.sessionID), String((raw.data as { id?: string }).id ?? ""))
+        else if (["session.idle", "session.step.ended", "session.execution.succeeded"].includes(raw.type) && raw.data?.sessionID && dridhSessions.has(raw.data.sessionID)) scheduleDecisionForms(raw.data.sessionID)
         if (!(RECORDED_EVENTS as readonly string[]).includes(raw.type)) return
         const sessionID = raw.data?.sessionID
         if (!sessionID) return

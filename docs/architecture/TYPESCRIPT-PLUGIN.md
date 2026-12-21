@@ -229,3 +229,12 @@ a flow and show its text, approved contract, tests, code, lot and ledger note; `
 in the Lots tab, `g` shows the whole ledger entry, and `a` approves a deviation that awaits a decision, on the real terminal with the typed confirmation. The rows come
 from `dridh ui coverage`, the same matrix `dridh coverage` prints, built by `coordinator/coverage.py` with the same rules
 as the delivery check. The overview shows a one-line summary once stories exist.
+
+### Keyboard focus in the panel
+
+The session panel is an OpenCode surface: when it has keyboard focus, OpenCode sends it the keys, and a plugin
+cannot hand focus back to the message box or add text to it (the `tui.prompt.append` event exists, but nothing in
+the 2.6 plugin API lets a plugin emit it; the TUI context has slots, dialogs, toasts, routes, keymap, tabs, model and
+storage, and no prompt or focus accessor). Dridh's panel never calls `stopPropagation` or `preventDefault`: it reacts
+to its own keys (`o`, `e`, `d`, `h`, `l`, the tab row) only while `input.focused` is true. To type a message, click
+the message box; the panel says so in one line under the tabs. This is an OpenCode API gap, tracked upstream.
