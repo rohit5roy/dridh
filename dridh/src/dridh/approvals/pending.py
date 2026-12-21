@@ -124,10 +124,9 @@ def pending(info: WorkspaceInfo, agent: str | None = None) -> dict[str, Any]:
                                       extra={"continues": f"Carry on after {session['session_id']}'s decision."}))
         if session.get("state") == "PAUSED" and session.get("pause_reason") == "budget":
             decisions.append(Decision("research.budget", session["session_id"],
-                                      f"{session['session_id']} paused at a limit: raise it and continue, or leave it",
-                                      answers=(Answer("continue", "Continue with the same limit"), Answer("raise", "Raise the limit…"),
-                                               Answer("no", "Leave it paused")),
-                                      extra={"continues": f"Continue {session['session_id']}."}))
+                                      f"{session['session_id']} paused at a limit: raise it and continue, or leave it paused",
+                                      answers=(Answer("raise", "Raise the limit and continue"), Answer("no", "Leave it paused")),
+                                      extra={"continues": f"Continue {session['session_id']}.", "fields": ["limit"]}))
     for key, document in (state.get("documents") or {}).items():
         review, summary = document.get("review") or {}, document.get("status")
         if review.get("status") == "OPEN" and summary not in ("APPROVED",):
@@ -169,6 +168,15 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
     answer, reviewer = str(payload.get("answer") or ""), str(payload.get("reviewer") or "").strip()
     if not reviewer:
         raise _error("A decision needs the person's name (asked once, then remembered).")
+    from dridh.state.store import StateStore
+
+    form_id = str(payload.get("form_id") or "").strip()
+    if not form_id:
+        raise _error("The form's id is required: it is what makes a second answer impossible.")
+    with StateStore(info.state_db, info.workspace_id) as store:  # first: a replay is refused whatever the object is now
+        if store.read().execute("SELECT 1 FROM approval_form_use WHERE form_id=?", (form_id,)).fetchone():
+            raise _error("This form was already answered (a replayed form).", form_id, code=ErrorCode.INVALID_TRANSITION,
+                         recovery="Ask for a fresh card: Dridh posts the current decision again.")
     now = current(info, kind, subject)
     if now is None:
         raise _error("That decision is no longer waiting: it was decided or the work moved on.", kind, subject,
@@ -178,10 +186,15 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
                      code=ErrorCode.INVALID_TRANSITION, recovery="Dridh posts a fresh card with the new revision.")
     if answer not in {item["value"] for item in now["answers"]}:
         raise _error("The answer is not one this decision allows.", answer, ", ".join(item["value"] for item in now["answers"]))
-    from dridh.state.store import StateStore
-
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        result = _apply(connection, info, kind, subject, answer, reviewer, now)
+        if connection.execute("SELECT 1 FROM approval_form_use WHERE form_id=?", (form_id,)).fetchone():
+            raise _error("This form was already answered (a replayed form).", form_id, code=ErrorCode.INVALID_TRANSITION,
+                         recovery="Ask for a fresh card: Dridh posts the current decision again.")
+        result = _apply(connection, info, kind, subject, answer, reviewer, now,
+                        fields={"limit": payload.get("limit"), "reason": payload.get("reason")})
+        connection.execute("INSERT INTO approval_form_use (form_id, workspace_id, kind, subject, answer, reviewer, recorded_at) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?)", (form_id, info.workspace_id, kind, subject, answer, reviewer,
+                                                            __import__("dridh.state.store", fromlist=["utc_now"]).utc_now()))
     return {"recorded": True, "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **result}
 
 
@@ -194,7 +207,7 @@ def _already(connection: sqlite3.Connection, subject: str, kind: str) -> bool:
 
 
 def _apply(connection: sqlite3.Connection, info: WorkspaceInfo, kind: str, subject: str, answer: str, reviewer: str,
-           now: dict[str, Any]) -> dict[str, Any]:
+           now: dict[str, Any], fields: dict[str, Any] | None = None) -> dict[str, Any]:
     """The one recording per kind, through the domain's own functions (the same the CLI calls)."""
     if _already(connection, subject, kind) and kind.startswith("document."):
         raise _error("This decision was already recorded (a replayed form).", kind, subject, code=ErrorCode.INVALID_TRANSITION)
@@ -217,9 +230,15 @@ def _apply(connection: sqlite3.Connection, info: WorkspaceInfo, kind: str, subje
     if kind == "research.budget":
         from dridh.research import sessions
 
-        if answer == "raise":
-            raise _error("Give the new limit in the form's number field.", code=ErrorCode.VALIDATION_FAILED)
         if answer == "no":
             return {"left": "paused"}
+        try:
+            given = int(str((fields or {}).get("limit") or ""))
+        except ValueError:
+            given = 0
+        if given <= 0:
+            raise _error("Give the new token limit in the form's number field (limit).", code=ErrorCode.VALIDATION_FAILED)
+        sessions.extend_budget(connection, subject, {"max_total_tokens": given}, reviewer)
         return {"research": sessions.continue_session(connection, subject, reviewer)}
+
     raise _error("That kind of decision is not recorded from the chat yet.", kind, code=ErrorCode.VALIDATION_FAILED)

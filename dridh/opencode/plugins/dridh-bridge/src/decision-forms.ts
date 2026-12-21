@@ -88,3 +88,22 @@ export function isCurrent(replyMetadata: Record<string, unknown> | undefined, de
   const metadata = formMetadata(decision)
   return Object.entries(metadata).every(([key, value]) => String(replyMetadata?.[key] ?? "") === value)
 }
+
+
+/** The decision data the handler records, taken only from the settled form's own detail (`session.form.get`):
+ *  the answer, the revision and hash it was posted against, and the name given (or the remembered one). An event
+ *  payload can say anything - it is never read here. */
+export function decisionFrom(detail: { metadata?: Record<string, unknown>; answer?: Record<string, unknown> } | undefined,
+                             remembered: string): { kind: string; subject: string; revision?: number; sha256?: string;
+                               answer: string; reviewer: string } | null {
+  if (!detail || !detail.metadata) return null
+  const chosen = answerFrom({ answer: detail.answer })
+  if (!chosen) return null
+  const metadata = detail.metadata
+  const revision = metadata.revision === undefined ? undefined : Number(metadata.revision)
+  return { kind: String(metadata.kind ?? ""), subject: String(metadata.subject ?? ""),
+    ...(revision !== undefined && Number.isFinite(revision) ? { revision } : {}),
+    ...(metadata.sha256 ? { sha256: String(metadata.sha256) } : {}),
+    answer: chosen,
+    reviewer: String(detail.answer?.name ?? "").trim() || remembered }
+}

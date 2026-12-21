@@ -56,3 +56,14 @@ test("the waiting form is found by its metadata, never by position", () => {
   assert.equal(forms.findForm([], decision), null)
   assert.equal(forms.findForm(undefined, decision), null)
 })
+
+
+test("the recorded decision comes from the settled form only, never from an event payload", () => {
+  const detail = { metadata: forms.formMetadata(decision), answer: { answer: ["start"], name: "Rohit Roy" } }
+  assert.deepEqual(forms.decisionFrom(detail, "remembered"),
+    { kind: "research.plan", subject: "RS-900", revision: 2, sha256: "a".repeat(64), answer: "start", reviewer: "Rohit Roy" })
+  // A forged event payload is not an argument at all: the same detail with no name falls back to the remembered one.
+  assert.equal(forms.decisionFrom({ ...detail, answer: { answer: ["start"] } }, "Remembered Name").reviewer, "Remembered Name")
+  assert.equal(forms.decisionFrom(undefined, "R"), null)
+  assert.equal(forms.decisionFrom({ metadata: forms.formMetadata(decision), answer: {} }, "R"), null)
+})

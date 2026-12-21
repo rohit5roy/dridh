@@ -40,9 +40,9 @@ def form_secret(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))  # never the person's real state folder
 
 
-def form(info, payload: dict, *, secret: str | None = SECRET, source: str = "plugin-form") -> dict:
-    """A call as the server plugin's form handler makes it: its own source, and the secret it holds."""
-    return call(info, "approval.record", {**payload, **({"form_secret": secret} if secret is not None else {})}, source=source)
+def form(info, payload: dict, *, secret: str | None = SECRET, source: str = "plugin-form", form_id: str = "frm_test") -> dict:
+    """A call as the server plugin's form handler makes it: its own source, the secret it holds, and the form's id."""
+    return call(info, "approval.record", {**payload, "form_id": form_id, **({"form_secret": secret} if secret is not None else {})}, source=source)
 
 
 @pytest.fixture(autouse=True)
@@ -146,8 +146,10 @@ def test_the_form_handler_records_the_answer_and_a_replay_is_refused(project) ->
     assert recorded["recorded"] is True and recorded["answer"] == "start" and recorded["reviewer"] == "Rohit Roy"
     with StateStore(project.state_db, project.workspace_id) as store:
         assert brief.current(store.read(), "RS-001")["decision"]["decision"] == "AGREED"
-    # the same form again: the decision is no longer waiting
-    refused(form(project, payload), "no longer waiting")
+    # the same form again: refused as a replay, before anything else
+    refused(form(project, payload), "already answered")
+    # a NEW form for a decision that is no longer waiting is refused too
+    refused(form(project, payload, form_id="frm_second"), "no longer waiting")
 
 
 def test_an_outdated_form_is_refused_and_says_so(project) -> None:
@@ -198,3 +200,45 @@ def test_after_a_bridge_restart_the_new_secret_replaces_the_old(project) -> None
     approvals_module._FORM_SECRET = None
     refused(form(project, payload, secret=SECRET), "needs the form handler's secret")
     refused(form(project, payload, secret=fresh), "not one this decision allows")
+
+
+def _budget_form(project) -> dict:
+    """A session paused at its token limit, and the pending budget decision."""
+    from dridh.research import sessions
+    from dridh.state.store import StateStore
+
+    # an open session first: agree its brief through the plan form
+    plan = _plan(project)
+    ok(form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"], "sha256": plan["sha256"],
+                      "answer": "start", "reviewer": "Rohit Roy"}, form_id="frm_open_budget"))
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        budget = json.loads(connection.execute("SELECT budget_json FROM research_session").fetchone()[0])
+        connection.execute("UPDATE research_session SET budget_json=?", (json.dumps({**budget, "max_total_tokens": 1_000}),))
+        connection.execute("INSERT INTO research_usage (session_id, kind, amount, detail, recorded_at) "
+                           "VALUES ('RS-001', 'tokens', 2000, '', '2026-12-22T10:00:00+00:00')")
+        sessions.pause(connection, "RS-001", "budget", "agent")
+    return next(item for item in ok(call(project, "approval.pending"))["decisions"] if item["kind"] == "research.budget")
+
+
+def test_a_repeated_raise_budget_form_raises_nothing_twice(project) -> None:
+    """Every kind records its form once (the form's id is the key): a replay changes nothing."""
+    from dridh.state.store import StateStore
+
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    waiting = _budget_form(project)
+    payload = {"kind": waiting["kind"], "subject": waiting["subject"], "revision": waiting["revision"],
+               "sha256": waiting["sha256"], "answer": "raise", "limit": 8_000_000, "reviewer": "Rohit Roy"}
+    first = ok(form(project, payload, form_id="frm_budget"))
+    assert first["recorded"] is True
+    refused(form(project, payload, form_id="frm_budget"), "already answered")
+    with StateStore(project.state_db, project.workspace_id) as store:
+        limit = json.loads(store.read().execute("SELECT budget_json FROM research_session").fetchone()[0])["max_total_tokens"]
+    assert limit == 8_000_000  # raised once
+
+
+def test_raise_budget_needs_the_new_limit(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    waiting = _budget_form(project)
+    refused(form(project, {"kind": waiting["kind"], "subject": waiting["subject"], "revision": waiting["revision"],
+                           "sha256": waiting["sha256"], "answer": "raise", "reviewer": "Rohit Roy"}, form_id="frm_no_limit"),
+            "number field")

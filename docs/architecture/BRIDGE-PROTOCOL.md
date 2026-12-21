@@ -36,7 +36,7 @@ Unknown top-level fields are rejected (`extra="forbid"`). The same rule applies 
 
 | Field | Required | Rules |
 |---|---|---|
-| `source` | yes | `plugin` or `cli` |
+| `source` | yes | `plugin`, `plugin-form` (only the server plugin's decision-form handler) or `cli` |
 | `agent` | no | Non-empty identifier, at most 100 characters (for example `dridh/coordinator`) |
 | `session_id` | no | The OpenCode session ID |
 
@@ -91,6 +91,7 @@ Every operation name is listed in `protocol.py`. The bridge dispatches a request
 | coordinator | `coordinator.create_feature`, `coordinator.status`, `coordinator.sync`, `coordinator.transition`, `coordinator.get_context`, `coordinator.query`, `coordinator.validate`, `coordinator.list_reviews`, `coordinator.review_checklist` |
 | code reacher | `code_reacher.lookup`, `code_reacher.symbol`, `code_reacher.dependencies`, `code_reacher.index_status`, `code_reacher.index`, `code_reacher.code_for`, `code_reacher.owners` |
 | hook | `hook.context`, `hook.tool_call`, `hook.session_event` |
+| approval | `approval.pending` (read-only: what waits for the person, with object, revision, hash and answers; the plugin and the Coordinator only), `approval.secret` (the form handler's own secret, once per bridge process at startup; no agent), `approval.record` (records an answered form; only the form handler: source `plugin-form`, no agent, and that secret) |
 
 `planner.clarify` records one answer to an indexer blocker. By default the indexer then revises its previous plan with every answer so far (stories the answers do not touch keep their keys). With `rerun: false` the answer is only recorded, so several blockers can be answered and applied in one indexer pass by the last `planner.clarify` or by `planner.generate`. The CLI flag is `dridh planner clarify --no-rerun`.
 

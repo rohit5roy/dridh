@@ -473,15 +473,24 @@ def _rebuild_research_usage_25(connection: sqlite3.Connection) -> None:
     _rebuild_research_tables(connection, ("research_usage",))
 
 
+def _add_form_use_26(connection: sqlite3.Connection) -> None:
+    """25 → 26: approval_form_use records each answered decision form, so a replayed form is refused for every kind.
+    The table is already in the base schema a new workspace runs."""
+    from dridh.state.decisions import DECISION_STATEMENTS
+
+    statement = next(s for s in DECISION_STATEMENTS if "CREATE TABLE IF NOT EXISTS approval_form_use" in s)
+    connection.execute(statement)
+
+
 def _register() -> None:
     from dridh.research.schema import RESEARCH_STATEMENTS
-
     ADDITIVE[20] = (SCHEMA_MIGRATION_DDL, *RESEARCH_STATEMENTS)  # 20 → 21: the migration log and research
     STEPS[20] = _rebuild_human_decision
     STEPS[21] = _rebuild_research_22  # 21 → 22: the brief, MCP and browser evidence, reports
     STEPS[22] = _add_first_operation_23  # 22 → 23: when each research turn's first operation came
     STEPS[23] = _rebuild_story_gate_24  # 23 → 24: the feature-wide engineering gate
     STEPS[24] = _rebuild_research_usage_25  # 24 → 25: cache reads are recorded apart from the counted tokens
+    STEPS[25] = _add_form_use_26  # 25 → 26: one row per answered decision form (a replayed form is refused)
 
 
 _register()

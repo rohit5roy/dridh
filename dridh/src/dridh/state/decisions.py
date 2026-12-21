@@ -44,6 +44,16 @@ def _in(values: tuple[str, ...]) -> str:
 
 
 DECISION_STATEMENTS: tuple[str, ...] = (
+    # One row per answered decision form: its id is the form's, so a replayed form is refused for every kind.
+    """CREATE TABLE IF NOT EXISTS approval_form_use (
+      form_id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      answer TEXT NOT NULL,
+      reviewer TEXT NOT NULL,
+      recorded_at TEXT NOT NULL
+    )""",
     f"""CREATE TABLE IF NOT EXISTS human_decision (
       id TEXT PRIMARY KEY,
       workspace_id TEXT NOT NULL,

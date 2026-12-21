@@ -272,14 +272,17 @@ def main() -> int:
         step("07-key-dialog", "key for" in keydialog.lower(), "Set key opens a password-style prompt; nothing is typed")
         run(["xdotool", "key", "Escape"], env=env)
         time.sleep(1)
-        # The panel redraws after the dialog closes: waited for (up to a minute on a loaded runner), not assumed.
-        back = ""
+        # The panel redraws after the dialog closes: waited for, not assumed, and read with the robust OCR helper
+        # (normal and inverted, sparse mode) rather than one page-layout pass that misses the small button text.
+        back = False
         for _ in range(60):
-            back = text()
-            if "Choose evaluator" in back:
+            try:
+                word_at("evaluator")
+                back = True
                 break
-            time.sleep(1)
-        step("08-closed-again", "Choose evaluator" in back, "closing the dialogs leaves the panel as it was")
+            except Failed:
+                time.sleep(1)
+        step("08-closed-again", back, "closing the dialogs leaves the panel as it was")
 
         # --- approvals: the technical design, from the panel, with a typed confirmation -------------------------------------
         def design() -> dict:

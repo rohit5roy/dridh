@@ -33,7 +33,7 @@ import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
 import { PROTECTED_REASON, protects } from "./agent-guard.js"
-import { answerFrom, formFields, formKey, formMetadata, formSession, isCurrent, wakeText, type PendingDecision } from "./decision-forms.js"
+import { decisionFrom, formFields, formKey, formMetadata, formSession, isCurrent, wakeText, type PendingDecision } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
@@ -671,19 +671,17 @@ export default Plugin.define({
         formDecisions.delete(formID)
         postedForms.delete(formKey(known.decision))
         if (!isCurrent(detail.metadata, known.decision)) return  // an older card: Dridh would refuse it too
-        const chosen = answerFrom({ answer: detail.answer })
-        if (!chosen) return
-        const reviewer = String(detail.answer?.name ?? "").trim() || known.reviewer
-        const recorded = await client.call("approval.record", {
-            kind: known.decision.kind, subject: known.decision.subject, revision: known.decision.revision,
-            sha256: known.decision.sha256, answer: chosen, reviewer, form_secret: formSecret,
-        }, { caller: { source: "plugin-form" } as never, timeoutMs: 60_000 }).catch((error) => ({ ok: false, error: { message: String(error) } })) as
+        // Everything recorded comes from the settled form's own detail (decisionFrom, tested): never the event payload.
+        const fields = decisionFrom(detail, known.reviewer)
+        if (!fields) return
+        const recorded = await client.call("approval.record", { ...fields, form_secret: formSecret },
+            { caller: { source: "plugin-form" } as never, timeoutMs: 60_000 }).catch((error) => ({ ok: false, error: { message: String(error) } })) as
             { ok?: boolean; error?: { message?: string } }
         if (recorded.ok === false) {
             await ctx.session.synthetic({ sessionID, text: `Dridh did not record that: ${recorded.error?.message ?? "it was refused"}` }).catch(() => undefined)
             return
         }
-        const wake = wakeText(known.decision, chosen)
+        const wake = wakeText(known.decision, fields.answer)
         // As Dridh's own message (synthetic), never as the person's - and only when work goes on.
         if (wake) await ctx.session.synthetic({ sessionID, text: wake }).catch(() => undefined)
     }
