@@ -2,18 +2,62 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
+import { Schema } from "effect"
+import { Form } from "@opencode/schema/form"
+
 const forms = await import(new URL("../dist/decision-forms.js", import.meta.url))
+/** The server's own schema for a form's fields: a list the server would refuse (as it refused the old record shape) fails here. */
+const serverAccepts = (fields) => Schema.decodeUnknownSync(Form.Fields)(fields)
+const field = (fields, key) => fields.find((item) => item.key === key)
 const decision = { kind: "research.plan", subject: "RS-900", title: "The research plan", question: "Start research with this plan?",
   answers: [{ value: "start", label: "Start research with this plan" }, { value: "weights", label: "Use equal weights" }],
   revision: 2, sha256: "a".repeat(64), continues: "Continue RS-900." }
 
 test("the choice is a multiselect capped at one, so one click plus Submit decides", () => {
-  const fields = forms.formFields(decision)
-  assert.equal(fields.answer.type, "multiselect")
-  assert.equal(fields.answer.maxItems, 1)
-  assert.equal(fields.answer.minItems, 1)
-  assert.equal(fields.answer.required, true)
-  assert.deepEqual(fields.answer.options.map((option) => option.value), ["start", "weights"])
+  const fields = forms.formFields(decision, "Rohit Roy")
+  serverAccepts(fields)
+  const answer = field(fields, "answer")
+  assert.equal(answer.type, "multiselect")
+  assert.equal(answer.maxItems, 1)
+  assert.equal(answer.minItems, 1)
+  assert.equal(answer.required, true)
+  assert.deepEqual(answer.options.map((option) => option.value), ["start", "weights"])
+})
+
+test("every form says who is deciding and where to change it; the first time it asks for the name", () => {
+  const remembered = forms.formFields(decision, "Rohit Roy")
+  assert.equal(field(remembered, "name").title, "Deciding as Rohit Roy (change it in the name field).")
+  assert.equal(field(remembered, "name").default, "Rohit Roy")
+  assert.notEqual(field(remembered, "name").required, true)
+  const first = forms.formFields(decision, "")
+  serverAccepts(first)
+  assert.equal(field(first, "name").required, true)
+  assert.match(field(first, "name").title, /asked once/)
+  assert.equal(forms.decidingAs("Rohit Roy"), "Deciding as Rohit Roy (change it in the name field).")
+})
+
+const dossier = { kind: "research.dossier", subject: "RS-7", title: "The dossier is waiting", question: "What is your decision?",
+  answers: [{ value: "approve", label: "Approve the dossier" }, { value: "request-changes", label: "Request changes" }, { value: "reject", label: "Reject it" }],
+  revision: 1, sha256: "c".repeat(64), continues: "Carry on after RS-7's decision." }
+
+test("a reason is asked only for Reject and Request changes, and required then", () => {
+  const fields = forms.formFields(dossier, "Rohit Roy")
+  serverAccepts(fields)
+  const reason = field(fields, "reason")
+  assert.equal(reason.required, true)
+  assert.deepEqual(reason.when, [{ key: "answer", op: "neq", value: "approve" }])  // visible for every answer but Approve
+  // a decision with no such answer has no reason field
+  assert.equal(field(forms.formFields(decision, "R"), "reason"), undefined)
+  assert.equal(field(forms.formFields({ ...decision, answers: [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }] }, "R"), "reason"), undefined)
+})
+
+test("a budget form asks for the new limit, only when raising it", () => {
+  const budget = { kind: "research.budget", subject: "RS-3", title: "Paused at a limit", question: "Raise the limit?",
+    answers: [{ value: "raise", label: "Raise the limit and continue" }, { value: "no", label: "Leave it paused" }], fields: ["limit"] }
+  const fields = forms.formFields(budget, "R")
+  serverAccepts(fields)
+  assert.deepEqual(field(fields, "limit").when, [{ key: "answer", op: "eq", value: "raise" }])
+  assert.equal(field(fields, "limit").type, "integer")
 })
 
 test("one form per object, revision and hash - not one per poll", () => {
@@ -34,7 +78,9 @@ test("an answer is read from the form's reply, and an outdated one is refused", 
 
 test("the Coordinator is woken only when the answer moves work on, in Dridh's own voice", () => {
   assert.equal(forms.wakeText(decision, "start"),
-    'Dridh: you answered "Start research with this plan" for RS-900 - Continue RS-900.')
+    'Dridh: you answered "Start research with this plan" for RS-900 \u2014 continuing. Continue RS-900.')
+  assert.equal(forms.wakeText(dossier, "approve"),
+    'Dridh: you answered "Approve the dossier" for RS-7 \u2014 continuing. Carry on after RS-7\'s decision.')
   assert.equal(forms.wakeText(decision, null), null)
   assert.equal(forms.wakeText({ ...decision, continues: undefined }, "start"), null)
 })
@@ -59,11 +105,28 @@ test("the waiting form is found by its metadata, never by position", () => {
 
 
 test("the recorded decision comes from the settled form only, never from an event payload", () => {
-  const detail = { metadata: forms.formMetadata(decision), answer: { answer: ["start"], name: "Rohit Roy" } }
+  // the shape the server returns for an answered form (captured from OpenCode 2.6.4): the reply is under state.answer
+  const detail = { id: "frm_1", metadata: forms.formMetadata(decision),
+    state: { status: "answered", answer: { answer: ["start"], name: "Rohit Roy" } } }
   assert.deepEqual(forms.decisionFrom(detail, "remembered"),
-    { kind: "research.plan", subject: "RS-900", revision: 2, sha256: "a".repeat(64), answer: "start", reviewer: "Rohit Roy" })
-  // A forged event payload is not an argument at all: the same detail with no name falls back to the remembered one.
-  assert.equal(forms.decisionFrom({ ...detail, answer: { answer: ["start"] } }, "Remembered Name").reviewer, "Remembered Name")
+    { form_id: "frm_1", kind: "research.plan", subject: "RS-900", revision: 2, sha256: "a".repeat(64), answer: "start", reviewer: "Rohit Roy" })
+  // no name given: the remembered one
+  assert.equal(forms.decisionFrom({ ...detail, state: { status: "answered", answer: { answer: ["start"] } } }, "Remembered Name").reviewer, "Remembered Name")
+  // an unanswered form, a missing id and an answer-less reply record nothing
+  assert.equal(forms.decisionFrom({ ...detail, state: { status: "waiting" } }, "R"), null)
+  assert.equal(forms.decisionFrom({ ...detail, id: undefined }, "R"), null)
+  assert.equal(forms.decisionFrom({ ...detail, state: { status: "answered", answer: {} } }, "R"), null)
   assert.equal(forms.decisionFrom(undefined, "R"), null)
-  assert.equal(forms.decisionFrom({ metadata: forms.formMetadata(decision), answer: {} }, "R"), null)
+})
+
+test("the reason and the limit ride along when they were given", () => {
+  const rejected = { id: "frm_2", metadata: forms.formMetadata(dossier),
+    state: { status: "answered", answer: { answer: ["reject"], name: "Rohit Roy", reason: "  The conclusion outruns the evidence.  " } } }
+  const fields = forms.decisionFrom(rejected, "R")
+  assert.equal(fields.reason, "The conclusion outruns the evidence.")
+  assert.equal(fields.answer, "reject")
+  const raised = { id: "frm_3", metadata: { kind: "research.budget", subject: "RS-3" },
+    state: { status: "answered", answer: { answer: ["raise"], name: "Rohit Roy", limit: 8000000 } } }
+  assert.equal(forms.decisionFrom(raised, "R").limit, 8000000)
+  assert.equal("reason" in forms.decisionFrom({ ...rejected, state: { status: "answered", answer: { answer: ["reject"] } } }, "R"), false)
 })

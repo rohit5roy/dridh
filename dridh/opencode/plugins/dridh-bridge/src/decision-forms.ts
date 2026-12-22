@@ -21,20 +21,49 @@ export interface PendingDecision {
   readonly revision?: number
   readonly sha256?: string
   readonly continues?: string    // what the Coordinator should do after an affirmative answer
+  readonly fields?: readonly string[]  // extra inputs this decision asks for (research.budget: "limit")
 }
 
-/** The form's fields: one multiselect capped at one choice (Submit is the form's own button). */
-export function formFields(decision: PendingDecision): Record<string, unknown> {
-  return {
-    answer: {
-      type: "multiselect",
-      title: decision.question,
-      required: true,
-      minItems: 1,
-      maxItems: 1,
-      options: decision.answers.map((answer) => ({ value: answer.value, label: answer.label })),
-    },
+/** The answers that need a reason: Python refuses an empty one for these, and the form shows the field only for them. */
+export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes"]
+
+/** The form's name line: who is deciding, and where to change it. */
+export function decidingAs(reviewer: string): string {
+  return `Deciding as ${reviewer} (change it in the name field).`
+}
+
+/** The form's fields, in the shape the server takes (a non-empty list, each with its key):
+ *  - `answer`: one multiselect capped at one choice (Submit is the form's own button);
+ *  - `name`: the person, filled in with the remembered name (asked at most once; empty only the first time);
+ *  - `reason`: shown only for an answer that needs one (Reject, Request changes), and required then (the server
+ *    refuses the reply without it, and Python refuses an empty reason too);
+ *  - `limit`: the new token limit, shown only for the answer that raises it. */
+export function formFields(decision: PendingDecision, reviewer = ""): Record<string, unknown>[] {
+  const fields: Record<string, unknown>[] = [{
+    key: "answer",
+    type: "multiselect",
+    title: decision.question,
+    required: true,
+    minItems: 1,
+    maxItems: 1,
+    options: decision.answers.map((answer) => ({ value: answer.value, label: answer.label })),
+  }]
+  fields.push(reviewer
+    ? { key: "name", type: "string", title: decidingAs(reviewer), default: reviewer }
+    : { key: "name", type: "string", title: "Your name (asked once, then remembered)", placeholder: "Deciding as ...", required: true })
+  const asking = decision.answers.filter((answer) => REASON_ANSWERS.includes(answer.value))
+  if (asking.length) {
+    // `when` conditions are all required to hold, so "any of these answers" is written as "none of the others".
+    const others = decision.answers.filter((answer) => !REASON_ANSWERS.includes(answer.value))
+    fields.push({ key: "reason", type: "string", title: "Reason (needed to reject or ask for changes)", required: true,
+      when: others.map((answer) => ({ key: "answer", op: "neq", value: answer.value })) })
   }
+  if ((decision.fields ?? []).includes("limit")) {
+    const raising = decision.answers.find((answer) => answer.value === "raise")
+    fields.push({ key: "limit", type: "integer", title: "New token limit", minimum: 1, required: true,
+      ...(raising ? { when: [{ key: "answer", op: "eq", value: raising.value }] } : {}) })
+  }
+  return fields
 }
 
 /** The form's metadata: what is decided, for which revision and hash (an outdated reply is refused against it). */
@@ -57,11 +86,12 @@ export function answerFrom(reply: unknown): string | null {
 }
 
 /** What the Coordinator is told after the reply, or null: only when the answer moves work on. It reads as
- *  Dridh's own message, never as the person's ("Dridh: you approved the plan for RS-7 - continue"). */
+ *  Dridh's own message, never as the person's, and the person sees it too ("Dridh: you answered "Approve the
+ *  dossier" for RS-7 - continuing."), followed by what the Coordinator should do. */
 export function wakeText(decision: PendingDecision, chosen: string | null): string | null {
   if (!chosen || !decision.continues) return null
   const label = decision.answers.find((answer) => answer.value === chosen)?.label ?? chosen
-  return `Dridh: you answered "${label}" for ${decision.subject} - ${decision.continues}`
+  return `Dridh: you answered "${label}" for ${decision.subject} \u2014 continuing. ${decision.continues}`
 }
 
 /** Which session a decision form goes to: the one where the work started (a Coordinator turn's own session), or,
@@ -91,19 +121,26 @@ export function isCurrent(replyMetadata: Record<string, unknown> | undefined, de
 
 
 /** The decision data the handler records, taken only from the settled form's own detail (`session.form.get`):
- *  the answer, the revision and hash it was posted against, and the name given (or the remembered one). An event
- *  payload can say anything - it is never read here. */
-export function decisionFrom(detail: { metadata?: Record<string, unknown>; answer?: Record<string, unknown> } | undefined,
-                             remembered: string): { kind: string; subject: string; revision?: number; sha256?: string;
-                               answer: string; reviewer: string } | null {
-  if (!detail || !detail.metadata) return null
-  const chosen = answerFrom({ answer: detail.answer })
+ *  the answer, the revision and hash it was posted against, the name given (or the remembered one), the reason and
+ *  the limit when asked, and the form's id (what makes a second answer impossible). The server keeps the reply under
+ *  `state.answer` once `state.status` is "answered". An event payload can say anything - it is never read here. */
+export function decisionFrom(detail: { id?: string; metadata?: Record<string, unknown>;
+                                       state?: { status?: string; answer?: Record<string, unknown> } } | undefined,
+                             remembered: string): { form_id: string; kind: string; subject: string; revision?: number;
+                               sha256?: string; answer: string; reviewer: string; reason?: string; limit?: number } | null {
+  if (!detail || !detail.metadata || detail.state?.status !== "answered" || !detail.id) return null
+  const answered = detail.state.answer
+  const chosen = answerFrom({ answer: answered })
   if (!chosen) return null
   const metadata = detail.metadata
   const revision = metadata.revision === undefined ? undefined : Number(metadata.revision)
-  return { kind: String(metadata.kind ?? ""), subject: String(metadata.subject ?? ""),
+  const reason = String(answered?.reason ?? "").trim()
+  const limit = answered?.limit === undefined ? undefined : Number(answered.limit)
+  return { form_id: String(detail.id), kind: String(metadata.kind ?? ""), subject: String(metadata.subject ?? ""),
     ...(revision !== undefined && Number.isFinite(revision) ? { revision } : {}),
     ...(metadata.sha256 ? { sha256: String(metadata.sha256) } : {}),
     answer: chosen,
-    reviewer: String(detail.answer?.name ?? "").trim() || remembered }
+    reviewer: String(answered?.name ?? "").trim() || remembered,
+    ...(reason ? { reason } : {}),
+    ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}) }
 }

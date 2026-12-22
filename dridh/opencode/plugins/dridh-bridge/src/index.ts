@@ -647,8 +647,7 @@ export default Plugin.define({
                 postedForms.add(key)
                 continue
             }
-            const fields: Record<string, unknown> = formFields(decision)
-            if (!reviewer) fields.name = { type: "string", title: "Your name", placeholder: "Deciding as …", required: true }
+            const fields = formFields(decision, reviewer)
             try {
                 const made = await forms.create({ sessionID, title: decision.title, fields, metadata: formMetadata(decision) } as never)
                 const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
@@ -665,8 +664,10 @@ export default Plugin.define({
         if (!forms) return
         const known = formDecisions.get(formID)
         if (!known) return
-        const detail = await forms.get({ sessionID, formID } as never).catch(() => undefined) as
-            { metadata?: Record<string, unknown>; answer?: Record<string, unknown> } | undefined
+        const got = await forms.get({ sessionID, formID } as never).catch(() => undefined) as
+            { data?: unknown } | undefined
+        // the server wraps a form in { data }: the plugin API may hand either
+        const detail = ((got as { data?: unknown } | undefined)?.data ?? got) as Parameters<typeof decisionFrom>[0]
         if (!detail) return
         formDecisions.delete(formID)
         postedForms.delete(formKey(known.decision))
