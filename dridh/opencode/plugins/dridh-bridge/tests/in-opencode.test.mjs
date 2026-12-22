@@ -1,0 +1,30 @@
+// The terminal panel never hands the screen to a shell for what a person can do inside OpenCode.
+import assert from "node:assert/strict"
+import test from "node:test"
+import { readFileSync } from "node:fs"
+
+const { inOpenCodeRoute } = await import(new URL("../dist/in-opencode.js", import.meta.url))
+
+test("decisions that are forms in the chat, and the evaluator's key, have a route inside OpenCode", () => {
+  for (const args of [["research", "approve", "RS-001", "--reviewer", "R"], ["research", "reject", "RS-001"], ["research", "request-changes", "RS-001"],
+    ["research", "budget", "RS-001", "--max-total-tokens", "8000000"], ["research", "continue", "RS-001"], ["research", "confirm", "RS-001"],
+    ["ideator", "approve", "s1"], ["designer", "approve", "s1"], ["planner", "approve", "s1"], ["reviews", "checklist", "r1", "--all"]]) {
+    assert.match(inOpenCodeRoute(args) ?? "", /form in your chat/, args.join(" "))
+  }
+  assert.match(inOpenCodeRoute(["jev", "key", "judge"]) ?? "", /key screen/)
+  assert.match(inOpenCodeRoute(["jev", "key", "judge"]) ?? "", /never typed in the chat/)
+})
+
+test("an action with no route inside OpenCode yet is not claimed to have one", () => {
+  for (const args of [["execute", "start", "f"], ["deliver", "merge", "r"], ["update"], ["config", "edit"], ["feature", "complete", "f"]]) {
+    assert.equal(inOpenCodeRoute(args), undefined, args.join(" "))
+  }
+})
+
+test("the terminal panel asks for the in-OpenCode route before it ever suspends OpenCode", () => {
+  const source = readFileSync(new URL("../tui/index.tsx", import.meta.url), "utf8")
+  const guard = source.indexOf("inOpenCodeInstead(args)")
+  const suspend = source.indexOf("await ctx.renderer.suspend()")
+  assert.ok(guard > 0 && suspend > guard, "the route is checked first")
+  assert.equal([...source.matchAll(/ctx\.renderer\.suspend\(\)/g)].length, 1, "one place suspends OpenCode, behind that check")
+})

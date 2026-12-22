@@ -414,7 +414,8 @@ def test_the_plan_form_says_what_is_being_approved(project) -> None:
     assert "Which job queue libraries suit a small Python service?" in text
     assert "Which libraries are maintained?" in text                      # the sub-questions
     assert "In scope: app  \nOut of scope: mobile" in text                            # scope in and out
-    assert "Sources:" in text and "Budget: 4M tokens" in text                       # the sources and the budget
+    assert text.index("Budget: 4M tokens") < text.index("Sources:")                    # the budget before the sources: the app cuts a long form
+    assert "Sources:" in text                       # the sources and the budget
     assert len(text) <= 900
     full = ok(call(project, "approval.card", {"which": "plan", "subject": "RS-001"}))
     assert full["title"].startswith("The full plan") and "Method:" in full["text"] and "It will produce:" in full["text"]
@@ -474,6 +475,8 @@ def test_a_new_limit_must_be_higher(project, monkeypatch: pytest.MonkeyPatch) ->
         assert not refused["ok"], given
     assert ok(form(project, {"kind": "research.budget", "subject": sid, "answer": "raise", "reviewer": "Rohit Roy", "limit": limit * 2},
                    form_id="frm_higher"))["recorded"] is True
+    with StateStore(project.state_db, project.workspace_id) as store:
+        assert sessions.get(store.read(), sid)["state"] == "OPEN"  # raised and continued in one answer
 
 
 def test_the_plan_card_shows_the_proposed_comparison_one_line_per_fact(project) -> None:
@@ -657,3 +660,76 @@ def test_a_report_may_be_written_for_an_approved_dossier_and_the_context_is_page
 def test_a_refusal_for_a_session_that_is_not_in_review_names_the_next_step(project) -> None:
     refused = call(project, "research.report.context", {"session_id": "RS-001"}, agent="dridh/reporter")
     assert not refused["ok"] and "Next step:" in refused["error"]["recovery"] and "plan" in refused["error"]["recovery"].lower()
+
+
+def _design_in_review(tmp_path):
+    """A generic technical design waiting for review, with a checklist (the repository's own fixture)."""
+    from tests.e2e.planner_test_helpers import seed_approved_baseline
+
+    info, _ = seed_approved_baseline(tmp_path / "docs-project", feature="order-intake", design_approved=False)
+    return info
+
+
+def _document(info) -> dict:
+    return next(d for d in ok(call(info, "approval.pending", {}, source="plugin"))["decisions"] if d["kind"] == "document.design")
+
+
+def test_a_document_in_review_is_one_decision_with_its_checklist_and_approve_only_when_it_is_ticked(tmp_path) -> None:
+    info = _design_in_review(tmp_path)
+    ok(call(info, "approval.secret", {"secret": SECRET}))
+    waiting = _document(info)
+    assert [a["value"] for a in waiting["answers"]] == ["tick-checklist", "request-changes", "reject"]   # no Approve yet
+    assert "Checklist: 0 of" in waiting["detail"] and "002-TECHNICAL-DESIGN.md" in waiting["detail"] and waiting["checklist"]
+    items = list(waiting["checklist"])
+    base = {"kind": waiting["kind"], "subject": waiting["subject"], "revision": waiting["revision"], "sha256": waiting["sha256"], "reviewer": "Rohit Roy"}
+    refused = form(info, {**base, "answer": "approve"}, form_id="frm_doc_early")
+    assert not refused["ok"]                                                    # not offered, and refused if sent anyway
+    ok(form(info, {**base, "answer": "tick-checklist", "ticked": items[:2]}, form_id="frm_doc_t1"))
+    part = _document(info)
+    assert "Checklist: 2 of" in part["detail"] and [a["value"] for a in part["answers"]][0] == "tick-checklist"
+    ok(form(info, {**base, "answer": "tick-checklist", "ticked": part["checklist"]}, form_id="frm_doc_t2"))
+    done = _document(info)
+    assert [a["value"] for a in done["answers"]] == ["approve", "request-changes", "reject"] and not done["checklist"]
+    approved = ok(form(info, {**base, "answer": "approve"}, form_id="frm_doc_ok"))
+    assert approved["recorded"] is True
+    with StateStore(info.state_db, info.workspace_id) as store:
+        row = store.read().execute("SELECT decision, actor_name, source, content_sha256 FROM human_decision ORDER BY rowid DESC LIMIT 1").fetchone()
+    assert (row["decision"], row["actor_name"], row["source"]) == ("APPROVED", "Rohit Roy", "CHAT") and row["content_sha256"]
+    assert not any(d["kind"] == "document.design" for d in ok(call(info, "approval.pending", {}, source="plugin"))["decisions"])
+
+
+def test_a_document_can_be_rejected_with_a_reason_and_only_with_one(tmp_path) -> None:
+    info = _design_in_review(tmp_path)
+    ok(call(info, "approval.secret", {"secret": SECRET}))
+    waiting = _document(info)
+    base = {"kind": waiting["kind"], "subject": waiting["subject"], "revision": waiting["revision"], "sha256": waiting["sha256"], "reviewer": "Rohit Roy"}
+    assert not form(info, {**base, "answer": "reject"}, form_id="frm_doc_noreason")["ok"]
+    assert ok(form(info, {**base, "answer": "request-changes", "reason": "Name the retention rule."}, form_id="frm_doc_rej"))["recorded"] is True
+    with StateStore(info.state_db, info.workspace_id) as store:
+        row = store.read().execute("SELECT decision, reason FROM human_decision ORDER BY rowid DESC LIMIT 1").fetchone()
+    assert row["decision"] == "REJECTED" and row["reason"].startswith("Changes requested: Name the retention")
+
+
+KEYWORD = "sk-" + __import__("secrets").token_hex(12)  # made for each run, against no service
+
+
+def test_the_key_from_opencodes_integration_is_stored_for_the_plugin_only_and_never_echoed(project) -> None:
+    from dridh.jev import providers
+
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    # an agent, the tools' own source, no secret, a wrong secret: all refused, and none of them returns the key
+    for refused in (call(project, "approval.key", {"key": KEYWORD, "provider": "judge", "form_secret": SECRET}, agent="dridh/coordinator", source="plugin-form"),
+                    call(project, "approval.key", {"key": KEYWORD, "provider": "judge", "form_secret": SECRET}, source="plugin"),
+                    form_key(project, secret=None), form_key(project, secret="wrong")):
+        assert not refused["ok"] and KEYWORD not in json.dumps(refused)
+    stored = ok(call(project, "approval.key", {"key": KEYWORD, "provider": "judge", "form_secret": SECRET}, source="plugin-form"))
+    assert stored == {"stored": True, "provider": "judge", "key": "saved (not shown)"} and KEYWORD not in json.dumps(stored)
+    from dridh.config.dridh_yaml import load_user_config, user_config_path
+
+    assert load_user_config().jev.keys["judge"] == KEYWORD and (user_config_path().stat().st_mode & 0o077) == 0  # kept for the person only
+    assert providers  # the module the CLI's `jev key` uses
+    assert not call(project, "approval.key", {"key": "  ", "provider": "judge", "form_secret": SECRET}, source="plugin-form")["ok"]
+
+
+def form_key(project, *, secret):
+    return call(project, "approval.key", {"key": KEYWORD, "provider": "judge", **({"form_secret": secret} if secret else {})}, source="plugin-form")

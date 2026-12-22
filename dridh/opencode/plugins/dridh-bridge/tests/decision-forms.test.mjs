@@ -198,3 +198,28 @@ test("a phone notification says what waits and its name: plan ready, research pa
   assert.equal(forms.noticeFor({ ...decision, kind: "document.use_cases", subject: "docs/use-cases.md", title: "The use cases are waiting for you" }).title, "Document waiting")
   for (const item of [decision, budget, dossier]) assert.doesNotMatch(JSON.stringify(forms.noticeFor(item)), /key|token|password|secret/i)
 })
+
+test("a document's checklist is ticked on one page: the open items as a multiselect, and ticking is no decision", () => {
+  const document = { kind: "document.design", subject: "designer-1", title: "The technical design is waiting for you", question: "The technical design is waiting for you",
+    answers: [{ value: "tick-checklist", label: "Tick the checklist" }, { value: "request-changes", label: "Request changes" }, { value: "reject", label: "Reject it" }],
+    checklist: ["Contracts are documented.", "Data ownership is addressed."], revision: "rev-1", sha256: "d".repeat(64) }
+  assert.equal(forms.followupFor(document, "tick-checklist"), "ticks")
+  const fields = forms.followupFields("ticks", document, "tick-checklist")
+  serverAccepts(fields)
+  assert.equal(fields.length, 1)
+  assert.deepEqual(fields[0].options.map((option) => option.value), document.checklist)
+  assert.equal(fields[0].type, "multiselect")
+  const detail = { id: "frm_t", metadata: forms.followupMetadata(document, "ticks", "tick-checklist"),
+    state: { status: "answered", answer: { ticked: ["Contracts are documented."] } } }
+  assert.deepEqual(forms.decisionFrom(detail, "R").ticked, ["Contracts are documented."])
+  assert.equal(forms.decisionFrom(detail, "R").revision, "rev-1")  // a document's revision is an identifier, not a number: kept, not dropped
+  assert.equal(forms.decisionFrom(detail, "R").answer, "tick-checklist")
+  assert.equal(forms.followupFor(document, "reject"), "reason")  // rejecting or asking for changes needs a reason, like a dossier
+})
+
+test("a decision with no revision (a paused limit) carries none: a null is not the text 'null'", () => {
+  const paused = { ...budget, revision: null, sha256: null }
+  assert.deepEqual(forms.formMetadata(paused), { kind: "research.budget", subject: "RS-3" })
+  const detail = { id: "frm_b", metadata: forms.followupMetadata(paused, "limit", "raise"), state: { status: "answered", answer: { limit: 8000000 } } }
+  assert.equal("revision" in forms.decisionFrom(detail, "R"), false)
+})

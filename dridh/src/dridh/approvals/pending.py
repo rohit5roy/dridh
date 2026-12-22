@@ -27,8 +27,8 @@ from dridh.approvals.decisions import Answer, Decision
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.workspace.layout import WorkspaceInfo
 
-PENDING, RECORD, SECRET, CARD = "approval.pending", "approval.record", "approval.secret", "approval.card"
-APPROVAL_OPERATIONS = frozenset({PENDING, RECORD, SECRET, CARD})
+PENDING, RECORD, SECRET, CARD, KEY = "approval.pending", "approval.record", "approval.secret", "approval.card", "approval.key"
+APPROVAL_OPERATIONS = frozenset({PENDING, RECORD, SECRET, CARD, KEY})
 
 # The form handler's secret, given by the plugin at startup over stdin (the bridge protocol), never in the
 # environment or on a command line, so it is not in `ps` or /proc/environ. The bridge runs one process per call
@@ -93,7 +93,8 @@ def _check_caller(operation: str, agent: str | None, source: str | None = None) 
                      str(agent), code=ErrorCode.AUTHORIZATION_DENIED,
                      recovery="Ask the person to answer the decision form in their chat.")
     if source != "plugin-form":  # the form handler's own source: the tools always send "plugin"
-        raise _error(f"{RECORD} is recorded by the server plugin's form handler only.", str(source), code=ErrorCode.AUTHORIZATION_DENIED)
+        raise _error(f"{RECORD} is recorded by the server plugin's form handler only." if operation == RECORD
+                     else f"{operation} is done by the server plugin's own handler only.", str(source), code=ErrorCode.AUTHORIZATION_DENIED)
 
 
 def card(info: WorkspaceInfo, which: str, subject: str = "", index: int = 0) -> dict[str, Any]:
@@ -218,6 +219,37 @@ def _comparison_text(info: WorkspaceInfo, session: dict[str, Any]) -> str:
         return ""
 
 
+def store_key(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[str, Any]:
+    """`approval.key`: the evaluator's key, as OpenCode holds it (its integration key screen), saved where Dridh reads keys: the
+    person's own settings file, readable only by them. Only the server plugin may ask, with its secret: an agent never. The
+    key is read from the request and never returned, logged or put in a message."""
+    agent = getattr(caller, "agent", None)
+    _check_caller(KEY, agent, getattr(caller, "source", None))
+    given = str(payload.get("form_secret") or "")
+    try:
+        stored = _FORM_SECRET or form_secret_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        stored = ""
+    if not stored or not hmac.compare_digest(given, stored):
+        raise _error(f"{KEY} needs the server plugin's secret.", code=ErrorCode.AUTHORIZATION_DENIED)
+    key = str(payload.get("key") or "").strip()
+    if not key:
+        raise _error("No key was given.")
+    from dridh.jev import providers
+
+    name = str(payload.get("provider") or "").strip()
+    if not name:
+        listed = (providers.status(info) or {}).get("providers") or []
+        name = str((listed[0] or {}).get("name") or "") if listed else ""
+    if not name:
+        raise _error("No evaluator is chosen yet, so there is nothing to give a key to.", recovery="Choose an evaluator first (the Jev card).")
+    try:
+        providers.set_key(name, key)
+    except ValueError:
+        raise _error("That is not a usable key.") from None  # never the key, nor the validator's echo of it
+    return {"stored": True, "provider": name, "key": "saved (not shown)"}
+
+
 def _store(info: WorkspaceInfo) -> sqlite3.Connection:
     from dridh.state.store import StateStore
 
@@ -229,7 +261,8 @@ def _bound(decision: Decision, agent: str | None) -> dict[str, Any]:
             "revision": decision.revision, "sha256": decision.sha256,
             "answers": [{"value": answer.value, "label": answer.label} for answer in decision.answers],
             "continues": decision.extra.get("continues"), "fields": list(decision.extra.get("fields") or []),
-            "detail": decision.detail, "limit": decision.extra.get("limit"), "report": decision.extra.get("report"),
+            "detail": decision.detail, "limit": decision.extra.get("limit"), "checklist": decision.extra.get("checklist"),
+            "review_id": decision.extra.get("review_id"), "report": decision.extra.get("report"),
             "asked_by": agent}
 
 
@@ -265,12 +298,9 @@ def pending(info: WorkspaceInfo, agent: str | None = None) -> dict[str, Any]:
                                       detail=chat_cards.paused_text(session),
                                       answers=(Answer("raise", "Raise the limit and continue"), Answer("no", "Leave it paused")),
                                       extra={"continues": f"Continue {session['session_id']}.", "fields": ["limit"], "limit": limit}))
-    for key, document in (state.get("documents") or {}).items():
-        review, summary = document.get("review") or {}, document.get("status")
-        if review.get("status") == "OPEN" and summary not in ("APPROVED",):
-            decisions.append(Decision(f"document.{key}", str(document.get("document")), f"The {key.replace('_', ' ')} is waiting for you",
-                                      revision=review.get("revision"), sha256=document.get("sha256"), answers=YES_NO,
-                                      extra={"continues": f"Carry on after the {key.replace('_', ' ')} approval."}))
+    from dridh.approvals import documents as document_decisions
+
+    decisions.extend(document_decisions.decisions(state.get("documents") or {}))
     from dridh.approvals import decisions as service
 
     name = service.remembered()
@@ -331,6 +361,24 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
                      code=ErrorCode.INVALID_TRANSITION, recovery="Dridh posts a fresh card with the new revision.")
     if answer not in {item["value"] for item in now["answers"]}:
         raise _error("The answer is not one this decision allows.", answer, ", ".join(item["value"] for item in now["answers"]))
+    if kind.startswith("document."):  # the services open their own transactions: apply first, then keep the form's id
+        from dridh.approvals import documents as document_decisions
+        from dridh.approvals.human_approval import form_handler_scope
+        from dridh.state.store import utc_now
+
+        with form_handler_scope():
+            result = document_decisions.apply(info, kind, subject, answer, reviewer, now,
+                                              {"reason": payload.get("reason"), "ticked": payload.get("ticked")})
+        with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+            connection.execute("INSERT INTO approval_form_use (form_id, workspace_id, kind, subject, answer, reviewer, recorded_at) "
+                               "VALUES (?, ?, ?, ?, ?, ?, ?)", (form_id, info.workspace_id, kind, subject, answer, reviewer, utc_now()))
+        from dridh.approvals import decisions as remembered_service
+
+        try:
+            remembered_service.remember(reviewer)
+        except Exception:  # noqa: BLE001
+            pass
+        return {"recorded": answer != "tick-checklist", "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **result}
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
         if connection.execute("SELECT 1 FROM approval_form_use WHERE form_id=?", (form_id,)).fetchone():
             raise _error("This form was already answered (a replayed form).", form_id, code=ErrorCode.INVALID_TRANSITION,

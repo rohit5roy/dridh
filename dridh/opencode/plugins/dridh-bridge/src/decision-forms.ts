@@ -18,11 +18,12 @@ export interface PendingDecision {
   readonly title: string         // one line: what it is
   readonly question: string      // what the person is asked
   readonly answers: readonly DecisionAnswer[]
-  readonly revision?: number
+  readonly revision?: number | string | null
   readonly sha256?: string
   readonly continues?: string    // what the Coordinator should do after an affirmative answer
   readonly fields?: readonly string[]  // extra inputs this decision asks for (research.budget: "limit")
   readonly report?: { readonly exists: boolean; readonly revision?: number | null }  // a dossier decision: is its readable report written?
+  readonly checklist?: readonly string[]  // a document in review: the checklist items still open
   readonly detail?: string       // what is being decided, written by Dridh from its records (paragraphs and bullets)
   readonly limit?: { readonly name?: string; readonly label?: string; readonly current: number; readonly suggested: number; readonly decimal?: boolean }  // research.budget: which limit, where it is, and a next one
 }
@@ -35,6 +36,7 @@ export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes"]
 
 /** The answer that is no decision: the person gives another name, and Dridh posts the same decision again with it. */
 export const CHANGE_NAME = "change-name"
+export const TICK = "tick-checklist"
 
 /** Who is deciding, said where the person reads the question. */
 export function decidingAs(reviewer: string): string {
@@ -72,9 +74,10 @@ export function formFields(decision: PendingDecision, reviewer = "", note = ""):
 
 /** What an answer still needs from the person, asked in a short form of its own: a reason to reject or ask for changes
  *  (Python refuses an empty one), the new limit when raising it, or the new name. Null when the answer is complete. */
-export type Followup = "reason" | "limit" | "name" | "show"
+export type Followup = "reason" | "limit" | "name" | "show" | "ticks"
 export function followupFor(decision: PendingDecision, answer: string): Followup | null {
   if (answer === CHANGE_NAME) return "name"
+  if (answer === TICK) return "ticks"
   if (SHOW_ANSWERS.includes(answer)) return "show"
   if (REASON_ANSWERS.includes(answer)) return "reason"
   if (answer === "raise" && (decision.fields ?? []).includes("limit")) return "limit"
@@ -94,6 +97,10 @@ export function followupFields(kind: Followup, decision: PendingDecision, answer
         ? `New ${label} limit (now ${say(current)}; must be higher, e.g. ${say(suggested)})`
         : `New ${label} limit`, minimum: decimal ? current + 0.01 : current + 1, ...(suggested ? { default: suggested } : {}), required: true }]
   }
+  if (kind === "ticks") {  // one page: the open items, as a multiselect
+    return [{ key: "ticked", type: "multiselect", title: "Tick what you have read and checked", required: true, minItems: 1,
+      maxItems: (decision.checklist ?? []).length || 1, options: (decision.checklist ?? []).map((item) => ({ value: item, label: item })) }]
+  }
   return [{ key: "name", type: "string", title: "Your name", required: true }]
 }
 
@@ -106,7 +113,7 @@ export function followupMetadata(decision: PendingDecision, kind: Followup, answ
 /** The form's metadata: what is decided, for which revision and hash (an outdated reply is refused against it). */
 export function formMetadata(decision: PendingDecision): Record<string, string> {
   return { kind: decision.kind, subject: decision.subject,
-    ...(decision.revision !== undefined ? { revision: String(decision.revision) } : {}),
+    ...(decision.revision !== undefined && decision.revision !== null ? { revision: String(decision.revision) } : {}),
     ...(decision.sha256 ? { sha256: decision.sha256 } : {}) }
 }
 
@@ -181,24 +188,28 @@ export function isCurrent(replyMetadata: Record<string, unknown> | undefined, de
  *  A follow-up form carries its answer in its metadata and the one thing it asked in its reply. */
 export function decisionFrom(detail: { id?: string; metadata?: Record<string, unknown>;
                                        state?: { status?: string; answer?: Record<string, unknown> } } | undefined,
-                             remembered: string): { form_id: string; kind: string; subject: string; revision?: number;
-                               sha256?: string; answer: string; reviewer: string; reason?: string; limit?: number } | null {
+                             remembered: string): { form_id: string; kind: string; subject: string; revision?: number | string;
+                               sha256?: string; answer: string; reviewer: string; reason?: string; limit?: number; ticked?: string[] } | null {
   if (!detail || !detail.metadata || detail.state?.status !== "answered" || !detail.id) return null
   const answered = detail.state.answer
   const metadata = detail.metadata
   const followup = typeof metadata.followup === "string" ? metadata.followup : ""
   const chosen = followup ? String(metadata.answer ?? "") : answerFrom({ answer: answered })
   if (!chosen) return null
-  const revision = metadata.revision === undefined ? undefined : Number(metadata.revision)
+  // a research revision is a number; a document's is the identifier of the reviewed revision
+  const rawRevision = metadata.revision === undefined || metadata.revision === null || String(metadata.revision) === "" ? undefined : String(metadata.revision)
+  const revision = rawRevision === undefined ? undefined : (Number.isFinite(Number(rawRevision)) ? Number(rawRevision) : rawRevision)
   const reason = String(answered?.reason ?? "").trim()
   const limit = answered?.limit === undefined ? undefined : Number(answered.limit)
+  const ticked = Array.isArray(answered?.ticked) ? (answered.ticked as unknown[]).map(String) : undefined
   return { form_id: String(detail.id), kind: String(metadata.kind ?? ""), subject: String(metadata.subject ?? ""),
-    ...(revision !== undefined && Number.isFinite(revision) ? { revision } : {}),
+    ...(revision !== undefined ? { revision } : {}),
     ...(metadata.sha256 ? { sha256: String(metadata.sha256) } : {}),
     answer: chosen,
     reviewer: String(answered?.name ?? "").trim() || remembered,
     ...(reason ? { reason } : {}),
-    ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}) }
+    ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+    ...(ticked ? { ticked } : {}) }
 }
 
 /** What a settled form's answer calls for: the choice of a decision form that needs a follow-up asks for it; a complete

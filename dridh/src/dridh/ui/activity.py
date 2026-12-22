@@ -61,6 +61,7 @@ OPERATION_LABELS = {
     "approval.secret": "Setting the form handler's secret",
     "approval.record": "Recording your decision",
     "approval.card": "Preparing a card for the chat",
+    "approval.key": "Saving your evaluator's key",
     "coordinator.create_feature": "Creating the feature",
     "coordinator.status": "Reading the feature's status",
     "coordinator.sync": "Updating the feature's stage",

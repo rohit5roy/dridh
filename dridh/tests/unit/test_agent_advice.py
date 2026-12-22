@@ -68,3 +68,34 @@ def test_every_command_an_agent_suggests_runs_with_its_exact_arguments(where: st
     assert words is not None
     result = CliRunner().invoke(app, [*words, "--help"])
     assert result.exit_code == 0, f"{where}: `{command}` -> {result.output[:200]}"
+
+
+# ------------------------------------------------------------------------------------------------- the whole of it (E.4)
+#
+# The goal: nothing a person does needs a terminal. `advice_debt.json` is what still names a `dridh <command>` for a person, in the
+# agent prompts and in the Python texts (recovery, next steps, cards); it may only shrink. The exceptions are the bootstrap
+# install and the documentation's optional command-line section.
+import json  # noqa: E402
+
+DEBT = json.loads((Path(__file__).parent / "advice_debt.json").read_text(encoding="utf-8"))
+BOOTSTRAP = {"dridh install"}
+
+
+def test_no_new_terminal_command_in_the_agent_prompts() -> None:
+    now = {command for _, command in _commands()} - BOOTSTRAP
+    new = sorted(now - set(DEBT["agents"]))
+    assert new == [], f"an agent prompt now sends a person to a terminal; point to the chat form or the panel instead: {new}"
+
+
+def test_no_new_terminal_command_in_the_python_texts() -> None:
+    src = ROOT / "src" / "dridh"
+    counts = {}
+    for path in src.rglob("*.py"):
+        relative = path.relative_to(src).as_posix()
+        if relative.startswith(("cli/", "assets/")):
+            continue
+        found = len(re.findall(r"`dridh [a-z]", path.read_text(encoding="utf-8")))
+        if found:
+            counts[relative] = found
+    grown = {file: (count, DEBT["py"].get(file, 0)) for file, count in counts.items() if count > DEBT["py"].get(file, 0)}
+    assert grown == {}, f"more `dridh <command>` advice than before (now, allowed): {grown}"

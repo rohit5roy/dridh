@@ -42,7 +42,12 @@ Take one screenshot per step (the CI screenshots are named `phone-<step>-<light|
    Send, and the decision comes back). Approve is one choice and Send.
 6. **Reject.** Choose Reject (or Request changes), press Send, and a second form asks "Why are you rejecting it? (a reason is
    needed)"; it cannot be sent empty.
-7. **A second session.** Open another session in the same project and type `/dridh-decisions`: the card lists what waits and
+7. **A document.** When the use cases, the technical design or the plan are in review, a card shows the document, its path, its
+   revision and the checklist ("3 of 10 ticked"). "Tick the checklist" opens one page with the open items; tick what you have read.
+   Approve appears once every item is ticked. Request changes and Reject ask for a reason.
+8. **The evaluator's key.** On OpenCode's own key screen (Integrations, "Dridh: Jev evaluator"), enter the key. A card says it is
+   saved and whether the evaluator answers. The key is in no form, message or notification.
+9. **A second session.** Open another session in the same project and type `/dridh-decisions`: the card lists what waits and
    names the chat where each form is, with no second copy of a form already on screen.
 
 ## What to look for on every screen

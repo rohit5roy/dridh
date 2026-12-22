@@ -24,6 +24,7 @@ import { createStateReader } from "../dist/state-reader.js"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, groupSummary, shownFindings } from "../dist/engineering-view.js"
 import { terminalArgs } from "../dist/terminal-commands.js"
+import { inOpenCodeRoute } from "../dist/in-opencode.js"
 import { inboxText, offerFor } from "../dist/research-offer.js"
 import { findForm } from "../dist/decision-forms.js"
 import { checkedLine, firstAction, statusAttention, statusEntries, statusRow, statusSymbol, statusTone } from "../dist/status-view.js"
@@ -576,9 +577,20 @@ export default Plugin.define({
       else show({ name: "overview" })
     }
 
+    /** The in-OpenCode route for a command, or undefined when it has none yet (see src/in-opencode.ts). */
+    const inOpenCodeInstead = inOpenCodeRoute
+
     /** Suspend OpenCode's screen and let the human run a Dridh confirmation command on the real terminal. `--project`
      *  is passed only when the command takes it (src/terminal-commands.ts). Returns the command's exit code. */
     async function onTerminal(title: string, lines: string[], args: string[]): Promise<number | null> {
+      // What a person can do inside OpenCode never leaves it: no shell. The decisions below are forms in the chat (the same on the
+      // desktop, the web and the phone), and the key has OpenCode's own key screen. The rest of this function stays only for the
+      // actions that have no form yet: src/approvals/registry.py lists them as `pending`, and a test keeps the two in step.
+      const inOpenCode = inOpenCodeInstead(args)
+      if (inOpenCode) {
+        ctx.ui.toast.show({ title, message: inOpenCode, variant: "info" })
+        return null
+      }
       await keySettled()
       const go = await dialogs.confirm({
         title,

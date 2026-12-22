@@ -61,7 +61,9 @@ def test_only_approval_record_enters_the_scope() -> None:
             users.append((path.relative_to(SOURCE).as_posix(), text[: match.start()].count("\n") + 1))
     definitions = [u for u in users if u[0] == "approvals/human_approval.py"]
     others = [u for u in users if u[0] != "approvals/human_approval.py"]
-    assert len(definitions) == 1 and len(others) == 1 and others[0][0] == "approvals/pending.py", users
+    # approval.record opens it twice (research decisions, and the documents whose services open their own transactions): both
+    # inside `record`, after the secret, the source and the caller were checked; nowhere else in Dridh
+    assert len(definitions) == 1 and others and {path for path, _ in others} == {"approvals/pending.py"}, users
     text = (SOURCE / "approvals" / "pending.py").read_text(encoding="utf-8")
     before = text[: text.index("with form_handler_scope()")]
     assert "hmac.compare_digest(given, stored)" in before, "the secret is checked before the scope opens"

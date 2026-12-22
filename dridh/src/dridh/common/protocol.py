@@ -311,6 +311,8 @@ def _dispatch(request: BridgeRequest) -> BridgeSuccess:
                 raise DridhError(ErrorCode.AUTHORIZATION_DENIED, f"{approvals.SECRET} is not available to {agent}.")
             approvals.set_form_secret(str(request.payload.get("secret") or ""))
             data = {"stored": True}
+        elif request.operation == approvals.KEY:
+            data = approvals.store_key(info, request.payload, request.caller)
         else:
             data = (approvals.pending(info, agent) if request.operation == approvals.PENDING
                     else approvals.card(info, str(request.payload.get("which") or "status"), str(request.payload.get("subject") or ""), int(request.payload.get("index") or 0)) if request.operation == approvals.CARD

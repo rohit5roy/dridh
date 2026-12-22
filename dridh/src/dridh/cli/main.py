@@ -499,11 +499,6 @@ update_app = typer.Typer(
          "and install the newest release (asking first when it would not open your current projects).",
     invoke_without_command=True)
 app.add_typer(update_app, name="update")
-recovery_app = typer.Typer(help="Recover a project after an interrupted Dridh upgrade.", no_args_is_help=True)
-app.add_typer(recovery_app, name="recovery")
-
-
-@recovery_app.command("migration")
 def recovery_migration(
     continue_: bool = typer.Option(False, "--continue", help="Accept the database as it is now as the upgrade's new "
                                                              "starting point, after every check passes and a typed "
@@ -2930,8 +2925,11 @@ def ui_lot(run_id: str, lot: int, project: str = PROJECT_OPTION) -> None:
     typer.echo(dump(lot_view(_workspace(project), run_id, lot)))
 
 
-recovery_app = typer.Typer(help="See and restore work Dridh saved before removing a worktree or branch.", no_args_is_help=True)
+recovery_app = typer.Typer(help="Recover a project after an interrupted Dridh upgrade (migration), or see and restore work Dridh "
+                                "saved before removing a worktree or branch (list, restore).", no_args_is_help=True)
 app.add_typer(recovery_app, name="recovery")
+# Two groups were both called "recovery" and the second hid the first: `dridh recovery migration` could not be reached.
+recovery_app.command("migration")(recovery_migration)
 
 
 @recovery_app.command("list")

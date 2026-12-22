@@ -84,6 +84,9 @@ def plan_texts(session: dict[str, Any], comparison_text: str = "") -> tuple[str,
         short.append(HARD_BREAK.join([f"Compares: {options}", f"Weights (suggested): {weighed}"]))
         if comparison_text:
             full.append("Comparison:\n" + comparison_text)
+    if budget_line:
+        short.append(f"Budget: {budget_line}")
+        full.append(f"Budget: {budget_line}")
     if sources:
         short.append("Sources: " + "; ".join(sources[:2]) + (f" (+{len(sources) - 2} more)" if len(sources) > 2 else ""))
         full.append("Sources:\n" + _bullets(sources, 99))
@@ -93,9 +96,6 @@ def plan_texts(session: dict[str, Any], comparison_text: str = "") -> tuple[str,
         full.append(f"Method: {brief['method']}")
     if brief.get("assumptions"):
         full.append("Assumptions:\n" + _bullets([str(a) for a in brief["assumptions"]], 99))
-    if budget_line:
-        short.append(f"Budget: {budget_line}")
-        full.append(f"Budget: {budget_line}")
     summary = "\n\n".join(short)
     if len(summary) > SUMMARY_CHARS:
         summary = summary[: SUMMARY_CHARS - 1].rsplit("\n", 1)[0] + "\n…"

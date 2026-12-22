@@ -408,6 +408,22 @@ def main() -> int:
         if docs_card:
             server.reply(session, docs_card["id"], {"answer": ["ok"]})
 
+        # 1g · the evaluator's key, on OpenCode's own key screen (the integration Dridh registers); never a chat form
+        fake_key = "sk-" + secrets.token_hex(14)  # made for this run, against no real service
+        _, integration = server.call("GET", "/api/integration/dridh-jev")
+        methods = (integration or {}).get("data", {}).get("methods", [])  # type: ignore[union-attr]
+        server.call("POST", "/api/integration/dridh-jev/connect/key", {"key": fake_key})
+        key_card = wait_until(lambda: [f for f in server.forms(session) if f["metadata"].get("kind") == "card.jev-key"], 60)
+        saved = (home / ".config/dridh/dridh.yaml")
+        shown = json.dumps([server.form(session, f["id"]) for f in key_card or []])
+        step("1g-jev-key-on-opencodes-screen", {"type": "key"} in [{"type": m["type"]} for m in methods] and bool(key_card)
+             and "(not shown)" in shown and "- opencode" in shown and fake_key not in shown  # and the check's answer and saved.exists() and fake_key in saved.read_text()
+             and (saved.stat().st_mode & 0o077) == 0,
+             "OpenCode's key screen holds the key; Dridh saved it for the person only, checked it, and posted a card without it"
+             + f" [methods {methods}; card {bool(key_card)}; saved file {saved.exists()}]", session)
+        if key_card:
+            server.reply(session, key_card[0]["id"], {"answer": ["ok"]})
+
         # 2 · an outdated form: the plan changes after the form was posted; the old form is refused and a fresh card is posted.
         # Dridh posts each decision's form once, to the session where the work started, else the latest Coordinator session.
         seed_second_plan(project)
@@ -481,7 +497,8 @@ def main() -> int:
         raised = wait_until(lambda: json.loads(database(project).execute(
             "SELECT budget_json FROM research_session WHERE id=?", (budget,)).fetchone()[0])["max_total_tokens"] == 8_000_000, 60)
         state = database(project).execute("SELECT state FROM research_session WHERE id=?", (budget,)).fetchone()[0]
-        step("3b-raised-and-continued", bool(raised) and state == "OPEN", f"the limit is 8,000,000 and {budget} is {state}", session)
+        row3 = database(project).execute("SELECT state, pause_reason, pause_detail FROM research_session WHERE id=?", (budget,)).fetchone()
+        step("3b-raised-and-continued", bool(raised) and state == "OPEN", f"the limit is 8,000,000 and {budget} is {state} ({tuple(row3)}; forms {[(f['metadata'].get('subject'), f['fields'][0].get('description', '')[:90]) for c in chats for f in [server.form(c, g['id']) for g in server.forms(c)]]}; used {[tuple(r) for r in database(project).execute('SELECT kind, subject, answer FROM approval_form_use').fetchall()]})", session)
 
         # 4 · a dossier in review: approve; a reason field exists, shown only for Reject and Request changes
         approve_sid = seed_dossier(project, "Does enqueue() keep jobs in memory?")
@@ -631,6 +648,59 @@ def main() -> int:
              and titles.get("research.dossier") == "Dossier ready" and all(item["attention"] for item in sent.values()) and set(done) <= cleared
              and not any(word in json.dumps(pushes).lower() for word in ("secret", "password", "api_key", "apikey")),
              f"sent {sorted(titles.values())}; cleared once decided: {len(set(done) & cleared)} of {len(done)}; nothing with a key in it", session)
+
+        # 5h · a document in review (generic, from the repository's own fixture): its card, its checklist ticked on one page, then Approve
+        from planner_test_helpers import seed_approved_baseline  # beside this script
+
+        # the app shows one form at a time, the oldest first: the second plan, still open from step 2, is answered so the document is next
+        leftover = wait_until(lambda: waiting("RS-002"), 60)
+        if leftover:
+            server.reply(leftover[0][0], leftover[0][1]["id"], {"answer": ["start"]})
+            wait_until(lambda: not waiting("RS-002"), 60)
+
+        seed_approved_baseline(project, feature="order-intake", design_approved=False)
+        turn("A turn ends")
+        doc_subject = "designer-000000000013"
+        doc_form = wait_until(lambda: waiting(doc_subject), PROMPT_TIMEOUT)
+        doc_chat, doc_decision = doc_form[0]
+        doc_fields = server.form(doc_chat, doc_decision["id"])["fields"]
+        doc_text = doc_fields[0].get("description", "")
+        step("5h-document-card", [o["value"] for o in doc_fields[0]["options"]][:3] == ["tick-checklist", "request-changes", "reject"]
+             and "002-TECHNICAL-DESIGN.md" in doc_text and "Checklist: 0 of" in doc_text and "Approve appears when every item is ticked" in doc_text,
+             "the document, its path, revision and checklist; Approve only when every item is ticked", doc_chat)
+        server.reply(doc_chat, doc_decision["id"], {"answer": ["tick-checklist"]})
+        ticks = followup(doc_chat, doc_subject, "ticks")
+        tick_options = [o["value"] for o in ticks["fields"][0]["options"]] if ticks else []
+        step("5h2-checklist-on-one-page", len(tick_options) >= 3 and ticks["fields"][0]["type"] == "multiselect",
+             f"{len(tick_options)} open items, ticked on one page", doc_chat)
+        server.reply(doc_chat, ticks["id"], {"ticked": tick_options})
+        approvable = wait_until(lambda: [f for f in waiting(doc_subject, not_ids=(doc_decision["id"],))
+                                         if "approve" in [o["value"] for o in server.form(f[0], f[1]["id"])["fields"][0]["options"]]], 60)
+        ticked_now = database(project).execute("SELECT sum(checked), count(*) FROM review_checklist_item").fetchone()
+        step("5h3-approve-after-ticking", bool(approvable),
+             "every item ticked: the card now offers Approve" if approvable else
+             f"checklist {tuple(ticked_now)}; forms {[(c[-4:], f['metadata'].get('subject'), f['metadata'].get('followup'), f['fields'][0].get('description', '')[:200]) for c in chats for f in [server.form(c, g['id']) for g in server.forms(c)]]}",
+             approvable[0][0] if approvable else doc_chat)
+        server.reply(approvable[0][0], approvable[1 - 1][1]["id"], {"answer": ["approve"]})
+        decided = wait_until(lambda: database(project).execute(
+            "SELECT actor_name, source, content_sha256 FROM human_decision WHERE decision_type='HUMAN_APPROVAL' AND subject_kind='TECHNICAL_DESIGN'").fetchone(), 90)
+        step("5h4-document-approved", bool(decided) and decided[1] == "CHAT" and bool(decided[2]),
+             f"approved by {decided[0] if decided else None} in the chat, bound to the revision's hash", doc_chat)
+
+        # 5i · the document's notification: sent with its form, cleared when it was approved
+        def push_lines() -> list[dict]:
+            return [json.loads(line) for line in (out / "push.jsonl").read_text().splitlines() if line.strip()]
+
+        doc_sent = next((p for p in push_lines() if p["action"] == "send" and p.get("subject") == doc_subject), None)
+        cleared_doc = bool(doc_sent) and wait_until(lambda: any(p["action"] == "clear" and p["id"] == doc_sent["id"] for p in push_lines()), 30)
+        step("5i-document-waiting-notification", doc_sent is not None and doc_sent["title"] == "Document waiting" and bool(cleared_doc),
+             "'Document waiting' was sent with the form and cleared once it was approved", doc_chat)
+
+        # 5j · the key is in none of the places a key must not be: the chat, the push log, the server log, the record of the journey
+        kept = "".join(p.read_text(errors="replace") for p in out.rglob("*") if p.is_file() and p.suffix in (".log", ".jsonl", ".json"))
+        every_form = json.dumps([server.form(c, f["id"]) for c in chats for f in server.forms(c)])
+        step("5j-the-key-is-nowhere-it-must-not-be", fake_key not in kept and fake_key not in every_form and fake_key not in json.dumps(steps),
+             "not in the chat, the push log, the server log or the journey's record", session)
 
         # 6 · one form per decision, whichever session is open
         everywhere = [f["metadata"].get("subject") for chat in chats for f in server.forms(chat)]

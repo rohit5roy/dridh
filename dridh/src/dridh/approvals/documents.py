@@ -1,0 +1,101 @@
+"""Document approvals as chat decisions: the use cases, the technical design and the plan.
+
+Each document in review is one decision: a card (the document, its path and revision, the checklist, the concerns), the choices
+Approve, Request changes and Reject, and "Tick the checklist" while any item is still open (Approve is offered only when
+every item is ticked, as the review itself requires). Ticking is a follow-up form: one page with the open items as a
+multiselect. The recording goes through the same services and review repository as the command line.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from dridh.approvals.decisions import Answer, Decision
+from dridh.common.errors import DridhError, ErrorCode
+
+TICK = Answer("tick-checklist", "Tick the checklist")
+APPROVE, CHANGES, REJECT = Answer("approve", "Approve it"), Answer("request-changes", "Request changes"), Answer("reject", "Reject it")
+# each stage: its service, and the feature column that binds its session
+STAGES = {"use_cases": ("dridh.ideator.service", "IdeatorService", "ideator_session_id", "use cases"),
+          "design": ("dridh.designer.service", "DesignerService", "designer_session_id", "technical design"),
+          "plan": ("dridh.planner.service", "PlannerService", "planner_session_id", "plan")}
+
+
+def _service(info: Any, key: str) -> Any:
+    import importlib
+
+    module, name, _, _ = STAGES[key]
+    return getattr(importlib.import_module(module), name)(info)
+
+
+def card(key: str, stage: dict[str, Any]) -> str:
+    """What the person reads before deciding: the document, where it is, which revision, the checklist and the concerns."""
+    review = stage.get("review") or {}
+    ticked, total = review.get("ticked", 0), review.get("total", 0)
+    lines = [f"**{stage.get('label') or STAGES[key][3].capitalize()}**",
+             f"Document: {stage.get('document') or 'not written yet'}\n"
+             f"Revision: {str(review.get('revision_id') or '')[:12]}" + (f"  \nSHA-256: {str(stage['sha256'])[:12]}…" if stage.get("sha256") else ""),
+             f"Checklist: {ticked} of {total} ticked" + ("" if ticked == total else ". Approve appears when every item is ticked.")]
+    concerns = [str(c) for c in stage.get("concerns") or []]
+    if concerns:
+        lines.append("Concerns raised:\n" + "\n".join(f"- {c[:140]}" for c in concerns[:3]) + (f"\n- and {len(concerns) - 3} more" if len(concerns) > 3 else ""))
+    if stage.get("stories"):
+        lines.append(f"The plan has {stage['stories']} stories and {stage.get('test_phases', 0)} test phases.")
+    jev = stage.get("jev")
+    if isinstance(jev, dict) and jev.get("summary"):
+        lines.append(f"Jev's check (advice only): {str(jev['summary'])[:160]}")
+    return "\n\n".join(lines)
+
+
+def decisions(documents: dict[str, Any]) -> list[Decision]:
+    """The documents in review that wait for the person."""
+    found = []
+    for key, stage in (documents or {}).items():
+        review = stage.get("review") or {}
+        if key not in STAGES or review.get("status") != "OPEN" or stage.get("status") == "APPROVED":
+            continue
+        items = [item["item"] for item in review.get("items") or [] if not item.get("checked")]
+        label = STAGES[key][3]
+        answers = ((APPROVE,) if not items else (TICK,)) + (CHANGES, REJECT)
+        found.append(Decision(f"document.{key}", str(stage["session_id"]), f"The {label} is waiting for you", detail=card(key, stage),
+                              revision=review.get("revision_id"), sha256=stage.get("sha256") or review.get("revision_id"), answers=answers,
+                              extra={"continues": f"Carry on after the {label} decision.", "checklist": items, "review_id": review.get("id")}))
+    return found
+
+
+def apply(info: Any, kind: str, session_id: str, answer: str, reviewer: str, now: dict[str, Any], fields: dict[str, Any]) -> dict[str, Any]:
+    """Record one answer through the services and the review repository: tick items, approve, or reject with a reason."""
+    from dridh.state.reviews import ReviewRepository
+    from dridh.state.store import StateStore
+
+    key = kind.split(".", 1)[1]
+    if key not in STAGES:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "That kind of document is not recorded from the chat.", details=(kind,))
+    review_id = str(now.get("review_id") or "")
+    actor = f"human:{reviewer}"
+    if answer == TICK.value:
+        open_items = set(now.get("checklist") or [])
+        ticked = [str(item) for item in fields.get("ticked") or [] if str(item) in open_items]
+        if not ticked:
+            raise DridhError(ErrorCode.VALIDATION_FAILED, "Choose the items you have read and checked.", details=tuple(sorted(open_items)))
+        with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+            repository = ReviewRepository(connection, info.workspace_id)
+            for item in ticked:
+                repository.set_checklist(review_id, item, True, actor=actor)
+        return {"ticked": ticked, "still_open": sorted(open_items - set(ticked))}
+    if answer == APPROVE.value:
+        service = _service(info, key)
+        challenge = service.approval_challenge(session_id)
+        approved = service.approve(session_id, reviewer=reviewer, confirmation=challenge["confirmation"])
+        from dridh.cli.main import _advance_after_approval
+
+        return _advance_after_approval(str(info.project_root), STAGES[key][2], session_id, reviewer, dict(approved))
+    reason = str(fields.get("reason") or "").strip()
+    if not reason:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "A reason is needed to reject it or ask for changes.")
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        row = connection.execute("SELECT revision_id FROM review WHERE id=? AND workspace_id=?", (review_id, info.workspace_id)).fetchone()
+        approval = ReviewRepository(connection, info.workspace_id).decide(
+            review_id, decision="REJECTED", reviewer=reviewer, actor=actor, revision_id=row["revision_id"],
+            reason=("Changes requested: " if answer == CHANGES.value else "") + reason)
+    return {"decision": "REJECTED", "approval_id": approval}

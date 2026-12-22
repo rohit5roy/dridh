@@ -1,0 +1,16 @@
+// Where a person does an action without a terminal. A command listed here is answered inside OpenCode: the decision is a form
+// in the chat (it appears by itself; /dridh-decisions lists what waits) or, for the evaluator's key, OpenCode's own key screen.
+// The terminal panel shows this instead of handing the screen to a shell. Anything not listed still has no route inside
+// OpenCode; dridh/src/dridh/approvals/registry.py names each one as `pending`.
+
+const FORMS = /^(research (agree|change|approve|reject|request-changes|budget|continue|confirm)|ideator approve|designer approve|planner approve|reviews (approve|reject|checklist))\b/
+const KEY = /^jev key\b/
+
+export function inOpenCodeRoute(args: readonly string[]): string | undefined {
+  const words = args.filter((word) => !word.startsWith("--")).join(" ")
+  if (KEY.test(words)) {
+    return "Connect the key on OpenCode's own key screen: Integrations, then \"Dridh: Jev evaluator\" (Jev API key). Dridh saves it for you and checks it. A key is never typed in the chat."
+  }
+  if (FORMS.test(words)) return "This decision is a form in your chat. It appears by itself; /dridh-decisions lists what waits."
+  return undefined
+}

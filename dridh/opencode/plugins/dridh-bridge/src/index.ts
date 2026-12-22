@@ -23,6 +23,8 @@ import { briefAnswerNote, briefAnswerRequest, type Recorded, type ToolAfter } fr
 import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { appendFileSync, watch } from "node:fs"
+
+const JEV_INTEGRATION = "dridh-jev"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -34,7 +36,7 @@ import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
 import { PROTECTED_REASON, protects } from "./agent-guard.js"
 import { fit } from "./cards.js"
-import { CHANGE_NAME, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
+import { CHANGE_NAME, TICK, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
@@ -828,7 +830,7 @@ export default Plugin.define({
         }
         if (fields.reviewer) givenName = fields.reviewer
         postedForms.delete(formKey(known.decision))
-        if (fields.answer === CHANGE_NAME) { scheduleDecisionForms(sessionID); return }  // the name is kept: the same decision, again, with it
+        if (fields.answer === CHANGE_NAME || fields.answer === TICK) { scheduleDecisionForms(sessionID); return }  // no decision: the card, again, as it stands now  // the name is kept: the same decision, again, with it
         await clearNotice(formKey(known.decision))
         const wake = wakeText(known.decision, fields.answer)
         // As Dridh's own message (synthetic), never as the person's - and only when work goes on.
@@ -871,6 +873,42 @@ export default Plugin.define({
       editor.add({ name: "dridh-docs", description: "Your documents and which wait for you", execute: async (input) => showCard(String(input.sessionID), "docs") })
       editor.add({ name: "dridh-decisions", description: "What waits for your decision", execute: async (input) => showCard(String(input.sessionID), "decisions") })
     })))
+
+    // Jev's key lives in OpenCode's own place for keys: Dridh registers an integration with a key sign-in method, so the
+    // desktop, web and phone apps show their masked key screen and OpenCode stores the credential (never a chat form).
+    quietly(Promise.resolve(ctx.integration?.transform?.((editor) => {
+      if (!editor.get(JEV_INTEGRATION)) editor.update(JEV_INTEGRATION, (integration) => { integration.name = "Dridh: Jev evaluator" })
+      editor.method.update({ integrationID: JEV_INTEGRATION, method: { type: "key", label: "Jev API key" } })
+      if (process.env.DRIDH_DEBUG_INTEGRATION) console.log(`dridh: integrations ${JSON.stringify(editor.list())}; methods ${JSON.stringify(editor.method.list(JEV_INTEGRATION))}`)
+    })))
+
+    // A key connected on OpenCode's key screen is handed to Dridh over the bridge's stdin (never an argument, a variable or a
+    // chat form), saved in the person's own settings file, and then checked: the result is a card in the chat. Only a hash is
+    // kept here, to notice a changed key; nothing about the key is logged.
+    let syncedKey = ""
+    async function syncJevKey(): Promise<void> {
+      const connection = await ctx.integration?.connection?.active?.(JEV_INTEGRATION).catch(() => undefined)
+      if (!connection) return
+      const credential = await ctx.integration.connection.resolve(connection).catch(() => undefined) as { type?: string; key?: string } | undefined
+      const key = credential?.type === "key" ? String(credential.key ?? "").trim() : ""
+      if (!key) return
+      const fingerprint = createHash("sha256").update(key).digest("hex")
+      if (fingerprint === syncedKey) return
+      const stored = await client.call("approval.key", { key, form_secret: formSecret }, { caller: { source: "plugin-form" } as never, timeoutMs: 30_000 })
+        .catch((error) => ({ ok: false, error: { message: String((error as Error).message ?? "").split(key).join("…") } })) as { ok?: boolean; error?: { message?: string }; provider?: string }
+      if (stored.ok === false) { console.warn(`dridh: the evaluator's key was not saved (${stored.error?.message ?? "refused"})`); return }
+      syncedKey = fingerprint
+      const checked = await client.call("jev.check", {}, { caller: { source: "plugin", agent: "dridh/coordinator" } as never, timeoutMs: 60_000 }).catch(() => undefined)
+      const where = coordinatorSession
+      if (where) await postCard(where, "The evaluator's key is saved", `Saved for ${stored.provider ?? "the evaluator"} (not shown).\n\n${summariseCheck(checked)}`, "card.jev-key")
+    }
+    function summariseCheck(result: unknown): string {
+      const item = result as { provider?: string; model?: string; passed?: boolean; detail?: string } | undefined
+      if (!item?.provider) return "Check it with /dridh-status."
+      return `- ${item.provider}${item.model ? ` (${item.model})` : ""}: ${item.passed ? "working" : `not working${item.detail ? `. ${String(item.detail).slice(0, 120)}` : ""}`}`
+    }
+    const keyTimer = setInterval(() => void syncJevKey().catch(() => undefined), Number(process.env.DRIDH_KEY_POLL_MS) || 5000)
+    keyTimer.unref?.()
 
     const events = new AbortController()
     // The plugin owns the subscription: it never waits for server.connected (plugins do not receive it). When the stream
