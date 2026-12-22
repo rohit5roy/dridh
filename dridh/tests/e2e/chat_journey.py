@@ -28,6 +28,7 @@ import argparse
 import base64
 import json
 import os
+import secrets
 import shutil
 import socket
 import sqlite3
@@ -41,7 +42,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 STUB = HERE / "stub_provider.py"
-PASSWORD = "journey-password-not-a-secret"
+PASSWORD = "".join(secrets.choice("abcdef0123456789") for _ in range(24))  # made for this run
 ACTOR = "agent:dridh/researcher"
 PROMPT_TIMEOUT = 240
 
@@ -290,7 +291,7 @@ def main() -> int:
         document = json.loads(next(config.glob("opencode.json*")).read_text())
         document.update({"model": "dridhtest/scripted", "providers": {"dridhtest": {
             "name": "Journey stub (the model boundary only)", "package": "@opencode/ai/providers/openai-compatible",
-            "settings": {"baseURL": f"http://127.0.0.1:{stub_port}/v1", "apiKey": "journey-placeholder-not-a-credential"},
+            "settings": {"baseURL": f"http://127.0.0.1:{stub_port}/v1", "apiKey": "e2e-placeholder-not-a-credential"},
             "models": {"scripted": {"name": "Scripted"}}}}})
         next(config.glob("opencode.json*")).write_text(json.dumps(document, indent=2))
 
