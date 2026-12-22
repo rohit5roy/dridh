@@ -49,7 +49,7 @@ NEXT_ACTIONS: dict[str, tuple[str, ...]] = {
     "PLANNING": ("planner.start", "planner.clarify", "planner.generate", "coordinator.sync"),
     "PLAN_VALIDATION": ("planner.gate", "coordinator.sync", "human: dridh planner approve"),
     "EXECUTION": ("Executor", "coordinator.sync"),
-    "DELIVERY_REVIEW": ("human: `dridh feature complete`",),
+    "DELIVERY_REVIEW": ("human: complete the feature in the form Dridh posts in the chat",),
     "COMPLETED": (),
 }
 
@@ -215,7 +215,7 @@ class StageEvidence:
                 return Readiness(False, check["blockers"], {"stories": counts, "flows": check["flows"]})
             return Readiness(True, evidence={"stories": counts, "flows": check["flows"]})
         if stage == "DELIVERY_REVIEW":
-            return Readiness(False, ["Completion is an explicit human decision (`dridh feature complete`)."])
+            return Readiness(False, ["Completion is an explicit human decision: the person answers the form Dridh posts in the chat."])
         return Readiness(False, ["The feature is complete."])
 
     @staticmethod
@@ -333,7 +333,7 @@ class FeatureLifecycle:
             raise DridhError(ErrorCode.INVALID_TRANSITION, "The feature is already COMPLETED.")
         if feature["stage"] == "DELIVERY_REVIEW":
             raise DridhError(ErrorCode.APPROVAL_REQUIRED, "Completing a feature is a human decision.",
-                             recovery="Run `dridh feature complete` in a terminal.")
+                             recovery="Complete it in the form Dridh posts in your chat (/dridh-decisions lists what waits).")
         invariant = self.evidence.violated_invariant(feature)
         if invariant is not None:
             raise DridhError(ErrorCode.INVALID_TRANSITION, f"An earlier approval is no longer valid: {invariant[1]}",

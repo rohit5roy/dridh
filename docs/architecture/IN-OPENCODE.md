@@ -21,6 +21,10 @@ fails when a command that needs a person has no entry, and keeps the list of wha
 | Approve the plan | `dridh planner approve` |
 | Tick a review's checklist, then approve or reject | `dridh reviews approve`, `dridh reviews reject`, `dridh reviews checklist` |
 | Set the evaluator's key, on OpenCode's own key screen (never a chat form) | `dridh jev key` |
+| Start a run (it waits for you once the plan is approved); pause, resume or stop it (`/dridh-actions`) | `dridh execute start`, `dridh execute pause`, `dridh execute resume`, `dridh execute stop` |
+| Review a lot, with each story's evidence (it waits for you); discard a story's work (`/dridh-actions`) | `dridh execute review`, `dridh execute discard` |
+| Deliver a run, and merge its pull requests in dependency order (`/dridh-actions`) | `dridh deliver run`, `dridh deliver merge` |
+| Complete a feature (it waits for you in delivery review) | `dridh feature complete` |
 
 The evaluator's key is set on OpenCode's own key screen (Integrations, then "Dridh: Jev evaluator"). OpenCode stores it; Dridh
 saves a copy for the person only, checks it, and posts a card without the key. Disconnecting it on that screen deletes
@@ -36,10 +40,6 @@ Dridh's copy too; a key the person saved themselves is never removed for them. A
 | Name the owner of a research domain | `dridh research owner` | no form yet |
 | Accept findings for hand-off | `dridh research accept` | no form yet |
 | Comment on a review, list planning evidence, run the plan's pre-review | `dridh reviews comment`, `dridh planning evidence-list`, `dridh planner review` | no form yet |
-| Start, pause, resume or stop a run | `dridh execute start`, `dridh execute pause`, `dridh execute resume`, `dridh execute stop` | no form yet |
-| Review or discard a lot | `dridh execute review`, `dridh execute discard` | no form yet |
-| Deliver a run and merge its pull requests | `dridh deliver run`, `dridh deliver merge` | no form yet |
-| Complete a feature | `dridh feature complete` | no form yet |
 | Sign off, or pause and resume automation | `dridh automation signoff`, `dridh automation dependency`, `dridh automation pause`, `dridh automation resume`, `dridh automation stop` | no form yet |
 | Approve or reject a deviation | `dridh ledger approve`, `dridh ledger reject` | no form yet |
 | Accept an engineering exception | `dridh quality accept` | no form yet |
@@ -49,6 +49,15 @@ Dridh's copy too; a key the person saved themselves is never removed for them. A
 | Prepare, start or stop web search | `dridh searxng install`, `dridh searxng start`, `dridh searxng stop`, `dridh searxng watch` | no form yet |
 | Update Dridh, switch updates off or on, or roll back | `dridh update`, `dridh update off`, `dridh update on`, `dridh update rollback` | no form yet |
 | Change a setting | `dridh config edit` | no form yet |
+
+## How an action runs
+
+An action that does something (start a run, merge, complete a feature) is answered in a form Dridh posts, and recorded by the
+server plugin's form handler (with its secret; never an agent). It is then queued once (`approval_action_job`) and a runner
+process of its own runs the same command the command line has, with its "Proceed? [y/N]" already answered by the form. A long
+one (a run, a delivery) shows "Started", then a card with the result and a phone notification. The command it runs is read
+from Dridh's own decision, never from the reply; a value the form asks for (a story, a reason) is checked against the form's
+own choices and is always one argument, never an option.
 
 ## Not an action a person takes
 

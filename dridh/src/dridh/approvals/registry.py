@@ -45,10 +45,12 @@ ACTIONS: tuple[Action, ...] = (
     Action("document.extras", ("reviews comment", "planning evidence-list", "planner review"), PENDING,
            "Comment on a review, list planning evidence, run the plan's pre-review", "no form yet"),
     # ---- execution and delivery
-    Action("execute.run", ("execute start", "execute pause", "execute resume", "execute stop"), PENDING, "Start, pause, resume or stop a run", "no form yet"),
-    Action("execute.lot", ("execute review", "execute discard"), PENDING, "Review or discard a lot", "no form yet"),
-    Action("deliver.run", ("deliver run", "deliver merge"), PENDING, "Deliver a run and merge its pull requests", "no form yet"),
-    Action("feature.complete", ("feature complete",), PENDING, "Complete a feature", "no form yet"),
+    Action("execute.run", ("execute start", "execute pause", "execute resume", "execute stop"), CHAT,
+           "Start a run (it waits for you when the plan is approved); pause, resume or stop it from /dridh-actions"),
+    Action("execute.lot", ("execute review", "execute discard"), CHAT,
+           "Review a lot (it waits for you, with each story's evidence); discard a story's work from /dridh-actions"),
+    Action("deliver.run", ("deliver run", "deliver merge"), CHAT, "Deliver a run and merge its pull requests in order, from /dridh-actions"),
+    Action("feature.complete", ("feature complete",), CHAT, "Complete a feature (it waits for you in delivery review)"),
     # ---- automation, ledger, quality
     Action("automation.signoff", ("automation signoff", "automation dependency", "automation pause", "automation resume", "automation stop"),
            PENDING, "Sign off, or pause and resume automation", "no form yet"),

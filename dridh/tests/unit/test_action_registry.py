@@ -59,15 +59,6 @@ STILL_PENDING = frozenset({
     'automation signoff',
     'automation stop',
     'config edit',
-    'deliver merge',
-    'deliver run',
-    'execute discard',
-    'execute pause',
-    'execute resume',
-    'execute review',
-    'execute start',
-    'execute stop',
-    'feature complete',
     'jev add',
     'jev remove',
     'jev setup',
@@ -125,3 +116,18 @@ def test_the_commands_still_pending_only_shrink() -> None:
     for action in registry.ACTIONS:
         assert action.where in (registry.CHAT, registry.PENDING)
         assert action.where == registry.CHAT or action.note, f"{action.kind}: say what is missing"
+
+
+def test_the_terminal_panel_sends_every_chat_action_to_the_chat_and_nothing_else() -> None:
+    """src/in-opencode.ts says "this is a form in your chat" instead of handing the screen to a shell; it must know exactly the
+    commands the registry says are done in OpenCode (the key has its own screen), so neither can drift from the other."""
+    import re
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / "opencode/plugins/dridh-bridge/src/in-opencode.ts").read_text()
+    forms = re.compile(re.search(r"const FORMS = /(.+)/\n", source).group(1))
+    for action in registry.ACTIONS:
+        for command in action.commands:
+            if action.kind == "jev.key":
+                continue
+            assert bool(forms.match(command)) == (action.where == registry.CHAT), f"{command}: {action.where}"

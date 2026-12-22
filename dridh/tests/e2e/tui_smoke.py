@@ -659,17 +659,24 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
     keys("/dridh-merge")
     time.sleep(1)
     keys("Enter")
-    smoke.wait("18a-merge-dialog", "OpenCode steps aside", capture=False)
-    keys("Enter")
-    smoke.wait("18-merge-confirmation", "Proceed? [y/N]", timeout=90, capture=False)
-    smoke.save_plain("18-merge-confirmation")
-    if "notifications #1" not in screen():
-        raise StepFailed("18-merge-confirmation: the merge order does not list the notifications PR first")
-    keys("y")
-    keys("Enter")
-    smoke.wait("19-merged", "[dridh exited 0]", timeout=300, capture=False)
-    smoke.save_plain("19-merged")
-    keys("Enter")
+    # Merging is chosen in the chat (/dridh-actions, then its form): the panel says so and never hands the screen to a shell.
+    smoke.wait("18-merge-in-the-chat", "form in your chat", timeout=30, capture=False)
+    smoke.save_plain("18-merge-in-the-chat")
+    if "OpenCode steps aside" in screen() or "Proceed? [y/N]" in screen():
+        raise StepFailed("18-merge-in-the-chat: OpenCode stepped aside for a terminal confirmation; merging is a form in the chat")
+    keys("Escape")
+    # The merge itself, as the chat's form would run it (the same command; tests/integration covers the form path): the
+    # later steps need merged pull requests.
+    from pty_confirm import run_with_typed_confirmation
+
+    run_id = phrase.split()[1] if len(phrase.split()) > 1 else ""
+    shown = subprocess.run([str(dridh), "ui", "state", "--json", "--project", str(project)], capture_output=True, text=True, timeout=60)  # noqa: S603
+    delivery = (json.loads(shown.stdout or "{}").get("delivery") or {}) if shown.returncode == 0 else {}
+    merged = run_with_typed_confirmation([str(dridh), "deliver", "merge", str(delivery.get("run_id") or run_id), "--reviewer", REVIEWER,
+                                          "--project", str(project)], timeout=300)
+    if merged.exit_code != 0 or "notifications #1" not in merged.output:
+        raise StepFailed(f"19-merged: the merge did not run in order: {merged.output[-600:]}")
+    smoke.steps.append({"step": "19-merged", "saw": "merged in dependency order (notifications #1 first)"})
     keys("/dridh")
     time.sleep(1)
     keys("Enter")
@@ -784,11 +791,12 @@ def capture_run_controls(smoke: Smoke, project: Path, dridh: Path) -> None:
     if "/dridh-run-resume" not in screen():
         raise StepFailed("21b-run-paused: the paused run does not offer /dridh-run-resume")
     command("/dridh-run-resume")
-    smoke.wait("21c-run-resume-dialog", "OpenCode steps aside", capture=False)
-    keys("Enter")
-    smoke.wait("21c-run-resumed", "[dridh exited 0]", timeout=180, capture=False)
+    # Resumed inside OpenCode: the run is driven in the background, with no shell hand-off.
+    if not until(lambda: run_status(database, run_id)[0] == "COMPLETED", 180):
+        raise StepFailed(f"21c-run-resumed: after resume the run is {run_status(database, run_id)}, not completed")
+    if "OpenCode steps aside" in screen():
+        raise StepFailed("21c-run-resumed: OpenCode stepped aside for a terminal")
     smoke.save_plain("21c-run-resumed")
-    keys("Enter")
     if run_status(database, run_id)[0] != "COMPLETED":
         raise StepFailed(f"21c-run-resumed: after resume the run is {run_status(database, run_id)}, not completed")
 

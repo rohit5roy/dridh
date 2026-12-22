@@ -51,7 +51,7 @@ def test_a_schema_26_database_accepts_the_chat_as_a_channel_and_keeps_its_decisi
             insert(connection, info.workspace_id, "CHAT", "d-chat")
             with pytest.raises(sqlite3.IntegrityError):
                 insert(connection, info.workspace_id, "WHATEVER", "d-other")
-    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION == 27
+    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION
 
     fresh_root = tmp_path / "fresh"
     fresh_root.mkdir()

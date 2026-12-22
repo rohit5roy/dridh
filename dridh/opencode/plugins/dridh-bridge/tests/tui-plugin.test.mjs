@@ -195,6 +195,9 @@ test("a decision that is a form in the chat says so before asking anything (no n
     ["async function researchBudget", /inChat\(.*\["research", "budget"\]\)/],
     ["async function researchContinue", /inChat\(.*\["research", "continue"\]\)/],
     ['if (verb === "confirm")', /inChat\(.*\["research", "confirm"\]\)/],
+    ["async function lotVerdict", /inChat\(.*\["execute", "review"\]\)/],
+    ['if (a.kind === "execute")', /inChat\(.*\["execute", "start"\]\)/],
+    ['if (a.kind === "complete")', /inChat\(.*\["feature", "complete"\]\)/],
   ]
   for (const [start, route] of handlers) {
     const at = source.indexOf(start)

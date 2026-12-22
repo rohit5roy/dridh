@@ -48,6 +48,26 @@ def form_handler_scope() -> Iterator[None]:
         _FORM_HANDLER.reset(token)
 
 
+# True only inside the runner of an action the person chose in a chat form (approvals.jobs): the form was their answer, so
+# the command's own "Proceed? [y/N]" is already answered yes. Set only after the job was claimed from a row that only the
+# form handler (approval.record, with its secret) writes.
+_FORM_CONFIRMED: contextvars.ContextVar[bool] = contextvars.ContextVar("dridh_form_confirmed", default=False)
+
+
+@contextlib.contextmanager
+def form_confirmed_scope() -> Iterator[None]:
+    with form_handler_scope():
+        token = _FORM_CONFIRMED.set(True)
+        try:
+            yield
+        finally:
+            _FORM_CONFIRMED.reset(token)
+
+
+def form_confirmed() -> bool:
+    return _FORM_CONFIRMED.get()
+
+
 def in_agent_session(environ: dict[str, str] | None = None) -> bool:
     if _FORM_HANDLER.get():
         return False

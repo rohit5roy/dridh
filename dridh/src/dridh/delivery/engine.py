@@ -417,7 +417,7 @@ class DeliveryEngine:
         except Exception as exc:  # noqa: BLE001 - a failed index must be recorded, never left as a crash after the push
             self._gate(story_id, "INDEXED", "FAIL", {"error": f"{type(exc).__name__}: {str(redact(str(exc)))[:200]}", "integration_commit": merged}, merged)
             return {"story_id": story_id, "integrated": True, "blocked": "Code Reacher failed to index the integrated revision; dependents stay locked. "
-                    "The integration is pushed and safe: fix the cause and run `dridh deliver run` again.", "integration_commit": merged}
+                    "The integration is pushed and safe: fix the cause and deliver the run again (/dridh-actions).", "integration_commit": merged}
         index_sha = self._index_revision()
         if index_sha != merged:
             self._gate(story_id, "INDEXED", "FAIL", {"index_revision": index_sha, "integration_commit": merged, "result": indexed.get("status")}, merged)
@@ -539,12 +539,12 @@ class DeliveryEngine:
         missing = [item["story_id"] for item in order if not item["number"]]
         if missing:
             raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "Every story needs a delivered PR before merging starts.",
-                             details=tuple(missing), recovery="Run `dridh deliver run` first.")
+                             details=tuple(missing), recovery="Deliver the run first (/dridh-actions).")
         merged: list[dict[str, Any]] = []
 
         def stop(story_id: str, reason: str) -> dict[str, Any]:
             return {"run_id": run_id, "merged": merged, "stopped_at": story_id, "reason": reason, "complete": False,
-                    "recovery": "Fix the cause on GitHub, then run `dridh deliver merge` again: it continues from here."}
+                    "recovery": "Fix the cause on GitHub, then merge again from /dridh-actions: it continues from here."}
 
         # Every story is integrated before any PR merges: scan the whole feature once now, so a blocking finding
         # stops delivery before anything is merged. Parallel stories never saw each other's unmerged code, so only

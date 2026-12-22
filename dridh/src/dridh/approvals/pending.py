@@ -27,8 +27,9 @@ from dridh.approvals.decisions import Answer, Decision
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.workspace.layout import WorkspaceInfo
 
-PENDING, RECORD, SECRET, CARD, KEY = "approval.pending", "approval.record", "approval.secret", "approval.card", "approval.key"
-APPROVAL_OPERATIONS = frozenset({PENDING, RECORD, SECRET, CARD, KEY})
+PENDING, RECORD, SECRET, CARD, KEY, JOB = ("approval.pending", "approval.record", "approval.secret", "approval.card", "approval.key",
+                                          "approval.job")
+APPROVAL_OPERATIONS = frozenset({PENDING, RECORD, SECRET, CARD, KEY, JOB})
 
 # The form handler's secret, given by the plugin at startup over stdin (the bridge protocol), never in the
 # environment or on a command line, so it is not in `ps` or /proc/environ. The bridge runs one process per call
@@ -80,7 +81,7 @@ def _check_caller(operation: str, agent: str | None, source: str | None = None) 
     """Who may call each one: pending is the plugin's, also readable by the Coordinator; record is the plugin's
     alone (the form handler calls it as itself: source plugin, no agent - what the tools never send, since they
     always carry the agent of the session they run in). An agent is always refused for record."""
-    if operation in (PENDING, CARD):
+    if operation in (PENDING, CARD, JOB):
         if agent not in (None, "dridh/coordinator"):
             raise _error(f"{PENDING} is not available to {agent}.", code=ErrorCode.AUTHORIZATION_DENIED)
         return
@@ -266,10 +267,14 @@ def _bound(decision: Decision, agent: str | None) -> dict[str, Any]:
             "continues": decision.extra.get("continues"), "fields": list(decision.extra.get("fields") or []),
             "detail": decision.detail, "limit": decision.extra.get("limit"), "checklist": decision.extra.get("checklist"),
             "review_id": decision.extra.get("review_id"), "report": decision.extra.get("report"),
+            # an action: the command line each answer runs (read here, never taken from a reply), what each answer still
+            # needs (a follow-up form), and whether it is offered on request (/dridh-actions) rather than waiting
+            "argv": decision.extra.get("argv"), "then": decision.extra.get("then"), "long": decision.extra.get("long"),
+            "inputs": decision.extra.get("inputs"), "offer": bool(decision.extra.get("offer")),
             "asked_by": agent}
 
 
-def pending(info: WorkspaceInfo, agent: str | None = None) -> dict[str, Any]:
+def pending(info: WorkspaceInfo, agent: str | None = None, *, offers: bool = False) -> dict[str, Any]:
     """Every decision waiting for the person, read-only: the research plan, a comparison, a dossier, a budget
     pause, and the documents in review. Each names its object, revision and hash, so a reply can be bound to it."""
     from dridh.ui.state import workspace_state
@@ -304,6 +309,13 @@ def pending(info: WorkspaceInfo, agent: str | None = None) -> dict[str, Any]:
     from dridh.approvals import documents as document_decisions
 
     decisions.extend(document_decisions.decisions(state.get("documents") or {}))
+    from dridh.approvals import actions
+
+    decisions.extend(actions.waiting(info, state))
+    if offers:  # what the person may choose at any time: listed by /dridh-actions, posted only when chosen
+        for offer in actions.offers(info, state):
+            decisions.append(Decision(offer.kind, offer.subject, offer.title, detail=offer.detail, revision=offer.revision,
+                                      sha256=offer.sha256, answers=offer.answers, extra={**offer.extra, "offer": True}))
     from dridh.approvals import decisions as service
 
     name = service.remembered()
@@ -314,7 +326,7 @@ def pending(info: WorkspaceInfo, agent: str | None = None) -> dict[str, Any]:
 
 def current(info: WorkspaceInfo, kind: str, subject: str) -> dict[str, Any] | None:
     """The pending decision as it is now (for the outdated check): its revision and hash, or None if gone."""
-    return next((item for item in pending(info)["decisions"] if item["kind"] == kind and item["subject"] == subject), None)
+    return next((item for item in pending(info, offers=True)["decisions"] if item["kind"] == kind and item["subject"] == subject), None)
 
 
 def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[str, Any]:
@@ -364,6 +376,30 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
                      code=ErrorCode.INVALID_TRANSITION, recovery="Dridh posts a fresh card with the new revision.")
     if answer not in {item["value"] for item in now["answers"]}:
         raise _error("The answer is not one this decision allows.", answer, ", ".join(item["value"] for item in now["answers"]))
+    from dridh.approvals import actions
+
+    if kind in actions.kinds():  # an action: "not now" records the answer only; anything else is queued and run once
+        from dridh.state.store import utc_now
+
+        if answer != actions.NOT_NOW:
+            argv, then, _long = actions.command_for(now, answer, payload.get("values") or {}, reviewer)
+        with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+            connection.execute("INSERT INTO approval_form_use (form_id, workspace_id, kind, subject, answer, reviewer, recorded_at) "
+                               "VALUES (?, ?, ?, ?, ?, ?, ?)", (form_id, info.workspace_id, kind, subject, answer, reviewer, utc_now()))
+        from dridh.approvals import decisions as remembered_service
+
+        try:
+            remembered_service.remember(reviewer)
+        except Exception:  # noqa: BLE001
+            pass
+        if answer == actions.NOT_NOW:
+            return {"recorded": True, "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, "nothing": True}
+        from dridh.approvals import jobs
+
+        label = next((item["label"] for item in now["answers"] if item["value"] == answer), answer)
+        queued = jobs.queue(info, form_id=form_id, kind=kind, subject=subject, answer=answer, argv=argv, then=then,
+                            reviewer=reviewer, title=f"{label} ({subject})")
+        return {"recorded": True, "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **queued}
     if kind.startswith("document."):  # the services open their own transactions: apply first, then keep the form's id
         from dridh.approvals import documents as document_decisions
         from dridh.approvals.human_approval import form_handler_scope

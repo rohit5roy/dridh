@@ -163,9 +163,11 @@ def _confirm(expected: str, summary: str, *, answers: tuple[str, ...] = ("yes", 
     Both are guards on the supported interfaces, not authentication. Returns the answer value.
     """
     from dridh.approvals import decisions
-    from dridh.approvals.human_approval import refuse_agent_session
+    from dridh.approvals.human_approval import form_confirmed, refuse_agent_session
 
     refuse_agent_session()
+    if form_confirmed():  # the person answered this in a chat form: the runner of that answer, nothing to ask again
+        return answers[0]
     if not sys.stdin.isatty():
         raise DridhError(
             ErrorCode.AUTHORIZATION_DENIED,

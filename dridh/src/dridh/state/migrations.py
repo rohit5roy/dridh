@@ -482,6 +482,15 @@ def _add_form_use_26(connection: sqlite3.Connection) -> None:
     connection.execute(statement)
 
 
+def _add_action_job_28(connection: sqlite3.Connection) -> None:
+    """27 → 28: approval_action_job keeps each action a person chose in a chat form (queued, run once, its result). The
+    table is already in the base schema a new workspace runs."""
+    from dridh.state.decisions import DECISION_STATEMENTS
+
+    statement = next(s for s in DECISION_STATEMENTS if "CREATE TABLE IF NOT EXISTS approval_action_job" in s)
+    connection.execute(statement)
+
+
 def _register() -> None:
     from dridh.research.schema import RESEARCH_STATEMENTS
     ADDITIVE[20] = (SCHEMA_MIGRATION_DDL, *RESEARCH_STATEMENTS)  # 20 → 21: the migration log and research
@@ -492,6 +501,7 @@ def _register() -> None:
     STEPS[24] = _rebuild_research_usage_25  # 24 → 25: cache reads are recorded apart from the counted tokens
     STEPS[25] = _add_form_use_26  # 25 → 26: one row per answered decision form (a replayed form is refused)
     STEPS[26] = _rebuild_human_decision  # 26 → 27: a human decision may come from the chat (source CHAT)
+    STEPS[27] = _add_action_job_28  # 27 → 28: actions chosen in a chat form, queued and run once
 
 
 _register()

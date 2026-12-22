@@ -314,7 +314,10 @@ def _dispatch(request: BridgeRequest) -> BridgeSuccess:
         elif request.operation == approvals.KEY:
             data = approvals.store_key(info, request.payload, request.caller)
         else:
-            data = (approvals.pending(info, agent) if request.operation == approvals.PENDING
+            from dridh.approvals import jobs as action_jobs
+
+            data = (approvals.pending(info, agent, offers=request.payload.get("offers") is True) if request.operation == approvals.PENDING
+                    else action_jobs.status(info, str(request.payload.get("job") or "")) if request.operation == approvals.JOB
                     else approvals.card(info, str(request.payload.get("which") or "status"), str(request.payload.get("subject") or ""), int(request.payload.get("index") or 0)) if request.operation == approvals.CARD
                     else approvals.record(info, request.payload, request.caller))
     elif request.operation in ORCHESTRATION_OPERATIONS:

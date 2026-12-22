@@ -62,6 +62,7 @@ OPERATION_LABELS = {
     "approval.record": "Recording your decision",
     "approval.card": "Preparing a card for the chat",
     "approval.key": "Saving your evaluator's key",
+    "approval.job": "Reading how your chosen action went",
     "coordinator.create_feature": "Creating the feature",
     "coordinator.status": "Reading the feature's status",
     "coordinator.sync": "Updating the feature's stage",

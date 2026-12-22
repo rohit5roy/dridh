@@ -54,6 +54,25 @@ DECISION_STATEMENTS: tuple[str, ...] = (
       reviewer TEXT NOT NULL,
       recorded_at TEXT NOT NULL
     )""",
+    # An action a person chose in a chat form (start a run, merge, update, ...): one row per answered form. The form handler
+    # queues it; a runner process claims it once (queued -> running) and runs the same command the CLI has, then keeps the
+    # result for the card the chat shows. Nothing here can be queued by an agent: only approval.record writes rows.
+    """CREATE TABLE IF NOT EXISTS approval_action_job (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL,
+      form_id TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      answer TEXT NOT NULL,
+      argv_json TEXT NOT NULL,
+      reviewer TEXT NOT NULL,
+      title TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('QUEUED','RUNNING','DONE','FAILED')),
+      result_json TEXT,
+      created_at TEXT NOT NULL,
+      started_at TEXT,
+      finished_at TEXT
+    )""",
     f"""CREATE TABLE IF NOT EXISTS human_decision (
       id TEXT PRIMARY KEY,
       workspace_id TEXT NOT NULL,

@@ -19,8 +19,12 @@ from dridh.cli.main import app
 ROOT = Path(dridh.__file__).resolve().parents[2]
 AGENTS = sorted((ROOT / "opencode" / "agents").rglob("*.md"))
 COMMAND = re.compile(r"`(dridh [^`]+)`")
-# decisions that are made on a form in the chat: their terminal commands are not advice
-FORMED = re.compile(r"dridh research (approve|reject|request-changes|confirm|budget|agree|continue)\b")
+# everything the registry says is done inside OpenCode (a form in the chat, or the key's own screen): its terminal command is
+# never advice to a person
+from dridh.approvals import registry  # noqa: E402
+
+FORMED = re.compile(r"dridh (" + "|".join(sorted((re.escape(c) for a in registry.ACTIONS if a.where == registry.CHAT for c in a.commands),
+                                               key=len, reverse=True)) + r")\b")
 
 
 def _commands() -> list[tuple[str, str]]:
@@ -99,3 +103,13 @@ def test_no_new_terminal_command_in_the_python_texts() -> None:
             counts[relative] = found
     grown = {file: (count, DEBT["py"].get(file, 0)) for file, count in counts.items() if count > DEBT["py"].get(file, 0)}
     assert grown == {}, f"more `dridh <command>` advice than before (now, allowed): {grown}"
+
+
+def test_the_debt_list_is_exact_so_it_shrinks_as_each_action_moves_into_opencode() -> None:
+    """A command that no longer appears leaves the list at once: what is left is exactly what still sends a person to a terminal."""
+    now = {command for _, command in _commands()} - BOOTSTRAP
+    assert sorted(set(DEBT["agents"]) - now) == [], "remove these from advice_debt.json: they are no longer advised"
+    src = ROOT / "src" / "dridh"
+    for file, allowed in DEBT["py"].items():
+        found = len(re.findall(r"`dridh [a-z]", (src / file).read_text(encoding="utf-8"))) if (src / file).is_file() else 0
+        assert found == allowed, f"{file}: {found} now, {allowed} in advice_debt.json: lower it"

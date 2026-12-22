@@ -446,7 +446,7 @@ class ExecutionController:
             self._set_run(run_id, "PAUSED", "Stories are awaiting human review before their dependents can start.", "executor")
         elif self.delivery is not None and any(s["status"] == "NOT_STARTED" and s["dependencies"] and all(
                 d["status"] == "COMPLETED" for d in stories if d["story_id"] in s["dependencies"]) for s in stories):
-            self._set_run(run_id, "PAUSED", "Completed stories await delivery (`dridh deliver run`) before their dependents can start.", "executor")
+            self._set_run(run_id, "PAUSED", "Completed stories await delivery (/dridh-actions: Deliver) before their dependents can start.", "executor")
         else:
             self._set_run(run_id, "PAUSED", "No story can start.", "executor")
         return self.status(run_id)

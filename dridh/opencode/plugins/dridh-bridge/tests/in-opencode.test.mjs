@@ -8,7 +8,9 @@ const { inOpenCodeRoute } = await import(new URL("../dist/in-opencode.js", impor
 test("decisions that are forms in the chat, and the evaluator's key, have a route inside OpenCode", () => {
   for (const args of [["research", "approve", "RS-001", "--reviewer", "R"], ["research", "reject", "RS-001"], ["research", "request-changes", "RS-001"],
     ["research", "budget", "RS-001", "--max-total-tokens", "8000000"], ["research", "continue", "RS-001"], ["research", "confirm", "RS-001"],
-    ["ideator", "approve", "s1"], ["designer", "approve", "s1"], ["planner", "approve", "s1"], ["reviews", "checklist", "r1", "--all"]]) {
+    ["ideator", "approve", "s1"], ["designer", "approve", "s1"], ["planner", "approve", "s1"], ["reviews", "checklist", "r1", "--all"],
+    ["execute", "start", "f"], ["execute", "review", "r", "1"], ["execute", "discard", "r", "ST-1"], ["deliver", "run", "r"], ["deliver", "merge", "r"],
+    ["feature", "complete", "f"]]) {
     assert.match(inOpenCodeRoute(args) ?? "", /form in your chat/, args.join(" "))
   }
   assert.match(inOpenCodeRoute(["jev", "key", "judge"]) ?? "", /key screen/)
@@ -16,7 +18,7 @@ test("decisions that are forms in the chat, and the evaluator's key, have a rout
 })
 
 test("an action with no route inside OpenCode yet is not claimed to have one", () => {
-  for (const args of [["execute", "start", "f"], ["deliver", "merge", "r"], ["update"], ["config", "edit"], ["feature", "complete", "f"]]) {
+  for (const args of [["update"], ["config", "edit"], ["ledger", "approve", "LDG-01"], ["quality", "accept", "E1"], ["repo", "add", "x", "y"]]) {
     assert.equal(inOpenCodeRoute(args), undefined, args.join(" "))
   }
 })

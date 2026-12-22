@@ -1014,6 +1014,7 @@ export default Plugin.define({
     }
 
     async function lotVerdict(runId: string, lot: number, verdict: "approved" | "rework") {
+      if (inChat(`${verdict === "approved" ? "Approve" : "Rework"} lot ${lot}`, ["execute", "review"])) return
       let notes = ""
       if (verdict === "rework") {
         notes = (await dialogs.prompt({ title: `Rework lot ${lot}`, description: "What must change. Every story in the lot goes back with these notes.", placeholder: "Notes for the Executor" }))?.trim() ?? ""
@@ -1042,6 +1043,7 @@ export default Plugin.define({
       }
       if (a.kind === "lot") return show({ name: "lot", data: { run: a.run_id, lot: a.lot } })
       if (a.kind === "execute") {
+        if (inChat(`Start execution · ${feature()?.slug}`, ["execute", "start"])) return
         const name = await reviewer()
         if (!name) return
         return onTerminal(`Start execution · ${feature()?.slug}`, ["Executor agents edit only story worktrees; nothing is pushed.", "The run stops at each checkpoint lot for your verdict."],
@@ -1059,6 +1061,7 @@ export default Plugin.define({
       if (a.kind === "delivery_blocked") return ctx.ui.toast.show({ title: "Dridh", message: a.text, variant: "warning", duration: 10000 })
       if (a.kind === "automation") return ctx.ui.toast.show({ title: "Dridh", message: a.text, variant: "warning", duration: 10000 })
       if (a.kind === "complete") {
+        if (inChat(`Complete feature · ${feature()?.slug}`, ["feature", "complete"])) return
         const name = await reviewer()
         if (!name) return
         return onTerminal(`Complete feature · ${feature()?.slug}`, ["Completion is recorded under your name and cannot be done by an agent."], ["feature", "complete", feature().slug, "--reviewer", name])
@@ -1226,9 +1229,15 @@ export default Plugin.define({
       if (!run || !(run.controls ?? []).includes(action)) {
         return ctx.ui.toast.show({ message: run ? `The latest run is ${String(run.badge ?? run.status).toLowerCase()}: it cannot be ${action === "pause" ? "paused" : action === "resume" ? "resumed" : "stopped"} now.` : "This feature has no execution run.", variant: "warning" })
       }
-      if (action === "resume") {
-        return onTerminal(`Resume run ${run.id.slice(0, 8)} · ${feature()?.slug}`, [run.explanation ?? "", "The run continues where it stopped; agents edit only story worktrees."].filter(Boolean),
-          ["execute", "resume", run.id])
+      if (action === "resume") {  // inside OpenCode: the run is driven in the background, as the desktop app does
+        try {
+          quiet()
+          await busyWith(`resuming run ${run.id.slice(0, 8)}`, () => dridhJson(["execute", "resume", run.id, "--background"], root()))
+          await refresh()
+          return ctx.ui.toast.show({ message: `Run ${run.id.slice(0, 8)} resumed: it continues where it stopped; agents edit only story worktrees.`, variant: "success" })
+        } catch (e) {
+          return ctx.ui.toast.show({ message: (e as Error).message, variant: "error" })
+        }
       }
       if (action === "stop") {
         await keySettled()

@@ -62,9 +62,31 @@ def test_only_approval_record_enters_the_scope() -> None:
     definitions = [u for u in users if u[0] == "approvals/human_approval.py"]
     others = [u for u in users if u[0] != "approvals/human_approval.py"]
     # approval.record opens it twice (research decisions, and the documents whose services open their own transactions): both
-    # inside `record`, after the secret, the source and the caller were checked; nowhere else in Dridh
-    assert len(definitions) == 1 and others and {path for path, _ in others} == {"approvals/pending.py"}, users
+    # inside `record`, after the secret, the source and the caller were checked; nowhere else in Dridh. human_approval itself
+    # defines it and opens it once more, inside form_confirmed_scope (the runner of a recorded action: guarded below).
+    assert len(definitions) == 2 and others and {path for path, _ in others} == {"approvals/pending.py"}, users
+    helper = (SOURCE / "approvals" / "human_approval.py").read_text(encoding="utf-8")
+    confirmed = helper[helper.index("def form_confirmed_scope"):]
+    assert confirmed.index("with form_handler_scope()") < confirmed.index("\ndef "), "the second use is inside form_confirmed_scope"
     text = (SOURCE / "approvals" / "pending.py").read_text(encoding="utf-8")
     before = text[: text.index("with form_handler_scope()")]
     assert "hmac.compare_digest(given, stored)" in before, "the secret is checked before the scope opens"
     assert 'source != "plugin-form"' in text and "is not available to any agent" in text, "the source and the agent are checked too"
+
+
+def test_the_confirmed_scope_runs_only_an_action_the_form_handler_queued() -> None:
+    """form_confirmed_scope answers a command's own [y/N]: it is opened only by the runner of a queued action, and a job is queued
+    only by approval.record, after its secret, source and caller checks (an agent never writes the table)."""
+    users = []
+    for path in SOURCE.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        users.extend(path.relative_to(SOURCE).as_posix() for _ in re.finditer(r"form_confirmed_scope\(\)", text))
+    assert sorted(set(users) - {"approvals/human_approval.py"}) == ["approvals/jobs.py"], users
+    queued = []
+    for path in SOURCE.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"jobs\.queue\(", text) or "INSERT INTO approval_action_job" in text:
+            queued.append(path.relative_to(SOURCE).as_posix())
+    assert sorted(queued) == ["approvals/jobs.py", "approvals/pending.py"], queued
+    text = (SOURCE / "approvals" / "pending.py").read_text(encoding="utf-8")
+    assert text.index("hmac.compare_digest(given, stored)", text.index("def record(")) < text.index("jobs.queue(")
