@@ -441,9 +441,79 @@ jobs:
 
 
 
+  chat-journey:
+    name: "3 · Chat journey and phone screenshots (real OpenCode server)"
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # The official Playwright image takes the 390x844 screenshots as a container of its own; the npm package is the same
+      # version, installed outside the checkout. Nothing is added to the runner or to Dridh's image.
+      PLAYWRIGHT_VERSION: "1.63.0"
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.63.0-noble
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the toolchain
+        uses: ./.github/actions/setup
+        with:
+          node: "true"
+          opencode: "true"
+
+      - name: Build the plugin and stage packaged assets
+        shell: bash
+        working-directory: dridh/opencode/plugins/dridh-bridge
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          cd "$GITHUB_WORKSPACE/dridh" && uv run python scripts/build_assets.py
+
+      - name: Get the Playwright image and its matching package
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$PLAYWRIGHT_IMAGE"
+          mkdir -p "$RUNNER_TEMP/pw"
+          npm install --prefix "$RUNNER_TEMP/pw" --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+          echo "PW_MODULES=$RUNNER_TEMP/pw" >> "$GITHUB_ENV"
+
+      - name: Walk the journey against a real OpenCode server, with screenshots after each step
+        shell: bash
+        working-directory: dridh
+        run: |
+          set -euo pipefail
+          uv run python tests/e2e/chat_journey.py \
+            --opencode "$GITHUB_WORKSPACE/.github/scripts/opencode-cli/node_modules/.bin/opencode" \
+            --dridh "$GITHUB_WORKSPACE/dridh/.venv/bin/dridh" \
+            --out "$RUNNER_TEMP/journey" \
+            --on-step "$GITHUB_WORKSPACE/dridh/tests/e2e/phone/container_shots.sh" | tee "$RUNNER_TEMP/journey.log"
+
+      - name: Scan the journey's evidence for credential material
+        if: always()
+        shell: bash
+        run: python3 .github/scripts/scan_secrets.py --paths "$RUNNER_TEMP/journey"
+
+      - name: Upload the journey and its screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phone-screenshots
+          path: |
+            ${{ runner.temp }}/journey/shots/*.png
+            ${{ runner.temp }}/journey/steps.json
+            ${{ runner.temp }}/journey/server.log
+            ${{ runner.temp }}/journey.log
+          if-no-files-found: warn
+          retention-days: 90
+
   gate:
     name: CI gate
-    needs: [changes, docs, security, build, python-tests, plugin-tests, packaging, docker-e2e, desktop-e2e]
+    needs: [changes, docs, security, build, python-tests, plugin-tests, packaging, docker-e2e, desktop-e2e, chat-journey]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -456,7 +526,7 @@ jobs:
             changes=${{ needs.changes.result }} docs=${{ needs.docs.result }} security=${{ needs.security.result }} build=${{ needs.build.result }}
             python-tests=${{ needs.python-tests.result }} plugin-tests=${{ needs.plugin-tests.result }}
             packaging=${{ needs.packaging.result }} docker-e2e=${{ needs.docker-e2e.result }}
-            desktop-e2e=${{ needs.desktop-e2e.result }}
+            desktop-e2e=${{ needs.desktop-e2e.result }} chat-journey=${{ needs.chat-journey.result }}
         run: |
           set -uo pipefail
           { echo "## CI gate"; echo; echo "| Stage job | Result |"; echo "|---|---|"; } >> "$GITHUB_STEP_SUMMARY"
