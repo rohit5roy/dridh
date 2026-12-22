@@ -10,7 +10,7 @@ comment). You keep the copyright in your work.
 
 ## Set up
 
-Requirements: Python 3.13 with [uv](https://docs.astral.sh/uv/), Node.js 24 with npm, Git, and OpenCode 2.2.5 or later.
+Requirements: Python 3.13 with [uv](https://docs.astral.sh/uv/), Node.js 24 with npm, Git, and OpenCode 2.6 or later.
 
 ```bash
 git clone https://github.com/rohit5roy/dridh && cd dridh/dridh

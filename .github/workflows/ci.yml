@@ -268,8 +268,6 @@ jobs:
           # The tests build against the newest plugin SDK; the shipped wheel keeps the locked one (packaging job).
           sdk=$(npm view @opencode/plugin version)
           npm install --no-audit --no-fund --no-save "@opencode/plugin@$sdk"
-          # The desktop part stays on its locked SDK: OpenCode 2.6 replaced the desktop app and its plugin API (plugin.toml and
-          # native UI nodes; no more Vite/Solid plugin), so the Electron-era desktop plugin cannot be built against it.
           echo "Plugin SDK under test: $sdk (the newest on npm); the shipped one is locked in package.json" >> "$GITHUB_STEP_SUMMARY"
           npx tsc -p tsconfig.json
           node --test --test-reporter=spec tests/*.test.mjs | tee "$RUNNER_TEMP/plugin-node.log"
@@ -423,15 +421,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -x "$RUNNER_TEMP/squashfs-root/usr/bin/opencode" ]; then
-            # OpenCode 2.6 and later: the native app, with Dridh's plugin folder
-            python3 dridh/tests/desktop/rune_smoke.py --app "$RUNNER_TEMP/squashfs-root" --dridh "$RUNNER_TEMP/venv/bin/dridh" \
-              --out "$RUNNER_TEMP/desktop" --record | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            # an Electron release (up to 2.5): the full journey
-            python3 dridh/tests/desktop/desktop_smoke.py --app "$RUNNER_TEMP/squashfs-root" --dridh "$RUNNER_TEMP/venv/bin/dridh" \
-              --out "$RUNNER_TEMP/desktop" --record | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
+          # OpenCode desktop 2.6 or later: the native app, with Dridh's plugin folder (the only desktop panel now).
+          python3 dridh/tests/desktop/rune_smoke.py --app "$RUNNER_TEMP/squashfs-root" --dridh "$RUNNER_TEMP/venv/bin/dridh" \
+            --out "$RUNNER_TEMP/desktop" --record | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Scan desktop evidence for credential material
         if: always()

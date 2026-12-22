@@ -1,6 +1,6 @@
 # Compatibility with the newest OpenCode release, every week.
 #
-# Dridh supports OpenCode 2.2.5 or later. ci.yml tests the newest release on every pull request; this weekly run catches a
+# Dridh supports OpenCode 2.6 or later. ci.yml tests the newest release on every pull request; this weekly run catches a
 # release that comes out between pull requests. It installs the newest @opencode/cli (and, for the plugin build, @opencode/plugin) from npm and runs, against it:
 #   - the plugin tests (all of tests/*.test.mjs) built with the newest plugin SDK,
 #   - the whole Category A suite (as ci.yml, including the real Docker container tests),
