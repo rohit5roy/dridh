@@ -185,3 +185,26 @@ test("every view a key, command or shortcut can open has a render case inside a 
   }
   for (const name of views) assert.ok(new RegExp(`panelView\\(\\)\\.name === "${name}"`).test(source), `${name} has a case in the in-session panel`)
 })
+
+test("a decision that is a form in the chat says so before asking anything (no name or reason dialog in front of it)", () => {
+  // The terminal smoke pressed a decision key and the name dialog hid the "form in your chat" notice: every handler whose
+  // action has a chat form checks the route first.
+  const handlers = [
+    ["const decideNow", /inChat\(.*\["research", verb\]\)/],
+    ["async function approveDocument", /inChat\(.*doc\.approve/],
+    ["async function researchBudget", /inChat\(.*\["research", "budget"\]\)/],
+    ["async function researchContinue", /inChat\(.*\["research", "continue"\]\)/],
+    ['if (verb === "confirm")', /inChat\(.*\["research", "confirm"\]\)/],
+  ]
+  for (const [start, route] of handlers) {
+    const at = source.indexOf(start)
+    assert.ok(at >= 0, `handler not found: ${start}`)
+    const body = source.slice(at, at + 2500)
+    const routed = body.search(route)
+    assert.ok(routed >= 0, `${start}: no chat-route check`)
+    for (const ask of ["await reviewer()", "dialogs.prompt(", "onTerminal("]) {
+      const asked = body.indexOf(ask)
+      if (asked >= 0) assert.ok(routed < asked, `${start}: ${ask} comes before the chat-route check`)
+    }
+  }
+})

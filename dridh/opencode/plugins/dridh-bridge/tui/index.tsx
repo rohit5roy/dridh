@@ -580,6 +580,15 @@ export default Plugin.define({
     /** The in-OpenCode route for a command, or undefined when it has none yet (see src/in-opencode.ts). */
     const inOpenCodeInstead = inOpenCodeRoute
 
+    /** Before asking anything (a name, a reason, a number): when the action is a form in the chat, or the key's own screen,
+     *  say so at once and stop. Nothing is asked twice, and nothing waits behind a dialog the chat makes unnecessary. */
+    function inChat(title: string, args: string[]): boolean {
+      const route = inOpenCodeInstead(args)
+      if (!route) return false
+      ctx.ui.toast.show({ title, message: route, variant: "info" })
+      return true
+    }
+
     /** Suspend OpenCode's screen and let the human run a Dridh confirmation command on the real terminal. `--project`
      *  is passed only when the command takes it (src/terminal-commands.ts). Returns the command's exit code. */
     async function onTerminal(title: string, lines: string[], args: string[]): Promise<number | null> {
@@ -981,6 +990,7 @@ export default Plugin.define({
       if (!doc) return ctx.ui.toast.show({ message: "Nothing is waiting for approval.", variant: "info" })
       const review = doc.review
       if (!review) return ctx.ui.toast.show({ message: `Open the ${doc.label.toLowerCase()} review first (/dridh-checklist).`, variant: "warning" })
+      if (inChat(`Approve ${doc.label.toLowerCase()}`, [...(doc.approve ?? [])])) return
       if (review.ticked < review.total) return ctx.ui.toast.show({ message: `${review.total - review.ticked} checklist item(s) are still unticked.`, variant: "warning" })
       const name = await reviewer()
       if (!name) return
@@ -1294,6 +1304,7 @@ export default Plugin.define({
       const sessions: Json[] = state()?.research?.sessions ?? []
       const target = wanted ? sessions.find((s) => s.session_id === wanted) : sessions.find((s) => s.state === "PAUSED")
       if (!target) return ctx.ui.toast.show({ message: "No paused research session to raise.", variant: "info" })
+      if (inChat(`Raise ${target.session_id}'s budget`, ["research", "budget"])) return
       const current = Number(target.budget?.total_tokens?.limit ?? 0)
       const given = words[1]
       const value = given ?? (await dialogs.prompt({
@@ -1316,6 +1327,7 @@ export default Plugin.define({
       const target = wanted ? sessions.find((s) => s.session_id === wanted)
         : sessions.find((s) => s.continue_requested || s.state === "PAUSED" || s.state === "OPEN")
       if (!target) return ctx.ui.toast.show({ message: "No open research session to continue.", variant: "info" })
+      if (inChat(`Continue ${target.session_id}`, ["research", "continue"])) return
       await onTerminal(`Continue ${target.session_id}`,
         [`${target.session_id} is ${target.state} (${target.shown_as}).`,
          "It resumes if it is paused and within its budget; the Coordinator then hands it back to the Researcher, the same session."],
@@ -2334,6 +2346,7 @@ export default Plugin.define({
         }
         if (verb === "confirm") {
           if (!has("confirm")) return ctx.ui.toast.show({ message: "No comparison is waiting for your confirmation.", variant: "info" })
+          if (inChat(`Confirm the comparison of research ${props.session}`, ["research", "confirm"])) return
           const name = await reviewer()
           if (!name) return
           await onTerminal(`Confirm the comparison of research ${props.session}`, ["Dridh shows the options, criteria, weights and assumptions, then asks you to type the confirmation.", "Nothing is scored until you confirm: the weights are yours, not the model's."], ["research", "confirm", props.session, "--reviewer", name])
@@ -2490,6 +2503,7 @@ export default Plugin.define({
         if (verb === "approve" && view().dossier.stale) {
           return ctx.ui.toast.show({ message: "Approval is blocked while cited evidence is stale. Request changes (c) or reject (x).", variant: "warning" })
         }
+        if (inChat(`${verb === "approve" ? "Approve" : verb === "reject" ? "Reject" : "Request changes to"} research ${props.session}`, ["research", verb])) return
         const name = await reviewer()
         if (!name) return
         let reason: string | undefined
