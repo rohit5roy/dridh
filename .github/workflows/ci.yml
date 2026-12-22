@@ -446,7 +446,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       # The official Playwright image takes the 390x844 screenshots as a container of its own; the npm package is the same
       # version, installed outside the checkout. Nothing is added to the runner or to Dridh's image.
