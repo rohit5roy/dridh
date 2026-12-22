@@ -21,9 +21,14 @@ The same journey runs in CI against a real OpenCode server (`dridh/tests/e2e/cha
 
 Take one screenshot per step (the CI screenshots are named `phone-<step>-<light|dark>.png`) and tick each line.
 
-1. **Status.** Type `/dridh-status`. A card shows what is waiting for you and the one next action.
+1. **Status.** Type `/dridh-status`. A card shows what is waiting for you and the one next action. `/dridh-research`
+   lists the research sessions and what each waits for; `/dridh-docs` lists the documents and which wait for you;
+   `/dridh-decisions` lists every decision that waits and names the chat where its form is.
+   A phone notification arrives for each decision ("Plan ready", "Research paused", "Dossier ready", "Document waiting")
+   and goes away once it is decided, wherever you decided it. None carries a key or a setting.
 2. **The plan.** A form appears with what you are approving: the question, the sub-questions, scope in and out, sources and
-   budget (and, for a comparison, its options and weights). "Show the full plan" opens the whole plan as a card. One choice,
+   budget (and, for a comparison, its options and the suggested weights). "Show the full plan" opens the whole plan as a card.
+   "Use equal weights" agrees the plan and confirms the comparison with the weights shared equally: one decision, not two. One choice,
    then Send. The first time only, a page asks your name; after that the form says "Deciding as <your name>." and offers
    "Change my name". After you answer, Dridh says in the chat: `Dridh: continuing RS-N`.
 3. **An outdated form.** Change the plan on the computer, then answer the old form on the phone. Nothing is recorded and no
@@ -31,7 +36,9 @@ Take one screenshot per step (the CI screenshots are named `phone-<step>-<light|
 4. **A limit.** When research pauses, the form says which limit, used of allowed (for example "Tokens: 4,000,000 of 4,000,000")
    and how far it got. Choosing to raise it asks for the new limit, shows the current one and suggests a higher one; a value
    that is not higher is refused.
-5. **The dossier.** The form summarises the dossier. "Show next section" and "Show sources" open a card each (read it, press
+5. **The dossier.** Dridh starts the Report Writer itself when the dossier enters review. Until the report exists the form
+   says so and offers "Write the readable report" instead of Approve; when it exists the form is replaced by one with Approve.
+   The form leads with the answer, then the top findings with their source IDs, then the counts. "Show next section" and "Show sources" open a card each (read it, press
    Send, and the decision comes back). Approve is one choice and Send.
 6. **Reject.** Choose Reject (or Request changes), press Send, and a second form asks "Why are you rejecting it? (a reason is
    needed)"; it cannot be sent empty.

@@ -291,12 +291,22 @@ def decide(request: dict) -> dict:
         entities = _json_after_marker(user_text, "INPUT:").get("entities", []) if "INPUT:" in user_text else []
         return {"content": json.dumps({"summaries": [{"id": e["id"], "summary": f"Scripted summary of {e['name']}."} for e in entities]})}
 
-    if role == "dridh/reporter":  # the Report Writer: reads the context, then writes the synthesis a scenario put in the control file
+    if role == "dridh/reporter":  # the Report Writer: reads the context and every page of the dossier, then writes what a scenario put in the control file
         session = re.search(r"research session (RS-\d+)", user_text)
         sid = session.group(1) if session else ""
+        pages = 1
+        if results:
+            try:
+                pages = int(json.loads(_text(results[0])).get("pages", 1))
+            except (ValueError, AttributeError, TypeError):
+                pages = 1
         if step == 0:
             return _tool_call("dridh_research", {"operation": "research.report.context", "payload": {"session_id": sid}}, "call_report_context")
-        if step == 1:
+        if step <= pages:
+            return _tool_call("dridh_research", {"operation": "research.report.context", "payload": {"session_id": sid, "page": step}},
+                              f"call_report_page_{step}")
+        if step == pages + 1:
+            time.sleep(float(_control().get("report_delay", 0)))  # a scenario that photographs the form while the report is still being written
             synthesis = (_control().get("report_synthesis") or {}).get(sid, {})
             return _tool_call("dridh_research", {"operation": "research.report.write", "payload": {"session_id": sid, "synthesis": synthesis}},
                               "call_report_write")

@@ -68,7 +68,8 @@ PLAN = (Answer("start", "Start research with this plan"), Answer("weights", "Use
 SHOW_PLAN = Answer("show-plan", "Show the full plan")
 SHOW_SECTION, SHOW_SOURCES = Answer("next-section", "Show next section"), Answer("show-sources", "Show sources")
 # Answers that show something and decide nothing: the plugin answers them with a card, and approval.record refuses them.
-SHOWS = frozenset({"show-plan", "next-section", "show-sources"})
+SHOW_REPORT = Answer("write-report", "Write the readable report")
+SHOWS = frozenset({"show-plan", "next-section", "show-sources", "write-report"})
 
 
 def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED, recovery: str | None = None) -> DridhError:
@@ -228,7 +229,8 @@ def _bound(decision: Decision, agent: str | None) -> dict[str, Any]:
             "revision": decision.revision, "sha256": decision.sha256,
             "answers": [{"value": answer.value, "label": answer.label} for answer in decision.answers],
             "continues": decision.extra.get("continues"), "fields": list(decision.extra.get("fields") or []),
-            "detail": decision.detail, "limit": decision.extra.get("limit"), "asked_by": agent}
+            "detail": decision.detail, "limit": decision.extra.get("limit"), "report": decision.extra.get("report"),
+            "asked_by": agent}
 
 
 def pending(info: WorkspaceInfo, agent: str | None = None) -> dict[str, Any]:
@@ -249,11 +251,13 @@ def pending(info: WorkspaceInfo, agent: str | None = None) -> dict[str, Any]:
                                       extra={"continues": f"Continue {session['session_id']}."}))
         if session.get("dossier") and session["dossier"].get("status") == "IN_REVIEW":
             dossier = session["dossier"]
+            written = bool((session.get("report") or {}).get("exists"))
+            # the readable report comes before the decision: Approve is offered once it exists
             decisions.append(Decision("research.dossier", session["session_id"], "The research dossier is waiting for your decision",
-                                      detail=chat_cards.dossier_summary(session, _dossier_body(info, session)),
+                                      detail=chat_cards.dossier_summary(session, _dossier_body(info, session), written),
                                       revision=dossier.get("revision"), sha256=dossier.get("markdown_sha256"),
-                                      answers=(DOSSIER[0], SHOW_SECTION, SHOW_SOURCES, *DOSSIER[1:]),
-                                      extra={"continues": f"Carry on after {session['session_id']}'s decision."}))
+                                      answers=((DOSSIER[0],) if written else (SHOW_REPORT,)) + (SHOW_SECTION, SHOW_SOURCES, *DOSSIER[1:]),
+                                      extra={"continues": f"Carry on after {session['session_id']}'s decision.", "report": session.get("report")}))
         if session.get("state") == "PAUSED" and session.get("pause_reason") == "budget":
             limit = _paused_limit(session)
             decisions.append(Decision("research.budget", session["session_id"],
@@ -378,6 +382,13 @@ def _apply(connection: sqlite3.Connection, info: WorkspaceInfo, kind: str, subje
     if kind == "research.dossier":
         from dridh.research import dossier
 
+        if answer == "approve":
+            from dridh.research import report
+
+            if report.latest(connection, subject, int(now["revision"])) is None:
+                raise _error("The readable report is not written yet, so there is nothing to approve.", subject,
+                             recovery="Wait for the Report Writer (the form shows Approve when the report exists), or choose "
+                                      "'Write the readable report' on the form.", code=ErrorCode.APPROVAL_REQUIRED)
         decision = {"approve": "APPROVED", "request-changes": "CHANGES_REQUESTED", "reject": "REJECTED"}[answer]
         result = dossier.decide(connection, info, session_id=subject, decision=decision, reviewer=reviewer,
                                 reason=str((fields or {}).get("reason") or ""), expected_revision=int(now["revision"]), expected_sha256=str(now["sha256"]))

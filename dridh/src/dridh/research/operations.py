@@ -203,8 +203,10 @@ OPERATIONS: dict[str, dict[str, Any]] = {
          "tier": {"enum": ["owner", "standard", "third_party", "community", "code", "person"]}},
         ["session_id", "evidence_id", "tier"], {"session_id": "RS-001", "evidence_id": "EV-012", "tier": "owner"}),
     "research.report.context": _op(
-        "The report agent's input: the dossier at its latest revision, the parts its kind needs, and the rules.",
-        {"session_id": SESSION}, ["session_id"], {"session_id": "RS-001"}),
+        "The report agent's input. Without a page: the dossier's table of contents, the parts its kind needs and the rules. "
+        "With page N (1 to pages): that page of the dossier at its latest revision. Read every page before writing.",
+        {"session_id": SESSION, "page": {"type": "integer", "minimum": 1, "description": "A page of the dossier, from the table of contents."}},
+        ["session_id"], {"session_id": "RS-001", "page": 1}),
     "research.report.write": _op(
         "The report agent's synthesis; Dridh checks it against the dossier revision and composes the report.",
         {"session_id": SESSION, "synthesis": {"type": "object",

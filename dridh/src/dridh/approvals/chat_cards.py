@@ -130,7 +130,7 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None) -> str:
+def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None, report_written: bool | None = None) -> str:
     """What the dossier in review says, in the order a decision needs it: the answer, the top findings with the sources they
     cite, then the counts (how they were checked, validation, progress), from Dridh's own records."""
     counts = session.get("counts") or {}
@@ -142,6 +142,10 @@ def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None)
     conclusion = sections.get("conclusions") or sections.get("recommendation")
     answer = "; ".join(str(c) for c in conclusion[:2]) if isinstance(conclusion, list) else str(conclusion or "")
     lines.append(f"Answer: {_cut(answer, 220)}" if answer else "Answer: the dossier writes no conclusion yet.")
+    if report_written is not None:  # right after the answer: the app cuts a long form, and this decides whether Approve is there
+        written = session.get("report") or {}
+        lines.append(f"Readable report: written (revision {written.get('revision')})" if report_written
+                     else "Readable report: being written. Approve appears when it is ready.")
     findings = sorted((f for f in body.get("findings") or [] if not f.get("withdrawn")),
                       key=lambda f: (_RANK.get(str(f.get("classification")), 9), str(f.get("finding_id"))))
     if findings:

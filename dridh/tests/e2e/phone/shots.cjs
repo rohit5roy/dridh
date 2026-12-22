@@ -19,12 +19,15 @@ const STEPS = {
   ],
   "1d-status-card": [{ name: "status-card", wait: "Research sessions" }],
   "5e-second-session-card": [{ name: "second-session-card", wait: "What waits for your decision" }],
+  "1e-research-card": [{ name: "research-card", wait: "Research (" }],
+  "1f-docs-card": [{ name: "docs-card", wait: "Documents (" }],
   "2a-outdated-refused": [{ name: "outdated-refused", wait: "wasn't recorded" }],
   "4c-next-section-card": [{ name: "dossier-section-card", wait: "(1 of" }],
   "4d-sources-card": [{ name: "dossier-sources-card", wait: "Sources (" }],
   "2b-fresh-card": [{ name: "fresh-card", wait: "Deciding as Rohit Roy." }],
   "3-budget-form": [{ name: "paused-at-limit", wait: "Progress:" }],
-  "4-dossier-form": [{ name: "dossier-choice", wait: "Deciding as Rohit Roy." }],
+  "4-dossier-form": [{ name: "dossier-report-pending", wait: "Readable report: being written" }],
+  "4a1-report-written-before-the-decision": [{ name: "dossier-choice", wait: "Readable report: written" }],
   "5-reject-asks-for-its-reason": [{ name: "dossier-reason", wait: "a reason is needed" }],
   "3a2-limit-asked-after-raising": [{ name: "limit-asked", wait: "New token limit" }],
   "5b-change-my-name": [{ name: "name-changed", wait: "Deciding as R. Roy." }],
@@ -40,7 +43,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   fs.mkdirSync(shots, { recursive: true })
   const browser = await chromium.launch()
   let failed = false
-  for (const scheme of ["light", "dark"]) {
+  // both colour schemes at once: each is a page of its own, and the app takes a minute to draw its first screen
+  await Promise.all(["light", "dark"].map(async (scheme) => {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, colorScheme: scheme, hasTouch: true, isMobile: true })
     const page = await context.newPage()
     await page.goto(`${base}/?auth_token=${token}`, { waitUntil: "load", timeout: 90000 })
@@ -92,7 +96,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
       console.log(`${shot.name} ${scheme}: landmark ${seen ? "seen" : "MISSING"}, sideways ${sideways}, outside ${outside.length}, under 44 px: ${under44.map((c) => `${c.text} ${c.height}`).join(", ") || "none"}`)
     }
     await context.close()
-  }
+  }))
   await browser.close()
   process.exit(failed ? 1 : 0)
 })()

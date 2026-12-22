@@ -15,7 +15,11 @@ def report_synthesis(project: Path, sid: str) -> dict:
     info = open_workspace(project)
     with StateStore(info.state_db, info.workspace_id) as store:
         context = report.context(store.read(), sid)
-    cite = f"[{context['dossier']['findings'][0]['finding_id']}]"
+    findings: list = []
+    with StateStore(info.state_db, info.workspace_id) as store:  # read the dossier the way the Report Writer does: page by page
+        for number in range(1, context["pages"] + 1):
+            findings.extend(report.context(store.read(), sid, page=number)["content"].get("findings", []))
+    cite = f"[{findings[0]['finding_id']}]"
     parts: dict[str, dict] = {}
     for part in context["parts"]:
         if part["written_by"] == "agent":

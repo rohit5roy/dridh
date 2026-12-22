@@ -395,6 +395,19 @@ def main() -> int:
         if status_card:
             server.reply(session, status_card["id"], {"answer": ["ok"]})
 
+        # 1e · /dridh-research and /dridh-docs: the phone's other two cards
+        research_card = card(session, "dridh-research", "card.research")
+        text = (research_card or {}).get("fields", [{}])[0].get("description", "")
+        step("1e-research-card", bool(research_card) and "RS-001" in text and "Research (" in text,
+             f"/dridh-research lists the sessions: {text[:80]!r}", session)
+        if research_card:
+            server.reply(session, research_card["id"], {"answer": ["ok"]})
+        docs_card = card(session, "dridh-docs", "card.docs")
+        text = (docs_card or {}).get("fields", [{}])[0].get("description", "")
+        step("1f-docs-card", bool(docs_card) and "Documents (" in text, f"/dridh-docs lists the documents: {text[:80]!r}", session)
+        if docs_card:
+            server.reply(session, docs_card["id"], {"answer": ["ok"]})
+
         # 2 · an outdated form: the plan changes after the form was posted; the old form is refused and a fresh card is posted.
         # Dridh posts each decision's form once, to the session where the work started, else the latest Coordinator session.
         seed_second_plan(project)
@@ -472,15 +485,34 @@ def main() -> int:
 
         # 4 · a dossier in review: approve; a reason field exists, shown only for Reject and Request changes
         approve_sid = seed_dossier(project, "Does enqueue() keep jobs in memory?")
+        from report_fixture import report_synthesis  # beside this script
+
+        control.write_text(json.dumps({"report_synthesis": {approve_sid: report_synthesis(project, approve_sid)},
+                                       "report_delay": 110 if args.on_step else 0}))  # time to photograph the form before the report exists
         turn("A turn ends")
         approve_form = wait_until(lambda: waiting(approve_sid), PROMPT_TIMEOUT)
         step("4-dossier-form", bool(approve_form), f"a form for {approve_sid}, whose dossier is in review", approve_form[0][0] if approve_form else session)
         approve_chat, approval = approve_form[0]
         fields = server.form(approve_chat, approval["id"])["fields"]
+        step("4a0-no-approve-before-the-report", [o["value"] for o in fields[0]["options"]]
+             == ["write-report", "next-section", "show-sources", "request-changes", "reject", "change-name"]
+             and "Readable report: being written" in fields[0]["description"],
+             "Dridh started the Report Writer; the form offers 'Write the readable report', not Approve", approve_chat)
+        # the Report Writer runs (a session of its own); when its report exists the form is replaced by one with Approve
+        ready = wait_until(lambda: waiting(approve_sid, not_ids=(approval["id"],)), PROMPT_TIMEOUT)
+        written = database(project).execute("SELECT relative_path FROM research_report WHERE session_id=?", (approve_sid,)).fetchone()
+        step("4a1-report-written-before-the-decision", bool(ready) and written is not None and (project / written[0]).is_file(),
+             f"the Report Writer wrote {written[0] if written else None}; the decision is posted again", approve_chat)
+        reads = [e for e in stub_entries(stub_log) if e.get("role") == "dridh/reporter" and e.get("action") == "tool_calls"]
+        step("4a2-the-report-writer-read-every-page", len(reads) >= 3,
+             f"the Report Writer read the table of contents, every page, then wrote ({len(reads)} calls)", approve_chat)
+        approve_chat, approval = ready[0]
+        fields = server.form(approve_chat, approval["id"])["fields"]
         step("4a-decision-form-is-the-choice-alone", [f["key"] for f in fields] == ["answer"]
              and [o["value"] for o in fields[0]["options"]] == ["approve", "next-section", "show-sources", "request-changes", "reject", "change-name"]
              and fields[0]["description"].index("Answer:") < fields[0]["description"].index("Top findings:") < fields[0]["description"].index("Revision 1")
-             and "(F-001; EV-001)" in fields[0]["description"] and "question answered" in fields[0]["description"],
+             and "(F-001; EV-001)" in fields[0]["description"] and "question answered" in fields[0]["description"]
+             and "Readable report: written" in fields[0]["description"],
              "summary, Approve, Show next section, Show sources, Request changes, Reject, Change my name", approve_chat)
 
         def reopen(kind: str, label: str, answer: str) -> dict:
@@ -588,6 +620,17 @@ def main() -> int:
         step("5f-equal-weights-in-one-decision", "weights" in equal_options and weights == {"maintenance": "33.33", "fit": "33.33", "latency": "33.34"}
              and equal_row[1] == "human:R. Roy" and equal_state == "OPEN",  # the name was changed in 5b
              f"the plan is agreed and the comparison confirmed with equal weights {weights}", equal_chat)
+
+        # 5g · phone notifications: one per decision that waited, sent with its form and cleared once decided; never a key
+        pushes = [json.loads(line) for line in (out / "push.jsonl").read_text().splitlines() if line.strip()] if (out / "push.jsonl").exists() else []
+        sent = {(p["kind"], p["subject"]): p for p in pushes if p["action"] == "send"}
+        cleared = {p["id"] for p in pushes if p["action"] == "clear"}
+        titles = {kind: item["title"] for (kind, _), item in sent.items()}
+        done = [sent[key]["id"] for key in sent if key[0] in ("research.plan", "research.budget", "research.dossier") and key[1] in ("RS-001", budget, approve_sid)]
+        step("5g-phone-notifications", titles.get("research.plan") == "Plan ready" and titles.get("research.budget") == "Research paused"
+             and titles.get("research.dossier") == "Dossier ready" and all(item["attention"] for item in sent.values()) and set(done) <= cleared
+             and not any(word in json.dumps(pushes).lower() for word in ("secret", "password", "api_key", "apikey")),
+             f"sent {sorted(titles.values())}; cleared once decided: {len(set(done) & cleared)} of {len(done)}; nothing with a key in it", session)
 
         # 6 · one form per decision, whichever session is open
         everywhere = [f["metadata"].get("subject") for chat in chats for f in server.forms(chat)]

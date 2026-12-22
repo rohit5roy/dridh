@@ -267,7 +267,11 @@ def test_further_charts_are_recorded_checked_and_drawn(project) -> None:
         "brief": "Refund subtracts a fixed fee of 2.", "method": "Read the code.", "analysis": "The fee is fixed.",
         "conclusions": ["Keep the fee documented."], "code_locations": [{"path": "orders/payments.py", "lines": [2, 2], "description": "the fee"}]}}))
     context = ok(call(project, "research.report.context", {"session_id": session}, agent="dridh/reporter"))
-    assert context["dossier"]["structure"]["charts"]["walkthrough"]["steps"][1]["to"] == "Ledger"
+    structure = {}
+    for number in range(1, context["pages"] + 1):  # the dossier comes in pages: read them all, as the Report Writer does
+        structure.update(ok(call(project, "research.report.context", {"session_id": session, "page": number},
+                                 agent="dridh/reporter"))["content"].get("structure", {}))
+    assert structure["charts"]["walkthrough"]["steps"][1]["to"] == "Ledger"
     written = ok(call(project, "research.report.write", {"session_id": session, "synthesis": {
         "dossier_revision": context["dossier_revision"], "title": "Refunds lose a fixed fee",
         "answer": {"text": "Every refund is reduced by a fixed fee of 2 [F-001].", "sure": "medium", "why_sure": "The code shows it [F-001]."},

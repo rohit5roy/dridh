@@ -247,7 +247,7 @@ def test_raise_budget_needs_the_new_limit(project) -> None:
 
 # ------------------------------------------------------------------------------ a dossier decision and its reason
 
-def _dossier_decision(project, monkeypatch: pytest.MonkeyPatch) -> dict:
+def _dossier_decision(project, monkeypatch: pytest.MonkeyPatch, *, report: bool = True) -> dict:
     """A generic dossier in review (made through the research code, as the Researcher's calls would), and its pending decision."""
     from dridh.research import dossier, evidence, findings
 
@@ -264,6 +264,13 @@ def _dossier_decision(project, monkeypatch: pytest.MonkeyPatch) -> dict:
         dossier.generate(connection, project, session_id=sid, actor=actor, sections={
             "brief": question, "method": "Read the code at HEAD.", "analysis": "lookup() returns its argument.",
             "conclusions": ["It returns the id."], "code_locations": ["app/orders.py"]})
+    if report:  # the readable report comes first: Approve is offered once it is written
+        from dridh.research import report as reports
+        from tests.e2e.report_fixture import report_synthesis
+
+        synthesis = report_synthesis(project.project_root, sid)
+        with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+            reports.write(connection, project, sid, synthesis, "agent:dridh/reporter")
     waiting = next(item for item in ok(call(project, "approval.pending"))["decisions"]
                    if item["kind"] == "research.dossier" and item["subject"] == sid)
     return waiting
@@ -584,3 +591,69 @@ def test_without_a_comparison_there_are_no_weights_to_share(project) -> None:
                               "answer": "weights", "reviewer": "Rohit Roy"}, form_id="frm_w")["ok"]
     with StateStore(project.state_db, project.workspace_id) as store:
         assert sessions.get(store.read(), "RS-001")["state"] == "BRIEFING"  # nothing was agreed
+
+
+def test_the_research_and_documents_cards_list_what_exists_and_what_waits(project) -> None:
+    research = ok(call(project, "approval.card", {"which": "research"}))
+    assert research["title"] == "Research (1)" and "RS-001" in research["text"] and "waiting for you" in research["text"].lower()
+    docs = ok(call(project, "approval.card", {"which": "docs"}))
+    assert docs["title"].startswith("Documents (") and "text" in docs
+    assert not call(project, "approval.card", {"which": "research"}, agent="dridh/researcher")["ok"]
+
+
+def test_approve_is_offered_only_once_the_readable_report_exists(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    waiting = _dossier_decision(project, monkeypatch, report=False)
+    values = [a["value"] for a in waiting["answers"]]
+    assert "approve" not in values and values[0] == "write-report" and waiting["report"]["exists"] is False
+    assert "Readable report: being written" in waiting["detail"]
+    refused = form(project, _dossier_payload(waiting, "approve"), form_id="frm_early")
+    assert not refused["ok"]                                                  # not offered, and not accepted if sent anyway
+    assert not form(project, _dossier_payload(waiting, "write-report"), form_id="frm_wr")["ok"]
+    # the Coordinator reads the status before it starts a Report Writer: no report yet, none for this revision
+    status = ok(call(project, "research.status", {"session_id": waiting["subject"]}, agent="dridh/coordinator"))
+    assert status["report"] == {"exists": False, "dossier_revision": 1, "revision": None, "path": None}
+    # the report is written (the Report Writer's own call): the same decision now offers Approve, and it records
+    from dridh.research import report as reports
+    from tests.e2e.report_fixture import report_synthesis
+
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        reports.write(connection, project, waiting["subject"], report_synthesis(project.project_root, waiting["subject"]), "agent:dridh/reporter")
+    now = next(d for d in ok(call(project, "approval.pending"))["decisions"] if d["subject"] == waiting["subject"] and d["kind"] == "research.dossier")
+    assert [a["value"] for a in now["answers"]][0] == "approve" and now["report"]["exists"] is True
+    status = ok(call(project, "research.status", {"session_id": waiting["subject"]}, agent="dridh/coordinator"))
+    assert status["report"]["exists"] is True and status["report"]["path"].endswith(".md")
+    assert "Readable report: written" in now["detail"]
+    assert ok(form(project, _dossier_payload(now, "approve"), form_id="frm_ok"))["recorded"] is True
+
+
+def test_a_report_may_be_written_for_an_approved_dossier_and_the_context_is_paged(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    waiting = _dossier_decision(project, monkeypatch, report=False)
+    sid = waiting["subject"]
+    context = ok(call(project, "research.report.context", {"session_id": sid}, agent="dridh/reporter"))
+    assert context["pages"] >= 1 and context["dossier_state"]["session"] == "IN_REVIEW" and context["dossier_state"]["report"] is None
+    assert [item["page"] for item in context["dossier_toc"]] == list(range(1, context["pages"] + 1)) and "dossier" not in context
+    page = ok(call(project, "research.report.context", {"session_id": sid, "page": 1}, agent="dridh/reporter"))
+    assert page["page"] == 1 and page["pages"] == context["pages"] and page["content"]
+    refused = call(project, "research.report.context", {"session_id": sid, "page": 99}, agent="dridh/reporter")
+    assert not refused["ok"] and "no page 99" in refused["error"]["message"] and "1 to" in refused["error"]["recovery"]
+    # approve (a report first), then write another for the approved dossier
+    from dridh.research import report as reports
+    from tests.e2e.report_fixture import report_synthesis
+
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        reports.write(connection, project, sid, report_synthesis(project.project_root, sid), "agent:dridh/reporter")
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    now = next(d for d in ok(call(project, "approval.pending"))["decisions"] if d["subject"] == sid and d["kind"] == "research.dossier")
+    ok(form(project, _dossier_payload(now, "approve"), form_id="frm_appr"))
+    with StateStore(project.state_db, project.workspace_id) as store:
+        assert sessions.get(store.read(), sid)["state"] == "APPROVED"
+    again = ok(call(project, "research.report.context", {"session_id": sid}, agent="dridh/reporter"))
+    assert again["dossier_state"]["session"] == "APPROVED" and again["dossier_state"]["report"]
+    written = call(project, "research.report.write", {"session_id": sid, "synthesis": report_synthesis(project.project_root, sid)}, agent="dridh/reporter")
+    assert written["ok"], written
+
+
+def test_a_refusal_for_a_session_that_is_not_in_review_names_the_next_step(project) -> None:
+    refused = call(project, "research.report.context", {"session_id": "RS-001"}, agent="dridh/reporter")
+    assert not refused["ok"] and "Next step:" in refused["error"]["recovery"] and "plan" in refused["error"]["recovery"].lower()
