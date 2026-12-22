@@ -17,14 +17,16 @@ const STEPS = {
     { name: "plan-choice", wait: "The research plan is waiting for you" },
     { name: "plan-name", wait: "The research plan is waiting for you", taps: ["Start research with this plan", "Next"], after: "Your name" },
   ],
+  "1d-status-card": [{ name: "status-card", wait: "Research sessions" }],
+  "5e-second-session-card": [{ name: "second-session-card", wait: "What waits for your decision" }],
   "2a-outdated-refused": [{ name: "outdated-refused", wait: "Not recorded" }],
-  "2b-fresh-card": [{ name: "fresh-card", wait: "The research plan is waiting for you" }],
+  "2b-fresh-card": [{ name: "fresh-card", wait: "Deciding as Rohit Roy." }],
   "3-budget-form": [{ name: "paused-at-limit", wait: "paused at a limit" }],
-  "4-dossier-form": [{ name: "dossier-choice", wait: "The research dossier is waiting for your decision" }],
+  "4-dossier-form": [{ name: "dossier-choice", wait: "Deciding as Rohit Roy." }],
   "5-reject-needs-a-reason": [
-    { name: "dossier-name", wait: "The research dossier is waiting for your decision", taps: ["key:3", "Next"], after: "Deciding as" },
-    { name: "dossier-reason", wait: "Deciding as", taps: ["Next"], after: "Reason (needed to reject" },
+    { name: "dossier-reason", wait: "The research dossier is waiting for your decision", taps: ["opt:Reject it", "Next"], after: "Reason (needed to reject" },
   ],
+  "5b-change-my-name": [{ name: "name-changed", wait: "Deciding as R. Roy." }],
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -46,6 +48,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     await page.goto(`${base}/${Buffer.from(project).toString("base64url")}/session/${session}`, { waitUntil: "load", timeout: 90000 })
     const has = (text) => page.waitForFunction((t) => document.body.innerText.toLowerCase().includes(t.toLowerCase()), text, { timeout: 90000 }).then(() => true, () => false)
     const tap = async (text) => {
+      if (text.startsWith("opt:")) { // a choice, by its label: the accessible option is clicked, and must then say it is selected
+        const option = page.getByRole("option", { name: text.slice(4) }).first()
+        await option.dispatchEvent("click")
+        await sleep(800)
+        return (await option.getAttribute("aria-selected")) === "true"
+      }
       if (text.startsWith("key:")) { await page.keyboard.press(text.slice(4)); await sleep(800); return true } // the options' own number keys
       const locator = text.startsWith("re:") ? page.getByText(new RegExp(text.slice(3))) : page.getByText(text, { exact: true })
       const box = await locator.first().boundingBox({ timeout: 15000 }).catch(() => null)

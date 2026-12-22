@@ -33,7 +33,8 @@ import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
 import { PROTECTED_REASON, protects } from "./agent-guard.js"
-import { decisionFrom, formFields, formKey, formMetadata, formSession, isCurrent, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
+import { readOnlyCard } from "./cards.js"
+import { CHANGE_NAME, decisionFrom, formFields, formKey, formMetadata, formSession, isCurrent, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
@@ -686,10 +687,29 @@ export default Plugin.define({
             scheduleDecisionForms(sessionID)  // an outdated form gets a fresh card for what waits now
             return
         }
+        if (fields.answer === CHANGE_NAME) { scheduleDecisionForms(sessionID); return }  // the name is kept: the same decision, again, with it
         const wake = wakeText(known.decision, fields.answer)
         // As Dridh's own message (synthetic), never as the person's - and only when work goes on.
         if (wake) await ctx.session.synthetic({ sessionID, text: wake, description: wakeNotice(known.decision, fields.answer) ?? undefined }).catch(() => undefined)
     }
+
+    // /dridh-status and /dridh-decisions: a read-only card in the chat where the person typed them (a form whose only
+    // answer is OK, so it works the same on the phone, the web and the desktop). Its text is Dridh's own records, read by
+    // approval.card; a decision still has its one form, in the chat where the work started, never a second copy here.
+    async function showCard(sessionID: string, which: "status" | "decisions"): Promise<void> {
+      if (!forms) return
+      const reply = await client.call("approval.card", { which }, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+        .catch(() => undefined) as { title?: string; text?: string } | undefined
+      if (!reply?.text) return
+      const card = readOnlyCard(String(reply.title ?? "Dridh"), `${reply.title}\n${reply.text}`)
+      await forms.create({ sessionID, title: card.title, fields: [{ key: "answer", type: "multiselect", title: card.title,
+        description: card.description, required: true, minItems: 1, maxItems: 1, options: [{ value: "ok", label: "OK" }] }],
+        metadata: { kind: `card.${which}` } } as never).catch((error) => console.warn(`dridh: could not show the ${which} card (${(error as Error).message})`))
+    }
+    quietly(ctx.command.transform((editor) => {
+      editor.add({ name: "dridh-status", description: "What Dridh is doing, and what waits for you", execute: async (input) => showCard(String(input.sessionID), "status") })
+      editor.add({ name: "dridh-decisions", description: "What waits for your decision", execute: async (input) => showCard(String(input.sessionID), "decisions") })
+    }))
 
     const events = new AbortController()
     // The plugin owns the subscription: it never waits for server.connected (plugins do not receive it). When the stream

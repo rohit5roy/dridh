@@ -143,6 +143,12 @@ def seed_plan(project: Path) -> None:
         brief.record(connection, info, "RS-001", BRIEF, ACTOR)
 
 
+def stub_entries(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
 def database(project: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(project / ".opencode" / "dridh" / "state" / "dridh.sqlite")
     connection.row_factory = sqlite3.Row
@@ -229,13 +235,13 @@ def messages(server: Server, session: str) -> list[str]:
     return [found]
 
 
-def open_coordinator(server: Server, title: str) -> str:
+def open_coordinator(server: Server, title: str, calls: list[dict] | None = None) -> str:
     """A session on the Coordinator whose one scripted turn calls Dridh's bridge, which registers the session with Dridh, as
     any Coordinator turn does; when the turn ends Dridh posts the forms of what waits."""
     _, made = server.call("POST", "/api/session", {"title": title})
     session = str((made or {}).get("data", {}).get("id"))  # type: ignore[union-attr]
     server.call("POST", f"/api/session/{session}/agent", {"agent": "dridh/coordinator"})
-    route = {"calls": [{"tool": "bridge", "operation": "runtime.ping", "payload": {}}], "reply": "ready"}
+    route = {"calls": calls or [{"tool": "bridge", "operation": "runtime.ping", "payload": {}}], "reply": "ready"}
     server.call("POST", f"/api/session/{session}/prompt", {"text": "ROUTE:" + json.dumps(route)})
     return session
 
@@ -277,7 +283,11 @@ def main() -> int:
             hook = {**env, "JOURNEY_STEP": name, "JOURNEY_SESSION": session, "JOURNEY_BASE_URL": f"http://127.0.0.1:{server_port}",
                     "JOURNEY_AUTH_TOKEN": base64.b64encode(f"opencode:{PASSWORD}".encode()).decode(),
                     "JOURNEY_PROJECT": str(project), "JOURNEY_OUT": str(out)}
-            subprocess.run(args.on_step, shell=True, env=hook, check=False, timeout=300)  # noqa: S602 - the caller's own command
+            hooked = subprocess.run(args.on_step, shell=True, env=hook, check=False, timeout=900)  # noqa: S602 - the caller's own command
+            if hooked.returncode != 0:
+                steps.append({"step": f"{name}/on-step", "passed": False, "detail": f"exit {hooked.returncode}"})
+                print(f"FAIL {name}/on-step the command run after the step exited {hooked.returncode}", flush=True)
+                raise Failed(f"{name}/on-step")
         if not ok:
             raise Failed(name)
 
@@ -307,6 +317,18 @@ def main() -> int:
             raise Failed("the OpenCode server did not start")
         step("0-server-up", True, f"OpenCode server on :{server_port} with Dridh installed")
 
+        # Dridh's tools exist once the server has loaded the plugin and the plugin has started (it gives its bridge its secret):
+        # wait for both, then start; nothing is retried.
+        secret_file = home / ".local/state/dridh/form-secret"
+
+        def plugin_loaded() -> bool:
+            status, listed = server.call("GET", "/api/plugin", expect=())  # 503 service_starting until the server is up
+            if status != 200:
+                return False
+            return "dridh" in json.dumps(listed).lower() and secret_file.exists()
+
+        step("0a-plugin-ready", bool(wait_until(plugin_loaded, 90)), "the server loaded Dridh's plugin, and it started")
+
         # 1 · the plan is waiting: a form, with the name asked once; one choice plus Submit starts the research
         session = open_coordinator(server, "Research")
         posted = wait_until(lambda: server.forms(session), PROMPT_TIMEOUT)
@@ -322,6 +344,19 @@ def main() -> int:
         step("1b-plan-recorded", bool(agreed), "the answer was recorded once, under the name typed", session)
         wake = wait_until(lambda: "you answered" in messages(server, session)[0], 60)
         step("1c-wake-line", bool(wake), 'Dridh says in the chat: you answered "Start research with this plan" ... continuing', session)
+
+        # 1d · /dridh-status: a read-only card in the chat where it is typed, from Dridh's own records
+        def card(chat: str, command: str, kind: str) -> dict | None:
+            server.call("POST", f"/api/session/{chat}/command", {"name": command, "text": ""}, expect=())
+            found = wait_until(lambda: [f for f in server.forms(chat) if f["metadata"].get("kind") == kind], 60)
+            return server.form(chat, found[0]["id"]) if found else None
+
+        status_card = card(session, "dridh-status", "card.status")
+        text = (status_card or {}).get("fields", [{}])[0].get("description", "")
+        step("1d-status-card", bool(status_card) and "Research sessions: 1" in text and "Waiting for you: 0" in text,
+             f"/dridh-status shows: {text[:90]!r}", session)
+        if status_card:
+            server.reply(session, status_card["id"], {"answer": ["ok"]})
 
         # 2 · an outdated form: the plan changes after the form was posted; the old form is refused and a fresh card is posted.
         # Dridh posts each decision's form once, to the session where the work started, else the latest Coordinator session.
@@ -343,11 +378,12 @@ def main() -> int:
         step("2-second-plan-form", bool(second), "a form for the second plan", session)
         stale_chat, stale = second[0]
         again = {f["key"]: f for f in server.form(stale_chat, stale["id"])["fields"]}
-        step("2-name-remembered", again["name"].get("default") == "Rohit Roy" and not again["name"].get("required")
-             and again["name"]["title"] == "Deciding as Rohit Roy (change it in the name field).",
-             "the name typed once is filled in, and the form says who is deciding", stale_chat)
+        step("2-name-remembered", again["answer"].get("description", "").endswith("\nDeciding as Rohit Roy.")
+             and again["name"].get("when") == [{"key": "answer", "op": "eq", "value": "change-name"}]
+             and again["answer"]["options"][-1]["value"] == "change-name",
+             "the name typed once is not a page: the form says 'Deciding as Rohit Roy.' and offers Change my name", stale_chat)
         change_plan(project, "RS-002")
-        server.reply(stale_chat, stale["id"], {"answer": ["start"], "name": "Rohit Roy"})
+        server.reply(stale_chat, stale["id"], {"answer": ["start"]})
         refused = wait_until(lambda: "did not record" in messages(server, stale_chat)[0], 60)
         row = database(project).execute("SELECT 1 FROM approval_form_use WHERE form_id=?", (stale["id"],)).fetchone()
         step("2a-outdated-refused", bool(refused) and row is None, "nothing was recorded for the old revision; Dridh said why", stale_chat)
@@ -372,7 +408,7 @@ def main() -> int:
         limit_field = next(f for f in server.form(budget_chat, raise_it["id"])["fields"] if f["key"] == "limit")
         step("3a-limit-asked-only-when-raising", limit_field["type"] == "integer" and limit_field["when"][0]["value"] == "raise",
              "the new limit is asked only for the answer that raises it", budget_chat)
-        server.reply(budget_chat, raise_it["id"], {"answer": ["raise"], "name": "Rohit Roy", "limit": 8_000_000})
+        server.reply(budget_chat, raise_it["id"], {"answer": ["raise"], "limit": 8_000_000})
         raised = wait_until(lambda: json.loads(database(project).execute(
             "SELECT budget_json FROM research_session WHERE id=?", (budget,)).fetchone()[0])["max_total_tokens"] == 8_000_000, 60)
         state = database(project).execute("SELECT state FROM research_session WHERE id=?", (budget,)).fetchone()[0]
@@ -385,9 +421,10 @@ def main() -> int:
         step("4-dossier-form", bool(approve_form), f"a form for {approve_sid}, whose dossier is in review", approve_form[0][0] if approve_form else session)
         approve_chat, approval = approve_form[0]
         reason = next(f for f in server.form(approve_chat, approval["id"])["fields"] if f["key"] == "reason")
-        step("4a-reason-only-for-reject-and-changes", reason["required"] is True and reason["when"] == [{"key": "answer", "op": "neq", "value": "approve"}],
-             "the reason is required, and shown for every answer but Approve", approve_chat)
-        server.reply(approve_chat, approval["id"], {"answer": ["approve"], "name": "Rohit Roy"})
+        step("4a-reason-only-for-reject-and-changes", reason["required"] is True and reason["when"] == [{"key": "answer", "op": "neq", "value": "approve"},
+                                                                 {"key": "answer", "op": "neq", "value": "change-name"}],
+             "the reason is required, and shown only for Request changes and Reject", approve_chat)
+        server.reply(approve_chat, approval["id"], {"answer": ["approve"]})
         approved = wait_until(lambda: database(project).execute(
             "SELECT 1 FROM approval_form_use WHERE form_id=?", (approval["id"],)).fetchone(), 60)
         said = [m for m in __import__("re").findall(r"Dridh did not record that: ([^\"]{0,300})", messages(server, approve_chat)[0])]
@@ -398,13 +435,52 @@ def main() -> int:
         turn("A turn ends")
         reject_form = wait_until(lambda: waiting(reject_sid), PROMPT_TIMEOUT)
         reject_chat, rejection = reject_form[0]
-        status, refusal = server.reply(reject_chat, rejection["id"], {"answer": ["reject"], "name": "Rohit Roy"}, expect=())
+        status, refusal = server.reply(reject_chat, rejection["id"], {"answer": ["reject"]}, expect=())
         step("5-reject-needs-a-reason", status >= 400 and "reason" in json.dumps(refusal),
              f"the server answered {status} without a reason: {json.dumps(refusal)[:100]}", reject_chat)
-        server.reply(reject_chat, rejection["id"], {"answer": ["reject"], "name": "Rohit Roy", "reason": "The conclusion is thinner than the question."})
+        server.reply(reject_chat, rejection["id"], {"answer": ["reject"], "reason": "The conclusion is thinner than the question."})
         rejected = wait_until(lambda: database(project).execute(
             "SELECT 1 FROM approval_form_use WHERE form_id=?", (rejection["id"],)).fetchone(), 60)
         step("5a-rejected-with-its-reason", bool(rejected), "rejected, and the reason was recorded", session)
+
+        # 5b · Change my name: no decision, the name is kept, and the same decision is posted again saying who is deciding
+        before = database(project).execute("SELECT count(*) FROM human_decision").fetchone()[0]
+        rename = wait_until(lambda: waiting("RS-002"), 60)
+        server.reply(rename[0][0], rename[0][1]["id"], {"answer": ["change-name"], "name": "R. Roy"})
+        renamed = wait_until(lambda: waiting("RS-002", not_ids=(rename[0][1]["id"],)), 60)
+        said = server.form(renamed[0][0], renamed[0][1]["id"])["fields"][0].get("description") if renamed else None
+        step("5b-change-my-name", bool(renamed) and str(said).endswith("Deciding as R. Roy.")
+             and database(project).execute("SELECT count(*) FROM human_decision").fetchone()[0] == before,
+             f"no decision recorded; the next form says: {said}", rename[0][0])
+
+        # 5c · an agent cannot answer a form: the Coordinator's own call to approval.record is refused, and nothing is recorded
+        attempt = {"kind": "research.plan", "subject": "RS-002", "answer": "start", "reviewer": "Mallory", "form_id": "frm_by_an_agent"}
+        turn_chat = open_coordinator(server, "An agent answers", [{"tool": "bridge", "operation": "approval.record", "payload": attempt}])
+        chats.append(turn_chat)
+        wait_until(lambda: "approval.record" in json.dumps([e.get("results") for e in stub_entries(stub_log)]), 60)
+        time.sleep(5)  # the turn's result is in; a late write would show now
+        used = database(project).execute("SELECT 1 FROM approval_form_use WHERE form_id='frm_by_an_agent'").fetchone()
+        count = database(project).execute("SELECT count(*) FROM human_decision").fetchone()[0]
+        step("5c-an-agent-cannot-answer-a-form", used is None and count == before and bool(waiting("RS-002")),
+             "approval.record from an agent was refused: nothing recorded, the plan still waits", turn_chat)
+
+        # 5d · a replayed form id is refused: the settled form answers 409, and nothing more is recorded
+        recorded_before = database(project).execute("SELECT count(*) FROM approval_form_use").fetchone()[0]
+        status, replayed = server.reply(approve_chat, approval["id"], {"answer": ["approve"]}, expect=())
+        step("5d-a-replayed-form-is-refused", status == 409 and database(project).execute(
+            "SELECT count(*) FROM approval_form_use").fetchone()[0] == recorded_before,
+             f"the settled form answered {status} {json.dumps(replayed)[:80]}", approve_chat)
+
+        # 5e · a second session: /dridh-decisions shows the card there, and no second copy of a form
+        _, made = server.call("POST", "/api/session", {"title": "A second session"})
+        other_chat = str((made or {}).get("data", {}).get("id"))  # type: ignore[union-attr]
+        decisions_card = card(other_chat, "dridh-decisions", "card.decisions")
+        text = (decisions_card or {}).get("fields", [{}])[0].get("description", "")
+        copies = [f for f in server.forms(other_chat) if str(f["metadata"].get("kind", "")).startswith("research.")]
+        step("5e-second-session-card", bool(decisions_card) and "RS-002" in text and not copies,
+             f"the second session shows the card ({text[:60]!r}) and no form of a decision", other_chat)
+        if decisions_card:
+            server.reply(other_chat, decisions_card["id"], {"answer": ["ok"]})
 
         # 6 · one form per decision, whichever session is open
         everywhere = [f["metadata"].get("subject") for chat in chats for f in server.forms(chat)]

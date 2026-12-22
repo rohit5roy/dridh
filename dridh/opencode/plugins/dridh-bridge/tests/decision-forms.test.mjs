@@ -21,19 +21,25 @@ test("the choice is a multiselect capped at one, so one click plus Submit decide
   assert.equal(answer.maxItems, 1)
   assert.equal(answer.minItems, 1)
   assert.equal(answer.required, true)
-  assert.deepEqual(answer.options.map((option) => option.value), ["start", "weights"])
+  assert.deepEqual(answer.options.map((option) => option.value), ["start", "weights", "change-name"])  // and Change my name, a choice of its own
 })
 
-test("every form says who is deciding and where to change it; the first time it asks for the name", () => {
-  const remembered = forms.formFields(decision, "Rohit Roy")
-  assert.equal(field(remembered, "name").title, "Deciding as Rohit Roy (change it in the name field).")
-  assert.equal(field(remembered, "name").default, "Rohit Roy")
-  assert.notEqual(field(remembered, "name").required, true)
+test("a known name is not a page of the form: 'Deciding as <name>.' is said under the question, and Change my name is a choice", () => {
+  const known = forms.formFields(decision, "Rohit Roy")
+  serverAccepts(known)
+  assert.equal(field(known, "answer").description, `${decision.question}\nDeciding as Rohit Roy.`)  // the app shows it in place of the title
+  assert.equal(forms.decidingAs("Rohit Roy"), "Deciding as Rohit Roy.")
+  assert.deepEqual(field(known, "answer").options.at(-1), { value: "change-name", label: "Change my name" })
+  // the name field is hidden unless the person chose to change it, so a decision is the choice and Send
+  assert.deepEqual(field(known, "name").when, [{ key: "answer", op: "eq", value: "change-name" }])
+  assert.equal(field(known, "name").required, true)
+  // the first time there is no name: asked on a page of its own, and no Change my name choice
   const first = forms.formFields(decision, "")
   serverAccepts(first)
+  assert.equal(field(first, "name").when, undefined)
   assert.equal(field(first, "name").required, true)
   assert.match(field(first, "name").title, /asked once/)
-  assert.equal(forms.decidingAs("Rohit Roy"), "Deciding as Rohit Roy (change it in the name field).")
+  assert.equal(field(first, "answer").options.some((option) => option.value === "change-name"), false)
 })
 
 const dossier = { kind: "research.dossier", subject: "RS-7", title: "The dossier is waiting", question: "What is your decision?",
@@ -45,7 +51,8 @@ test("a reason is asked only for Reject and Request changes, and required then",
   serverAccepts(fields)
   const reason = field(fields, "reason")
   assert.equal(reason.required, true)
-  assert.deepEqual(reason.when, [{ key: "answer", op: "neq", value: "approve" }])  // visible for every answer but Approve
+  // visible for Reject and Request changes only: not for Approve, and not for Change my name
+  assert.deepEqual(reason.when, [{ key: "answer", op: "neq", value: "approve" }, { key: "answer", op: "neq", value: "change-name" }])
   // a decision with no such answer has no reason field
   assert.equal(field(forms.formFields(decision, "R"), "reason"), undefined)
   assert.equal(field(forms.formFields({ ...decision, answers: [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }] }, "R"), "reason"), undefined)
@@ -139,4 +146,12 @@ test("the line the chat shows is short enough for a phone: what continues first,
   assert.equal(forms.refusalNotice("This form was already answered (a replayed form)."), "Not recorded: already answered")
   assert.equal(forms.refusalNotice("That decision is no longer waiting: it was decided or the work moved on."), "Not recorded: already decided")
   assert.ok(forms.refusalNotice("BridgeError: " + "x".repeat(400)).length <= 120)
+})
+
+test("Change my name is no decision: the name given comes back so Dridh keeps it and posts the card again", () => {
+  const detail = { id: "frm_9", metadata: forms.formMetadata(decision),
+    state: { status: "answered", answer: { answer: ["change-name"], name: "R. Roy" } } }
+  const taken = forms.decisionFrom(detail, "Rohit Roy")
+  assert.equal(taken.answer, "change-name")
+  assert.equal(taken.reviewer, "R. Roy")
 })

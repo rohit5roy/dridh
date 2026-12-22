@@ -26,8 +26,8 @@ from dridh.approvals.decisions import Answer, Decision
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.workspace.layout import WorkspaceInfo
 
-PENDING, RECORD, SECRET = "approval.pending", "approval.record", "approval.secret"
-APPROVAL_OPERATIONS = frozenset({PENDING, RECORD, SECRET})
+PENDING, RECORD, SECRET, CARD = "approval.pending", "approval.record", "approval.secret", "approval.card"
+APPROVAL_OPERATIONS = frozenset({PENDING, RECORD, SECRET, CARD})
 
 # The form handler's secret, given by the plugin at startup over stdin (the bridge protocol), never in the
 # environment or on a command line, so it is not in `ps` or /proc/environ. The bridge runs one process per call
@@ -74,7 +74,7 @@ def _check_caller(operation: str, agent: str | None, source: str | None = None) 
     """Who may call each one: pending is the plugin's, also readable by the Coordinator; record is the plugin's
     alone (the form handler calls it as itself: source plugin, no agent - what the tools never send, since they
     always carry the agent of the session they run in). An agent is always refused for record."""
-    if operation == PENDING:
+    if operation in (PENDING, CARD):
         if agent not in (None, "dridh/coordinator"):
             raise _error(f"{PENDING} is not available to {agent}.", code=ErrorCode.AUTHORIZATION_DENIED)
         return
@@ -88,6 +88,36 @@ def _check_caller(operation: str, agent: str | None, source: str | None = None) 
                      recovery="Ask the person to answer the decision form in their chat.")
     if source != "plugin-form":  # the form handler's own source: the tools always send "plugin"
         raise _error(f"{RECORD} is recorded by the server plugin's form handler only.", str(source), code=ErrorCode.AUTHORIZATION_DENIED)
+
+
+def card(info: WorkspaceInfo, which: str) -> dict[str, Any]:
+    """A read-only card for the chat (the status, or what waits), short lines and no table. Every number and name in it is
+    read from Dridh's records here; the plugin only shows the text."""
+    from dridh.ui.state import workspace_state
+
+    waiting = pending(info)["decisions"]
+    where = {"research.plan": "the plan", "research.dossier": "the dossier", "research.budget": "a paused limit"}
+    lines_waiting = [f"- {item['subject']}: {where.get(item['kind'], item['title'].lower())} ({item['title'].lower()})" for item in waiting]
+    if which == "decisions":
+        if not waiting:
+            return {"title": "Nothing is waiting for you", "text": "Nothing needs your decision right now.", "count": 0}
+        return {"title": f"{len(waiting)} waiting for you",
+                "text": "\n".join(["What waits for your decision:", *lines_waiting, "",
+                                  "Each has its own form in the chat where the work started: answer it there."]),
+                "count": len(waiting)}
+    if which != "status":
+        raise _error("Unknown card.", which, recovery="Ask for the status or the decisions.")
+    state = workspace_state(info)
+    sessions = (state.get("research") or {}).get("sessions") or []
+    lines = [f"- {item['session_id']}: {str(item.get('state') or '').lower().replace('_', ' ')}"
+             + (f", dossier {str(item['dossier'].get('status') or '').lower().replace('_', ' ')}" if item.get("dossier") else "")
+             for item in sessions]
+    nxt = (f"Next: answer {waiting[0]['subject']}'s form ({waiting[0]['title'].lower()})." if waiting
+           else "Next: nothing needs you.")
+    return {"title": "Dridh status",
+            "text": "\n".join([f"Research sessions: {len(sessions)}", *(lines or ["- none yet"]), "",
+                               f"Waiting for you: {len(waiting)}", nxt]),
+            "count": len(waiting)}
 
 
 def _store(info: WorkspaceInfo) -> sqlite3.Connection:
@@ -168,6 +198,11 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
     answer, reviewer = str(payload.get("answer") or ""), str(payload.get("reviewer") or "").strip()
     if not reviewer:
         raise _error("A decision needs the person's name (asked once, then remembered).")
+    if answer == "change-name":  # no decision: the person gave another name; keep it, the card is posted again with it
+        from dridh.approvals import decisions as service
+
+        service.remember(reviewer)
+        return {"recorded": False, "renamed": True, "reviewer": reviewer}
     from dridh.state.store import StateStore
 
     form_id = str(payload.get("form_id") or "").strip()

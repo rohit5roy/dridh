@@ -380,3 +380,22 @@ def test_under_the_marker_only_the_form_handler_with_its_secret_can_record(proje
     assert decisions() == 0
     # the handler itself, as it should, can
     assert ok(form(project, payload, form_id="frm_f"))["recorded"] is True and decisions() == 1
+
+
+def test_the_status_and_decisions_cards_come_from_dridhs_records(project) -> None:
+    decisions = ok(call(project, "approval.card", {"which": "decisions"}))
+    assert decisions["count"] == 1 and "RS-001" in decisions["text"] and "plan" in decisions["text"].lower()
+    status = ok(call(project, "approval.card", {"which": "status"}))
+    assert "Research sessions: 1" in status["text"] and "Waiting for you: 1" in status["text"] and "RS-001" in status["text"]
+    assert "|" not in status["text"]  # never a wide table
+    assert not call(project, "approval.card", {"which": "nonsense"})["ok"]
+    assert not call(project, "approval.card", {"which": "status"}, agent="dridh/researcher")["ok"]  # the Researcher has none
+
+
+def test_the_decisions_card_is_empty_when_nothing_waits(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    plan = ok(call(project, "approval.pending", {}, source="plugin"))["decisions"][0]
+    ok(form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"], "sha256": plan["sha256"],
+                      "answer": "start", "reviewer": "Rohit Roy"}, form_id="frm_plan"))
+    empty = ok(call(project, "approval.card", {"which": "decisions"}))
+    assert empty["count"] == 0 and "Nothing" in empty["title"]

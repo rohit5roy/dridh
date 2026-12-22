@@ -27,36 +27,44 @@ export interface PendingDecision {
 /** The answers that need a reason: Python refuses an empty one for these, and the form shows the field only for them. */
 export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes"]
 
-/** The form's name line: who is deciding, and where to change it. */
+/** The answer that is no decision: the person gives another name, and Dridh posts the same decision again with it. */
+export const CHANGE_NAME = "change-name"
+
+/** Who is deciding, said where the person reads the question. */
 export function decidingAs(reviewer: string): string {
-  return `Deciding as ${reviewer} (change it in the name field).`
+  return `Deciding as ${reviewer}.`
 }
 
 /** The form's fields, in the shape the server takes (a non-empty list, each with its key):
- *  - `answer`: one multiselect capped at one choice (Submit is the form's own button);
- *  - `name`: the person, filled in with the remembered name (asked at most once; empty only the first time);
+ *  - `answer`: one multiselect capped at one choice. When the name is known it says "Deciding as <name>." and offers
+ *    "Change my name" as one more choice, so a decision is the choice and Send (no name page);
+ *  - `name`: asked only the first time (a required page before the choice's Send), or after "Change my name";
  *  - `reason`: shown only for an answer that needs one (Reject, Request changes), and required then (the server
  *    refuses the reply without it, and Python refuses an empty reason too);
  *  - `limit`: the new token limit, shown only for the answer that raises it. */
 export function formFields(decision: PendingDecision, reviewer = ""): Record<string, unknown>[] {
+  const options = decision.answers.map((answer) => ({ value: answer.value, label: answer.label }))
+  if (reviewer) options.push({ value: CHANGE_NAME, label: "Change my name" })
   const fields: Record<string, unknown>[] = [{
     key: "answer",
     type: "multiselect",
     title: decision.question,
+    // the app shows a field's description in place of its title, so the question and who is deciding are one text
+    ...(reviewer ? { description: `${decision.question}\n${decidingAs(reviewer)}` } : {}),
     required: true,
     minItems: 1,
     maxItems: 1,
-    options: decision.answers.map((answer) => ({ value: answer.value, label: answer.label })),
+    options,
   }]
   fields.push(reviewer
-    ? { key: "name", type: "string", title: decidingAs(reviewer), default: reviewer }
+    ? { key: "name", type: "string", title: "Your name", required: true, when: [{ key: "answer", op: "eq", value: CHANGE_NAME }] }
     : { key: "name", type: "string", title: "Your name (asked once, then remembered)", placeholder: "Deciding as ...", required: true })
   const asking = decision.answers.filter((answer) => REASON_ANSWERS.includes(answer.value))
   if (asking.length) {
     // `when` conditions are all required to hold, so "any of these answers" is written as "none of the others".
-    const others = decision.answers.filter((answer) => !REASON_ANSWERS.includes(answer.value))
+    const others = options.filter((option) => !REASON_ANSWERS.includes(option.value))
     fields.push({ key: "reason", type: "string", title: "Reason (needed to reject or ask for changes)", required: true,
-      when: others.map((answer) => ({ key: "answer", op: "neq", value: answer.value })) })
+      when: others.map((option) => ({ key: "answer", op: "neq", value: option.value })) })
   }
   if ((decision.fields ?? []).includes("limit")) {
     const raising = decision.answers.find((answer) => answer.value === "raise")

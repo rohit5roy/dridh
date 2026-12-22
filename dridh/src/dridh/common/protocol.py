@@ -313,6 +313,7 @@ def _dispatch(request: BridgeRequest) -> BridgeSuccess:
             data = {"stored": True}
         else:
             data = (approvals.pending(info, agent) if request.operation == approvals.PENDING
+                    else approvals.card(info, str(request.payload.get("which") or "status")) if request.operation == approvals.CARD
                     else approvals.record(info, request.payload, request.caller))
     elif request.operation in ORCHESTRATION_OPERATIONS:
         from dridh.orchestration.bridge_ops import dispatch_orchestration
