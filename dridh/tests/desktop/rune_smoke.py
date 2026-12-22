@@ -166,6 +166,14 @@ def main() -> int:
             raise Failed(f"install: the 2.6 desktop plugin was not shipped ({shipped})")
 
         xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-ac"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # noqa: S603
+        # The app connects to the screen once, at start: a fixed sleep let it start before the server accepted connections
+        # (the saved log said "failed to connect to X11"), so the screen is asked until it answers.
+        for _ in range(30):
+            if run(["xdotool", "getdisplaygeometry"], env=env).returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            raise Failed("the virtual screen did not come up within 30 s")
         time.sleep(2)
         if args.record and shutil.which("ffmpeg"):
             recorder = subprocess.Popen(
@@ -276,12 +284,16 @@ def main() -> int:
         # (normal and inverted, sparse mode) rather than one page-layout pass that misses the small button text.
         back = False
         for _ in range(60):
-            try:
-                word_at("Status")  # a section heading of the panel: larger than a button's label, so OCR reads it
-                back = True
+            for landmark in ("Workspace", "Status"):  # a bright status row, or the section heading (dim grey: OCR misses it at times)
+                try:
+                    word_at(landmark, left_of=700)
+                    back = True
+                    break
+                except Failed:
+                    continue
+            if back:
                 break
-            except Failed:
-                time.sleep(1)
+            time.sleep(1)
         step("08-closed-again", back, "closing the dialogs leaves the panel as it was")
 
         # --- approvals: the technical design, from the panel, with a typed confirmation -------------------------------------
