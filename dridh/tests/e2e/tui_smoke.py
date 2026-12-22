@@ -1291,84 +1291,34 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         reader_rendered(f"{step}-reader")
         smoke.save_plain(f"{step}-reader")  # the dossier with its decision keys
         keys(key)
-        smoke.wait(f"{step}-reviewer", "Recorded with the decision as attribution", capture=False)
-        time.sleep(1)  # the prompt takes keys only once it is focused; earlier keys are lost
-        if REVIEWER not in screen():  # the field holds the last name used: clear it, then type exactly this one
-            tmux("send-keys", "-t", SESSION, "C-u")
-            type_fully(REVIEWER)
-        smoke.save_plain(f"{step}-reviewer")  # the reviewer's name typed, before it is submitted
-        # What comes after the Reviewer dialog: the reason's own prompt, or OpenCode stepping aside for the command.
-        after = ("What should change?", "Why reject it?") if reason else ("OpenCode steps aside",)
-        for _ in range(3):  # Enter until the Reviewer dialog has really closed; typing into it would rename the reviewer
-            keys("Enter")
-            if until(lambda: any(title in screen() for title in after), 10):
-                break
-        else:
-            raise StepFailed(f"{step}-reviewer: the Reviewer dialog did not close; screen ends {screen()[-600:]!r}")
-        if reason:
-            smoke.wait(f"{step}-reason", "Recorded with the decision.", capture=False)
-            time.sleep(1)
-            type_fully(reason)
-            smoke.save_plain(f"{step}-reason")  # the reason typed, before it is submitted
-            for _ in range(3):
-                keys("Enter")
-                if until(lambda: "OpenCode steps aside" in screen(), 10):
-                    break
-        smoke.wait(f"{step}-dialog", "OpenCode steps aside", capture=False)
-        smoke.save_plain(f"{step}-dialog")
-        keys("Enter")
-        verb = {"a": "approve", "c": "request changes", "x": "reject"}[key]
-        # The terminal still shows earlier commands: read only what this decision's own confirmation printed.
-        smoke.wait(f"{step}-confirmation", "Proceed? [y/N]", timeout=90, capture=False)
-        smoke.save_plain(f"{step}-confirmation")  # Dridh's readable summary and its one question
-        if "revision 1" not in screen():
-            raise StepFailed(f"{step}: the summary does not name the revision")
-        command = [line for line in screen().splitlines() if f"dridh research {verb.replace(' ', '-')}" in line]
-        if not command or f"--reviewer {REVIEWER}" not in command[-1]:  # this decision's own command, not an earlier one
-            raise StepFailed(f"{step}: the command does not name the reviewer {REVIEWER!r}: {command[-1:]!r}")
-        keys("maybe" if wrong else "y")  # a wrong answer is refused; y is Yes
-        keys("Enter")
-        exit_line = r"\[dridh exited [1-9]\d*\]" if wrong else r"\[dridh exited 0\]"  # a refusal: any non-zero code
-        if not until(lambda: re.search(exit_line, screen().rsplit("Proceed? [y/N]", 1)[-1]) is not None, 120):
-            raise StepFailed(f"{step}: {exit_line} was not shown after the confirmation; screen ends {screen()[-800:]!r}")
-        smoke.save_plain(step)
-        if not wrong:  # what Dridh stored: exactly the reviewer and the reason typed, never anything else
-            stored = query(database, "SELECT actor_name, reason FROM human_decision WHERE decision_type='RESEARCH_DECISION' "
-                                     "ORDER BY rowid DESC LIMIT 1")
-            if stored != [(REVIEWER, reason)]:
-                raise StepFailed(f"{step}: Dridh stored {stored!r}, expected reviewer {REVIEWER!r} and reason {reason!r}")
-        smoke.steps.append({"step": step, "saw": "refused" if wrong else "recorded"})
-        keys("Enter")
+        # A decision is a form in the chat, the same on every app: the panel says so and never hands the screen to a shell.
+        smoke.wait(f"{step}-in-the-chat", "form in your chat", timeout=30, capture=False)
+        smoke.save_plain(f"{step}-in-the-chat")
+        time.sleep(1)
+        if "OpenCode steps aside" in screen() or "Proceed? [y/N]" in screen():
+            raise StepFailed(f"{step}: OpenCode stepped aside for a terminal confirmation; a decision is a form in the chat")
+        if query(database, "SELECT count(*) FROM human_decision") != [(0,)]:
+            raise StepFailed(f"{step}: pressing the key recorded a decision (the form in the chat records it)")
+        smoke.steps.append({"step": step, "saw": "in the chat, no terminal"})
+        keys("Escape")
 
-    decide(seeded["approve"], "a", "33-research-wrong-confirmation", wrong=True)
-    if "was not understood" not in (smoke.out / "33-research-wrong-confirmation.txt").read_text():
-        raise StepFailed("33-research-wrong-confirmation: the refusal is not shown")
-    if research_state(database, seeded["approve"])[0] != "IN_REVIEW" or query(database, "SELECT count(*) FROM human_decision") != [(0,)]:
-        raise StepFailed("33-research-wrong-confirmation: a wrong confirmation recorded something")
     decide(seeded["approve"], "a", "34-research-approved")
     decide(seeded["request_changes"], "c", "35-research-changes-requested", reason="Cite the webhook caller too.")
     decide(seeded["reject"], "x", "36-research-rejected", reason="Out of scope for this release.")
     states = {role: research_state(database, seeded[role])[0] for role in ("approve", "request_changes", "reject")}
-    if states != {"approve": "APPROVED", "request_changes": "OPEN", "reject": "REJECTED"}:
-        raise StepFailed(f"36-research-rejected: stored states are {states}")
+    if states != {"approve": "IN_REVIEW", "request_changes": "IN_REVIEW", "reject": "IN_REVIEW"}:  # nothing was decided in the panel
+        raise StepFailed(f"36-research-rejected: the panel decided something: stored states are {states}")
 
     # The same decision on the command line, in a terminal of its own (a pty), for the twin dossier.
     twin = seeded["cli_approve"]
     phrase = cli_decide(dridh, project, ["research", "approve", twin, "--reviewer", REVIEWER])
     if research_state(database, twin)[0] != "APPROVED":
         raise StepFailed(f"37-decision-records-compared: the command line did not approve {twin} ({phrase!r})")
-    columns = [row[1] for row in query(database, "PRAGMA table_info(human_decision)")]
-    rows = {row[columns.index("subject_id")]: dict(zip(columns, row, strict=True)) for row in query(database, "SELECT * FROM human_decision")}
-    tui, cli = rows[seeded["approve"]], rows[twin]
-    differ = {"id", "subject_id", "revision_id", "content_sha256", "created_at", "source"}  # per record, or where it came from
-    mismatched = {k: (tui[k], cli[k]) for k in columns if k not in differ and tui[k] != cli[k]}
-    if mismatched or (tui["source"], cli["source"]) != ("TUI", "CLI"):
-        raise StepFailed(f"37-decision-records-compared: {mismatched or (tui['source'], cli['source'])}")
+    cli = query(database, "SELECT source, actor_name, revision_id, content_sha256 FROM human_decision WHERE subject_id=?", twin)
     dossiers = {r[0]: r[1:] for r in query(database, "SELECT session_id, document_revision_id, markdown_sha256 FROM research_dossier")}
-    for record, session in ((tui, seeded["approve"]), (cli, twin)):
-        if (record["revision_id"], record["content_sha256"]) != dossiers[session]:
-            raise StepFailed(f"37-decision-records-compared: {session}'s decision does not name its dossier revision and hash")
-    (smoke.out / "37-decision-records-compared.json").write_text(json.dumps({"tui": tui, "cli": cli, "allowed_to_differ": sorted(differ)}, indent=2))
+    if len(cli) != 1 or cli[0][0] != "CLI" or (cli[0][2], cli[0][3]) != dossiers[twin]:
+        raise StepFailed(f"37-decision-records-compared: the command line's record is {cli!r}, expected one CLI record naming {twin}'s revision and hash")
+    (smoke.out / "37-decision-records-compared.json").write_text(json.dumps({"cli": cli[0][:2], "decided_in_the_panel": 0}, indent=2))
 
 
 def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:

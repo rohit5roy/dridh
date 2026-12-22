@@ -196,8 +196,21 @@ def main() -> int:
                 ],
                 stdin=subprocess.PIPE,
             )
-        log = (out / "app.log").open("w")
-        app_process = subprocess.Popen([str(app / "usr/bin/opencode")], env=env, stdout=log, stderr=subprocess.STDOUT, cwd=home)  # noqa: S603
+        # The app connects to the screen once, at start. On a loaded runner that connection sometimes fails although the screen
+        # answers (the saved log says "xcb_connect failed" and the app exits at once): it is started again, up to three times,
+        # and every attempt is kept in the log. Any other early exit is not retried.
+        for attempt in range(1, 4):
+            log = (out / "app.log").open("a")
+            log.write(f"-- start {attempt}\n")
+            log.flush()
+            app_process = subprocess.Popen([str(app / "usr/bin/opencode")], env=env, stdout=log, stderr=subprocess.STDOUT, cwd=home)  # noqa: S603
+            for _ in range(10):
+                time.sleep(1)
+                if app_process.poll() is not None:
+                    break
+            if app_process.poll() is None or "xcb_connect failed" not in (out / "app.log").read_text(errors="replace").split("-- start")[-1]:
+                break
+            time.sleep(3)
 
         seen = wait_for(("opencode",), 60)
         step("01-app-started", "opencode" in seen.lower() or "ask anything" in seen.lower(), "the native app is on screen")
