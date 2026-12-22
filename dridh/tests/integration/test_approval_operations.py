@@ -297,3 +297,24 @@ def test_approving_needs_no_reason(project, monkeypatch: pytest.MonkeyPatch) -> 
     ok(call(project, "approval.secret", {"secret": SECRET}))
     waiting = _dossier_decision(project, monkeypatch)
     assert ok(form(project, _dossier_payload(waiting, "approve"), form_id="frm_approve"))["recorded"] is True
+
+
+def test_a_form_decision_is_recorded_as_chat_even_though_every_bridge_call_carries_the_agent_marker(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bridge process always has DRIDH_AGENT_SESSION set (it runs for agents), so a decision made there would be refused as
+    an agent's. The form handler's own answer is the person's: recorded under their name, with the revision and hash, as CHAT."""
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    waiting = _dossier_decision(project, monkeypatch)
+    monkeypatch.setenv("DRIDH_AGENT_SESSION", "1")
+    recorded = ok(form(project, _dossier_payload(waiting, "approve"), form_id="frm_chat"))
+    assert recorded["recorded"] is True
+    with StateStore(project.state_db, project.workspace_id) as store:
+        row = store.read().execute("SELECT actor_name, source, revision_id, content_sha256, decision FROM human_decision "
+                                   "WHERE subject_id=?", (waiting["subject"],)).fetchone()
+    assert (row["actor_name"], row["source"], row["decision"]) == ("Rohit Roy", "CHAT", "APPROVED")
+    assert row["revision_id"] and row["content_sha256"] == waiting["sha256"]
+    # the marker still refuses everything else: a command in an agent's shell cannot decide
+    from dridh.approvals.human_approval import refuse_agent_session
+    from dridh.common.errors import DridhError
+
+    with pytest.raises(DridhError):
+        refuse_agent_session()

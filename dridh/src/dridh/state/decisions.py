@@ -31,7 +31,7 @@ HUMAN_DECISION_TYPES = (
     "RESEARCH_DECISION",         # a Research Dossier revision: approve, reject or request changes (schema 21)
 )
 SYSTEM_DECISION_TYPES = ("PLAN_EXECUTION_READY", "LOT_RELEASE", "AUTOMATION_HOLD", "AUTOMATION_BLOCK")
-HUMAN_SOURCES = ("CLI", "TUI", "DESKTOP", "TEST")
+HUMAN_SOURCES = ("CLI", "TUI", "DESKTOP", "TEST", "CHAT")  # CHAT: answered on a decision form in the session's chat (schema 27)
 SYSTEM_ACTOR_NAME = "DRIDH-AUTO"
 SYSTEM_SOURCE_MODULE = "dridh.automation.system_approval"
 JOB_STATES = ("QUEUED", "CLAIMED", "RUNNING", "PAUSED", "SUCCEEDED", "FAILED", "CANCELLED", "OUTCOME_UNKNOWN")

@@ -16,9 +16,12 @@ System decisions never go through here: ``dridh.automation.system_approval`` is 
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
 import sqlite3
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
@@ -30,7 +33,24 @@ SOURCE_VARIABLE = "DRIDH_DECISION_SOURCE"  # set by the terminal panel and the d
 DOCUMENT_SUBJECTS = {"use_cases": "USE_CASE", "tdd": "TECHNICAL_DESIGN"}
 
 
+# True only while the server plugin's form handler records a person's answer (approval.record, after its secret was
+# checked). Every bridge call carries the agent marker, because the bridge runs for agents; this one is the person's own
+# answer to a form, so the marker does not apply inside it and the decision's channel is CHAT.
+_FORM_HANDLER: contextvars.ContextVar[bool] = contextvars.ContextVar("dridh_form_handler", default=False)
+
+
+@contextlib.contextmanager
+def form_handler_scope() -> Iterator[None]:
+    token = _FORM_HANDLER.set(True)
+    try:
+        yield
+    finally:
+        _FORM_HANDLER.reset(token)
+
+
 def in_agent_session(environ: dict[str, str] | None = None) -> bool:
+    if _FORM_HANDLER.get():
+        return False
     return (environ if environ is not None else os.environ).get(AGENT_SESSION_MARKER, "") not in ("", "0")
 
 
@@ -47,8 +67,10 @@ def refuse_agent_session(environ: dict[str, str] | None = None) -> None:
 
 def decision_source(environ: dict[str, str] | None = None) -> str:
     """The interface the decision came from (descriptive only, not a measure of authentication strength)."""
+    if _FORM_HANDLER.get():
+        return "CHAT"
     value = (environ if environ is not None else os.environ).get(SOURCE_VARIABLE, "CLI").strip().upper() or "CLI"
-    return value if value in HUMAN_SOURCES and value != "TEST" else "CLI"
+    return value if value in HUMAN_SOURCES and value not in ("TEST", "CHAT") else "CLI"
 
 
 def check_reviewer(name: str) -> str:

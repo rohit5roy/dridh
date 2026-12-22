@@ -491,6 +491,7 @@ def _register() -> None:
     STEPS[23] = _rebuild_story_gate_24  # 23 → 24: the feature-wide engineering gate
     STEPS[24] = _rebuild_research_usage_25  # 24 → 25: cache reads are recorded apart from the counted tokens
     STEPS[25] = _add_form_use_26  # 25 → 26: one row per answered decision form (a replayed form is refused)
+    STEPS[26] = _rebuild_human_decision  # 26 → 27: a human decision may come from the chat (source CHAT)
 
 
 _register()

@@ -190,8 +190,11 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
         if connection.execute("SELECT 1 FROM approval_form_use WHERE form_id=?", (form_id,)).fetchone():
             raise _error("This form was already answered (a replayed form).", form_id, code=ErrorCode.INVALID_TRANSITION,
                          recovery="Ask for a fresh card: Dridh posts the current decision again.")
-        result = _apply(connection, info, kind, subject, answer, reviewer, now,
-                        fields={"limit": payload.get("limit"), "reason": payload.get("reason")})
+        from dridh.approvals.human_approval import form_handler_scope
+
+        with form_handler_scope():  # the person's own answer: the agent marker of the bridge does not apply, the channel is CHAT
+            result = _apply(connection, info, kind, subject, answer, reviewer, now,
+                            fields={"limit": payload.get("limit"), "reason": payload.get("reason")})
         connection.execute("INSERT INTO approval_form_use (form_id, workspace_id, kind, subject, answer, reviewer, recorded_at) "
                            "VALUES (?, ?, ?, ?, ?, ?, ?)", (form_id, info.workspace_id, kind, subject, answer, reviewer,
                                                             __import__("dridh.state.store", fromlist=["utc_now"]).utc_now()))
