@@ -507,7 +507,7 @@ def main() -> int:
         said = server.form(renamed[0][0], renamed[0][1]["id"])["fields"][0].get("description") if renamed else None
         step("5b-change-my-name", bool(renamed) and str(said).endswith("Deciding as R. Roy.")
              and database(project).execute("SELECT count(*) FROM human_decision").fetchone()[0] == before,
-             f"no decision recorded; the next form says: {said}", rename[0][0])
+             f"no decision recorded; the next form says: {said}", renamed[0][0] if renamed else rename[0][0])
 
         # 5c · an agent cannot answer a form: the Coordinator's own call to approval.record is refused, and nothing is recorded
         attempt = {"kind": "research.plan", "subject": "RS-002", "answer": "start", "reviewer": "Mallory", "form_id": "frm_by_an_agent"}
