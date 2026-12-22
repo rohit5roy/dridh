@@ -14,8 +14,8 @@ const path = require("path")
 
 const STEPS = {
   "1-plan-form-posted": [
-    { name: "plan-choice", wait: "Questions:" },
-    { name: "plan-name", wait: "Questions:", taps: ["Start research with this plan", "Next"], after: "Your name" },
+    { name: "plan-choice", wait: "Compares:" },
+    { name: "plan-name", wait: "Compares:", taps: ["Start research with this plan", "Next"], after: "Your name" },
   ],
   "1d-status-card": [{ name: "status-card", wait: "Research sessions" }],
   "5e-second-session-card": [{ name: "second-session-card", wait: "What waits for your decision" }],

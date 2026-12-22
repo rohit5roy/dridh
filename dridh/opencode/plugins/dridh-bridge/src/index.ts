@@ -22,7 +22,7 @@
 import { briefAnswerNote, briefAnswerRequest, type Recorded, type ToolAfter } from "./brief-answer.js"
 import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
-import { watch } from "node:fs"
+import { appendFileSync, watch } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -34,7 +34,7 @@ import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
 import { PROTECTED_REASON, protects } from "./agent-guard.js"
 import { fit } from "./cards.js"
-import { CHANGE_NAME, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
+import { CHANGE_NAME, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
@@ -624,6 +624,9 @@ export default Plugin.define({
     const postedForms = new Set<string>()             // formKey: posted in this run (or found already waiting)
     // What a person must still be told about their last answer (it was not recorded), shown at the top of the card that
     // replaces it: a message of its own would start a model turn.
+    // The name the person gave in this session: a poll that read the remembered name before it was saved must not post a form
+    // that still says the old one.
+    let givenName = ""
     const notes = new Map<string, string>()
     const sectionIndex = new Map<string, number>()
     const formDecisions = new Map<string, { decision: PendingDecision; sessionID: string; reviewer: string; followup?: boolean; card?: boolean }>()
@@ -634,7 +637,88 @@ export default Plugin.define({
         formTimers.set(sessionID, setTimeout(() => { formTimers.delete(sessionID); void postDecisionForms(sessionID) }, 1500))
     }
 
-    async function postDecisionForms(triggering: string): Promise<void> {
+    // Phone notifications (ctx.experimental.push): one per decision that waits, sent when its form is posted and cleared when the
+    // decision is made, wherever it was made. Titles and bodies carry what waits and its name, never a key or a setting. A
+    // test sets DRIDH_PUSH_LOG to a file and finds each send and clear there.
+    const noticeIds = new Map<string, string>()
+    const noticeLog = (entry: Record<string, unknown>): void => {
+      const file = process.env.DRIDH_PUSH_LOG
+      if (file) { try { appendFileSync(file, JSON.stringify(entry) + "\n") } catch { /* a log is a convenience */ } }
+    }
+    async function notify(decision: PendingDecision, sessionID: string, key: string): Promise<void> {
+      if (noticeIds.has(key)) return
+      const id = `dridh:${key}`
+      noticeIds.set(key, id)
+      const notice = { id, sessionID, ...noticeFor(decision), attention: true }
+      noticeLog({ action: "send", ...notice, kind: decision.kind, subject: decision.subject })
+      await ctx.experimental?.push?.send?.(notice as never)?.catch?.(() => undefined)
+    }
+    async function clearNotice(key: string): Promise<void> {
+      const id = noticeIds.get(key)
+      if (!id) return
+      noticeIds.delete(key)
+      noticeLog({ action: "clear", id })
+      await ctx.experimental?.push?.clear?.([id] as never)?.catch?.(() => undefined)
+    }
+
+    // The readable report comes before the decision: when a dossier enters review, Dridh starts the Report Writer itself (a
+    // session of its own, on the Report Writer agent), and Approve is offered only once the report exists. The form is
+    // replaced when it does. "Write the readable report" starts the writer again if the first run did not finish.
+    const reportsStarted = new Set<string>()
+    const reportWatch = new Map<string, ReturnType<typeof setTimeout>>()
+    async function startReportWriter(decision: PendingDecision, sessionID: string, force = false): Promise<void> {
+      const key = formKey(decision)
+      if (force) reportsStarted.delete(key)
+      if (!reportsStarted.has(key)) {
+        reportsStarted.add(key)
+        try {
+          const made = await ctx.session.create({ title: `Report for ${decision.subject}`, agent: "dridh/reporter", parentID: sessionID } as never)
+          const writerID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
+          if (writerID) await ctx.session.prompt({ sessionID: writerID, text: `Write the report for research session ${decision.subject}` } as never)
+        } catch (error) {
+          reportsStarted.delete(key)
+          console.warn(`dridh: could not start the Report Writer (${(error as Error).message})`)
+        }
+      }
+      watchReport(decision, sessionID)
+    }
+    function watchReport(decision: PendingDecision, sessionID: string): void {
+      const key = formKey(decision)
+      if (reportWatch.has(key)) return
+      const every = Number(process.env.DRIDH_REPORT_POLL_MS) || 5000
+      const until = Date.now() + 20 * 60_000
+      const tick = async (): Promise<void> => {
+        const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+          .catch(() => undefined) as { decisions?: PendingDecision[] } | undefined
+        const now = reply?.decisions?.find((item) => formKey(item) === key)
+        if (!now) { reportWatch.delete(key); return }  // decided elsewhere
+        if (now.report?.exists) {
+          reportWatch.delete(key)
+          for (const [formID, entry] of [...formDecisions]) {  // the old form has no Approve: replace it
+            if (entry.decision.subject === decision.subject && !entry.followup) {
+              formDecisions.delete(formID)
+              await forms?.cancel({ sessionID: entry.sessionID, formID } as never).catch(() => undefined)
+            }
+          }
+          postedForms.delete(key)
+          scheduleDecisionForms(sessionID)
+          return
+        }
+        if (Date.now() > until) { reportWatch.delete(key); return }
+        reportWatch.set(key, setTimeout(() => void tick(), every))
+      }
+      reportWatch.set(key, setTimeout(() => void tick(), every))
+    }
+
+    // One run at a time: two polls that both found nothing posted would each post the decision, and a person would be
+    // asked twice (and the second form would still carry the name from before a change).
+    let posting: Promise<void> = Promise.resolve()
+    function postDecisionForms(triggering: string): Promise<void> {
+      posting = posting.then(() => postDecisionFormsNow(triggering)).catch((error) => console.warn(`dridh: forms (${(error as Error).message})`))
+      return posting
+    }
+
+    async function postDecisionFormsNow(triggering: string): Promise<void> {
         if (!forms) return
         // One session for every form of the project: where the work started (the Coordinator's), never several.
         const sessionID = formSession(triggering, coordinatorSession, dridhSessions.get(triggering))
@@ -643,6 +727,10 @@ export default Plugin.define({
             .catch((error) => { console.warn(`dridh: could not read what waits for you (${(error as Error).message})`); return undefined }) as
             { decisions?: PendingDecision[]; reviewer?: string } | undefined
         const reviewer = String(reply?.reviewer ?? "")
+        if (reply?.decisions) {  // decided elsewhere (the terminal, the desktop app): its notice goes too
+          const waitingKeys = new Set(reply.decisions.map((decision) => formKey(decision)))
+          for (const key of [...noticeIds.keys()]) if (!waitingKeys.has(key)) await clearNotice(key)
+        }
         for (const decision of reply?.decisions ?? []) {
             const key = formKey(decision)
             if (postedForms.has(key)) continue
@@ -653,13 +741,15 @@ export default Plugin.define({
                 postedForms.add(key)
                 continue
             }
-            const fields = formFields(decision, reviewer, notes.get(decision.subject) ?? "")
+            const fields = formFields(decision, givenName || reviewer, notes.get(decision.subject) ?? "")
             try {
                 const made = await forms.create({ sessionID, title: decision.title, fields, metadata: formMetadata(decision) } as never)
                 const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
                 if (!madeID) continue
                 postedForms.add(key)
                 notes.delete(decision.subject)
+                void notify(decision, sessionID, key)
+                if (decision.kind === "research.dossier" && decision.report && !decision.report.exists) void startReportWriter(decision, sessionID)
                 formDecisions.set(madeID, { decision, sessionID, reviewer })
             } catch (error) {
                 console.warn(`dridh: could not post the decision form (${(error as Error).message})`)
@@ -683,6 +773,15 @@ export default Plugin.define({
         if (!next) { postedForms.delete(formKey(known.decision)); return }
         if (next.step === "followup" && next.kind === "show") {
           // A card, then the same decision again: nothing is decided by looking.
+          if (next.answer === "write-report") {
+            await startReportWriter(known.decision, sessionID, true)
+            const cardID = await postCard(sessionID, "Writing the readable report",
+              `The Report Writer is writing the readable report for ${known.decision.subject}.\n\nApprove appears on the decision when it is ready.`, "card.report")
+            if (cardID) { formDecisions.set(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
+            postedForms.delete(formKey(known.decision))
+            scheduleDecisionForms(sessionID)
+            return
+          }
           const which = next.answer === "show-plan" ? "plan" : next.answer === "show-sources" ? "dossier-sources" : "dossier-section"
           const indexKey = `${known.decision.subject}|${known.decision.revision ?? ""}`
           const shown = await client.call("approval.card", { which, subject: known.decision.subject, index: sectionIndex.get(indexKey) ?? 0 },
@@ -709,10 +808,10 @@ export default Plugin.define({
           postedForms.delete(formKey(known.decision))
           return
         }
-        postedForms.delete(formKey(known.decision))
-        // Everything recorded comes from the settled form's own detail (decisionFrom, tested): never the event payload.
+        // Everything recorded comes from the settled form's own detail (decisionFrom, tested): never the event payload. The
+        // decision stays "posted" until it is recorded: a poll in between would post it again, with the old name.
         const fields = decisionFrom(detail, known.reviewer)
-        if (!fields) return
+        if (!fields) { postedForms.delete(formKey(known.decision)); return }
         const recorded = await client.call("approval.record", { ...fields, form_secret: formSecret },
             { caller: { source: "plugin-form" } as never, timeoutMs: 60_000 }).catch((error) => ({ ok: false, error: { message: String(error) } })) as
             { ok?: boolean; error?: { message?: string } }
@@ -721,12 +820,16 @@ export default Plugin.define({
             // Not a message in the chat (that starts a model turn): the person is told on the card that takes its place, or,
             // when nothing waits any more, on a card of its own.
             notes.set(known.decision.subject, refusalNotice(why))
+            postedForms.delete(formKey(known.decision))
             await postDecisionForms(sessionID)
             const left = notes.get(known.decision.subject)
             if (left) { notes.delete(known.decision.subject); await postCard(sessionID, "Not recorded", left, "card.note") }
             return
         }
+        if (fields.reviewer) givenName = fields.reviewer
+        postedForms.delete(formKey(known.decision))
         if (fields.answer === CHANGE_NAME) { scheduleDecisionForms(sessionID); return }  // the name is kept: the same decision, again, with it
+        await clearNotice(formKey(known.decision))
         const wake = wakeText(known.decision, fields.answer)
         // As Dridh's own message (synthetic), never as the person's - and only when work goes on.
         if (wake) await ctx.session.synthetic({ sessionID, text: wake, description: wakeNotice(known.decision, fields.answer) ?? undefined }).catch(() => undefined)
@@ -745,7 +848,7 @@ export default Plugin.define({
       return String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
     }
 
-    async function showCard(sessionID: string, which: "status" | "decisions"): Promise<void> {
+    async function showCard(sessionID: string, which: "status" | "decisions" | "research" | "docs"): Promise<void> {
       const reply = await client.call("approval.card", { which }, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
         .catch(() => undefined) as { title?: string; text?: string; items?: { subject: string; what: string }[] } | undefined
       if (!reply?.text) return
@@ -764,6 +867,8 @@ export default Plugin.define({
     }
     quietly(Promise.resolve(ctx.command?.transform?.((editor) => {
       editor.add({ name: "dridh-status", description: "What Dridh is doing, and what waits for you", execute: async (input) => showCard(String(input.sessionID), "status") })
+      editor.add({ name: "dridh-research", description: "Your research sessions and what each waits for", execute: async (input) => showCard(String(input.sessionID), "research") })
+      editor.add({ name: "dridh-docs", description: "Your documents and which wait for you", execute: async (input) => showCard(String(input.sessionID), "docs") })
       editor.add({ name: "dridh-decisions", description: "What waits for your decision", execute: async (input) => showCard(String(input.sessionID), "decisions") })
     })))
 

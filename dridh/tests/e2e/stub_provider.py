@@ -87,6 +87,7 @@ def _role(system: str) -> str:
         "dridh/workers/code-summarizer",
         "dridh/executor",
         "dridh/ideator",
+        "dridh/reporter",
     ):
         if f"Role identifier: {role}" in system:
             return role
@@ -289,6 +290,17 @@ def decide(request: dict) -> dict:
     if role == "dridh/workers/code-summarizer":  # one sentence per entity asked for, ids copied
         entities = _json_after_marker(user_text, "INPUT:").get("entities", []) if "INPUT:" in user_text else []
         return {"content": json.dumps({"summaries": [{"id": e["id"], "summary": f"Scripted summary of {e['name']}."} for e in entities]})}
+
+    if role == "dridh/reporter":  # the Report Writer: reads the context, then writes the synthesis a scenario put in the control file
+        session = re.search(r"research session (RS-\d+)", user_text)
+        sid = session.group(1) if session else ""
+        if step == 0:
+            return _tool_call("dridh_research", {"operation": "research.report.context", "payload": {"session_id": sid}}, "call_report_context")
+        if step == 1:
+            synthesis = (_control().get("report_synthesis") or {}).get(sid, {})
+            return _tool_call("dridh_research", {"operation": "research.report.write", "payload": {"session_id": sid, "synthesis": synthesis}},
+                              "call_report_write")
+        return {"content": "REPORT_DONE"}
 
     if role == "dridh/ideator":
         if not results:

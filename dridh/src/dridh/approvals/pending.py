@@ -111,6 +111,8 @@ def card(info: WorkspaceInfo, which: str, subject: str = "", index: int = 0) -> 
                 "text": "What waits for your decision:\n\n" + "\n".join(lines_waiting)
                 + "\n\nEach has its own form in the chat where the work started: answer it there.",
                 "count": len(waiting)}
+    if which in ("research", "docs"):
+        return _list_card(info, which, waiting)
     if which in ("plan", "dossier-section", "dossier-sources"):
         return _detail_card(info, which, subject, index)
     if which != "status":
@@ -126,6 +128,30 @@ def card(info: WorkspaceInfo, which: str, subject: str = "", index: int = 0) -> 
             "text": f"Research sessions: {len(sessions)}\n\n" + "\n".join(lines or ["- none yet"])
             + f"\n\nWaiting for you: {len(waiting)}\n\n{nxt}",
             "count": len(waiting)}
+
+
+def _list_card(info: WorkspaceInfo, which: str, waiting: list[dict[str, Any]]) -> dict[str, Any]:
+    """`/dridh-research`: each research session, its state and what it waits for. `/dridh-docs`: each document and whether it
+    waits for the person. Plain lines from Dridh's records; keys and settings are never on a card."""
+    from dridh.ui.state import workspace_state
+
+    state = workspace_state(info)
+    if which == "research":
+        rows = (state.get("research") or {}).get("sessions") or []
+        lines = []
+        for item in rows:
+            wait = next((d for d in waiting if d["subject"] == item["session_id"]), None)
+            lines.append(f"- {item['session_id']}: {str(item.get('state') or '').lower().replace('_', ' ')}"
+                         + (f", {item['overview']}" if item.get("overview") else "") + (f". Waiting for you: {wait['title'].lower()}" if wait else ""))
+        return {"title": f"Research ({len(rows)})", "text": "\n".join(lines) if lines else "No research sessions yet."}
+    docs = state.get("documents") or {}
+    lines = []
+    for key, document in docs.items():
+        name = key.replace("_", " ")
+        status = str(document.get("status") or "not started").lower().replace("_", " ")
+        pending_one = next((d for d in waiting if d["kind"] == f"document.{key}"), None)
+        lines.append(f"- {name}: {status}" + (" — waiting for you" if pending_one else ""))
+    return {"title": f"Documents ({len(docs)})", "text": "\n".join(lines) if lines else "No documents yet."}
 
 
 def _detail_card(info: WorkspaceInfo, which: str, subject: str, index: int) -> dict[str, Any]:
@@ -150,17 +176,43 @@ def _detail_card(info: WorkspaceInfo, which: str, subject: str, index: int) -> d
     return chat_cards.sources_card(body) if which == "dossier-sources" else chat_cards.section_card(body, index)
 
 
-def _comparison_text(info: WorkspaceInfo, session: dict[str, Any]) -> str:
-    """The options, criteria and weights of the plan's comparison, as the person confirms them; empty when it has none."""
-    if not session.get("comparison"):
-        return ""
+# The limit names a session's budget shows, and the one `extend_budget` raises; the form asks for a whole number except for cost.
+_LIMIT_FIELDS = {"total_tokens": ("max_total_tokens", "token", False), "model_cost_usd": ("max_model_cost_usd", "cost in USD", True),
+                 "duration_minutes": ("max_duration_minutes", "time in minutes", False), "captures": ("max_captures", "capture", False),
+                 "captured_bytes": ("max_captured_bytes", "captured bytes", False), "operations": ("max_operations", "operation", False)}
+
+
+def _paused_limit(session: dict[str, Any]) -> dict[str, Any]:
+    """Which limit the session stopped at: its raise-able name, a word for it, where it is now, and a higher one to suggest."""
+    shown = session.get("budget_shown") or {}
+    name = str(shown.get("name") or "total_tokens")
+    field, word, decimal = _LIMIT_FIELDS.get(name, ("max_total_tokens", "token", False))
+    current = float(shown.get("limit") or (session.get("budget") or {}).get(name, {}).get("limit") or 0)
+    suggested = round(current * 2, 2) if decimal else int(current * 2)
+    return {"name": field, "label": word, "current": current if decimal else int(current), "suggested": suggested, "decimal": decimal}
+
+
+def _dossier_body(info: WorkspaceInfo, session: dict[str, Any]) -> dict[str, Any]:
+    """The dossier revision in review, as written (empty when it cannot be read: the summary then has the counts only)."""
     try:
-        from dridh.research import comparison, sessions
+        from dridh.research import dossier
         from dridh.state.store import StateStore
 
         with StateStore(info.state_db, info.workspace_id) as store:
-            definition = (sessions.current_plan(store.read(), session["session_id"]) or {}).get("comparison") or {}
-        return comparison.summary_text(definition) if definition else ""
+            return dossier.dossier_json(store.read(), session["session_id"], int(session["dossier"]["revision"]))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _comparison_text(info: WorkspaceInfo, session: dict[str, Any]) -> str:
+    """The options, criteria and weights proposed with the plan, as the person confirms them; empty when it has none."""
+    definition = (session.get("brief") or {}).get("comparison")
+    if not definition:
+        return ""
+    try:
+        from dridh.research import comparison
+
+        return comparison.summary_text(definition)
     except Exception:  # noqa: BLE001 - the card shows the rest of the plan
         return ""
 
@@ -192,24 +244,23 @@ def pending(info: WorkspaceInfo, agent: str | None = None) -> dict[str, Any]:
             summary, full = chat_cards.plan_texts(session, _comparison_text(info, session))
             decisions.append(Decision("research.plan", session["session_id"], "The research plan is waiting for you", detail=summary,
                                       revision=brief.get("revision"), sha256=brief.get("sha256"),
-                                      answers=PLAN + ((SHOW_PLAN,) if len(full) > len(summary) else ()),
+                                      answers=(PLAN[0], *((PLAN[1],) if brief.get("comparison") else ()), PLAN[2],  # equal weights only where there are weights
+                                               *((SHOW_PLAN,) if len(full) > len(summary) else ())),
                                       extra={"continues": f"Continue {session['session_id']}."}))
         if session.get("dossier") and session["dossier"].get("status") == "IN_REVIEW":
             dossier = session["dossier"]
             decisions.append(Decision("research.dossier", session["session_id"], "The research dossier is waiting for your decision",
-                                      detail=chat_cards.dossier_summary(session),
+                                      detail=chat_cards.dossier_summary(session, _dossier_body(info, session)),
                                       revision=dossier.get("revision"), sha256=dossier.get("markdown_sha256"),
                                       answers=(DOSSIER[0], SHOW_SECTION, SHOW_SOURCES, *DOSSIER[1:]),
                                       extra={"continues": f"Carry on after {session['session_id']}'s decision."}))
         if session.get("state") == "PAUSED" and session.get("pause_reason") == "budget":
-            shown = session.get("budget_shown") or {}
-            current = int(float((session.get("budget") or {}).get("total_tokens", {}).get("limit") or shown.get("limit") or 0))
+            limit = _paused_limit(session)
             decisions.append(Decision("research.budget", session["session_id"],
                                       f"{session['session_id']} paused at a limit: raise it and continue, or leave it paused",
                                       detail=chat_cards.paused_text(session),
                                       answers=(Answer("raise", "Raise the limit and continue"), Answer("no", "Leave it paused")),
-                                      extra={"continues": f"Continue {session['session_id']}.", "fields": ["limit"],
-                                             "limit": {"current": current, "suggested": current * 2}}))
+                                      extra={"continues": f"Continue {session['session_id']}.", "fields": ["limit"], "limit": limit}))
     for key, document in (state.get("documents") or {}).items():
         review, summary = document.get("review") or {}, document.get("status")
         if review.get("status") == "OPEN" and summary not in ("APPROVED",):
@@ -316,7 +367,12 @@ def _apply(connection: sqlite3.Connection, info: WorkspaceInfo, kind: str, subje
         question = brief.ask(connection, subject)
         if question is None:
             raise _error("The plan is no longer waiting.", subject)
-        label = {"start": "Start research", "weights": "Use equal weights", "change": "Change the plan"}[answer]
+        proposed = (brief.current(connection, subject) or {}).get("comparison")
+        if answer == "weights" and proposed:  # agree with the comparison's weights shared equally: one decision
+            agreed = brief.agree_with_equal_weights(connection, subject, actor=f"human:{reviewer}", source="CHAT",
+                                                    expected_revision=int(now["revision"]))
+            return {"agreed": True, "weights": "equal", "research": agreed}
+        label = {"start": "Start research", "weights": "Change the brief", "change": "Change the brief"}[answer]
         recorded = brief.answer(connection, question["questions"], [[label]], actor=f"human:{reviewer}")
         return {"recorded_brief": recorded}
     if kind == "research.dossier":
@@ -331,13 +387,19 @@ def _apply(connection: sqlite3.Connection, info: WorkspaceInfo, kind: str, subje
 
         if answer == "no":
             return {"left": "paused"}
+        limit = (now.get("limit") or {}) if isinstance(now.get("limit"), dict) else {}
+        name = str(limit.get("name") or "max_total_tokens")
         try:
-            given = int(str((fields or {}).get("limit") or ""))
+            given = float(str((fields or {}).get("limit") or ""))
         except ValueError:
-            given = 0
+            given = 0.0
         if given <= 0:
-            raise _error("Give the new token limit in the form's number field (limit).", code=ErrorCode.VALIDATION_FAILED)
-        sessions.extend_budget(connection, subject, {"max_total_tokens": given}, reviewer)
+            raise _error(f"Give the new {limit.get('label') or 'token'} limit in the form's number field.", code=ErrorCode.VALIDATION_FAILED)
+        if given <= float(limit.get("current") or 0):
+            raise _error(f"The new {limit.get('label') or 'token'} limit must be higher than now ({limit.get('current')}).",
+                         code=ErrorCode.VALIDATION_FAILED, recovery=f"Try {limit.get('suggested')}.")
+        value: int | float = given if limit.get("decimal") else int(given)
+        sessions.extend_budget(connection, subject, {name: value}, reviewer)
         return {"research": sessions.continue_session(connection, subject, reviewer)}
 
     raise _error("That kind of decision is not recorded from the chat yet.", kind, code=ErrorCode.VALIDATION_FAILED)

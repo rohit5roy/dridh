@@ -22,12 +22,13 @@ export interface PendingDecision {
   readonly sha256?: string
   readonly continues?: string    // what the Coordinator should do after an affirmative answer
   readonly fields?: readonly string[]  // extra inputs this decision asks for (research.budget: "limit")
+  readonly report?: { readonly exists: boolean; readonly revision?: number | null }  // a dossier decision: is its readable report written?
   readonly detail?: string       // what is being decided, written by Dridh from its records (paragraphs and bullets)
-  readonly limit?: { readonly current: number; readonly suggested: number }  // research.budget: where the limit is, and a next one
+  readonly limit?: { readonly name?: string; readonly label?: string; readonly current: number; readonly suggested: number; readonly decimal?: boolean }  // research.budget: which limit, where it is, and a next one
 }
 
 /** Answers that show something and decide nothing: the plugin answers them with a card, then posts the decision again. */
-export const SHOW_ANSWERS: readonly string[] = ["show-plan", "next-section", "show-sources"]
+export const SHOW_ANSWERS: readonly string[] = ["show-plan", "next-section", "show-sources", "write-report"]
 
 /** The answers that need a reason: Python refuses an empty one for these, and the form shows the field only for them. */
 export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes"]
@@ -87,10 +88,11 @@ export function followupFields(kind: Followup, decision: PendingDecision, answer
     return [{ key: "reason", type: "string", title: `${ask} (a reason is needed)`, required: true }]
   }
   if (kind === "limit") {
-    const { current = 0, suggested = 0 } = decision.limit ?? {}
-    return [{ key: "limit", type: "integer", title: current
-        ? `New token limit (now ${current.toLocaleString("en-US")}; it must be higher, for example ${suggested.toLocaleString("en-US")})`
-        : "New token limit", minimum: current + 1, ...(suggested ? { default: suggested } : {}), required: true }]
+    const { label = "token", current = 0, suggested = 0, decimal = false } = decision.limit ?? {}
+    const say = (value: number) => value.toLocaleString("en-US")
+    return [{ key: "limit", type: decimal ? "number" : "integer", title: current
+        ? `New ${label} limit (now ${say(current)}; must be higher, e.g. ${say(suggested)})`
+        : `New ${label} limit`, minimum: decimal ? current + 0.01 : current + 1, ...(suggested ? { default: suggested } : {}), required: true }]
   }
   return [{ key: "name", type: "string", title: "Your name", required: true }]
 }
@@ -209,4 +211,14 @@ export function settledAnswer(detail: Parameters<typeof decisionFrom>[0], decisi
   if (!chosen) return null
   const kind = followupFor(decision, chosen)
   return kind ? { step: "followup", kind, answer: chosen } : { step: "record" }
+}
+
+/** The phone notification for a decision that waits: what it is, and its name. Never a key or a setting: it carries only the
+ *  title Dridh wrote for the decision and its subject. */
+export function noticeFor(decision: PendingDecision): { title: string; body: string } {
+  const title = decision.kind === "research.plan" ? "Plan ready"
+    : decision.kind === "research.budget" ? "Research paused"
+    : decision.kind === "research.dossier" ? "Dossier ready"
+    : decision.kind.startsWith("document.") ? "Document waiting" : "Waiting for you"
+  return { title, body: `${decision.subject}: ${decision.title}` }
 }

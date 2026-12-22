@@ -126,7 +126,21 @@ def seed_project(project: Path, env: dict[str, str]) -> None:
 BRIEF = {"title": "Job queues for a small service", "restated": "Which job queue libraries suit a small Python service?",
          "questions": ["Which libraries are maintained?", "Which fit Python and AWS?"],
          "scope": {"in": ["app"], "out": ["mobile"]}, "sources": [{"kind": "web", "why": "the libraries' own docs"}],
-         "deliverables": ["a shortlist with reasons"], "method": "Read the docs and compare."}
+         "deliverables": ["a shortlist with reasons"], "method": "Read the docs and compare.",
+         # the options, criteria and suggested weights are proposed with the brief: one decision, not two
+         "comparison": {
+             "options": [{"id": "library-a", "label": "Library A", "kind": "buy"}, {"id": "library-b", "label": "Library B", "kind": "buy"},
+                         {"id": "build", "label": "Build in house", "kind": "build"}],
+             "criteria": [
+                 {"id": "maintenance", "label": "Maintenance", "kind": "categorical", "direction": "higher",
+                  "mapping": {"active": "1", "slow": "0.5", "stale": "0"}, "definition": "How actively it is maintained",
+                  "evidence": "release history"},
+                 {"id": "fit", "label": "Fit", "kind": "categorical", "direction": "higher",
+                  "mapping": {"native": "1", "adapter": "0.5", "none": "0"}, "definition": "Fit with Python and AWS",
+                  "evidence": "product documentation"},
+                 {"id": "latency", "label": "Latency", "kind": "numeric", "direction": "lower", "unit": "s",
+                  "definition": "Scheduling latency", "evidence": "documentation"}],
+             "weights": {"maintenance": "50", "fit": "30", "latency": "20"}}}
 QUESTION = "Which job queue libraries suit a small Python service?"
 
 
@@ -166,6 +180,19 @@ def seed_second_plan(project: Path) -> None:
         sessions.start(connection, info, question="Which job queue libraries run on a small AWS budget?", mode="technology",
                        actor="agent:dridh/coordinator", new=True)
         brief.record(connection, info, "RS-002", {**BRIEF, "title": "Queues on a small AWS budget"}, ACTOR)
+
+
+def seed_plan_for(project: Path, question: str) -> str:
+    """Another research session whose brief, with its comparison, waits for the person."""
+    from dridh.research import brief, sessions
+    from dridh.state.store import StateStore
+    from dridh.workspace.layout import open_workspace
+
+    info = open_workspace(project)
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        sid = sessions.start(connection, info, question=question, mode="technology", actor="agent:dridh/coordinator", new=True)["session_id"]
+        brief.record(connection, info, sid, {**BRIEF, "title": "Queues, with equal weights", "restated": question}, ACTOR)
+    return sid
 
 
 def change_plan(project: Path, session: str) -> None:
@@ -271,7 +298,8 @@ def main() -> int:
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
                XDG_STATE_HOME=str(home / ".local/state"), XDG_CACHE_HOME=str(home / ".cache"), OPENCODE_CONFIG_DIR=str(config),
                OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_AUTOUPDATE="1", OPENCODE_SERVER_PASSWORD=PASSWORD,
-               DRIDH_SEARXNG="off", DRIDH_RESEARCH_BRIEF="wait", DRIDH_BIN=str(dridh), NO_COLOR="1", LANG="C.UTF-8")
+               DRIDH_SEARXNG="off", DRIDH_RESEARCH_BRIEF="wait", DRIDH_BIN=str(dridh), NO_COLOR="1", LANG="C.UTF-8",
+               DRIDH_PUSH_LOG=str(out / "push.jsonl"), DRIDH_REPORT_POLL_MS="2000")
     env["PATH"] = f"{dridh.parent}:{env.get('PATH', '')}"
     processes: list[subprocess.Popen] = []
     code = 1
@@ -340,13 +368,17 @@ def main() -> int:
              f"fields {list(fields)}; the name is asked the first time", session)
         said = fields["answer"].get("description", "")
         step("1a2-plan-says-what-is-approved", all(part in said for part in ("Which job queue libraries suit a small Python service?",
-             "Which libraries are maintained?", "Scope: in app; out mobile", "Sources:", "Budget:"))
+             "Which libraries are maintained?", "In scope: app", "Out of scope: mobile", "Sources:", "Budget:",
+             "Compares: Library A, Library B, Build in house", "Weights (suggested): Maintenance 50, Fit 30, Latency 20"))
              and [o["value"] for o in fields["answer"]["options"]][-1] == "show-plan",
              "the form shows the question, sub-questions, scope in and out, sources and budget, and offers the whole plan", session)
         server.reply(session, plan["id"], {"answer": ["start"], "name": "Rohit Roy"})
         agreed = wait_until(lambda: database(project).execute(
             "SELECT 1 FROM approval_form_use WHERE form_id=?", (plan["id"],)).fetchone(), 60)
         step("1b-plan-recorded", bool(agreed), "the answer was recorded once, under the name typed", session)
+        confirmed = database(project).execute("SELECT confirmed_by, comparison_sha256 FROM research_confirmation WHERE session_id='RS-001'").fetchone()
+        step("1b2-one-decision-confirms-the-comparison", confirmed is not None and confirmed[0] == "human:Rohit Roy",
+             "agreeing the plan also confirmed the comparison shown with it: one stop, not two", session)
         wake = wait_until(lambda: "you answered" in messages(server, session)[0], 60)
         step("1c-wake-line", bool(wake), 'Dridh says in the chat: you answered "Start research with this plan" ... continuing', session)
 
@@ -447,12 +479,13 @@ def main() -> int:
         fields = server.form(approve_chat, approval["id"])["fields"]
         step("4a-decision-form-is-the-choice-alone", [f["key"] for f in fields] == ["answer"]
              and [o["value"] for o in fields[0]["options"]] == ["approve", "next-section", "show-sources", "request-changes", "reject", "change-name"]
-             and "Revision 1" in fields[0]["description"] and "question answered" in fields[0]["description"],
+             and fields[0]["description"].index("Answer:") < fields[0]["description"].index("Top findings:") < fields[0]["description"].index("Revision 1")
+             and "(F-001; EV-001)" in fields[0]["description"] and "question answered" in fields[0]["description"],
              "summary, Approve, Show next section, Show sources, Request changes, Reject, Change my name", approve_chat)
 
         def reopen(kind: str, label: str, answer: str) -> dict:
             """Answer with a show: a card appears, then the same decision is posted again (a new form of the same revision)."""
-            nonlocal approval
+            nonlocal approval, approve_chat
             server.reply(approve_chat, approval["id"], {"answer": [answer]})
             shown = wait_until(lambda: [f for f in server.forms(approve_chat) if f["metadata"].get("kind") == kind], 60)
             card_form = server.form(approve_chat, shown[0]["id"]) if shown else {}
@@ -464,7 +497,7 @@ def main() -> int:
             fresh_decision = wait_until(lambda: waiting(approve_sid, not_ids=(approval["id"],)), 60)
             if not fresh_decision:
                 raise Failed(f"{label}: the decision was not posted again")
-            approval = fresh_decision[0][1]
+            approve_chat, approval = fresh_decision[0]  # the form may be posted to another chat of the project
             return card_form
 
         section = reopen("card.dossier-section", "4c-next-section-card", "next-section")
@@ -507,7 +540,9 @@ def main() -> int:
         said = server.form(renamed[0][0], renamed[0][1]["id"])["fields"][0].get("description") if renamed else None
         step("5b-change-my-name", bool(renamed) and str(said).endswith("Deciding as R. Roy.")
              and database(project).execute("SELECT count(*) FROM human_decision").fetchone()[0] == before,
-             f"no decision recorded; the next form says: {said}", renamed[0][0] if renamed else rename[0][0])
+             f"no decision recorded; the next form says: {said} | forms: " + str([
+                 (c[-4:], f["id"][-4:], f["metadata"].get("subject"), f["metadata"].get("followup"))
+                 for c in chats for f in server.forms(c)]) + f" | first {rename[0][1]['id'][-4:]}", renamed[0][0] if renamed else rename[0][0])
 
         # 5c · an agent cannot answer a form: the Coordinator's own call to approval.record is refused, and nothing is recorded
         attempt = {"kind": "research.plan", "subject": "RS-002", "answer": "start", "reviewer": "Mallory", "form_id": "frm_by_an_agent"}
@@ -538,6 +573,22 @@ def main() -> int:
         if decisions_card:
             server.reply(other_chat, decisions_card["id"], {"answer": ["ok"]})
 
+        # 5f · Use equal weights: one decision agrees the plan and confirms the comparison with the weights shared equally
+        equal_sid = seed_plan_for(project, "Which job queue libraries have an official Python client?")
+        turn("A turn ends")
+        equal_form = wait_until(lambda: waiting(equal_sid), PROMPT_TIMEOUT)
+        equal_chat, equal_plan = equal_form[0]
+        equal_options = [o["value"] for o in server.form(equal_chat, equal_plan["id"])["fields"][0]["options"]]
+        server.reply(equal_chat, equal_plan["id"], {"answer": ["weights"]})
+        equal_row = wait_until(lambda: database(project).execute(
+            "SELECT p.plan_json, c.confirmed_by FROM research_confirmation c JOIN research_plan p ON p.session_id=c.session_id AND p.revision=c.plan_revision "
+            "WHERE c.session_id=?", (equal_sid,)).fetchone(), 60)
+        weights = json.loads(equal_row[0])["comparison"]["weights"] if equal_row else {}
+        equal_state = database(project).execute("SELECT state FROM research_session WHERE id=?", (equal_sid,)).fetchone()[0]
+        step("5f-equal-weights-in-one-decision", "weights" in equal_options and weights == {"maintenance": "33.33", "fit": "33.33", "latency": "33.34"}
+             and equal_row[1] == "human:R. Roy" and equal_state == "OPEN",  # the name was changed in 5b
+             f"the plan is agreed and the comparison confirmed with equal weights {weights}", equal_chat)
+
         # 6 · one form per decision, whichever session is open
         everywhere = [f["metadata"].get("subject") for chat in chats for f in server.forms(chat)]
         step("6-no-duplicate-forms", len(everywhere) == len(set(everywhere)), f"waiting forms by subject: {everywhere}", session)
@@ -545,7 +596,7 @@ def main() -> int:
         # 7 · the guards
         records = database(project).execute("SELECT * FROM human_decision ORDER BY rowid").fetchall()
         used = database(project).execute("SELECT form_id, kind, subject, answer, reviewer FROM approval_form_use").fetchall()
-        step("7-every-decision-recorded", len(used) >= 4 and all(r["reviewer"] == "Rohit Roy" for r in used),
+        step("7-every-decision-recorded", len(used) >= 5 and all(r["reviewer"] in ("Rohit Roy", "R. Roy") for r in used),
              f"{len(used)} decisions from forms, each with its form id and the person; {len(records)} human decisions", session)
         for record in records:
             step("7a-decision-has-person-revision-hash-channel", bool(record["actor_name"] and record["revision_id"] and record["content_sha256"] and record["source"]),

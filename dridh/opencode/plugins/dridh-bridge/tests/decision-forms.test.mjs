@@ -167,17 +167,34 @@ test("the form says what is being decided: Dridh's own summary, then who is deci
   serverAccepts(forms.formFields(detailed, "Rohit Roy", "note"))
 })
 
-test("raising a limit shows where it is, suggests a next one and refuses one that is not higher", () => {
-  const paused = { ...budget, limit: { current: 4000000, suggested: 8000000 } }
-  const fields = forms.followupFields("limit", paused, "raise")
+test("raising a limit shows where it is, suggests a next one and refuses one that is not higher: tokens, cost or time", () => {
+  const tokens = { ...budget, limit: { name: "max_total_tokens", label: "token", current: 4000000, suggested: 8000000 } }
+  const fields = forms.followupFields("limit", tokens, "raise")
   serverAccepts(fields)
-  assert.match(fields[0].title, /now 4,000,000.*higher.*8,000,000/)
+  assert.equal(fields[0].title, "New token limit (now 4,000,000; must be higher, e.g. 8,000,000)")
+  assert.equal(fields[0].type, "integer")
   assert.equal(fields[0].minimum, 4000001)  // the server refuses 4,000,000 and below
   assert.equal(fields[0].default, 8000000)
+  const cost = { ...budget, limit: { name: "max_model_cost_usd", label: "cost in USD", current: 5, suggested: 10, decimal: true } }
+  const money = forms.followupFields("limit", cost, "raise")
+  serverAccepts(money)
+  assert.equal(money[0].type, "number")
+  assert.equal(money[0].title, "New cost in USD limit (now 5; must be higher, e.g. 10)")
+  assert.equal(money[0].minimum, 5.01)
+  const time = { ...budget, limit: { name: "max_duration_minutes", label: "time in minutes", current: 120, suggested: 240 } }
+  assert.equal(forms.followupFields("limit", time, "raise")[0].title, "New time in minutes limit (now 120; must be higher, e.g. 240)")
 })
 
 test("the answers that only show a card are followed by a card, never recorded", () => {
   for (const answer of forms.SHOW_ANSWERS) assert.equal(forms.followupFor({ ...dossier, answers: [...dossier.answers] }, answer), "show")
   const detail = { id: "frm_s", metadata: forms.formMetadata(dossier), state: { status: "answered", answer: { answer: ["next-section"] } } }
   assert.deepEqual(forms.settledAnswer(detail, dossier), { step: "followup", kind: "show", answer: "next-section" })
+})
+
+test("a phone notification says what waits and its name: plan ready, research paused, dossier ready, document waiting", () => {
+  assert.deepEqual(forms.noticeFor(decision), { title: "Plan ready", body: "RS-900: The research plan" })
+  assert.equal(forms.noticeFor(budget).title, "Research paused")
+  assert.equal(forms.noticeFor(dossier).title, "Dossier ready")
+  assert.equal(forms.noticeFor({ ...decision, kind: "document.use_cases", subject: "docs/use-cases.md", title: "The use cases are waiting for you" }).title, "Document waiting")
+  for (const item of [decision, budget, dossier]) assert.doesNotMatch(JSON.stringify(forms.noticeFor(item)), /key|token|password|secret/i)
 })

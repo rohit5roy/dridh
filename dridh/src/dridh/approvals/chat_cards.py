@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+HARD_BREAK = "  \n"  # a line break inside a paragraph (a single newline is joined by the app)
 SUMMARY_CHARS = 900  # a form's summary: what fits a phone screen with the choices under it
 
 
@@ -65,14 +66,24 @@ def plan_texts(session: dict[str, Any], comparison_text: str = "") -> tuple[str,
     # The app shows about five short paragraphs of a form's text before it cuts it, so the summary is one line per fact:
     # the questions, the scope, the sources, the budget. The full plan has everything.
     if questions:
-        short.append("Questions: " + "; ".join(questions[:2]) + (f" (+{len(questions) - 2} more)" if len(questions) > 2 else ""))
+        short.append(_bullets(questions, 3))  # right under the heading: a label would cost a line of the screen
         full.append("Questions:\n" + _bullets(questions, 99))
     ins, outs = [str(v) for v in scope.get("in") or []], [str(v) for v in scope.get("out") or []]
-    if ins or outs:
-        short.append("Scope: " + "; ".join(part for part in (("in " + ", ".join(ins[:3])) if ins else "", ("out " + ", ".join(outs[:3])) if outs else "") if part))
+    scope_lines = [f"{label}: {', '.join(values[:3])}" for label, values in (("In scope", ins), ("Out of scope", outs)) if values]
+    if scope_lines:
+        short.append(HARD_BREAK.join(scope_lines))  # two lines, one paragraph
     for label, values in (("In scope", ins), ("Out of scope", outs)):
         if values:
             full.append(f"{label}:\n" + _bullets(values, 99))
+    comparison = brief.get("comparison") or {}
+    if comparison:
+        options = ", ".join(str(o.get("label") or o.get("id")) for o in comparison.get("options") or [])
+        weights = comparison.get("weights") or {}
+        names = {c.get("id"): str(c.get("label") or c.get("definition") or c.get("id")) for c in comparison.get("criteria") or []}
+        weighed = ", ".join(f"{_cut(names.get(c.get('id'), c.get('id')), 22)} {_number(weights[c.get('id')])}" for c in comparison.get("criteria") or [] if c.get("id") in weights)
+        short.append(HARD_BREAK.join([f"Compares: {options}", f"Weights (suggested): {weighed}"]))
+        if comparison_text:
+            full.append("Comparison:\n" + comparison_text)
     if sources:
         short.append("Sources: " + "; ".join(sources[:2]) + (f" (+{len(sources) - 2} more)" if len(sources) > 2 else ""))
         full.append("Sources:\n" + _bullets(sources, 99))
@@ -85,10 +96,6 @@ def plan_texts(session: dict[str, Any], comparison_text: str = "") -> tuple[str,
     if budget_line:
         short.append(f"Budget: {budget_line}")
         full.append(f"Budget: {budget_line}")
-    if comparison_text:
-        first = comparison_text.split("\n")[0]
-        short.append(first[:160])
-        full.append("Comparison:\n" + comparison_text)
     summary = "\n\n".join(short)
     if len(summary) > SUMMARY_CHARS:
         summary = summary[: SUMMARY_CHARS - 1].rsplit("\n", 1)[0] + "\n…"
@@ -115,19 +122,41 @@ def paused_text(session: dict[str, Any]) -> str:
     return "\n\n".join(lines)
 
 
-def dossier_summary(session: dict[str, Any]) -> str:
-    """What the dossier in review says about itself, from Dridh's counts: findings, how they were checked, validation, progress."""
+_RANK = {"VERIFIED": 0, "CORROBORATED": 1, "INFERRED": 2, "CONTESTED": 3, "UNVERIFIED": 4}
+
+
+def _cut(text: str, limit: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None) -> str:
+    """What the dossier in review says, in the order a decision needs it: the answer, the top findings with the sources they
+    cite, then the counts (how they were checked, validation, progress), from Dridh's own records."""
     counts = session.get("counts") or {}
     review = session.get("review") or {}
     dossier = session.get("dossier") or {}
+    body = body or {}
+    sections = body.get("sections") or {}
     lines = [f"**{session['session_id']}: {session.get('question') or 'research'}**"]
-    lines.append(f"Revision {dossier.get('revision')}, {_n(counts.get('findings', 0), 'finding')} ({counts.get('verified', 0)} verified, "
-                 f"{counts.get('corroborated', 0)} corroborated, {counts.get('contested', 0)} contested)")
+    conclusion = sections.get("conclusions") or sections.get("recommendation")
+    answer = "; ".join(str(c) for c in conclusion[:2]) if isinstance(conclusion, list) else str(conclusion or "")
+    lines.append(f"Answer: {_cut(answer, 220)}" if answer else "Answer: the dossier writes no conclusion yet.")
+    findings = sorted((f for f in body.get("findings") or [] if not f.get("withdrawn")),
+                      key=lambda f: (_RANK.get(str(f.get("classification")), 9), str(f.get("finding_id"))))
+    if findings:
+        shown = []
+        for finding in findings[:3]:
+            sources = ", ".join(sorted({str(e.get("evidence_id")) for e in finding.get("evidence") or []})) or "no source"
+            shown.append(f"{_cut(finding.get('claim', ''), 110)} ({finding.get('finding_id')}; {sources})")
+        lines.append("Top findings:\n" + _bullets(shown, 3) + (f"\n- and {len(findings) - 3} more" if len(findings) > 3 else ""))
+    checked = (f"Revision {dossier.get('revision')}: {_n(counts.get('findings', 0), 'finding')}, {counts.get('verified', 0)} verified, "
+               f"{counts.get('corroborated', 0)} corroborated, {counts.get('contested', 0)} contested")
     if counts.get("validation"):
-        lines.append(f"Validation: {counts['validation']}")
-    answered = counts.get("questions", 0) - counts.get("open_questions", 0)
+        checked += f"; validation {counts['validation']}"
+    lines.append(checked)
     if counts.get("questions"):
-        lines.append(f"{answered} of {_n(counts['questions'], 'question')} answered")
+        lines.append(f"{counts['questions'] - counts.get('open_questions', 0)} of {_n(counts['questions'], 'question')} answered")
     if review.get("headline"):
         lines.append(f"Jev's review (advice only): {review['headline']}")
     return "\n\n".join(lines)

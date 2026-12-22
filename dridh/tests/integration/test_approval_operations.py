@@ -90,7 +90,7 @@ def test_the_plugin_and_the_coordinator_may_read_what_waits_but_no_other_agent(p
     listed = ok(call(project, "approval.pending"))
     plan = next((item for item in listed["decisions"] if item["kind"] == "research.plan"), None)
     assert plan is not None, listed
-    assert [answer["value"] for answer in plan["answers"]] == ["start", "weights", "change", "show-plan"]  # and one that only shows the whole plan
+    assert [answer["value"] for answer in plan["answers"]] == ["start", "change", "show-plan"]  # equal weights only when the plan proposes weights
     assert plan["continues"] == "Continue RS-001."
     assert ok(call(project, "approval.pending", agent=COORDINATOR))["decisions"]
     # the Researcher is refused even earlier: it may use research operations only
@@ -406,7 +406,7 @@ def test_the_plan_form_says_what_is_being_approved(project) -> None:
     text = plan["detail"]
     assert "Which job queue libraries suit a small Python service?" in text
     assert "Which libraries are maintained?" in text                      # the sub-questions
-    assert "Scope: in app; out mobile" in text                            # scope in and out
+    assert "In scope: app  \nOut of scope: mobile" in text                            # scope in and out
     assert "Sources:" in text and "Budget: 4M tokens" in text                       # the sources and the budget
     assert len(text) <= 900
     full = ok(call(project, "approval.card", {"which": "plan", "subject": "RS-001"}))
@@ -428,12 +428,15 @@ def test_the_paused_card_names_the_limit_what_was_used_and_how_far_it_got(projec
     paused = next(d for d in ok(call(project, "approval.pending", {}, source="plugin"))["decisions"] if d["kind"] == "research.budget")
     assert f"{limit:,} of {limit:,}" in paused["detail"] and "Tokens" in paused["detail"]
     assert "Progress:" in paused["detail"]
-    assert paused["limit"] == {"current": limit, "suggested": limit * 2}
+    assert paused["limit"] == {"name": "max_total_tokens", "label": "token", "current": limit, "suggested": limit * 2, "decimal": False}
 
 
 def test_the_dossier_form_summarises_and_opens_sections_and_sources(project, monkeypatch: pytest.MonkeyPatch) -> None:
     waiting = _dossier_decision(project, monkeypatch)
-    assert "Revision 1" in waiting["detail"] and "1 finding (" in waiting["detail"] and "1 of 1 question answered" in waiting["detail"]
+    text = waiting["detail"]
+    assert text.index("Answer:") < text.index("Top findings:") < text.index("Revision 1")  # the answer, the findings, then the counts
+    assert "(F-001; EV-001)" in text and "1 verified, 0 corroborated, 0 contested; validation passing" in text
+    assert "1 of 1 question answered" in text
     first = ok(call(project, "approval.card", {"which": "dossier-section", "subject": waiting["subject"], "index": 0}))
     assert first["more"] is True and "(1 of" in first["title"]
     last = ok(call(project, "approval.card", {"which": "dossier-section", "subject": waiting["subject"], "index": 99}))
@@ -464,3 +467,120 @@ def test_a_new_limit_must_be_higher(project, monkeypatch: pytest.MonkeyPatch) ->
         assert not refused["ok"], given
     assert ok(form(project, {"kind": "research.budget", "subject": sid, "answer": "raise", "reviewer": "Rohit Roy", "limit": limit * 2},
                    form_id="frm_higher"))["recorded"] is True
+
+
+def test_the_plan_card_shows_the_proposed_comparison_one_line_per_fact(project) -> None:
+    comparison = {"options": [{"id": "a", "label": "Library A", "kind": "buy"}, {"id": "b", "label": "Library B", "kind": "buy"}],
+                  "criteria": [{"id": "fit", "label": "Fit", "kind": "categorical", "direction": "higher", "mapping": {"yes": "1", "no": "0"},
+                                "definition": "Fit with Python", "evidence": "documentation"}],
+                  "weights": {"fit": "100"}}
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        brief.record(connection, project, "RS-001", {**BRIEF, "comparison": comparison}, "agent:dridh/researcher")
+    plan = ok(call(project, "approval.pending", {}, source="plugin"))["decisions"][0]
+    assert "Compares: Library A, Library B  \nWeights (suggested): Fit 100" in plan["detail"]
+    assert "?**\n\n- Which libraries are maintained?\n- Which fit Python and AWS?" in plan["detail"]  # one sub-question per line
+    full = ok(call(project, "approval.card", {"which": "plan", "subject": "RS-001"}))["text"]
+    assert "Comparison:" in full and "Options: Library A, Library B" in full  # the whole table is in the full plan
+
+
+def test_a_cost_or_time_limit_can_be_raised_from_the_form_and_must_be_higher(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    monkeypatch.setenv("DRIDH_RESEARCH_BRIEF", "auto")
+    from dridh.research import sessions as sessions_module
+
+    for kind, field, decimal, usage in (("model_cost", "max_model_cost_usd", True, "cost_usd"), ("operations", "max_operations", False, "operation")):
+        with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+            sid = sessions_module.start(connection, project, question=f"Which job queues have a hosted free tier? {kind}", mode="technology",
+                                        actor="agent:dridh/coordinator", new=True)["session_id"]
+            budget = json.loads(sessions_module.get(connection, sid)["budget_json"])
+            current = budget[field]
+            # the stopped limit is the one nearest to its limit: make it this one
+            connection.execute("UPDATE research_session SET budget_json=? WHERE id=?", (json.dumps({**budget, field: 1}), sid))
+            sessions_module.record_usage(connection, sid, usage, 1)
+            sessions_module.pause(connection, sid, "budget", "dridh:test")
+        paused = next(d for d in ok(call(project, "approval.pending", {}, source="plugin"))["decisions"]
+                      if d["kind"] == "research.budget" and d["subject"] == sid)
+        assert paused["limit"]["name"] == field and paused["limit"]["decimal"] is decimal, paused["limit"]
+        assert paused["limit"]["current"] == 1 and paused["limit"]["suggested"] == 2
+        for bad in (1, 0.5):
+            assert not form(project, {"kind": "research.budget", "subject": sid, "answer": "raise", "reviewer": "Rohit Roy", "limit": bad},
+                            form_id=f"frm_{field}_{bad}")["ok"]
+        assert ok(form(project, {"kind": "research.budget", "subject": sid, "answer": "raise", "reviewer": "Rohit Roy", "limit": 2},
+                       form_id=f"frm_{field}_ok"))["recorded"] is True
+        with StateStore(project.state_db, project.workspace_id) as store:
+            assert json.loads(sessions_module.get(store.read(), sid)["budget_json"])[field] == 2
+        assert current  # the session's own limit was set before the test lowered it
+
+
+COMPARISON = {"options": [{"id": "a", "label": "Library A", "kind": "buy"}, {"id": "b", "label": "Library B", "kind": "buy"}],
+              "criteria": [{"id": "fit", "label": "Fit", "kind": "categorical", "direction": "higher", "mapping": {"yes": "1", "no": "0"},
+                            "definition": "Fit with Python", "evidence": "documentation"},
+                           {"id": "age", "label": "Age", "kind": "categorical", "direction": "higher", "mapping": {"old": "1", "new": "0"},
+                            "definition": "How long it has existed", "evidence": "release history"},
+                           {"id": "size", "label": "Size", "kind": "categorical", "direction": "lower", "mapping": {"big": "0", "small": "1"},
+                            "definition": "Footprint", "evidence": "documentation"}],
+              "weights": {"fit": "60", "age": "25", "size": "15"}}
+
+
+def _plan_with_comparison(project) -> dict:
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        brief.record(connection, project, "RS-001", {**BRIEF, "comparison": COMPARISON}, "agent:dridh/researcher")
+    return ok(call(project, "approval.pending", {}, source="plugin"))["decisions"][0]
+
+
+def _confirmation(project) -> tuple | None:
+    with StateStore(project.state_db, project.workspace_id) as store:
+        row = store.read().execute("SELECT plan_revision, comparison_sha256, confirmed_by FROM research_confirmation WHERE session_id='RS-001'").fetchone()
+        plan = sessions.current_plan(store.read(), "RS-001")
+    return None if row is None else (row["confirmed_by"], row["plan_revision"] == plan["revision"], plan["comparison"]["weights"])
+
+
+def test_one_decision_agrees_the_brief_and_confirms_the_comparison_proposed_with_it(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    plan = _plan_with_comparison(project)
+    assert _confirmation(project) is None                                # proposed, not yet confirmed
+    ok(form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"], "sha256": plan["sha256"],
+                      "answer": "start", "reviewer": "Rohit Roy"}, form_id="frm_start"))
+    by, current_revision, weights = _confirmation(project)
+    assert by == "human:Rohit Roy" and current_revision and weights == {"age": "25", "fit": "60", "size": "15"}  # exactly what was shown
+    with StateStore(project.state_db, project.workspace_id) as store:
+        assert sessions.get(store.read(), "RS-001")["state"] == "OPEN"
+
+
+def test_use_equal_weights_agrees_and_confirms_equal_weights_in_one_decision(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    plan = _plan_with_comparison(project)
+    ok(form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"], "sha256": plan["sha256"],
+                      "answer": "weights", "reviewer": "Rohit Roy"}, form_id="frm_equal"))
+    by, current_revision, weights = _confirmation(project)
+    assert by == "human:Rohit Roy" and current_revision
+    assert weights == {"fit": "33.33", "age": "33.33", "size": "33.34"} and sum(float(w) for w in weights.values()) == 100
+    with StateStore(project.state_db, project.workspace_id) as store:
+        assert sessions.get(store.read(), "RS-001")["state"] == "OPEN"
+
+
+def test_equal_weights_always_sum_to_one_hundred() -> None:
+    for count in range(1, 12):
+        criteria = [{"id": f"c{i}"} for i in range(count)]
+        weights = brief.equal_weights({"criteria": criteria})
+        from decimal import Decimal
+
+        assert sum(Decimal(w) for w in weights.values()) == 100 and len(weights) == count
+
+
+def test_a_brief_agreed_automatically_also_confirms_its_comparison(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DRIDH_RESEARCH_BRIEF", "auto")
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        brief.record(connection, project, "RS-001", {**BRIEF, "comparison": COMPARISON}, "agent:dridh/researcher")
+    by, current_revision, _ = _confirmation(project)
+    assert by == "dridh:auto" and current_revision
+
+
+def test_without_a_comparison_there_are_no_weights_to_share(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    plan = ok(call(project, "approval.pending", {}, source="plugin"))["decisions"][0]
+    assert "weights" not in [a["value"] for a in plan["answers"]]
+    assert not form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"], "sha256": plan["sha256"],
+                              "answer": "weights", "reviewer": "Rohit Roy"}, form_id="frm_w")["ok"]
+    with StateStore(project.state_db, project.workspace_id) as store:
+        assert sessions.get(store.read(), "RS-001")["state"] == "BRIEFING"  # nothing was agreed
