@@ -139,7 +139,7 @@ def define(connection: sqlite3.Connection, session_id: str, definition: dict[str
     recorded = sessions.record_plan(connection, session_id, {**base, "comparison": comparison}, actor)
     digest = comparison_hash(comparison)
     return {**recorded, "comparison_sha256": digest, "confirmed": False,
-            "next": f"The person confirms it with `dridh research confirm {session_id}` before anything is scored."}
+            "next": "The person confirms it on the form in their chat before anything is scored (it appears by itself; /dridh-decisions lists what waits)."}
 
 
 def current(connection: sqlite3.Connection, session_id: str) -> tuple[dict[str, Any], int, str]:

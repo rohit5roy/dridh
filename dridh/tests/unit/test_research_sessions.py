@@ -954,7 +954,7 @@ def test_resume_refuses_while_a_limit_is_reached_and_names_used_of_allowed(proje
             sessions.resume(connection, "RS-001", "cli:person")
         assert raised.value.code is ErrorCode.BUDGET_EXCEEDED
         assert any("tokens 2,000 of 1,000" in detail for detail in raised.value.details), raised.value.details
-        assert "dridh research budget" in (raised.value.recovery or "")
+        assert "form in your chat" in (raised.value.recovery or "")
         # raising the limit is the way out, then resume works - and never lowered
         with pytest.raises(DridhError):
             sessions.extend_budget(connection, "RS-001", {"max_total_tokens": 500}, "cli:person")

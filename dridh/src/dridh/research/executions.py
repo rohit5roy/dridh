@@ -277,7 +277,7 @@ def on_operation(connection: sqlite3.Connection, *, session_id: str, opencode_se
 
     raise RecordedRefusal(ErrorCode.INVALID_TRANSITION, "The Researcher's earlier turn ended without a recorded outcome, so "
                      "the session is paused and this operation was refused.", details=(why,),
-                     recovery="The person resumes it with `dridh research resume`; nothing was written.")
+                     recovery="The person resumes it from the research card in their chat (/dridh-research), or with the panel's Resume; nothing was written.")
 
 
 def reconcile(connection: sqlite3.Connection, *, opencode_session_id: str, idle: dict[str, Any] | None,

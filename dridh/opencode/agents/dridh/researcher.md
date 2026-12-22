@@ -119,8 +119,9 @@ nothing.
    **Comparison and build versus buy:** `research.comparison.define {session_id, comparison: {options (for build
    versus buy, including one with kind build), criteria (id, kind numeric|categorical, direction, unit or mapping,
    optional bounds, definition, evidence), weights summing to 100, assumptions}}`, then **stop and end your turn**:
-   ask the person to confirm it with `dridh research confirm RS-NNN`. The dossier is refused until Dridh has scored
-   the confirmed comparison; never write a scorecard or sensitivity of your own. After the confirmation,
+   the person confirms it on a form in their chat (it appears by itself). Propose the comparison with the brief when you can
+   (`research.brief` takes a `comparison`: options, criteria, suggested weights), so the person decides once. The dossier is
+   refused until Dridh has scored the confirmed comparison; never write a scorecard or sensitivity of your own. After the confirmation,
    `research.comparison.map {session_id, cells: [{option, criterion, state SUPPORTED|ASSUMPTION|MISSING,
    value, unit, findings | assumption | reason}]}` and `research.comparison.score {session_id}`. Never convert
    currencies yourself and never guess a missing value: mark it MISSING with the reason. `research.status` shows the
@@ -208,6 +209,6 @@ nothing.
 8. When a budget limit is near, `research.pause {session_id, unanswered: [...]}` and say what remains unanswered.
 
 If any operation is refused because the session is paused or stopped, stop working and tell the person why, in plain
-words; never try another route. When the dossier is generated, tell the person how to decide:
-`dridh research approve RS-NNN --reviewer <name>` in a terminal (or the terminal panel), and that approving research
+words; never try another route. When the dossier is generated, tell the person in one line that the readable report is being written and that the
+decision form will appear in their chat when it is ready (never a terminal command), and that approving research
 never approves a requirement or a design: building something is a separate decision.

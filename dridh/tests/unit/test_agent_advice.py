@@ -1,0 +1,71 @@
+"""What Dridh's agents tell a person to do.
+
+* A decision that has a form in the chat (the plan, a comparison, the dossier, a paused limit) is never answered with a terminal
+  command: the agents and the refusals they relay point to the form (`/dridh-decisions` lists what waits).
+* Every command an agent profile suggests is complete: it runs with `--help` and its exact arguments, so a person who types it
+  gets the command and not an error about a missing word or an option that does not exist.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+import dridh
+from dridh.cli.main import app
+
+ROOT = Path(dridh.__file__).resolve().parents[2]
+AGENTS = sorted((ROOT / "opencode" / "agents").rglob("*.md"))
+COMMAND = re.compile(r"`(dridh [^`]+)`")
+# decisions that are made on a form in the chat: their terminal commands are not advice
+FORMED = re.compile(r"dridh research (approve|reject|request-changes|confirm|budget|agree|continue)\b")
+
+
+def _commands() -> list[tuple[str, str]]:
+    found = []
+    for path in AGENTS:
+        for match in COMMAND.finditer(path.read_text(encoding="utf-8")):
+            found.append((path.name, match.group(1)))
+    return found
+
+
+def _runnable(command: str) -> list[str] | None:
+    """The command's words with its placeholders filled in (RS-NNN → RS-001, <name> → Name, N → 1); None when it names a choice
+    (`a|b`) or an ellipsis, which is not one command."""
+    if "|" in command or "..." in command or "{" in command:
+        return None
+    words = []
+    for word in command.split()[1:]:
+        word = re.sub(r"<[^>]*>", "X", word)
+        word = re.sub(r"\bRS-N+\b", "RS-001", word)
+        word = re.sub(r"\bF-N+\b", "F-001", word)
+        words.append("1" if word == "N" else word.strip('"'))
+    return words
+
+
+def test_no_agent_sends_a_person_to_a_terminal_for_a_decision_that_has_a_form() -> None:
+    offenders = [f"{name}: {command}" for name, command in _commands() if FORMED.search(command)]
+    assert offenders == [], offenders
+    for path in AGENTS:  # and the prose: no 'run it in a terminal' beside these decisions
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"dridh research (approve|reject|confirm)[^.\n]*terminal", text), path.name
+
+
+def test_the_advice_the_runtime_relays_names_the_chat_form_not_a_terminal_command() -> None:
+    from dridh.common.errors import RECOVERY_GUIDANCE, ErrorCode
+    from dridh.research import sessions
+
+    for text in (sessions.BUDGET_ADVICE, sessions.RESEARCHER_PAUSED_NEXT, sessions.NEXT_STEP["budget"]):
+        assert "form in your chat" in text and "dridh research" not in text, text
+    assert "form in your chat" in RECOVERY_GUIDANCE[ErrorCode.BUDGET_EXCEEDED]
+
+
+@pytest.mark.parametrize(("where", "command"), sorted(set(_commands())))
+def test_every_command_an_agent_suggests_runs_with_its_exact_arguments(where: str, command: str) -> None:
+    words = _runnable(command)
+    if words is None:
+        pytest.skip("names a choice, not one command")
+    result = CliRunner().invoke(app, [*words, "--help"])
+    assert result.exit_code == 0, f"{where}: `{command}` -> {result.output[:200]}"

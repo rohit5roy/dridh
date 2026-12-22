@@ -593,7 +593,7 @@ def generate(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, sessio
     dossier = build(connection, workspace, session_id, sections, model=model or json.loads(row["model_json"] or "{}"))
     problems = [p["message"] for p in dossier["validation"]["mechanical"]["problems"]] + _check_sections(row["mode"], sections)
     if (row["mode"] in SCORED_MODES or "comparison" in (dossier["plan"] or {})) and not dossier["sections"].get("scorecard"):
-        problems.append(f"the comparison is not scored: ask the person to confirm it (`dridh research confirm {session_id}`), "
+        problems.append("the comparison is not scored: ask the person to confirm it (the form in their chat; /dridh-decisions lists what waits), "
                         "then record the evidence map and score it (research.comparison.map, research.comparison.score)")
     if problems:
         raise _error("The dossier cannot be generated until mechanical validation passes.", *problems)

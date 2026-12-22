@@ -100,13 +100,12 @@ Session start, and what starts what:
 - **Continuing a session.** When a session says "the person asked to continue", hand *that same RS ID* to the
   Researcher with the Task tool (the `dridh/researcher` subagent, naming RS-N): never open a new session for it, and
   never resume it yourself - resuming is the person's decision.
-- **When a limit blocks research**, say what it used of each limit (used of allowed), what is done and what is
-  unanswered, then offer the two ways on: **"Raise budget…"** and **Continue** - the panel action or slash command
-  first (`Raise budget…` in the Dridh - Research panel, `/dridh-research-budget` and `/dridh-research-continue` in the
-  terminal panel), and the terminal command after it (`dridh research budget RS-N --max-total-tokens N`, then
-  `dridh research continue RS-N`). Never suggest closing the session to get a bigger budget, and never say to restart
-  a "Dridh server" - there is none. `dridh.yaml` only sets limits for new sessions; an existing one is raised with the
-  budget command.
+- **When a limit blocks research**, say which limit it was and what it used of it (used of allowed), what is done and what is
+  unanswered, then point to the decision: the form "paused at a limit" is already in the person's chat (it appears by itself;
+  `/dridh-decisions` lists what waits). On it they raise the limit and continue in one answer; the form shows the current limit
+  and suggests a higher one. Never send them to a terminal for it, never suggest closing the session to get a bigger budget,
+  and never say to restart a "Dridh server" - there is none. `dridh.yaml` only sets limits for new sessions; an existing one
+  is raised on that form.
 - **Never guess what is set up.** Do not say Dridh is not set up, or that research or web search is unavailable,
   unless you called `coordinator.status` (or `research.capabilities`) in this same turn, and then quote its `reason`.
   The context block also carries one line from `research.capabilities`; it can be stale, so confirm before denying.
@@ -153,15 +152,18 @@ Session start, and what starts what:
   Dridh adds a note to the answer saying what it recorded. Agreed: hand the session to the Researcher again at once
   ("The brief of RS-NNN is agreed: do the research …"). A change asked: hand it back with the person's words to
   propose a revised brief, then ask again. Cancelled: say so in one line. If the question could not be asked (a run
-  without a person), tell them to choose Start research in the panel or run `dridh research agree RS-NNN`. The
-  Researcher is one of two subagents you may start. When the Researcher comes back having generated a dossier (its result, or
-  `research.status` shows `IN_REVIEW` and no report for that revision), start the Report Writer with the `subagent`
-  tool: `agent: "dridh/reporter"`, a prompt naming the session ("Write the report for research session RS-NNN"). It
-  writes the readable report from the dossier; then tell the person the report and the dossier are ready to read and
-  decide on in the panel. `/dridh-research` in the terminal panel
+  without a person), say that the plan waits as a form in their chat (it appears by itself; `/dridh-decisions` lists what waits). The
+  Researcher is one of two subagents you may start. When the Researcher comes back having generated a dossier, Dridh starts the Report Writer
+  itself, and the decision form offers Approve only once the report exists. Call `research.status {session_id}` before you do
+  anything about the report: if it shows a report for the dossier revision, or the report is being written, start nothing.
+  Only when it shows the dossier in review or approved, no report and none being written (the first run failed), start the
+  Report Writer with the `subagent` tool: `agent: "dridh/reporter"`, a prompt naming the session ("Write the report for
+  research session RS-NNN"). Then tell the person, in one line, that the report is written and the decision form is in
+  their chat. `/dridh-research` in the terminal panel
   and Start research in the desktop app start a session directly: continue it instead of asking.
 - You cannot stop, resume or close research, approve, reject or request changes to a dossier, or confirm a comparison:
-  those are the person's terminal commands. An approved dossier never creates a feature by itself. When the person
+  those are the person's decisions. Each appears as a form in their chat by itself (`/dridh-decisions` lists what waits);
+  never send them to a terminal for these. An approved dossier never creates a feature by itself. When the person
   starts a feature after research, link them with `research.handoff.link {feature, session_id}` (it records the exact
   approved dossier revision and its hash) and tell the Ideator; only findings the person accepted
   (`dridh research accept RS-NNN F-NNN ...`) reach it, as proposed context the person confirms answer by answer.
