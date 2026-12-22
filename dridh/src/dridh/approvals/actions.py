@@ -333,6 +333,187 @@ def _settings_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
                             "inputs": {"project": fields, "user": fields}})]
 
 
+# --------------------------------------------------------------------------------------------- the evaluator (Jev)
+
+def _jev_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
+    from dridh.jev import providers
+
+    now = providers.status(info)
+    named = [str(item.get("name")) for item in now.get("providers") or [] if item.get("name") and not item.get("builtin")]
+    presets = [{"value": item["id"], "label": item.get("label") or item["id"]} for item in providers.preset_list()]
+    answers, argv, inputs = [Answer("add", "Add or replace an evaluator")], {}, {}
+    argv["add"] = ["jev", "add", "--preset", "{preset}", "--model", "{model}", "--base-url", "{base_url?}", "--kind", "{kind}"]
+    inputs["add"] = [_input("preset", "multiselect", "Where does its advice come from?", minItems=1, maxItems=1, options=presets),
+                     _input("model", "string", "The model's name"),
+                     {**_input("base_url", "string", "Its address (needed for a custom one; optional for the others)"), "required": False},
+                     _input("kind", "multiselect", "What kind of model is it?", minItems=1, maxItems=1, options=[
+                         {"value": "auto", "label": "Test which it is"}, {"value": "decision", "label": "Decision model (typed answers)"},
+                         {"value": "chat", "label": "Chat model (advice only)"}])]
+    if len(named) > 1:
+        answers.append(Answer("use", "Use another evaluator first"))
+        argv["use"] = ["jev", "use", "{provider}"]
+        inputs["use"] = [_input("provider", "multiselect", "Which one?", minItems=1, maxItems=1,
+                                options=[{"value": name, "label": name} for name in named])]
+    if named:
+        answers.append(Answer("remove", "Remove an evaluator"))
+        argv["remove"] = ["jev", "remove", "{provider}"]
+        inputs["remove"] = [_input("provider", "multiselect", "Which one?", minItems=1, maxItems=1,
+                                   options=[{"value": name, "label": name} for name in named])]
+    active = f"Now: {now.get('active')} ({now.get('model')})." if now.get("active") else "No evaluator is set up yet."
+    return [Decision("jev.setup", "jev", "The evaluator (Jev)",
+                     detail=f"**The evaluator (Jev)**\n\n{active} It is tested with sample text before it is saved. Its key is set on "
+                            "OpenCode's own key screen (Integrations, then \"Dridh: Jev evaluator\"), never in a form.",
+                     answers=(*answers, Answer(NOT_NOW, "Not now")), extra={"argv": argv, "inputs": inputs, "long": ["add"]})]
+
+
+# --------------------------------------------------------------------------------------------- deviations, automation, exceptions
+
+def _ledger_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
+    action = state.get("human_action") or {}
+    if action.get("kind") != "deviations":
+        return []
+    rows: dict[str, list[str]] = {}
+    try:
+        from dridh.document_contracts.markdown import parse_tables, plain
+        from dridh.ledger.drafts import ledger_file
+
+        content = ledger_file(info).read_text(encoding="utf-8")
+        rows = {plain(row.cells[0]): [plain(cell) for cell in row.cells] for table in parse_tables(content) for row in table.rows if row.cells}
+    except Exception:  # noqa: BLE001 - the decision still waits; its detail is shorter
+        rows = {}
+    found = []
+    for ledger_id in action.get("ledger_ids") or []:
+        cells = rows.get(ledger_id) or []
+        what = " · ".join(cell for cell in cells[1:7] if cell)[:600]
+        found.append(Decision("ledger.decision", ledger_id, f"Deviation {ledger_id}",
+                              detail=f"**Deviation {ledger_id}**\n\n{what or 'From the approved use cases.'}\n\nApproving accepts it for this "
+                                     "feature (with your name in the ledger); rejecting sends it back to be built.",
+                              answers=(Answer("approve", "Approve it"), Answer("reject", "Reject it"), Answer(NOT_NOW, "Not now")),
+                              extra={"argv": {"approve": ["ledger", "approve", ledger_id, "--reviewer", "{reviewer}"],
+                                              "reject": ["ledger", "reject", ledger_id, "--reviewer", "{reviewer}", "--reason", "{reason}"]},
+                                     "inputs": {"reject": _reason("Why is it rejected?")}}))
+    return found
+
+
+def _automation_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
+    import json
+
+    from dridh.automation import dependencies
+    from dridh.state.store import StateStore
+
+    found = []
+    with StateStore(info.state_db, info.workspace_id) as store:
+        connection = store.read()
+        for row in connection.execute("SELECT id, kind, report_digest, created_at FROM automation_qualification WHERE workspace_id=? "
+                                      "AND status='PASSED_PENDING_SIGNOFF' ORDER BY created_at", (info.workspace_id,)):
+            found.append(Decision("automation.signoff", row["id"], "A qualification report passed",
+                                  detail=f"**Sign off the {row['kind'].lower()} qualification**\n\nReport {row['id'][:8]} passed every check "
+                                         f"(SHA-256 {row['report_digest'][:12]}). Signing it off lets post-approval automation act on approved work.",
+                                  answers=(Answer("signoff", "Sign it off"), Answer(NOT_NOW, "Not now")),
+                                  extra={"argv": {"signoff": ["automation", "signoff", row["id"], "--reviewer", "{reviewer}"]}}))
+        seen = set()
+        for row in connection.execute("SELECT payload FROM automation_event WHERE workspace_id=? AND kind='DEPENDENCY_REVIEW_REQUIRED' "
+                                      "ORDER BY seq DESC", (info.workspace_id,)):
+            item = json.loads(row["payload"])
+            key = (item["run_id"], item["story_id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            from dridh.approvals.human_approval import latest_human_decision
+
+            decided = latest_human_decision(connection, info.workspace_id, decision_type="DEPENDENCY_APPROVAL",
+                                            subject_kind=dependencies.SUBJECT_KIND, subject_id=dependencies.subject_id(*key))
+            if decided and decided["content_sha256"] == item["diff_sha256"]:
+                continue
+            diff = str(item.get("diff") or "")[:1500]
+            found.append(Decision("automation.dependency", f"{key[0]}:{key[1]}", f"Dependency change in {key[1]}",
+                                  detail=f"**Dependency change in {key[1]}**\n\nFiles: {', '.join(item['paths'][:5])}\n\n```diff\n{diff}\n```",
+                                  answers=(Answer("approve", "Approve it"), Answer("reject", "Reject it"), Answer(NOT_NOW, "Not now")),
+                                  extra={"argv": {"approve": ["automation", "dependency", key[0], key[1], "--reviewer", "{reviewer}"],
+                                                  "reject": ["automation", "dependency", key[0], key[1], "--reviewer", "{reviewer}", "--reject"]}}))
+    return found
+
+
+def _automation_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
+    feature = _feature(state)
+    if not feature or (state.get("automation") or {}).get("mode") != "post_approval":
+        return []
+    from dridh.automation.supervisor import AutomationSupervisor
+
+    slug = str(feature.get("slug") or feature.get("id"))
+    control = AutomationSupervisor(info).feature_control(str(feature.get("id")))
+    if control == "STOPPED":
+        return []
+    answers, argv = [], {}
+    if control == "PAUSED":
+        answers.append(Answer("resume", "Resume automation"))
+        argv["resume"] = ["automation", "resume", slug]
+    else:
+        answers.append(Answer("pause", "Pause automation"))
+        argv["pause"] = ["automation", "pause", slug]
+    answers.append(Answer("stop", "Stop automation for good (and its active run)"))
+    argv["stop"] = ["automation", "stop", slug]
+    return [Decision("automation.control", slug, f"Automation for {slug}",
+                     detail=f"**Automation for {slug}**\n\nPausing lets running work finish its current step; stopping is final for this "
+                            "feature (its history and approvals are kept, and you continue it by hand).",
+                     answers=(*answers, Answer(NOT_NOW, "Not now")), extra={"argv": argv})]
+
+
+def _quality_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
+    import json
+    import re
+    from datetime import date, timedelta
+
+    from dridh.state.store import StateStore
+
+    findings: dict[str, str] = {}
+    with StateStore(info.state_db, info.workspace_id) as store:
+        for row in store.read().execute("SELECT evidence_json FROM story_attempt WHERE workspace_id=? ORDER BY started_at DESC LIMIT 50",
+                                        (info.workspace_id,)):
+            for check in (json.loads(row["evidence_json"] or "{}").get("engineering") or {}).values():
+                for item in (check or {}).get("findings") or []:
+                    text = str(item)
+                    if re.match(r"^ENG-[0-9a-f]{10}\b", text):
+                        findings.setdefault(text[:14], text[:90])
+    if not findings:
+        return []
+    soon = (date.today() + timedelta(days=30)).isoformat()
+    return [Decision("quality.exception", "findings", "Accept an engineering finding until a date",
+                     detail="**Accept an engineering finding**\n\nOther people see the exception on the finding, with your name, the reason "
+                            "and the date; after the date, the finding fails again.",
+                     answers=(Answer("accept", "Choose the finding"), Answer(NOT_NOW, "Not now")),
+                     extra={"argv": {"accept": ["quality", "accept", "{finding}", "--reviewer", "{reviewer}", "--reason", "{reason}",
+                                                "--scope", "{scope}", "--expires", "{expires}"]},
+                            "inputs": {"accept": [
+                                _input("finding", "multiselect", "Which finding?", minItems=1, maxItems=1,
+                                       options=[{"value": key, "label": label} for key, label in list(findings.items())[:40]]),
+                                *_reason("Why is it accepted?"),
+                                _input("scope", "multiselect", "What does it cover?", minItems=1, maxItems=1,
+                                       options=[{"value": "feature", "label": "Any story of the feature"}, {"value": "story", "label": "This story only"}]),
+                                _input("expires", "string", f"Until when? (YYYY-MM-DD, for example {soon})")]}})]
+
+
+def _repo_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
+    from dridh.workspace import repositories as repos
+
+    described = repos.describe(info)
+    missing = [item for item in described.get("repositories") or [] if item.get("state") == "missing" and item.get("can_clone")]
+    answers, argv, inputs = [Answer("add", "List another repository")], {}, {}
+    argv["add"] = ["repo", "add", "{name}", "{source}", "--into", "{into?}", "--base-branch", "{base_branch?}"]
+    inputs["add"] = [_input("name", "string", "A short name (lowercase letters, digits, hyphens), e.g. payments"),
+                     _input("source", "string", "Its folder on this computer, or its URL to clone it"),
+                     {**_input("into", "string", "For a URL: the folder to clone into (empty: beside this project, under its name)"), "required": False},
+                     {**_input("base_branch", "string", "The branch its pull requests target (empty: its default branch)"), "required": False}]
+    for item in missing[:5]:
+        value = f"clone-{item['name']}"
+        answers.append(Answer(value, f"Clone {item['name']} (missing here) into {item.get('proposed_location')}"))
+        argv[value] = ["repo", "clone", str(item["name"]), "--into", str(item["proposed_location"])]
+    return [Decision("repo.change", "repositories", "Repositories this project may change",
+                     detail="**Repositories**\n\n" + ("\n".join(f"- {item.get('name')}: {item.get('state')}" for item in (described.get("repositories") or [])[:10])
+                                                       or "Only this project's own repository is listed."),
+                     answers=(*answers, Answer(NOT_NOW, "Not now")), extra={"argv": argv, "inputs": inputs, "long": ["add", *[a.value for a in answers[1:]]]})]
+
+
 SPECS: tuple[Spec, ...] = (
     Spec("execute.run", waiting=_run_waiting),
     Spec("execute.control", offers=_run_offers),
@@ -348,6 +529,12 @@ SPECS: tuple[Spec, ...] = (
     Spec("search.setup", offers=_search_offers),
     Spec("update.run", offers=_update_offers),
     Spec("settings.edit", offers=_settings_offers),
+    Spec("jev.setup", offers=_jev_offers),
+    Spec("ledger.decision", waiting=_ledger_waiting),
+    Spec("automation.signoff", waiting=_automation_waiting),
+    Spec("automation.control", offers=_automation_offers),
+    Spec("quality.exception", offers=_quality_offers),
+    Spec("repo.change", offers=_repo_offers),
 )
 
 # Answers that decide to do nothing: recorded as the person's "not now", no job.
@@ -358,7 +545,8 @@ def kinds() -> set[str]:
     """Every decision kind an action can have (deliver.run and deliver.merge share one spec)."""
     return {"execute.run", "execute.control", "execute.lot", "execute.discard", "deliver.run", "deliver.merge", "feature.complete",
             "research.control", "research.prune", "research.owner", "research.accept", "document.open_review",
-            "search.setup", "update.run", "settings.edit"}
+            "search.setup", "update.run", "settings.edit", "jev.setup", "ledger.decision", "automation.signoff",
+            "automation.dependency", "automation.control", "quality.exception", "repo.change"}
 
 
 def waiting(info: Any, state: dict[str, Any]) -> list[Decision]:

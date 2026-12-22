@@ -290,3 +290,61 @@ def test_search_and_updates_are_offered_with_the_commands_they_run(delivery_revi
     update = _decision(delivery_review, "update.run", offers=True)
     assert update["argv"]["update"] == ["update"] and update["argv"]["update-anyway"] == ["update", "--yes"]
     assert ("off" in update["argv"]) != ("on" in update["argv"])
+
+
+# ------------------------------------------------------------------------------- the evaluator, deviations, automation, repair
+
+def test_the_evaluator_is_added_from_a_form_and_its_key_is_never_asked(delivery_review) -> None:
+    offer = _decision(delivery_review, "jev.setup", offers=True)
+    keys = {field["key"] for field in offer["inputs"]["add"]}
+    assert keys == {"preset", "model", "base_url", "kind"} and not any("key" in key for key in keys)
+    assert "Integrations" in offer["detail"]
+
+
+def test_a_qualification_waits_for_sign_off_and_is_signed_off_from_the_chat(delivery_review) -> None:
+    from dridh.automation import qualification
+
+    info = delivery_review
+    # a report that passed its checks (how it passed is the qualification's own test): it waits for the person
+    original = qualification.check_report
+    qualification.check_report = lambda report: []
+    try:
+        stored = qualification.import_report(info, {"pilot": "generic"})
+    finally:
+        qualification.check_report = original
+    assert stored["status"] == "PASSED_PENDING_SIGNOFF"
+    waiting = _decision(info, "automation.signoff")
+    assert waiting["subject"] == stored["id"] and waiting["offer"] is False
+    queued = ok(form(info, {"kind": "automation.signoff", "subject": stored["id"], "answer": "signoff", "reviewer": "Rohit Roy"}, form_id="frm_q"))
+    result = jobs.run(info, queued["job"])
+    assert result and result["ok"], result
+    assert not any(item["kind"] == "automation.signoff" for item in ok(call(info, "approval.pending"))["decisions"])
+
+
+def test_a_moved_project_is_repaired_from_the_chat_without_opening_its_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    first = tmp_path / "before"
+    first.mkdir()
+    subprocess.run(["git", "-C", str(first), "init", "-q", "-b", "main"], check=True)
+    subprocess.run(["git", "-C", str(first), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    init_workspace(first, mode="new")
+    moved = tmp_path / "after"
+    shutil.move(str(first), str(moved))
+    from types import SimpleNamespace
+
+    def request(op: str, payload: dict, source: str = "plugin") -> dict:
+        return call(SimpleNamespace(project_root=moved), op, payload, source=source)
+    ok(request("approval.secret", {"secret": SECRET}))
+    waiting = ok(request("approval.pending", {}))
+    assert waiting["repair"] == "root_mismatch"
+    repair = waiting["decisions"][0]
+    assert repair["kind"] == "workspace.repair" and "relocate" in [a["value"] for a in repair["answers"]]
+    payload = {"kind": "workspace.repair", "subject": repair["subject"], "answer": "relocate", "reviewer": "Rohit Roy", "form_id": "frm_r"}
+    refused(request("approval.record", payload, "plugin-form"), "secret")  # no secret: refused, nothing run
+    done = ok(request("approval.record", {**payload, "form_secret": SECRET}, "plugin-form"))
+    assert done["result"]["ok"], done
+    from dridh.workspace import repair as workspace_repair
+
+    assert workspace_repair.diagnose(moved)["verdict"] == "ok"
+    assert "decisions" in ok(request("approval.pending", {}))  # the workspace opens again: the usual decisions

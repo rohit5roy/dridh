@@ -89,4 +89,4 @@ def test_the_confirmed_scope_runs_only_an_action_the_form_handler_queued() -> No
             queued.append(path.relative_to(SOURCE).as_posix())
     assert sorted(queued) == ["approvals/jobs.py", "approvals/pending.py"], queued
     text = (SOURCE / "approvals" / "pending.py").read_text(encoding="utf-8")
-    assert text.index("hmac.compare_digest(given, stored)", text.index("def record(")) < text.index("jobs.queue(")
+    assert text.index("check_form_handler(payload, caller)", text.index("def record(")) < text.index("jobs.queue(")

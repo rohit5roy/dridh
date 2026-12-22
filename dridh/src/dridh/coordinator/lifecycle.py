@@ -43,7 +43,7 @@ NEXT_ACTIONS: dict[str, tuple[str, ...]] = {
     "INITIALISED": ("coordinator.sync",),
     "CODEBASE_INDEXING": ("code_reacher.index", "coordinator.sync"),
     "IDEATION": ("ideator.start", "ideator.answer", "ideator.generate", "coordinator.sync"),
-    "USE_CASE_REVIEW": ("human: `dridh ideator approve` or reject", "coordinator.sync"),
+    "USE_CASE_REVIEW": ("human: approve or reject in the chat", "coordinator.sync"),
     "TECHNICAL_DISCOVERY": ("designer.start", "designer.answer", "designer.generate", "coordinator.sync"),
     "TDD_REVIEW": ("human: `dridh designer approve` or reject", "coordinator.sync"),
     "PLANNING": ("planner.start", "planner.clarify", "planner.generate", "coordinator.sync"),

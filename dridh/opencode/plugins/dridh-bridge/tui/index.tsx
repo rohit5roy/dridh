@@ -1050,7 +1050,8 @@ export default Plugin.define({
           ["execute", "start", feature().slug, "--confirmed-by", name])
       }
       if (a.kind === "deviations") {
-        // A deviation from the approved use cases is approved or rejected by a person, on the real terminal.
+        // A deviation from the approved use cases is approved or rejected by a person: a form in the chat.
+        if (inChat(`Deviation ${a.ledger_ids[0]}`, ["ledger", "approve"])) return
         const name = await reviewer()
         if (!name) return
         const id = a.ledger_ids[0]
@@ -1877,6 +1878,7 @@ export default Plugin.define({
         if (!findings.length) {
           return ctx.ui.toast.show({ title: "Dridh", message: "No blocking finding is recorded for this story.", variant: "default" })
         }
+        if (inChat(`Accept ${findings[0].slice(0, 14)}`, ["quality", "accept"])) return
         const id = findings[0].slice(0, 14)
         const reviewer = (await dialogs.prompt({ title: `Accept ${id}: reviewer`, description: "Recorded as attribution, not an authenticated identity.", placeholder: "Your name", value: settings.reviewer }))?.trim()
         if (!reviewer) return
@@ -2159,6 +2161,7 @@ export default Plugin.define({
         }
         if (key.name === "a" && row?.detail?.awaiting) {
           return void (async () => {
+            if (inChat(`Deviation ${row.detail.ledger}`, ["ledger", "approve"])) return
             const name = await reviewer()
             if (!name) return
             await onTerminal(`Approve deviation ${row.detail.ledger}`, [`${row.flow}: ${row.proof}`, "Type the confirmation to approve. To reject: dridh ledger reject " + row.detail.ledger + " --reviewer <name> --reason \"...\""],

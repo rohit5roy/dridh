@@ -2621,6 +2621,10 @@ def repo_list(project: str = PROJECT_OPTION) -> None:
 
 def _confirm_folder(proposed: str) -> str:
     """Ask the person where to clone: Enter accepts the proposed folder, or they type another one."""
+    from dridh.approvals.human_approval import form_confirmed
+
+    if form_confirmed():  # the chat form said where (its empty folder field is the proposed folder, as the form says)
+        return proposed
     if not sys.stdin.isatty():
         raise DridhError(ErrorCode.APPROVAL_REQUIRED, "Confirm the folder to clone into.", details=(f"proposed: {proposed}",),
                          recovery="Pass --into <folder> (the proposed folder or another).")

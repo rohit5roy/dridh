@@ -84,7 +84,7 @@ class ExecutionController:
         feature = status["feature"]
         if feature["stage"] != "EXECUTION" or feature["status"] != "ACTIVE":
             raise DridhError(ErrorCode.INVALID_TRANSITION, f"Feature '{feature['slug']}' is at {feature['stage']} ({feature['status']}), not an active EXECUTION stage.",
-                             recovery="Approve the plan (`dridh planner approve`) and run `dridh feature sync`.")
+                             recovery="Approve the plan on its form in the chat, then run `dridh feature sync`.")
         if status["stale"]:
             raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, f"The feature is stale: {status['stale']['reason']}")
         session_id = status["sessions"]["planner_session_id"]

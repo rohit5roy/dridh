@@ -302,10 +302,21 @@ def _dispatch(request: BridgeRequest) -> BridgeSuccess:
             raise DridhError(ErrorCode.WORKSPACE_NOT_FOUND, "The project has no Dridh workspace.",
                              details=(str(workspace_root / ".opencode" / "dridh"),),
                              recovery="Run dridh init in the project root first.")
-        info = open_workspace(workspace_root)
         agent = request.caller.agent if request.caller else None
         source = request.caller.source if request.caller else None
         approvals._check_caller(request.operation, agent, source)
+        from dridh.approvals import repair_forms
+
+        # A workspace that cannot be opened still has one decision: its repair, answered in the chat like any other.
+        broken = repair_forms.needed(workspace_root) if request.operation in (approvals.PENDING, approvals.RECORD) else None
+        if request.operation == approvals.SECRET:  # the handler's own secret: the person's state folder, never the workspace
+            approvals.set_form_secret(str(request.payload.get("secret") or ""))
+            return BridgeSuccess(request_id=request.request_id, data={"stored": True})
+        if broken is not None and request.operation == approvals.PENDING:
+            return BridgeSuccess(request_id=request.request_id, data=repair_forms.pending(workspace_root))
+        if broken is not None and request.operation == approvals.RECORD:
+            return BridgeSuccess(request_id=request.request_id, data=repair_forms.record(workspace_root, request.payload, request.caller))
+        info = open_workspace(workspace_root)
         if request.operation == approvals.SECRET:
             if agent is not None:
                 raise DridhError(ErrorCode.AUTHORIZATION_DENIED, f"{approvals.SECRET} is not available to {agent}.")

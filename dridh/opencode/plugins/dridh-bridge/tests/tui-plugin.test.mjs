@@ -199,6 +199,8 @@ test("a decision that is a form in the chat says so before asking anything (no n
     ['if (a.kind === "execute")', /inChat\(.*\["execute", "start"\]\)/],
     ['if (a.kind === "complete")', /inChat\(.*\["feature", "complete"\]\)/],
     ['if (verb === "accept")', /inChat\(.*\["research", "accept"\]\)/],
+    ['if (a.kind === "deviations")', /inChat\(.*\["ledger", "approve"\]\)/],
+    ['const acceptFinding = async', /inChat\(.*\["quality", "accept"\]\)/],
   ]
   for (const [start, route] of handlers) {
     const at = source.indexOf(start)
@@ -211,4 +213,12 @@ test("a decision that is a form in the chat says so before asking anything (no n
       if (asked >= 0) assert.ok(routed < asked, `${start}: ${ask} comes before the chat-route check`)
     }
   }
+})
+
+test("every shell hand-off left in the terminal panel is a command OpenCode answers itself, so none suspends OpenCode", async () => {
+  const { inOpenCodeRoute } = await import("../dist/in-opencode.js")
+  const source = readFileSync(new URL("../tui/index.tsx", import.meta.url), "utf8")
+  const calls = [...source.matchAll(/onTerminal\([^;]*?\[\s*"([a-z-]+)",\s*"([a-z-]+)"/gs)].map((m) => [m[1], m[2]])
+  assert.ok(calls.length >= 10, `found ${calls.length} hand-offs`)
+  for (const args of calls) assert.ok(inOpenCodeRoute(args), `${args.join(" ")} would open a shell`)
 })

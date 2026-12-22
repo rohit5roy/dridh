@@ -27,7 +27,7 @@ FULL_REQUIRED_SCREENSHOTS = (
     "15-execution-lot-review",
     "16-documents-tree",
     "17-repositories-and-pull-requests",
-    "18-merge-confirmation",
+    "18-merge-in-the-chat",
     "19-merged",
     "20-pull-requests-merged",
     "21-automation-waiting",
@@ -85,7 +85,7 @@ FULL_REQUIRED_SCREENSHOTS = (
 
 MULTI_ONLY_REQUIRED_SCREENSHOTS = (
     "17-repositories-and-pull-requests",
-    "18-merge-confirmation",
+    "18-merge-in-the-chat",
     "19-merged",
     "20-pull-requests-merged",
     "21-automation-waiting",

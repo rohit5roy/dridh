@@ -192,11 +192,11 @@ def check_jev(project: Path | None) -> Check | None:
     first = state["providers"][0]
     summary = f"{first['name']} · {first['model']} ({first['kind']}), key {first['key'].replace('_', ' ')}"
     if state["needs_choice"]:
-        return Check("jev", "Jev evaluator", WARN, f"{summary}; it did not answer the last few times.", "Run `dridh jev check`; to choose another evaluator use `dridh jev setup` or /dridh-evaluator in the terminal panel.")
+        return Check("jev", "Jev evaluator", WARN, f"{summary}; it did not answer the last few times.", "Run `dridh jev check`; to choose another evaluator “The evaluator (Jev)” in /dridh-actions or /dridh-evaluator in the terminal panel.")
     if not state["configured"]:
-        return Check("jev", "Jev evaluator", WARN, "not set up; reviews use the fixed fallback without Jev's advice.", "Choose an evaluator: run `dridh jev setup`, or /dridh-evaluator in the terminal panel.")
+        return Check("jev", "Jev evaluator", WARN, "not set up; reviews use the fixed fallback without Jev's advice.", "Choose an evaluator: “The evaluator (Jev)” in /dridh-actions, or /dridh-evaluator in the terminal panel.")
     if first["key"] == "missing":
-        return Check("jev", "Jev evaluator", WARN, f"{summary}; this model needs a key and none was found.", f"Save it with `dridh jev key {first['name']}`, or choose the free model, which needs no key.")
+        return Check("jev", "Jev evaluator", WARN, f"{summary}; this model needs a key and none was found.", "Save it on OpenCode's key screen (Integrations, then “Dridh: Jev evaluator”), or choose the free model, which needs no key.")
     return Check("jev", "Jev evaluator", PASS, summary)
 
 

@@ -90,7 +90,7 @@ def test_jev_missing_a_key_says_which_variable_and_offers_it(tmp_path: Path, mon
     monkeypatch.delenv("OPENCODE_PROVIDER_CREDENTIAL", raising=False)
     items = _items(info)
     assert items["jev"]["state"] == "attention"
-    assert "needs a key" in items["jev"]["reason"] and "dridh jev key opencode" in items["jev"]["reason"]
+    assert "needs a key" in items["jev"]["reason"] and "key screen" in items["jev"]["reason"]
     assert items["jev"]["action"] == {"label": "Set the key", "command": ["jev", "key", "opencode"]}
 
 

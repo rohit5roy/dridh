@@ -345,7 +345,7 @@ def test_recovery_refuses_a_database_that_changed_after_the_intent(tmp_path: Pat
     with pytest.raises(DridhError) as refused:
         open_store(info)
     assert "changed after an interrupted upgrade" in refused.value.message
-    assert "dridh restore" in refused.value.recovery and "--continue" in refused.value.recovery
+    assert "dridh restore" in refused.value.recovery and "finish the upgrade" in refused.value.recovery
     assert migrations.read_intent(info.state_db) == intent and schema_version(info.state_db) == CURRENT
 
 

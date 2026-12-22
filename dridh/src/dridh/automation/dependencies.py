@@ -55,7 +55,7 @@ def request(workspace: WorkspaceInfo, *, feature_id: str | None, run_id: str, st
             (str(uuid.uuid4()), workspace.workspace_id, feature_id, key, json.dumps(payload, sort_keys=True), utc_now()))
     notify(workspace, feature_id=feature_id, severity="ACTION_REQUIRED", kind="DEPENDENCY_REVIEW_REQUIRED",
            title=f"Dependency change in {story_id} needs review",
-           message=f"{story_id} changed {', '.join(paths[:3])}. Review it with `dridh automation dependency {run_id} {story_id}`.",
+           message=f"{story_id} changed {', '.join(paths[:3])}. It waits for you in the chat, with its diff.",
            details={"run_id": run_id, "story_id": story_id, "diff_sha256": digest}, idempotency_key=key)
     return payload
 

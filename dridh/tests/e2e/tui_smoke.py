@@ -672,8 +672,11 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
     run_id = phrase.split()[1] if len(phrase.split()) > 1 else ""
     shown = subprocess.run([str(dridh), "ui", "state", "--json", "--project", str(project)], capture_output=True, text=True, timeout=60)  # noqa: S603
     delivery = (json.loads(shown.stdout or "{}").get("delivery") or {}) if shown.returncode == 0 else {}
+    # the fixture's stand-in GitHub: its `gh` first on PATH and its Git URL rules, as OpenCode was given them
+    fixture_env = json.loads((project.parent / f"github-for-{project.name}" / "env.json").read_text())
+    env = {**os.environ, **fixture_env, "PATH": fixture_env["PATH"].split(os.pathsep)[0] + os.pathsep + os.environ.get("PATH", "")}
     merged = run_with_typed_confirmation([str(dridh), "deliver", "merge", str(delivery.get("run_id") or run_id), "--reviewer", REVIEWER,
-                                          "--project", str(project)], timeout=300)
+                                          "--project", str(project)], timeout=300, env=env)
     if merged.exit_code != 0 or "notifications #1" not in merged.output:
         raise StepFailed(f"19-merged: the merge did not run in order: {merged.output[-600:]}")
     smoke.steps.append({"step": "19-merged", "saw": "merged in dependency order (notifications #1 first)"})
@@ -907,36 +910,26 @@ def capture_engineering(smoke: Smoke, project: Path, dridh: Path) -> None:
             raise StepFailed(f"40-engineering-story-card: {needle!r} is not shown")
     smoke.save("40-engineering-story-card", saw="a failed architecture rule and a measured warning")
     keys("x")
-    smoke.wait("41-engineering-reviewer", "Accept " + finding + ": reviewer", capture=False)
-    time.sleep(1)
-    tmux("send-keys", "-t", SESSION, "C-u")
-    type_fully(REVIEWER)
-    keys("Enter")
-    smoke.wait("41-engineering-reason", "Accept " + finding + ": reason", capture=False)
-    time.sleep(1)
-    type_fully("The legacy adapter cannot be reused yet.")
-    keys("Enter")
-    smoke.wait("41-engineering-scope", "Accept " + finding + ": scope", capture=False)
-    keys("Enter")  # feature, the first choice
-    smoke.wait("41-engineering-expiry", "Accept " + finding + ": expiry", capture=False)
-    time.sleep(1)
-    type_fully(expires)
-    keys("Enter")
-    smoke.wait("41-engineering-dialog", "OpenCode steps aside", capture=False)
-    keys("Enter")
-    smoke.wait("41-engineering-confirmation", "Proceed? [y/N]", timeout=90, capture=False)
-    smoke.save_plain("41-engineering-confirmation")
-    keys("y")
-    keys("Enter")
-    if not until(lambda: re.search(r"\[dridh exited 0\]", screen()) is not None, 120):
-        raise StepFailed(f"41-engineering-accepted: [dridh exited 0] was not shown; screen ends {screen()[-800:]!r}")
-    keys("Enter")
+    # Accepting a finding is a form in the chat (/dridh-actions): the panel says so before it asks anything, and never
+    # hands the screen to a shell.
+    smoke.wait("41-engineering-in-the-chat", "form in your chat", timeout=30, capture=False)
+    smoke.save_plain("41-engineering-in-the-chat")
+    if "OpenCode steps aside" in screen() or f"Accept {finding}: reviewer" in screen():
+        raise StepFailed("41-engineering-in-the-chat: the panel asked or stepped aside; accepting is a form in the chat")
+    keys("Escape")
+    # The exception itself, as the chat's form runs it (the same command; tests/integration covers the form path).
+    from pty_confirm import run_with_typed_confirmation
+
+    accepted = run_with_typed_confirmation([str(dridh), "quality", "accept", finding, "--reviewer", REVIEWER, "--reason",
+                                            "The legacy adapter cannot be reused yet.", "--scope", "feature", "--expires", expires,
+                                            "--project", str(project)], timeout=120)
+    if accepted.exit_code != 0:
+        raise StepFailed(f"41-engineering-accepted: the exception was not recorded: {accepted.output[-600:]}")
     stored = query(database, "SELECT actor_name, reason FROM human_decision WHERE decision_type='EXCEPTION_APPROVAL' "
                              "AND subject_id=? ORDER BY rowid DESC LIMIT 1", finding)
     if not stored or stored[0][0] != REVIEWER or f"scope=feature; expires={expires};" not in stored[0][1]:
         raise StepFailed(f"41-engineering-accepted: Dridh stored {stored!r}")
-    # After the suspended terminal the panel redraws on the next navigation: open the lot again, then read the card.
-    open_lot()
+    open_lot()  # the panel reads the card again
     # The card's column is narrow, so the exception wraps: match it in pieces, and the date which only it carries.
     smoke.wait("41-engineering-accepted", "accepted", forbid=raw_json)
     if expires not in screen() or "Reviewer until" not in screen():

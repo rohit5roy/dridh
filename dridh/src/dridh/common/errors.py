@@ -116,8 +116,8 @@ RECOVERY_GUIDANCE.update(
             "This caller is not allowed to perform the operation. Use the documented interface for it."
         ),
         ErrorCode.WORKSPACE_ROOT_MISMATCH: (
-            "This workspace was created for another folder. Run `dridh workspace diagnose`; `dridh workspace relocate` "
-            "moves it to this folder when it is the same project."
+            "This workspace was created for another folder. Run `dridh workspace diagnose`; the chat then offers to move it to this "
+            "folder when it is the same project."
         ),
         ErrorCode.WORKER_FAILED: (
             "Inspect the worker run record and its redacted diagnostics, then retry the task if attempts remain."

@@ -681,7 +681,7 @@ class IdeatorService:
         if concerns:
             checklist_lines.extend(["", "## Handoff concerns", ""])
             checklist_lines.extend(f"- {item}" for item in concerns)
-        checklist_lines.extend(["", "## Human decision", "", f"Run `dridh ideator approve {session_id} --reviewer <name>` in a terminal after review.", ""])
+        checklist_lines.extend(["", "## Human decision", "", "Approve or reject it on its form in the chat (it waits for you there) after review.", ""])
         _atomic_write(checklist_path, "\n".join(checklist_lines))
         payload["handoff"]["checklist_path"] = str(checklist_path.relative_to(self.project_root))
         self._save(payload)

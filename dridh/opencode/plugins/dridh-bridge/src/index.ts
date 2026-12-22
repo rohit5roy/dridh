@@ -881,7 +881,7 @@ export default Plugin.define({
         const fields = decisionFrom(detail, known.reviewer)
         if (!fields) { postedForms.delete(formKey(known.decision)); return }
         const recorded = await client.call("approval.record", { ...fields, form_secret: formSecret },
-            { caller: { source: "plugin-form" } as never, timeoutMs: 60_000 }).catch((error) => ({ ok: false, error: { message: String(error) } })) as
+            { caller: { source: "plugin-form" } as never, timeoutMs: fields.kind === "workspace.repair" ? 600_000 : 60_000 }).catch((error) => ({ ok: false, error: { message: String(error) } })) as
             { ok?: boolean; error?: { message?: string } }
         if (recorded.ok === false) {
             const why = String(recorded.error?.message ?? "it was refused").replace(/^\w*Error: /, "")
@@ -898,6 +898,11 @@ export default Plugin.define({
         postedForms.delete(formKey(known.decision))
         const job = String((recorded as { job?: string }).job ?? "")
         if (job) void watchJob(job, sessionID, known.decision, fields.answer)
+        const ran = (recorded as { result?: { ok?: boolean; error?: { message?: string; recovery?: string } } }).result
+        if (ran) {  // a repair runs at once (the workspace could not hold a job): its result is the answer
+          const why = ran.ok === false ? `\n\n${String(ran.error?.message ?? "It did not finish.")}${ran.error?.recovery ? `\n\n${ran.error.recovery}` : ""}` : ""
+          await postCard(sessionID, ran.ok === false ? "Not done" : "Done", `${known.decision.title}: ${ran.ok === false ? "it did not finish." : "done."}${why}`, "card.job")
+        }
         if (fields.answer === CHANGE_NAME || fields.answer === TICK || fields.answer === "comment") { scheduleDecisionForms(sessionID); return }  // no decision: the card, again, as it stands now  // the name is kept: the same decision, again, with it
         await clearNotice(formKey(known.decision))
         const wake = wakeText(known.decision, fields.answer)

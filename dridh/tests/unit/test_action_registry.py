@@ -52,25 +52,7 @@ def guarded_commands() -> set[str]:
 
 
 # The commands a person still needs a terminal for. It may shrink; a new entry here is a step backwards.
-STILL_PENDING = frozenset({
-    'automation dependency',
-    'automation pause',
-    'automation resume',
-    'automation signoff',
-    'automation stop',
-    'jev add',
-    'jev remove',
-    'jev setup',
-    'jev use',
-    'ledger approve',
-    'ledger reject',
-    'quality accept',
-    'recovery migration',
-    'repo add',
-    'repo clone',
-    'workspace recreate',
-    'workspace relocate',
-})
+STILL_PENDING: frozenset[str] = frozenset()  # every action a person takes is done in OpenCode
 
 
 def test_the_recovery_group_has_its_migration_command() -> None:
@@ -93,7 +75,7 @@ def test_every_command_the_registry_names_is_a_real_command() -> None:
 
 
 def test_the_commands_still_pending_only_shrink() -> None:
-    assert set(registry.not_yet()) <= STILL_PENDING
+    assert registry.not_yet() == [], "an action a person takes has no way in OpenCode yet"
     for action in registry.ACTIONS:
         assert action.where in (registry.CHAT, registry.PENDING, registry.AGENT)
         assert action.where != registry.PENDING or action.note, f"{action.kind}: say what is missing"

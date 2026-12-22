@@ -55,7 +55,7 @@ def test_web_research_is_offered_through_dridhs_searxng_when_it_can_run_and_says
         assert web["available"] and web["providers"] == [{"name": sx.PROVIDER_NAME, "kind": "searxng", "dridh_runs_it": True}]
     else:  # nothing is configured and nothing can run it: codebase research only, and the way to fix it is named
         assert providers == [] and not web["available"]
-        assert "Docker" in why and "dridh searxng install --native" in why
+        assert "Docker" in why and "Prepare it without Docker" in why
 
 
 def _docker_ready() -> bool:

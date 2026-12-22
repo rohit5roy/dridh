@@ -359,13 +359,13 @@ class JevClient:
         gateway = _is_opencode_gateway(url) or self.name == DEFAULT_PROVIDER_NAME  # SystemOne: its free model takes no key
         service = "SystemOne" if self.kind == "systemone" and gateway else self.name
         if source == "none":
-            text = (f"{service} answered HTTP {code}: it needs a key for {self.model}. Save one with `dridh jev key {self.name}` "
+            text = (f"{service} answered HTTP {code}: it needs a key for {self.model}. Save one on OpenCode's key screen (Integrations, then “Dridh: Jev evaluator”) "
                     f"(or the panel's Set key…)" + (", or choose a free model, which needs none." if gateway else "."))
         elif gateway:
             text = (f"{service} refused {where}. The free model needs no key: unset it, choose 'No key', or save the right key "
-                    f"with `dridh jev key {self.name}`.")
+                    f"on OpenCode's key screen (Integrations, then “Dridh: Jev evaluator”).")
         else:
-            text = f"{service} refused {where}. Save the right key with `dridh jev key {self.name}`, or fix the variable."
+            text = f"{service} refused {where}. Save the right key on OpenCode's key screen (Integrations, then “Dridh: Jev evaluator”), or fix the variable."
         return text + (f" Provider detail: {provider_detail}" if provider_detail else "")
 
     def _parse(self, document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any] | None:

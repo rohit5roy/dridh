@@ -52,7 +52,7 @@ class ReviewRepository:
         if row["status"] not in ("OPEN","IN_REVIEW"): raise DridhError(ErrorCode.INVALID_TRANSITION,"Review already decided.")
         if decision=="APPROVED":
             open_items=[r["item"] for r in self.connection.execute("SELECT item FROM review_checklist_item WHERE review_id=? AND checked=0 ORDER BY item",(rid,))]
-            if open_items: raise DridhError(ErrorCode.APPROVAL_REQUIRED,"The review checklist is incomplete; approval refused.",details=tuple(open_items[:10]),recovery="A human ticks each item with `dridh reviews checklist <review_id> <item>` (or `--all`) before approving.")
+            if open_items: raise DridhError(ErrorCode.APPROVAL_REQUIRED,"The review checklist is incomplete; approval refused.",details=tuple(open_items[:10]),recovery="A human ticks each item on the review's form in the chat before approving.")
         from dridh.approvals.human_approval import DOCUMENT_SUBJECTS, record_human_decision
         doc=self.connection.execute("SELECT d.document_type,r.content_sha256 FROM document d JOIN document_revision r ON r.document_id=d.id WHERE d.id=? AND r.id=?",(row["document_id"],revision_id)).fetchone()
         subject=DOCUMENT_SUBJECTS.get(doc["document_type"]) if doc else None

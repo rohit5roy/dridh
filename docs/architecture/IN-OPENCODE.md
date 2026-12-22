@@ -1,4 +1,4 @@
-# Everything in OpenCode: what is done there, and what still needs a terminal
+# Everything in OpenCode: no step a person takes needs a terminal
 
 The goal is that no step a person takes in Dridh needs a terminal. A person answers in OpenCode, in whichever app they use:
 a form in the chat (the same on the desktop, the web and the phone), the native desktop panel, or the terminal panel, which stays
@@ -6,7 +6,7 @@ inside OpenCode and never hands the screen to a shell. The one step before the p
 The `dridh` command line stays as an alternative for those who want it.
 
 The list below is `dridh/src/dridh/approvals/registry.py`, the one source of truth. A test (`tests/unit/test_action_registry.py`)
-fails when a command that needs a person has no entry, and keeps the list of what is still pending from growing.
+fails when a command that needs a person has no entry, or has no way in OpenCode.
 
 ## Done inside OpenCode
 
@@ -35,21 +35,17 @@ fails when a command that needs a person has no entry, and keeps the list of wha
 | Prepare, start or stop Dridh's web search (`/dridh-actions`) | `dridh searxng install`, `dridh searxng start`, `dridh searxng stop` |
 | Update Dridh, switch automatic updates off or on, or roll back (`/dridh-actions`; then `/reload`) | `dridh update`, `dridh update off`, `dridh update on`, `dridh update rollback` |
 | Change a setting, checked by the same rules as the file (`/dridh-actions`; never a key) | `dridh config edit`, `dridh config set` |
+| Add, switch or remove the evaluator (`/dridh-actions`; its key on OpenCode's key screen) | `dridh jev setup`, `dridh jev add`, `dridh jev use`, `dridh jev remove` |
+| Approve or reject a deviation from the approved use cases (each waits for you) | `dridh ledger approve`, `dridh ledger reject` |
+| Sign off a passing qualification, or decide a dependency change (each waits for you) | `dridh automation signoff`, `dridh automation dependency` |
+| Pause, resume or stop automation for a feature (`/dridh-actions`) | `dridh automation pause`, `dridh automation resume`, `dridh automation stop` |
+| Accept an engineering finding until a date (`/dridh-actions`) | `dridh quality accept` |
+| List another repository, or clone a missing one (`/dridh-actions`) | `dridh repo add`, `dridh repo clone` |
+| Rebuild or move the workspace, or finish an interrupted upgrade (it waits for you when the workspace cannot open) | `dridh workspace recreate`, `dridh workspace relocate`, `dridh recovery migration` |
 
 The evaluator's key is set on OpenCode's own key screen (Integrations, then "Dridh: Jev evaluator"). OpenCode stores it; Dridh
 saves a copy for the person only, checks it, and posts a card without the key. Disconnecting it on that screen deletes
 Dridh's copy too; a key the person saved themselves is never removed for them. A key is never typed in the chat.
-
-## Still needs a terminal (no form yet)
-
-| Action | Commands | What is missing |
-|---|---|---|
-| Sign off, or pause and resume automation | `dridh automation signoff`, `dridh automation dependency`, `dridh automation pause`, `dridh automation resume`, `dridh automation stop` | no form yet |
-| Approve or reject a deviation | `dridh ledger approve`, `dridh ledger reject` | no form yet |
-| Accept an engineering exception | `dridh quality accept` | no form yet |
-| Recreate or move a workspace, or migrate it | `dridh workspace recreate`, `dridh workspace relocate`, `dridh recovery migration` | no form yet |
-| Add or clone a repository | `dridh repo add`, `dridh repo clone` | no form yet |
-| Choose, add or switch the evaluator | `dridh jev setup`, `dridh jev add`, `dridh jev use`, `dridh jev remove` | no form yet |
 
 ## How an action runs
 
@@ -59,6 +55,10 @@ process of its own runs the same command the command line has, with its "Proceed
 one (a run, a delivery) shows "Started", then a card with the result and a phone notification. The command it runs is read
 from Dridh's own decision, never from the reply; a value the form asks for (a story, a reason) is checked against the form's
 own choices and is always one argument, never an option.
+
+When the workspace itself cannot be opened (it moved, its database fails its checks, an upgrade was interrupted), its
+decisions cannot be kept in it. Then the one decision is its repair: Dridh reads the read-only diagnosis, posts the repair
+form, keeps the form's use in the person's own state folder (so it is answered once) and runs the repair at once.
 
 ## Read-only, for the agents
 

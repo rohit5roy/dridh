@@ -328,7 +328,7 @@ def recover(db_path: Path, workspace_id: str) -> dict[str, Any] | None:
             details=(f"verified backup: {backup}", f"recorded fingerprint: {intent['fingerprint']}",
                      f"current fingerprint: {current}"),
             recovery=f"Either restore the backup with `dridh restore {backup} <new folder>`, or accept the database as it "
-                     "is now with `dridh recovery migration --continue`.",
+                     "is now (the chat offers it: “Accept the database as it is now and finish the upgrade”).",
         )
     if version == intent["to"]:
         with closing(_connect(db_path)) as connection:

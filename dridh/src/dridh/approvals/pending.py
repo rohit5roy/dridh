@@ -330,11 +330,8 @@ def current(info: WorkspaceInfo, kind: str, subject: str) -> dict[str, Any] | No
     return next((item for item in pending(info, offers=True)["decisions"] if item["kind"] == kind and item["subject"] == subject), None)
 
 
-def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[str, Any]:
-    """Record one form's answer, through the same domain functions as the CLI.
-
-    Refused: an agent caller; an answer for a decision that is gone or moved (outdated); the same form twice
-    (replayed); an answer the decision does not allow."""
+def check_form_handler(payload: dict[str, Any], caller: Any) -> None:
+    """Only the plugin's form handler records: its source, no agent, and its secret."""
     agent = getattr(caller, "agent", None)
     _check_caller(RECORD, agent, getattr(caller, "source", None))
     # The handler's secret, generated when the plugin starts and given to this bridge process only: a tool call
@@ -347,6 +344,14 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
     if not stored or not hmac.compare_digest(given, stored):
         raise _error(f"{RECORD} needs the form handler's secret.", code=ErrorCode.AUTHORIZATION_DENIED,
                      recovery="Answer the decision form in the chat; agents cannot record decisions.")
+
+
+def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[str, Any]:
+    """Record one form's answer, through the same domain functions as the CLI.
+
+    Refused: an agent caller; an answer for a decision that is gone or moved (outdated); the same form twice
+    (replayed); an answer the decision does not allow."""
+    check_form_handler(payload, caller)
     kind, subject = str(payload.get("kind") or ""), str(payload.get("subject") or "")
     revision, sha256 = payload.get("revision"), payload.get("sha256")
     answer, reviewer = str(payload.get("answer") or ""), str(payload.get("reviewer") or "").strip()

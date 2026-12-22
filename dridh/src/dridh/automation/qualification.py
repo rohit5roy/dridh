@@ -151,4 +151,4 @@ def usable(workspace: WorkspaceInfo) -> tuple[bool, str]:
     if row:
         return True, f"{row['kind']} qualification {row['id'][:8]} matches this runtime."
     return False, ("No signed-off qualification matches this runtime (Dridh version, OpenCode, models, agent instructions, standards "
-                   "and policies). Run `dridh automation pilot`, then `dridh automation signoff <id>`.")
+                   "and policies). Run `dridh automation pilot`, then sign it off in the chat (it waits for you there).")

@@ -370,7 +370,7 @@ def main() -> int:
         step("1a2-plan-says-what-is-approved", all(part in said for part in ("Which job queue libraries suit a small Python service?",
              "Which libraries are maintained?", "In scope: app", "Out of scope: mobile", "Sources:", "Budget:",
              "Compares: Library A, Library B, Build in house", "Weights (suggested): Maintenance 50, Fit 30, Latency 20"))
-             and [o["value"] for o in fields["answer"]["options"]][-1] == "show-plan",
+             and [o["value"] for o in fields["answer"]["options"]][-2:] == ["show-plan", "cancel"],
              "the form shows the question, sub-questions, scope in and out, sources and budget, and offers the whole plan", session)
         server.reply(session, plan["id"], {"answer": ["start"], "name": "Rohit Roy"})
         agreed = wait_until(lambda: database(project).execute(
