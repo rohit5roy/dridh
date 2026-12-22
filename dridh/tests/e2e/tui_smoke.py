@@ -796,7 +796,12 @@ def capture_run_controls(smoke: Smoke, project: Path, dridh: Path) -> None:
     command("/dridh-run-resume")
     # Resumed inside OpenCode: the run is driven in the background, with no shell hand-off.
     if not until(lambda: run_status(database, run_id)[0] == "COMPLETED", 180):
-        raise StepFailed(f"21c-run-resumed: after resume the run is {run_status(database, run_id)}, not completed")
+        log = project / ".opencode" / "dridh" / "logs" / f"run-{run_id}.log"
+        tail = log.read_text(errors="replace")[-1500:] if log.is_file() else f"(no {log.name})"
+        running = subprocess.run(["ps", "-eo", "pid,ppid,etimes,args"], capture_output=True, text=True, check=False).stdout  # noqa: S607
+        drivers = "\n".join(line for line in running.splitlines() if "dridh" in line and "execute" in line)[:800]
+        raise StepFailed(f"21c-run-resumed: after resume the run is {run_status(database, run_id)}, not completed; "
+                         f"driver log: {tail!r}; drivers: {drivers!r}")
     if "OpenCode steps aside" in screen():
         raise StepFailed("21c-run-resumed: OpenCode stepped aside for a terminal")
     smoke.save_plain("21c-run-resumed")
