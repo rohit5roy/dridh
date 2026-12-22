@@ -39,11 +39,24 @@ class Failed(Exception):
     pass
 
 
+def display_of(read_end: int, xvfb: subprocess.Popen) -> str:
+    """The display number Xvfb chose (it writes it to the -displayfd pipe once it accepts connections)."""
+    import select
+
+    ready, _, _ = select.select([read_end], [], [], 30)
+    number = os.read(read_end, 32).decode().strip() if ready else ""
+    os.close(read_end)
+    if not number.isdigit():
+        raise Failed(f"the virtual screen did not start (Xvfb {'exited' if xvfb.poll() is not None else 'gave no display'})")
+    return f":{number}"
+
+
 def run(args: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(args, capture_output=True, text=True, check=False, **kwargs)  # noqa: S603
 
 
 def main() -> int:
+    global DISPLAY  # chosen by Xvfb at start (-displayfd)
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", required=True)
     parser.add_argument("--dridh", required=True)
@@ -165,16 +178,22 @@ def main() -> int:
         if not step_ok or shipped != "./rune/plugin.toml":
             raise Failed(f"install: the 2.6 desktop plugin was not shipped ({shipped})")
 
-        xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-ac"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # noqa: S603
-        # The app connects to the screen once, at start: a fixed sleep let it start before the server accepted connections
-        # (the saved log said "failed to connect to X11"), so the screen is asked until it answers.
+        # A display of its own: Xvfb picks a free number and says which (-displayfd), so a leftover server or lock on a fixed
+        # number can never answer for it. Before the app starts, this server must be alive and must answer a client.
+        read_end, write_end = os.pipe()
+        xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(write_end), "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-ac", "-nolisten", "tcp"],  # noqa: S603
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(write_end,))
+        os.close(write_end)
+        DISPLAY = display_of(read_end, xvfb)
+        env["DISPLAY"] = DISPLAY
         for _ in range(30):
+            if xvfb.poll() is not None:
+                raise Failed(f"the virtual screen exited at start (code {xvfb.returncode})")
             if run(["xdotool", "getdisplaygeometry"], env=env).returncode == 0:
                 break
             time.sleep(1)
         else:
-            raise Failed("the virtual screen did not come up within 30 s")
-        time.sleep(2)
+            raise Failed(f"the virtual screen {DISPLAY} did not answer within 30 s")
         if args.record and shutil.which("ffmpeg"):
             recorder = subprocess.Popen(
                 [
@@ -196,21 +215,14 @@ def main() -> int:
                 ],
                 stdin=subprocess.PIPE,
             )
-        # The app connects to the screen once, at start. On a loaded runner that connection sometimes fails although the screen
-        # answers (the saved log says "xcb_connect failed" and the app exits at once): it is started again, up to three times,
-        # and every attempt is kept in the log. Any other early exit is not retried.
-        for attempt in range(1, 4):
-            log = (out / "app.log").open("a")
-            log.write(f"-- start {attempt}\n")
-            log.flush()
-            app_process = subprocess.Popen([str(app / "usr/bin/opencode")], env=env, stdout=log, stderr=subprocess.STDOUT, cwd=home)  # noqa: S603
-            for _ in range(10):
-                time.sleep(1)
-                if app_process.poll() is not None:
-                    break
-            if app_process.poll() is None or "xcb_connect failed" not in (out / "app.log").read_text(errors="replace").split("-- start")[-1]:
-                break
-            time.sleep(3)
+        # One start: the screen answered above, so an app that cannot connect is a real failure, shown with its log.
+        log = (out / "app.log").open("a")
+        app_process = subprocess.Popen([str(app / "usr/bin/opencode")], env=env, stdout=log, stderr=subprocess.STDOUT, cwd=home)  # noqa: S603
+        for _ in range(10):
+            time.sleep(1)
+            if app_process.poll() is not None:
+                tail = (out / "app.log").read_text(errors="replace")[-1500:]
+                raise Failed(f"the app exited at start (code {app_process.returncode}) on {DISPLAY}: {tail}")
 
         seen = wait_for(("opencode",), 60)
         step("01-app-started", "opencode" in seen.lower() or "ask anything" in seen.lower(), "the native app is on screen")
