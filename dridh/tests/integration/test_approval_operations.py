@@ -330,3 +330,53 @@ def test_the_name_given_on_a_form_is_remembered_for_the_next_one(project, monkey
     ok(form(project, _dossier_payload(waiting, "approve"), form_id="frm_name"))
     assert service.remembered() == "Rohit Roy"
     assert ok(call(project, "approval.pending", {}, source="plugin"))["reviewer"] == "Rohit Roy"
+
+
+def test_change_my_name_records_no_decision_and_keeps_the_name(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dridh.approvals import decisions as service
+
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    waiting = _dossier_decision(project, monkeypatch)
+    answered = ok(form(project, {"kind": waiting["kind"], "subject": waiting["subject"], "answer": "change-name",
+                                 "reviewer": "R. Roy"}, form_id="frm_rename"))
+    assert answered["recorded"] is False and answered["renamed"] is True
+    assert service.remembered() == "R. Roy"
+    with StateStore(project.state_db, project.workspace_id) as store:
+        assert store.read().execute("SELECT count(*) FROM human_decision").fetchone()[0] == 0
+    assert ok(call(project, "approval.pending", {}, source="plugin"))["reviewer"] == "R. Roy"  # the next card says so
+    # without the handler's secret nobody can rename the person
+    refused = form(project, {"kind": waiting["kind"], "subject": waiting["subject"], "answer": "change-name", "reviewer": "Mallory"},
+                   secret="wrong", form_id="frm_rename2")
+    assert not refused["ok"] and service.remembered() == "R. Roy"
+
+
+def test_under_the_marker_only_the_form_handler_with_its_secret_can_record(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every other way to record a human decision still refuses under the agent marker the bridge always carries."""
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    waiting = _dossier_decision(project, monkeypatch)
+    monkeypatch.setenv("DRIDH_AGENT_SESSION", "1")
+    payload = _dossier_payload(waiting, "approve")
+    def decisions() -> int:
+        with StateStore(project.state_db, project.workspace_id) as store:
+            return store.read().execute("SELECT count(*) FROM human_decision").fetchone()[0]
+
+    # the tools' own source, even with the right secret
+    assert not form(project, payload, source="plugin", form_id="frm_a")["ok"]
+    # an agent, whatever the source or secret
+    assert not call(project, "approval.record", {**payload, "form_id": "frm_b", "form_secret": SECRET}, agent="dridh/coordinator",
+                    source="plugin-form")["ok"]
+    # the handler's source without the secret, and with a wrong one
+    assert not form(project, payload, secret=None, form_id="frm_c")["ok"]
+    assert not form(project, payload, secret="wrong", form_id="frm_d")["ok"]
+    # the CLI source
+    assert not form(project, payload, source="cli", form_id="frm_e")["ok"]
+    assert decisions() == 0
+    # and the decision commands themselves
+    from dridh.common.errors import DridhError
+    from dridh.research import dossier as dossier_module
+
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection, pytest.raises(DridhError):
+        dossier_module.decide(connection, project, session_id=waiting["subject"], decision="APPROVED", reviewer="Mallory")
+    assert decisions() == 0
+    # the handler itself, as it should, can
+    assert ok(form(project, payload, form_id="frm_f"))["recorded"] is True and decisions() == 1
