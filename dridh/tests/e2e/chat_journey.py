@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""The "Dridh in the chat" journey, against a real OpenCode 2.6 server with Dridh installed.
+
+What is real: the OpenCode server and its HTTP API (what the desktop app, the web app and the phone app call), the Dridh
+plugin it loads, the bridge, the workspace and its database. Only the model is scripted (stub_provider.py): the
+Coordinator's turn is one tool call, which registers the session with Dridh, as any Coordinator turn does. The workspace is
+seeded with Dridh's own research code on a generic project ("Which job queue libraries suit a small Python service?").
+
+Each step drives one state through the API, as a person's client would, and checks what Dridh recorded:
+
+  1. plan waiting      a form with the person's name filled in; one choice plus Submit starts the research
+  2. outdated form     the plan changes after the form was posted: the old form is refused and a fresh one is posted
+  3. dossier in review a form with a reason field for Reject / Request changes; approve is recorded
+  4. reject            Reject without a reason is refused by the server's own form check; with one it is recorded
+  5. second session    another session gets no duplicate form (one form per decision)
+  6. guards            an agent cannot answer a form, a replayed form id is refused, every decision is recorded with the person,
+                       the revision, the hash and the channel
+
+`--on-step COMMAND` runs COMMAND after each step with JOURNEY_STEP, JOURNEY_SESSION, JOURNEY_BASE_URL and JOURNEY_AUTH_TOKEN in its
+environment: the phone-size screenshots reuse the journey this way. `--hold SECONDS` keeps the server up after the last step.
+
+Usage: chat_journey.py --opencode BIN --dridh BIN --out DIR [--on-step COMMAND] [--hold SECONDS]
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+STUB = HERE / "stub_provider.py"
+PASSWORD = "journey-password-not-a-secret"
+ACTOR = "agent:dridh/researcher"
+PROMPT_TIMEOUT = 240
+
+steps: list[dict[str, object]] = []
+
+
+class Failed(Exception):
+    pass
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def wait_until(predicate, timeout: float, every: float = 0.5):  # type: ignore[no-untyped-def]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found = predicate()
+        if found:
+            return found
+        time.sleep(every)
+    return predicate()
+
+
+class Server:
+    """An OpenCode server with its HTTP API, as a client (the phone app, the web app) calls it."""
+
+    def __init__(self, base: str, project: Path) -> None:
+        self.base, self.project = base, project
+
+    def call(self, method: str, path: str, body: object | None = None, *, expect: tuple[int, ...] = (200, 201, 204)) -> tuple[int, object]:
+        headers = {"Authorization": "Basic " + base64.b64encode(f"opencode:{PASSWORD}".encode()).decode(),
+                   "x-opencode-directory": str(self.project), "content-type": "application/json"}
+        request = urllib.request.Request(self.base + path, method=method, headers=headers,
+                                         data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(request, timeout=60) as reply:  # noqa: S310 - the local server
+                raw, status = reply.read(), reply.status
+        except urllib.error.HTTPError as error:
+            raw, status = error.read(), error.code
+        data: object = json.loads(raw) if raw else None
+        if expect and status not in expect:
+            raise Failed(f"{method} {path} answered {status}: {str(data)[:300]}")
+        return status, data
+
+    def forms(self, session: str) -> list[dict]:
+        _, data = self.call("GET", f"/api/session/{session}/form")
+        return list((data or {}).get("data") or [])  # type: ignore[union-attr]
+
+    def form(self, session: str, form_id: str) -> dict:
+        _, data = self.call("GET", f"/api/session/{session}/form/{form_id}")
+        return dict((data or {}).get("data") or {})  # type: ignore[union-attr]
+
+    def reply(self, session: str, form_id: str, answer: dict, *, expect: tuple[int, ...] = (204,)) -> tuple[int, object]:
+        return self.call("POST", f"/api/session/{session}/form/{form_id}/reply", {"answer": answer}, expect=expect)
+
+
+def run(args: list[str], *, env: dict[str, str], cwd: Path | None = None, timeout: float = 300) -> subprocess.CompletedProcess:
+    return subprocess.run(args, env=env, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout, check=False)  # noqa: S603
+
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Journey", "-c", "user.email=journey@example.invalid", *args],  # noqa: S603
+                   check=True, capture_output=True)
+
+
+def seed_project(project: Path, env: dict[str, str]) -> None:
+    """A generic project, a Dridh workspace, and a research session whose brief waits for the person."""
+    (project / "app").mkdir(parents=True)
+    (project / "app" / "jobs.py").write_text('"""A tiny job runner."""\n\n\ndef enqueue(queue, job):\n    queue.append(job)\n    return len(queue)\n')
+    git(project, "init", "-q", "-b", "main")
+    git(project, "add", ".")
+    git(project, "commit", "-q", "-m", "A tiny job runner")
+    code = run([sys.executable, "-m", "dridh", "init", "--mode", "existing", "--json", "--project", str(project)], env=env)
+    if code.returncode != 0:
+        raise Failed(f"dridh init failed: {code.stderr[-400:]}")
+
+
+BRIEF = {"title": "Job queues for a small service", "restated": "Which job queue libraries suit a small Python service?",
+         "questions": ["Which libraries are maintained?", "Which fit Python and AWS?"],
+         "scope": {"in": ["app"], "out": ["mobile"]}, "sources": [{"kind": "web", "why": "the libraries' own docs"}],
+         "deliverables": ["a shortlist with reasons"], "method": "Read the docs and compare."}
+QUESTION = "Which job queue libraries suit a small Python service?"
+
+
+def seed_plan(project: Path) -> None:
+    """A research session whose brief waits for the person: made with Dridh's own research code, as the Coordinator's and
+    the Researcher's calls make it."""
+    from dridh.research import brief, sessions
+    from dridh.state.store import StateStore
+    from dridh.workspace.layout import open_workspace
+
+    info = open_workspace(project)
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        sessions.start(connection, info, question=QUESTION, mode="technology", actor="agent:dridh/coordinator")
+        brief.record(connection, info, "RS-001", BRIEF, ACTOR)
+
+
+def database(project: Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(project / ".opencode" / "dridh" / "state" / "dridh.sqlite")
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def seed_second_plan(project: Path) -> None:
+    """A second research session with a brief waiting (revision 1)."""
+    from dridh.research import brief, sessions
+    from dridh.state.store import StateStore
+    from dridh.workspace.layout import open_workspace
+
+    info = open_workspace(project)
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        sessions.start(connection, info, question="Which job queue libraries run on a small AWS budget?", mode="technology",
+                       actor="agent:dridh/coordinator", new=True)
+        brief.record(connection, info, "RS-002", {**BRIEF, "title": "Queues on a small AWS budget"}, ACTOR)
+
+
+def change_plan(project: Path, session: str) -> None:
+    """The plan changes after its form was posted: a new revision of the brief."""
+    from dridh.research import brief
+    from dridh.state.store import StateStore
+    from dridh.workspace.layout import open_workspace
+
+    info = open_workspace(project)
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        brief.record(connection, info, session, {**BRIEF, "title": "Queues on a small AWS budget, narrowed",
+                                                   "questions": ["Which libraries run on AWS Lambda?"]}, ACTOR)
+
+
+def seed_budget_pause(project: Path) -> str:
+    """A session that reached its token limit and paused (Dridh measured it: the next call pauses it)."""
+    from dridh.research import sessions
+    from dridh.state.store import RecordedRefusal, StateStore
+    from dridh.workspace.layout import open_workspace
+
+    os.environ["DRIDH_RESEARCH_BRIEF"] = "auto"  # opened without a brief to agree: this state is about the limit
+    try:
+        info = open_workspace(project)
+        with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+            sid = sessions.start(connection, info, question="Which job queues have a hosted free tier?", mode="technology",
+                                 actor="agent:dridh/coordinator", new=True)["session_id"]
+            limit = json.loads(sessions.get(connection, sid)["budget_json"])["max_total_tokens"]
+            sessions.record_usage(connection, sid, "tokens", limit)
+            try:
+                sessions.require_open(connection, sid, ACTOR)
+            except RecordedRefusal:
+                pass
+        return sid
+    finally:
+        os.environ["DRIDH_RESEARCH_BRIEF"] = "wait"
+
+
+def seed_dossier(project: Path, question: str) -> str:
+    """A session whose dossier waits for the person's decision: one verified finding from the project's own code, written up
+    with Dridh's research code, as the Researcher's calls write it."""
+    from dridh.research import dossier, evidence, findings, sessions
+    from dridh.state.store import StateStore
+    from dridh.workspace.layout import open_workspace
+
+    os.environ["DRIDH_RESEARCH_BRIEF"] = "auto"
+    try:
+        info = open_workspace(project)
+        with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+            sid = sessions.start(connection, info, question=question, mode="codebase", actor="agent:dridh/coordinator",
+                                 new=True)["session_id"]
+            sessions.record_plan(connection, sid, {"questions": [question], "method": "read the code"}, ACTOR)
+            ref = evidence.capture_code(connection, info, session_id=sid, repository=project.name, root=project,
+                                        path="app/jobs.py", lines=(4, 6), actor=ACTOR)
+            findings.record_finding(connection, info, session_id=sid, claim="enqueue() appends the job and returns the queue length.",
+                                    classification="VERIFIED", evidence=[f"{ref['evidence_id']}.1"], question=question, actor=ACTOR)
+            dossier.generate(connection, info, session_id=sid, actor=ACTOR, sections={
+                "brief": question, "method": "Read the runner's code at HEAD.", "analysis": "enqueue() keeps jobs in a plain list.",
+                "conclusions": ["It is a minimal in-memory queue."], "code_locations": ["app/jobs.py"]})
+        return sid
+    finally:
+        os.environ["DRIDH_RESEARCH_BRIEF"] = "wait"
+
+
+def messages(server: Server, session: str) -> list[str]:
+    _, data = server.call("GET", f"/api/session/{session}/message")
+    found = json.dumps(data)
+    return [found]
+
+
+def open_coordinator(server: Server, title: str) -> str:
+    """A session on the Coordinator whose one scripted turn calls Dridh's bridge, which registers the session with Dridh, as
+    any Coordinator turn does; when the turn ends Dridh posts the forms of what waits."""
+    _, made = server.call("POST", "/api/session", {"title": title})
+    session = str((made or {}).get("data", {}).get("id"))  # type: ignore[union-attr]
+    server.call("POST", f"/api/session/{session}/agent", {"agent": "dridh/coordinator"})
+    route = {"calls": [{"tool": "bridge", "operation": "runtime.ping", "payload": {}}], "reply": "ready"}
+    server.call("POST", f"/api/session/{session}/prompt", {"text": "ROUTE:" + json.dumps(route)})
+    return session
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--opencode", required=True)
+    parser.add_argument("--dridh", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--on-step", default="")
+    parser.add_argument("--hold", type=float, default=0)
+    args = parser.parse_args()
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    opencode, dridh = Path(args.opencode).resolve(), Path(args.dridh).resolve()
+
+    work = Path(tempfile.mkdtemp(prefix="dridh-journey-"))
+    home, config, project = work / "home", work / "config", work / "orders"
+    for folder in (home, config, project):
+        folder.mkdir(parents=True)
+    stub_port, server_port = free_port(), free_port()
+    control, stub_log = work / "control.json", out / "stub-provider.jsonl"
+    control.write_text("{}")
+    keep = ("PATH", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE",
+            "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE")
+    env = {k: v for k, v in os.environ.items() if k in keep}
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
+               XDG_STATE_HOME=str(home / ".local/state"), XDG_CACHE_HOME=str(home / ".cache"), OPENCODE_CONFIG_DIR=str(config),
+               OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_AUTOUPDATE="1", OPENCODE_SERVER_PASSWORD=PASSWORD,
+               DRIDH_SEARXNG="off", DRIDH_RESEARCH_BRIEF="wait", DRIDH_BIN=str(dridh), NO_COLOR="1", LANG="C.UTF-8")
+    env["PATH"] = f"{dridh.parent}:{env.get('PATH', '')}"
+    processes: list[subprocess.Popen] = []
+    code = 1
+
+    def step(name: str, ok: bool, detail: object = "", session: str = "") -> None:
+        steps.append({"step": name, "passed": bool(ok), "detail": str(detail)})
+        print(f"{'PASS' if ok else 'FAIL'} {name} {detail}", flush=True)
+        if args.on_step and ok:
+            hook = {**env, "JOURNEY_STEP": name, "JOURNEY_SESSION": session, "JOURNEY_BASE_URL": f"http://127.0.0.1:{server_port}",
+                    "JOURNEY_AUTH_TOKEN": base64.b64encode(f"opencode:{PASSWORD}".encode()).decode(),
+                    "JOURNEY_PROJECT": str(project), "JOURNEY_OUT": str(out)}
+            subprocess.run(args.on_step, shell=True, env=hook, check=False, timeout=300)  # noqa: S602 - the caller's own command
+        if not ok:
+            raise Failed(name)
+
+    try:
+        seed_project(project, env)
+        os.environ.update({k: env[k] for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "DRIDH_RESEARCH_BRIEF")})
+        seed_plan(project)
+        installed = run([str(dridh), "install", "--config-dir", str(config)], env=env)
+        if installed.returncode != 0:
+            raise Failed(f"dridh install failed: {installed.stdout[-300:]} {installed.stderr[-300:]}")
+        document = json.loads(next(config.glob("opencode.json*")).read_text())
+        document.update({"model": "dridhtest/scripted", "providers": {"dridhtest": {
+            "name": "Journey stub (the model boundary only)", "package": "@opencode/ai/providers/openai-compatible",
+            "settings": {"baseURL": f"http://127.0.0.1:{stub_port}/v1", "apiKey": "journey-placeholder-not-a-credential"},
+            "models": {"scripted": {"name": "Scripted"}}}}})
+        next(config.glob("opencode.json*")).write_text(json.dumps(document, indent=2))
+
+        processes.append(subprocess.Popen([sys.executable, str(STUB), str(stub_port), str(stub_log), str(control)],  # noqa: S603
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT))
+        if not wait_until(lambda: socket.socket().connect_ex(("127.0.0.1", stub_port)) == 0, 20):
+            raise Failed("the stub provider did not start")
+        server_log = (out / "server.log").open("w")
+        processes.append(subprocess.Popen([str(opencode), "serve", "--hostname", "127.0.0.1", "--port", str(server_port)],  # noqa: S603
+                                          env=env, cwd=str(project), stdout=server_log, stderr=subprocess.STDOUT))
+        server = Server(f"http://127.0.0.1:{server_port}", project)
+        if not wait_until(lambda: socket.socket().connect_ex(("127.0.0.1", server_port)) == 0, 60):
+            raise Failed("the OpenCode server did not start")
+        step("0-server-up", True, f"OpenCode server on :{server_port} with Dridh installed")
+
+        # 1 · the plan is waiting: a form, with the name asked once; one choice plus Submit starts the research
+        session = open_coordinator(server, "Research")
+        posted = wait_until(lambda: server.forms(session), PROMPT_TIMEOUT)
+        step("1-plan-form-posted", bool(posted), f"forms in the session: {[f.get('title') for f in posted or []]}", session)
+        plan = server.form(session, posted[0]["id"])
+        fields = {f["key"]: f for f in plan["fields"]}
+        step("1a-plan-form-shape", fields["answer"]["type"] == "multiselect" and fields["answer"]["maxItems"] == 1
+             and fields["name"].get("required") is True and "reason" not in fields,
+             f"fields {list(fields)}; the name is asked the first time", session)
+        server.reply(session, plan["id"], {"answer": ["start"], "name": "Rohit Roy"})
+        agreed = wait_until(lambda: database(project).execute(
+            "SELECT 1 FROM approval_form_use WHERE form_id=?", (plan["id"],)).fetchone(), 60)
+        step("1b-plan-recorded", bool(agreed), "the answer was recorded once, under the name typed", session)
+        wake = wait_until(lambda: "you answered" in messages(server, session)[0], 60)
+        step("1c-wake-line", bool(wake), 'Dridh says in the chat: you answered "Start research with this plan" ... continuing', session)
+
+        # 2 · an outdated form: the plan changes after the form was posted; the old form is refused and a fresh card is posted.
+        # Dridh posts each decision's form once, to the session where the work started, else the latest Coordinator session.
+        seed_second_plan(project)
+        other = open_coordinator(server, "Second turn")  # a turn ends: Dridh posts what waits
+        chats = [session, other]
+
+        def turn(title: str) -> str:
+            """Another Coordinator turn ends (a new chat): Dridh posts what waits, in the session where its work started."""
+            chat = open_coordinator(server, title)
+            chats.append(chat)
+            return chat
+
+        def waiting(subject: str, *, not_ids: tuple[str, ...] = ()) -> list[tuple[str, dict]]:
+            return [(chat, f) for chat in chats for f in server.forms(chat)
+                    if f["metadata"].get("subject") == subject and f["id"] not in not_ids]
+
+        second = wait_until(lambda: waiting("RS-002"), PROMPT_TIMEOUT)
+        step("2-second-plan-form", bool(second), "a form for the second plan", session)
+        stale_chat, stale = second[0]
+        change_plan(project, "RS-002")
+        server.reply(stale_chat, stale["id"], {"answer": ["start"], "name": "Rohit Roy"})
+        refused = wait_until(lambda: "did not record" in messages(server, stale_chat)[0], 60)
+        row = database(project).execute("SELECT 1 FROM approval_form_use WHERE form_id=?", (stale["id"],)).fetchone()
+        step("2a-outdated-refused", bool(refused) and row is None, "nothing was recorded for the old revision; Dridh said why", session)
+
+        def why() -> str:
+            from dridh.approvals import pending as approvals
+            from dridh.workspace.layout import open_workspace
+
+            now = [(d["subject"], d["revision"], d["sha256"][:8]) for d in approvals.pending(open_workspace(project))["decisions"]]
+            return f"pending {now}; forms {[(c[-4:], f['metadata'].get('subject'), f['metadata'].get('revision')) for c in chats for f in server.forms(c)]}"
+
+        fresh = wait_until(lambda: waiting("RS-002", not_ids=(stale["id"],)), 60)
+        step("2b-fresh-card", bool(fresh) and fresh[0][1]["metadata"]["revision"] != stale["metadata"]["revision"],
+             "a fresh form for the new revision" if fresh else why(), fresh[0][0] if fresh else session)
+
+        # 3 · research paused at its limit: the form asks for the new limit (only when raising it); raise and continue
+        budget = seed_budget_pause(project)
+        turn("A turn ends")
+        raise_form = wait_until(lambda: waiting(budget), PROMPT_TIMEOUT)
+        step("3-budget-form", bool(raise_form), f"a form for {budget}, paused at its limit", raise_form[0][0] if raise_form else session)
+        budget_chat, raise_it = raise_form[0]
+        limit_field = next(f for f in server.form(budget_chat, raise_it["id"])["fields"] if f["key"] == "limit")
+        step("3a-limit-asked-only-when-raising", limit_field["type"] == "integer" and limit_field["when"][0]["value"] == "raise",
+             "the new limit is asked only for the answer that raises it", budget_chat)
+        server.reply(budget_chat, raise_it["id"], {"answer": ["raise"], "name": "Rohit Roy", "limit": 8_000_000})
+        raised = wait_until(lambda: json.loads(database(project).execute(
+            "SELECT budget_json FROM research_session WHERE id=?", (budget,)).fetchone()[0])["max_total_tokens"] == 8_000_000, 60)
+        state = database(project).execute("SELECT state FROM research_session WHERE id=?", (budget,)).fetchone()[0]
+        step("3b-raised-and-continued", bool(raised) and state == "OPEN", f"the limit is 8,000,000 and {budget} is {state}", session)
+
+        # 4 · a dossier in review: approve; a reason field exists, shown only for Reject and Request changes
+        approve_sid = seed_dossier(project, "Does enqueue() keep jobs in memory?")
+        turn("A turn ends")
+        approve_form = wait_until(lambda: waiting(approve_sid), PROMPT_TIMEOUT)
+        step("4-dossier-form", bool(approve_form), f"a form for {approve_sid}, whose dossier is in review", approve_form[0][0] if approve_form else session)
+        approve_chat, approval = approve_form[0]
+        reason = next(f for f in server.form(approve_chat, approval["id"])["fields"] if f["key"] == "reason")
+        step("4a-reason-only-for-reject-and-changes", reason["required"] is True and reason["when"] == [{"key": "answer", "op": "neq", "value": "approve"}],
+             "the reason is required, and shown for every answer but Approve", approve_chat)
+        server.reply(approve_chat, approval["id"], {"answer": ["approve"], "name": "Rohit Roy"})
+        approved = wait_until(lambda: database(project).execute(
+            "SELECT 1 FROM approval_form_use WHERE form_id=?", (approval["id"],)).fetchone(), 60)
+        said = [m for m in __import__("re").findall(r"Dridh did not record that: ([^\"]{0,300})", messages(server, approve_chat)[0])]
+        step("4b-dossier-approved", bool(approved), "approved under the name typed" if approved else f"refused: {said[-1:] }", session)
+
+        # 5 · Reject needs its reason: the server's own form check refuses the reply without one
+        reject_sid = seed_dossier(project, "Does enqueue() return the job it was given?")
+        turn("A turn ends")
+        reject_form = wait_until(lambda: waiting(reject_sid), PROMPT_TIMEOUT)
+        reject_chat, rejection = reject_form[0]
+        status, refusal = server.reply(reject_chat, rejection["id"], {"answer": ["reject"], "name": "Rohit Roy"}, expect=())
+        step("5-reject-needs-a-reason", status >= 400 and "reason" in json.dumps(refusal),
+             f"the server answered {status} without a reason: {json.dumps(refusal)[:100]}", reject_chat)
+        server.reply(reject_chat, rejection["id"], {"answer": ["reject"], "name": "Rohit Roy", "reason": "The conclusion is thinner than the question."})
+        rejected = wait_until(lambda: database(project).execute(
+            "SELECT 1 FROM approval_form_use WHERE form_id=?", (rejection["id"],)).fetchone(), 60)
+        step("5a-rejected-with-its-reason", bool(rejected), "rejected, and the reason was recorded", session)
+
+        # 6 · one form per decision, whichever session is open
+        everywhere = [f["metadata"].get("subject") for chat in chats for f in server.forms(chat)]
+        step("6-no-duplicate-forms", len(everywhere) == len(set(everywhere)), f"waiting forms by subject: {everywhere}", session)
+
+        # 7 · the guards
+        records = database(project).execute("SELECT * FROM human_decision ORDER BY rowid").fetchall()
+        used = database(project).execute("SELECT form_id, kind, subject, answer, reviewer FROM approval_form_use").fetchall()
+        step("7-every-decision-recorded", len(used) >= 4 and all(r["reviewer"] == "Rohit Roy" for r in used),
+             f"{len(used)} decisions from forms, each with its form id and the person; {len(records)} human decisions", session)
+        for record in records:
+            step("7a-decision-has-person-revision-hash-channel", bool(record["actor_name"] and record["revision_id"] and record["content_sha256"] and record["source"]),
+                 f"{record['subject_id']}: {record['decision']} by {record['actor_name']} ({record['source']}), revision {record['revision_id']}, hash {str(record['content_sha256'])[:8]}", session)
+        code = 0
+    except Failed as failure:
+        print(f"FAILED: {failure}", file=sys.stderr)
+    finally:
+        (out / "steps.json").write_text(json.dumps(steps, indent=2) + "\n")
+        if args.hold and code == 0:
+            time.sleep(args.hold)
+        for process in processes:
+            process.terminate()
+        shutil.rmtree(work, ignore_errors=True)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

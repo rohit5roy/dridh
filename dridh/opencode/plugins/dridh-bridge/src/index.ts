@@ -635,7 +635,8 @@ export default Plugin.define({
         const sessionID = formSession(triggering, coordinatorSession, dridhSessions.get(triggering))
         if (!sessionID) return
         const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
-            .catch(() => undefined) as { decisions?: PendingDecision[]; reviewer?: string } | undefined
+            .catch((error) => { console.warn(`dridh: could not read what waits for you (${(error as Error).message})`); return undefined }) as
+            { decisions?: PendingDecision[]; reviewer?: string } | undefined
         const reviewer = String(reply?.reviewer ?? "")
         for (const decision of reply?.decisions ?? []) {
             const key = formKey(decision)
@@ -680,6 +681,7 @@ export default Plugin.define({
             { ok?: boolean; error?: { message?: string } }
         if (recorded.ok === false) {
             await ctx.session.synthetic({ sessionID, text: `Dridh did not record that: ${recorded.error?.message ?? "it was refused"}` }).catch(() => undefined)
+            scheduleDecisionForms(sessionID)  // an outdated form gets a fresh card for what waits now
             return
         }
         const wake = wakeText(known.decision, fields.answer)
