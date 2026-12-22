@@ -100,7 +100,7 @@ def _bound(decision: Decision, agent: str | None) -> dict[str, Any]:
     return {"kind": decision.kind, "subject": decision.subject, "title": decision.title, "question": decision.title,
             "revision": decision.revision, "sha256": decision.sha256,
             "answers": [{"value": answer.value, "label": answer.label} for answer in decision.answers],
-            "continues": decision.extra.get("continues"),
+            "continues": decision.extra.get("continues"), "fields": list(decision.extra.get("fields") or []),
             "asked_by": agent}
 
 
@@ -224,8 +224,8 @@ def _apply(connection: sqlite3.Connection, info: WorkspaceInfo, kind: str, subje
         from dridh.research import dossier
 
         decision = {"approve": "APPROVED", "request-changes": "CHANGES_REQUESTED", "reject": "REJECTED"}[answer]
-        result = dossier.decide(connection, info, session_id=subject, decision=decision, reviewer=reviewer, reason="",
-                                expected_revision=int(now["revision"]), expected_sha256=str(now["sha256"]))
+        result = dossier.decide(connection, info, session_id=subject, decision=decision, reviewer=reviewer,
+                                reason=str((fields or {}).get("reason") or ""), expected_revision=int(now["revision"]), expected_sha256=str(now["sha256"]))
         return {"dossier": result}
     if kind == "research.budget":
         from dridh.research import sessions

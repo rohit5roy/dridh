@@ -242,3 +242,58 @@ def test_raise_budget_needs_the_new_limit(project) -> None:
     refused(form(project, {"kind": waiting["kind"], "subject": waiting["subject"], "revision": waiting["revision"],
                            "sha256": waiting["sha256"], "answer": "raise", "reviewer": "Rohit Roy"}, form_id="frm_no_limit"),
             "number field")
+
+
+# ------------------------------------------------------------------------------ a dossier decision and its reason
+
+def _dossier_decision(project, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """A generic dossier in review (made through the research code, as the Researcher's calls would), and its pending decision."""
+    from dridh.research import dossier, evidence, findings
+
+    monkeypatch.setenv("DRIDH_RESEARCH_BRIEF", "auto")
+    actor = "agent:dridh/researcher"
+    question = "Does lookup() return the id it is given?"
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        sid = sessions.start(connection, project, question=question, mode="codebase", actor=actor, new=True)["session_id"]
+        sessions.record_plan(connection, sid, {"questions": [question], "method": "read the code"}, actor)
+        ref = evidence.capture_code(connection, project, session_id=sid, repository=project.project_root.name,
+                                    root=project.project_root, path="app/orders.py", lines=(1, 2), actor=actor)
+        findings.record_finding(connection, project, session_id=sid, claim="lookup() returns its argument.",
+                                classification="VERIFIED", evidence=[f"{ref['evidence_id']}.1"], question=question, actor=actor)
+        dossier.generate(connection, project, session_id=sid, actor=actor, sections={
+            "brief": question, "method": "Read the code at HEAD.", "analysis": "lookup() returns its argument.",
+            "conclusions": ["It returns the id."], "code_locations": ["app/orders.py"]})
+    waiting = next(item for item in ok(call(project, "approval.pending"))["decisions"]
+                   if item["kind"] == "research.dossier" and item["subject"] == sid)
+    return waiting
+
+
+def _dossier_payload(waiting: dict, answer: str, **more) -> dict:
+    return {"kind": waiting["kind"], "subject": waiting["subject"], "revision": waiting["revision"], "sha256": waiting["sha256"],
+            "answer": answer, "reviewer": "Rohit Roy", **more}
+
+
+def test_a_dossier_offers_approve_request_changes_and_reject(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    waiting = _dossier_decision(project, monkeypatch)
+    assert [item["value"] for item in waiting["answers"]] == ["approve", "request-changes", "reject"]
+    assert waiting["fields"] == []  # a reason is part of every dossier form, not an extra input of this kind
+
+
+@pytest.mark.parametrize("answer", ["reject", "request-changes"])
+def test_rejecting_or_asking_for_changes_needs_a_reason_and_records_it(project, monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    waiting = _dossier_decision(project, monkeypatch)
+    refused(form(project, _dossier_payload(waiting, answer), form_id="frm_no_reason"), "needs a reason")
+    recorded = ok(form(project, _dossier_payload(waiting, answer, reason="The conclusion is stronger than the evidence."), form_id="frm_reason"))
+    assert recorded["recorded"] is True
+    from dridh.research import dossier
+
+    with StateStore(project.state_db, project.workspace_id) as store:
+        latest = dossier.latest_dossier(store.read(), waiting["subject"])
+    assert latest["status"] == {"reject": "REJECTED", "request-changes": "CHANGES_REQUESTED"}[answer]
+
+
+def test_approving_needs_no_reason(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    waiting = _dossier_decision(project, monkeypatch)
+    assert ok(form(project, _dossier_payload(waiting, "approve"), form_id="frm_approve"))["recorded"] is True
