@@ -733,3 +733,34 @@ def test_the_key_from_opencodes_integration_is_stored_for_the_plugin_only_and_ne
 
 def form_key(project, *, secret):
     return call(project, "approval.key", {"key": KEYWORD, "provider": "judge", **({"form_secret": secret} if secret else {})}, source="plugin-form")
+
+
+# ------------------------------------------------------------------- approval.key: the copy follows OpenCode's key screen
+
+def test_a_key_disconnected_on_opencodes_key_screen_is_forgotten_but_the_persons_own_key_stays(project) -> None:
+    from dridh.config.dridh_yaml import load_user_config
+    from dridh.jev import providers
+
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    providers.set_key("litellm", "my-own-key-typed-at-a-terminal")  # the person's own key: never removed for them
+    stored = ok(call(project, "approval.key", {"key": "key-from-opencode-12345", "provider": "opencode", "form_secret": SECRET}, source="plugin-form"))
+    assert stored["stored"] is True and "key-from-opencode" not in json.dumps(stored)
+    config = load_user_config()
+    assert config.jev.keys["opencode"] == "key-from-opencode-12345" and config.jev.from_opencode == ["opencode"]
+
+    # disconnected in OpenCode: only its copy goes
+    cleared = ok(call(project, "approval.key", {"clear": True, "form_secret": SECRET}, source="plugin-form"))
+    assert cleared == {"cleared": ["opencode"]}
+    config = load_user_config()
+    assert "opencode" not in config.jev.keys and config.jev.keys["litellm"] == "my-own-key-typed-at-a-terminal"
+    assert config.jev.from_opencode == []
+    # nothing more to clear; and a key the person saves themselves later is not marked as OpenCode's
+    assert ok(call(project, "approval.key", {"clear": True, "form_secret": SECRET}, source="plugin-form")) == {"cleared": []}
+    providers.set_key("opencode", "typed-by-the-person-0001")
+    assert load_user_config().jev.from_opencode == []
+
+
+def test_clearing_needs_the_plugins_secret_like_storing(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    refused(call(project, "approval.key", {"clear": True}, source="plugin-form"), "needs the server plugin's secret")
+    refused(call(project, "approval.key", {"clear": True, "form_secret": SECRET}, agent=COORDINATOR), "not available")

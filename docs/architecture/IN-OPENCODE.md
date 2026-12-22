@@ -23,7 +23,8 @@ fails when a command that needs a person has no entry, and keeps the list of wha
 | Set the evaluator's key, on OpenCode's own key screen (never a chat form) | `dridh jev key` |
 
 The evaluator's key is set on OpenCode's own key screen (Integrations, then "Dridh: Jev evaluator"). OpenCode stores it; Dridh
-saves a copy for the person only, checks it, and posts a card without the key. A key is never typed in the chat.
+saves a copy for the person only, checks it, and posts a card without the key. Disconnecting it on that screen deletes
+Dridh's copy too; a key the person saved themselves is never removed for them. A key is never typed in the chat.
 
 ## Still needs a terminal (no form yet)
 

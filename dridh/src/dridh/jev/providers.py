@@ -611,21 +611,36 @@ def select(workspace: WorkspaceInfo, name: str, *, model: str | None = None) -> 
     return specs(workspace)
 
 
-def set_key(name: str, reference: str) -> Path:
+def set_key(name: str, reference: str, *, from_opencode: bool = False) -> Path:
     """Save a provider's key in the person's own file (readable only by them), by provider name. ``reference`` is the
-    key itself, {env:NAME} or {file:path}. Returns the file's path; the key is never returned or printed."""
+    key itself, {env:NAME} or {file:path}. ``from_opencode`` marks a key handed over from OpenCode's key screen, so that
+    disconnecting it there removes this copy too. Returns the file's path; the key is never returned or printed."""
     JevProviderConfig.model_validate({"name": name, "kind": "systemone", "base_url": "https://example.invalid", "model": "m",
                                       "api_key": reference})
     current = load_user_config()
     keys = {**current.jev.keys, name: reference.strip()}
+    marked = sorted({*current.jev.from_opencode, name} if from_opencode else set(current.jev.from_opencode) - {name})
     # Update in place: rebuilding the config from one section would drop the others (the remembered name).
-    return save_user_config(current.model_copy(update={"jev": current.jev.model_copy(update={"keys": keys})}))
+    return save_user_config(current.model_copy(update={"jev": current.jev.model_copy(update={"keys": keys, "from_opencode": marked})}))
 
 
 def clear_key(name: str) -> Path:
     current = load_user_config()
     keys = {k: v for k, v in current.jev.keys.items() if k != name}
-    return save_user_config(current.model_copy(update={"jev": current.jev.model_copy(update={"keys": keys})}))
+    marked = [k for k in current.jev.from_opencode if k != name]
+    return save_user_config(current.model_copy(update={"jev": current.jev.model_copy(update={"keys": keys, "from_opencode": marked})}))
+
+
+def clear_opencode_keys() -> list[str]:
+    """Remove every saved key that came from OpenCode's key screen (it was disconnected there). Keys the person saved
+    themselves stay. Returns the provider names cleared."""
+    current = load_user_config()
+    names = [name for name in current.jev.from_opencode if name in current.jev.keys]
+    for name in names:
+        clear_key(name)
+    if current.jev.from_opencode and not names:  # stale marks with no key: tidy them
+        save_user_config(current.model_copy(update={"jev": current.jev.model_copy(update={"from_opencode": []})}))
+    return names
 
 
 def remove(workspace: WorkspaceInfo, name: str) -> list[ProviderSpec]:

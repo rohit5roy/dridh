@@ -886,12 +886,24 @@ export default Plugin.define({
     // chat form), saved in the person's own settings file, and then checked: the result is a card in the chat. Only a hash is
     // kept here, to notice a changed key; nothing about the key is logged.
     let syncedKey = ""
+    let clearChecked = false
     async function syncJevKey(): Promise<void> {
-      const connection = await ctx.integration?.connection?.active?.(JEV_INTEGRATION).catch(() => undefined)
-      if (!connection) return
-      const credential = await ctx.integration.connection.resolve(connection).catch(() => undefined) as { type?: string; key?: string } | undefined
+      if (!ctx.integration?.connection?.active) return
+      const connection = await ctx.integration.connection.active(JEV_INTEGRATION).catch(() => undefined)
+      const credential = connection
+        ? await ctx.integration.connection.resolve(connection).catch(() => undefined) as { type?: string; key?: string } | undefined
+        : undefined
       const key = credential?.type === "key" ? String(credential.key ?? "").trim() : ""
-      if (!key) return
+      if (!key) {
+        // Disconnected on OpenCode's key screen (or never connected): the copy it handed over goes too, once per change. A key
+        // the person saved themselves (dridh jev key) is not touched: Dridh only removes what OpenCode gave it.
+        if (syncedKey || !clearChecked) {
+          clearChecked = true
+          syncedKey = ""
+          await client.call("approval.key", { clear: true, form_secret: formSecret }, { caller: { source: "plugin-form" } as never, timeoutMs: 30_000 }).catch(() => undefined)
+        }
+        return
+      }
       const fingerprint = createHash("sha256").update(key).digest("hex")
       if (fingerprint === syncedKey) return
       const stored = await client.call("approval.key", { key, form_secret: formSecret }, { caller: { source: "plugin-form" } as never, timeoutMs: 30_000 })

@@ -512,6 +512,9 @@ class UserJevConfig(BaseModel):
 
     keys: dict[str, str] = Field(default_factory=dict)
     providers: list[JevProviderConfig] = Field(default_factory=list)
+    # Provider names whose saved key was handed over from OpenCode's own key screen (the "Dridh: Jev evaluator" integration).
+    # Disconnecting it there deletes that copy; a key the person saved themselves (dridh jev key) is never removed for them.
+    from_opencode: list[str] = Field(default_factory=list)
 
     @field_validator("keys")
     @classmethod

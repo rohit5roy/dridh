@@ -232,10 +232,13 @@ def store_key(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict
         stored = ""
     if not stored or not hmac.compare_digest(given, stored):
         raise _error(f"{KEY} needs the server plugin's secret.", code=ErrorCode.AUTHORIZATION_DENIED)
+    from dridh.jev import providers
+
+    if payload.get("clear") is True:  # disconnected on OpenCode's key screen: forget the copy it handed over, nothing else
+        return {"cleared": providers.clear_opencode_keys()}
     key = str(payload.get("key") or "").strip()
     if not key:
         raise _error("No key was given.")
-    from dridh.jev import providers
 
     name = str(payload.get("provider") or "").strip()
     if not name:
@@ -244,7 +247,7 @@ def store_key(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict
     if not name:
         raise _error("No evaluator is chosen yet, so there is nothing to give a key to.", recovery="Choose an evaluator first (the Jev card).")
     try:
-        providers.set_key(name, key)
+        providers.set_key(name, key, from_opencode=True)
     except ValueError:
         raise _error("That is not a usable key.") from None  # never the key, nor the validator's echo of it
     return {"stored": True, "provider": name, "key": "saved (not shown)"}
