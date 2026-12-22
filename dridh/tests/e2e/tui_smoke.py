@@ -805,6 +805,7 @@ def capture_run_controls(smoke: Smoke, project: Path, dridh: Path) -> None:
     if "OpenCode steps aside" in screen():
         raise StepFailed("21c-run-resumed: OpenCode stepped aside for a terminal")
     smoke.save_plain("21c-run-resumed")
+    smoke.steps.append({"step": "21c-run-resumed", "saw": "resumed in the panel and driven in the background to completion, with no shell"})
     if run_status(database, run_id)[0] != "COMPLETED":
         raise StepFailed(f"21c-run-resumed: after resume the run is {run_status(database, run_id)}, not completed")
 
