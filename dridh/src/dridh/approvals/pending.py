@@ -404,7 +404,7 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
 
         label = next((item["label"] for item in now["answers"] if item["value"] == answer), answer)
         queued = jobs.queue(info, form_id=form_id, kind=kind, subject=subject, answer=answer, argv=argv, then=then,
-                            reviewer=reviewer, title=f"{label} ({subject})")
+                            reviewer=reviewer, title=f"{now['title']}: {label[0].lower()}{label[1:]}")
         return {"recorded": True, "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **queued}
     if kind.startswith("document."):  # the services open their own transactions: apply first, then keep the form's id
         from dridh.approvals import documents as document_decisions

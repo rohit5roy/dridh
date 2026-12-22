@@ -66,12 +66,12 @@ def test_the_advice_the_runtime_relays_names_the_chat_form_not_a_terminal_comman
     assert "form in your chat" in RECOVERY_GUIDANCE[ErrorCode.BUDGET_EXCEEDED]
 
 
-@pytest.mark.parametrize(("where", "command"), sorted(c for c in set(_commands()) if _runnable(c[1]) is not None))  # a choice (a|b) is not one command
-def test_every_command_an_agent_suggests_runs_with_its_exact_arguments(where: str, command: str) -> None:
-    words = _runnable(command)
-    assert words is not None
-    result = CliRunner().invoke(app, [*words, "--help"])
-    assert result.exit_code == 0, f"{where}: `{command}` -> {result.output[:200]}"
+def test_every_command_an_agent_suggests_runs_with_its_exact_arguments() -> None:
+    """Each command an agent prompt still names (none, now: they point to the chat) parses with its exact arguments."""
+    for where, command in sorted(c for c in set(_commands()) if _runnable(c[1]) is not None):  # a choice (a|b) is not one command
+        words = _runnable(command)
+        result = CliRunner().invoke(app, [*words, "--help"])
+        assert result.exit_code == 0, f"{where}: `{command}` -> {result.output[:200]}"
 
 
 # ------------------------------------------------------------------------------------------------- the whole of it (E.4)

@@ -193,7 +193,8 @@ def _research_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
             answers.append(Answer("close", "Close it for good"))
             argv["close"] = ["research", "close", sid, "--yes"]
         if answers:
-            found.append(Decision("research.control", sid, f"{sid}: {current.lower().replace('_', ' ')}",
+            verbs = " or ".join(a.label.split()[0].lower() for a in answers)
+            found.append(Decision("research.control", sid, f"{verbs[0].upper()}{verbs[1:]} research {sid}",
                                   detail=f"**{sid}**\n\n{session.get('question') or session.get('title') or ''}\n\n"
                                          "Closing is final: the session becomes read-only and cannot be resumed.",
                                   answers=(*answers, Answer(NOT_NOW, "Not now")), extra={"argv": argv}))

@@ -2526,11 +2526,23 @@ def execute_resume(
     model: str = typer.Option("", "--model"),
     background: bool = typer.Option(False, "--background", help="Drive the run in a background process (its output goes to "
                                     "a log file) and return at once, as the desktop app does."),
+    wait_for_driver: float = typer.Option(0, "--wait-for-driver", hidden=True,
+                                          help="Seconds to wait for a driver that is stopping (a pause just asked it to) to let go."),
     project: str = PROJECT_OPTION,
 ) -> None:
     """Resume a paused run (paused by you, or for a review), or recover a run whose process died, and drive it again."""
+    import time
+
     controller = _controller(project, model or None)
-    controller.resume(run_id, actor=_operator())
+    deadline = time.monotonic() + max(0.0, wait_for_driver)
+    while True:
+        try:
+            controller.resume(run_id, actor=_operator())
+            break
+        except DridhError as error:  # the paused driver finishes its current step, then lets go of the run
+            if error.code != ErrorCode.CONFIGURATION_CONFLICT or time.monotonic() >= deadline:
+                raise
+            time.sleep(1)
     if background:
         _emit(_drive_in_background(controller, run_id, model, project))
         return
@@ -2546,7 +2558,7 @@ def _drive_in_background(controller: Any, run_id: str, model: str, project: str 
     info = _workspace(project)
     log = Path(info.root) / "logs" / f"run-{run_id}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
-    argv = [sys.executable, "-m", "dridh", "execute", "resume", run_id, "--project", str(info.project_root),
+    argv = [sys.executable, "-m", "dridh", "execute", "resume", run_id, "--project", str(info.project_root), "--wait-for-driver", "300",
             *(["--model", model] if model else [])]
     with log.open("a", encoding="utf-8") as out:
         subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,  # noqa: S603

@@ -34,6 +34,10 @@ const STEPS = {
   "5-reject-asks-for-its-reason": [{ name: "dossier-reason", wait: "a reason is needed" }],
   "3a2-limit-asked-after-raising": [{ name: "limit-asked", wait: "New token limit" }],
   "5b-change-my-name": [{ name: "name-changed", wait: "Deciding as R. Roy." }],
+  "8-actions-menu": [{ name: "actions-menu", wait: "Choose one; its own card follows" }],
+  "8a-setting-form": [{ name: "action-setting", wait: "Change a setting" }],
+  "8b-setting-values-asked": [{ name: "action-setting-values", wait: "(now " }],
+  "8c-setting-changed": [{ name: "action-done", wait: "done." }],
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))

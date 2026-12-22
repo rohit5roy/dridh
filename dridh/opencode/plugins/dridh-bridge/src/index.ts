@@ -806,7 +806,10 @@ export default Plugin.define({
         if (status?.status === "DONE" || status?.status === "FAILED") {
           const failed = status.status === "FAILED"
           const why = failed ? `\n\n${String(status.result?.error?.message ?? "It did not finish.")}${status.result?.error?.recovery ? `\n\n${status.result.error.recovery}` : ""}` : ""
-          await postCard(sessionID, failed ? "Not done" : "Done", `${status.title ?? decision.title}: ${failed ? "it did not finish." : "done."}${why}`, "card.job")
+          // what changed, where the command says it plainly (a setting's new value)
+          const data = (status.result as { data?: { key?: string; to?: unknown } } | undefined)?.data
+          const changed = !failed && data?.key ? `\n\n${data.key} is now ${JSON.stringify(data.to)}.` : ""
+          await postCard(sessionID, failed ? "Not done" : "Done", `${status.title ?? decision.title}: ${failed ? "it did not finish." : "done."}${why}${changed}`, "card.job")
           if (long) {
             const id = `dridh:job:${job}`
             noticeLog({ action: "send", id, sessionID, title: failed ? "Not done" : "Done", body: String(status.title ?? decision.title) })

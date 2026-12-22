@@ -40,6 +40,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import yaml
+
 HERE = Path(__file__).resolve().parent
 STUB = HERE / "stub_provider.py"
 PASSWORD = "".join(secrets.choice("abcdef0123456789") for _ in range(24))  # made for this run
@@ -714,6 +716,37 @@ def main() -> int:
         for record in records:
             step("7a-decision-has-person-revision-hash-channel", bool(record["actor_name"] and record["revision_id"] and record["content_sha256"] and record["source"]),
                  f"{record['subject_id']}: {record['decision']} by {record['actor_name']} ({record['source']}), revision {record['revision_id']}, hash {str(record['content_sha256'])[:8]}", session)
+
+        # 8 · /dridh-actions: what a person can do now, in the chat. A setting is changed without a terminal: the menu, the
+        # action's own form, the values it asks for, then a card with the result; the file is checked by Dridh's own rules.
+        actions_chat = turn("Actions")
+        server.call("POST", f"/api/session/{actions_chat}/command", {"name": "dridh-actions", "text": ""}, expect=())
+        menu = wait_until(lambda: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "menu.actions"], 60)
+        options = server.form(actions_chat, menu[0]["id"])["fields"][0].get("options", []) if menu else []
+        labels = [option["label"] for option in options]
+        step("8-actions-menu", bool(menu) and "Change a setting" in labels and "Dridh's web search" in labels and labels[-1] == "Nothing now",
+             f"/dridh-actions offers: {labels}", actions_chat)
+        server.reply(actions_chat, menu[0]["id"], {"answer": [next(o["value"] for o in options if o["label"] == "Change a setting")]})
+        setting = wait_until(lambda: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "settings.edit"
+                                      and "followup" not in f["metadata"]], 60)
+        said = server.form(actions_chat, setting[0]["id"])["fields"][0].get("description", "") if setting else ""
+        step("8a-setting-form", bool(setting) and "never a setting" in said, "the action's own form follows; it says keys are never a setting", actions_chat)
+        server.reply(actions_chat, setting[0]["id"], {"answer": ["project"]})
+        asked = followup(actions_chat, "settings", "input")
+        fields = {field["key"]: field for field in (asked or {}).get("fields", [])}
+        offered = [option["value"] for option in fields.get("key", {}).get("options", [])]
+        step("8b-setting-values-asked", list(fields)[:2] == ["key", "value"] and "research.budget.max_total_tokens" in offered
+             and not any("jev.keys" in key or key.startswith("workspace.") for key in offered),
+             f"the follow-up asks {list(fields)}, from {len(offered)} settings (no key, no workspace identity)", actions_chat)
+        server.reply(actions_chat, asked["id"], {"key": ["research.budget.max_total_tokens"], "value": "9000000"})
+        done = wait_until(lambda: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "card.job"], 120)
+        text = server.form(actions_chat, done[0]["id"])["fields"][0].get("description", "") if done else ""
+        written = yaml.safe_load((project / ".opencode" / "dridh" / "dridh.yaml").read_text(encoding="utf-8")) or {}
+        step("8c-setting-changed", "done." in text and "research.budget.max_total_tokens is now 9000000" in text and ((written.get("research") or {}).get("budget") or {}).get("max_total_tokens") == 9000000
+             and (project / ".opencode" / "dridh" / "dridh.yaml.bak").is_file(),
+             f"the card says {text[:80]!r}; the project's settings hold the new value, the previous file is kept as .bak", actions_chat)
+        if done:
+            server.reply(actions_chat, done[0]["id"], {"answer": ["ok"]})
         code = 0
     except Failed as failure:
         print(f"FAILED: {failure}", file=sys.stderr)
