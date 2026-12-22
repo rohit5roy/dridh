@@ -66,6 +66,7 @@ YES_NO = (Answer("yes", "Yes, go ahead"), Answer("no", "No, leave it"))
 DOSSIER = (Answer("approve", "Approve the dossier"), Answer("request-changes", "Request changes"), Answer("reject", "Reject it"))
 PLAN = (Answer("start", "Start research with this plan"), Answer("weights", "Use equal weights"),
         Answer("change", "Change the plan"))
+CANCEL_RESEARCH = Answer("cancel", "Cancel research (nothing is gathered)")
 SHOW_PLAN = Answer("show-plan", "Show the full plan")
 SHOW_SECTION, SHOW_SOURCES = Answer("next-section", "Show next section"), Answer("show-sources", "Show sources")
 # Answers that show something and decide nothing: the plugin answers them with a card, and approval.record refuses them.
@@ -288,7 +289,7 @@ def pending(info: WorkspaceInfo, agent: str | None = None, *, offers: bool = Fal
             decisions.append(Decision("research.plan", session["session_id"], "The research plan is waiting for you", detail=summary,
                                       revision=brief.get("revision"), sha256=brief.get("sha256"),
                                       answers=(PLAN[0], *((PLAN[1],) if brief.get("comparison") else ()), PLAN[2],  # equal weights only where there are weights
-                                               *((SHOW_PLAN,) if len(full) > len(summary) else ())),
+                                               *((SHOW_PLAN,) if len(full) > len(summary) else ()), CANCEL_RESEARCH),
                                       extra={"continues": f"Continue {session['session_id']}."}))
         if session.get("dossier") and session["dossier"].get("status") == "IN_REVIEW":
             dossier = session["dossier"]
@@ -407,7 +408,7 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
 
         with form_handler_scope():
             result = document_decisions.apply(info, kind, subject, answer, reviewer, now,
-                                              {"reason": payload.get("reason"), "ticked": payload.get("ticked")})
+                                              {"reason": payload.get("reason"), "ticked": payload.get("ticked"), "values": payload.get("values")})
         with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
             connection.execute("INSERT INTO approval_form_use (form_id, workspace_id, kind, subject, answer, reviewer, recorded_at) "
                                "VALUES (?, ?, ?, ?, ?, ?, ?)", (form_id, info.workspace_id, kind, subject, answer, reviewer, utc_now()))
@@ -417,7 +418,7 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
             remembered_service.remember(reviewer)
         except Exception:  # noqa: BLE001
             pass
-        return {"recorded": answer != "tick-checklist", "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **result}
+        return {"recorded": answer not in ("tick-checklist", "comment"), "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **result}
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
         if connection.execute("SELECT 1 FROM approval_form_use WHERE form_id=?", (form_id,)).fetchone():
             raise _error("This form was already answered (a replayed form).", form_id, code=ErrorCode.INVALID_TRANSITION,
@@ -463,7 +464,7 @@ def _apply(connection: sqlite3.Connection, info: WorkspaceInfo, kind: str, subje
             agreed = brief.agree_with_equal_weights(connection, subject, actor=f"human:{reviewer}", source="CHAT",
                                                     expected_revision=int(now["revision"]))
             return {"agreed": True, "weights": "equal", "research": agreed}
-        label = {"start": "Start research", "weights": "Change the brief", "change": "Change the brief"}[answer]
+        label = {"start": "Start research", "weights": "Change the brief", "change": "Change the brief", "cancel": "Cancel research"}[answer]
         recorded = brief.answer(connection, question["questions"], [[label]], actor=f"human:{reviewer}")
         return {"recorded_brief": recorded}
     if kind == "research.dossier":

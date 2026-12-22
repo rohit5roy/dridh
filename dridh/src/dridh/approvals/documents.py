@@ -15,6 +15,7 @@ from dridh.common.errors import DridhError, ErrorCode
 
 TICK = Answer("tick-checklist", "Tick the checklist")
 APPROVE, CHANGES, REJECT = Answer("approve", "Approve it"), Answer("request-changes", "Request changes"), Answer("reject", "Reject it")
+COMMENT = Answer("comment", "Add a comment")  # kept on the review; it decides nothing, and the card is posted again
 # each stage: its service, and the feature column that binds its session
 STAGES = {"use_cases": ("dridh.ideator.service", "IdeatorService", "ideator_session_id", "use cases"),
           "design": ("dridh.designer.service", "DesignerService", "designer_session_id", "technical design"),
@@ -56,10 +57,11 @@ def decisions(documents: dict[str, Any]) -> list[Decision]:
             continue
         items = [item["item"] for item in review.get("items") or [] if not item.get("checked")]
         label = STAGES[key][3]
-        answers = ((APPROVE,) if not items else (TICK,)) + (CHANGES, REJECT)
+        answers = ((APPROVE,) if not items else (TICK,)) + (CHANGES, REJECT, COMMENT)
         found.append(Decision(f"document.{key}", str(stage["session_id"]), f"The {label} is waiting for you", detail=card(key, stage),
                               revision=review.get("revision_id"), sha256=stage.get("sha256") or review.get("revision_id"), answers=answers,
-                              extra={"continues": f"Carry on after the {label} decision.", "checklist": items, "review_id": review.get("id")}))
+                              extra={"continues": f"Carry on after the {label} decision.", "checklist": items, "review_id": review.get("id"),
+                                     "inputs": {COMMENT.value: [{"key": "comment", "type": "string", "title": "Your comment", "required": True}]}}))
     return found
 
 
@@ -83,6 +85,13 @@ def apply(info: Any, kind: str, session_id: str, answer: str, reviewer: str, now
             for item in ticked:
                 repository.set_checklist(review_id, item, True, actor=actor)
         return {"ticked": ticked, "still_open": sorted(open_items - set(ticked))}
+    if answer == COMMENT.value:
+        text = str((fields.get("values") or {}).get("comment") or "").strip()
+        if not text:
+            raise DridhError(ErrorCode.VALIDATION_FAILED, "The comment is empty.")
+        with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+            comment_id = ReviewRepository(connection, info.workspace_id).add_comment(review_id, actor=actor, comment=text[:4000])
+        return {"commented": True, "comment_id": comment_id}
     if answer == APPROVE.value:
         service = _service(info, key)
         challenge = service.approval_challenge(session_id)

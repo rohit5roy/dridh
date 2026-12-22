@@ -3,7 +3,7 @@
 // The terminal panel shows this instead of handing the screen to a shell. Anything not listed still has no route inside
 // OpenCode; dridh/src/dridh/approvals/registry.py names each one as `pending`.
 
-const FORMS = /^(research (agree|change|approve|reject|request-changes|budget|continue|confirm)|ideator approve|designer approve|planner approve|reviews (approve|reject|checklist)|execute (start|review|discard|pause|resume|stop)|deliver (run|merge)|feature complete)\b/
+const FORMS = /^(research (agree|change|approve|reject|request-changes|budget|continue|confirm|cancel|stop|resume|close|prune|owner|accept)|ideator approve|designer approve|planner (approve|review)|reviews (approve|reject|checklist|comment)|execute (start|review|discard|pause|resume|stop)|deliver (run|merge)|feature complete)\b/
 const KEY = /^jev key\b/
 
 export function inOpenCodeRoute(args: readonly string[]): string | undefined {

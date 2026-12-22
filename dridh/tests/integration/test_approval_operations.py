@@ -90,7 +90,7 @@ def test_the_plugin_and_the_coordinator_may_read_what_waits_but_no_other_agent(p
     listed = ok(call(project, "approval.pending"))
     plan = next((item for item in listed["decisions"] if item["kind"] == "research.plan"), None)
     assert plan is not None, listed
-    assert [answer["value"] for answer in plan["answers"]] == ["start", "change", "show-plan"]  # equal weights only when the plan proposes weights
+    assert [answer["value"] for answer in plan["answers"]] == ["start", "change", "show-plan", "cancel"]  # equal weights only when the plan proposes weights
     assert plan["continues"] == "Continue RS-001."
     assert ok(call(project, "approval.pending", agent=COORDINATOR))["decisions"]
     # the Researcher is refused even earlier: it may use research operations only
@@ -678,7 +678,7 @@ def test_a_document_in_review_is_one_decision_with_its_checklist_and_approve_onl
     info = _design_in_review(tmp_path)
     ok(call(info, "approval.secret", {"secret": SECRET}))
     waiting = _document(info)
-    assert [a["value"] for a in waiting["answers"]] == ["tick-checklist", "request-changes", "reject"]   # no Approve yet
+    assert [a["value"] for a in waiting["answers"]] == ["tick-checklist", "request-changes", "reject", "comment"]   # no Approve yet
     assert "Checklist: 0 of" in waiting["detail"] and "002-TECHNICAL-DESIGN.md" in waiting["detail"] and waiting["checklist"]
     items = list(waiting["checklist"])
     base = {"kind": waiting["kind"], "subject": waiting["subject"], "revision": waiting["revision"], "sha256": waiting["sha256"], "reviewer": "Rohit Roy"}
@@ -689,7 +689,7 @@ def test_a_document_in_review_is_one_decision_with_its_checklist_and_approve_onl
     assert "Checklist: 2 of" in part["detail"] and [a["value"] for a in part["answers"]][0] == "tick-checklist"
     ok(form(info, {**base, "answer": "tick-checklist", "ticked": part["checklist"]}, form_id="frm_doc_t2"))
     done = _document(info)
-    assert [a["value"] for a in done["answers"]] == ["approve", "request-changes", "reject"] and not done["checklist"]
+    assert [a["value"] for a in done["answers"]] == ["approve", "request-changes", "reject", "comment"] and not done["checklist"]
     approved = ok(form(info, {**base, "answer": "approve"}, form_id="frm_doc_ok"))
     assert approved["recorded"] is True
     with StateStore(info.state_db, info.workspace_id) as store:

@@ -6,10 +6,7 @@
     "dridh init",
     "dridh jev setup",
     "dridh repo add <name> <folder or URL>",
-    "dridh repo clone <name>",
-    "dridh research accept RS-NNN F-NNN ...",
-    "dridh research owner <domain> <owner>",
-    "dridh research resume RS-NNN"
+    "dridh repo clone <name>"
   ],
   "py": {
     "automation/dependencies.py": 2,

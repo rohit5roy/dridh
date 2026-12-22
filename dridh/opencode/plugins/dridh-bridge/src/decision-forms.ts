@@ -138,7 +138,8 @@ export function answerFrom(reply: unknown): string | null {
  *  Dridh's own message, never as the person's, and the person sees it too ("Dridh: you answered "Approve the
  *  dossier" for RS-7 - continuing."), followed by what the Coordinator should do. */
 export function wakeText(decision: PendingDecision, chosen: string | null): string | null {
-  if (!chosen || !decision.continues) return null
+  // an answer that stops or changes nothing never wakes the Coordinator to "continue"
+  if (!chosen || !decision.continues || ["cancel", "not-now", "no", "comment"].includes(chosen)) return null
   const label = decision.answers.find((answer) => answer.value === chosen)?.label ?? chosen
   return `Dridh: you answered "${label}" for ${decision.subject} \u2014 continuing. ${decision.continues}`
 }

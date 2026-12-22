@@ -65,20 +65,10 @@ STILL_PENDING = frozenset({
     'jev use',
     'ledger approve',
     'ledger reject',
-    'planner review',
-    'planning evidence-list',
     'quality accept',
     'recovery migration',
     'repo add',
     'repo clone',
-    'research accept',
-    'research cancel',
-    'research close',
-    'research owner',
-    'research prune',
-    'research resume',
-    'research stop',
-    'reviews comment',
     'searxng install',
     'searxng start',
     'searxng stop',
@@ -114,8 +104,8 @@ def test_every_command_the_registry_names_is_a_real_command() -> None:
 def test_the_commands_still_pending_only_shrink() -> None:
     assert set(registry.not_yet()) <= STILL_PENDING
     for action in registry.ACTIONS:
-        assert action.where in (registry.CHAT, registry.PENDING)
-        assert action.where == registry.CHAT or action.note, f"{action.kind}: say what is missing"
+        assert action.where in (registry.CHAT, registry.PENDING, registry.AGENT)
+        assert action.where != registry.PENDING or action.note, f"{action.kind}: say what is missing"
 
 
 def test_the_terminal_panel_sends_every_chat_action_to_the_chat_and_nothing_else() -> None:

@@ -171,6 +171,110 @@ def _complete_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
                      extra={"argv": {"complete": ["feature", "complete", feature["slug"], "--reviewer", "{reviewer}"]}})]
 
 
+# --------------------------------------------------------------------------------------------- research and reviews
+
+def _sessions(state: dict[str, Any]) -> list[dict[str, Any]]:
+    return [item for item in (state.get("research") or {}).get("sessions") or [] if isinstance(item, dict)]
+
+
+def _research_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
+    """Stop, resume or close a research session (a budget pause has its own decision, which raises the limit)."""
+    found = []
+    for session in _sessions(state):
+        sid, current = str(session.get("session_id")), str(session.get("state") or "")
+        answers, argv = [], {}
+        if current == "OPEN":
+            answers.append(Answer("stop", "Stop it now"))
+            argv["stop"] = ["research", "stop", sid]
+        if current == "PAUSED" and session.get("pause_reason") != "budget":
+            answers.append(Answer("resume", "Resume it where it stopped"))
+            argv["resume"] = ["research", "resume", sid]
+        if current in ("BRIEFING", "OPEN", "PAUSED"):
+            answers.append(Answer("close", "Close it for good"))
+            argv["close"] = ["research", "close", sid, "--yes"]
+        if answers:
+            found.append(Decision("research.control", sid, f"{sid}: {current.lower().replace('_', ' ')}",
+                                  detail=f"**{sid}**\n\n{session.get('question') or session.get('title') or ''}\n\n"
+                                         "Closing is final: the session becomes read-only and cannot be resumed.",
+                                  answers=(*answers, Answer(NOT_NOW, "Not now")), extra={"argv": argv}))
+    return found
+
+
+def _prune_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
+    from dridh.research import findings
+    from dridh.state.store import StateStore
+
+    with StateStore(info.state_db, info.workspace_id) as store:
+        candidates = findings.prune_candidates(store.read())
+    if not candidates:
+        return []
+    return [Decision("research.prune", "captures", f"Remove {len(candidates)} old capture(s) never cited",
+                     detail=f"**Remove old captures**\n\n{len(candidates)} capture(s) were never cited by a finding, and their sessions "
+                            "closed over 30 days ago. Their stored text is removed; the evidence records stay.",
+                     answers=(Answer("prune", "Remove them"), Answer(NOT_NOW, "Not now")), extra={"argv": {"prune": ["research", "prune"]}})]
+
+
+def _owner_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
+    if not _sessions(state):
+        return []
+    return [Decision("research.owner", "domain", "Record who owns a web domain",
+                     detail="**Who owns a publisher's domain**\n\nSo Dridh can tell independent web sources apart: two sites run by the "
+                            "same organisation do not corroborate each other.",
+                     answers=(Answer("record", "Record an owner"), Answer(NOT_NOW, "Not now")),
+                     extra={"argv": {"record": ["research", "owner", "{domain}", "{owner}", "--basis", "{basis}", "--detail", "{detail?}"]},
+                            "inputs": {"record": [_input("domain", "string", "The domain, e.g. vendor.example"),
+                                                  _input("owner", "string", "The organisation that owns it"),
+                                                  _input("basis", "multiselect", "How do you know?", minItems=1, maxItems=1,
+                                                         options=[{"value": "person", "label": "I confirm it myself"},
+                                                                  {"value": "legal_notice", "label": "Its legal notice says so"}]),
+                                                  {**_input("detail", "string", "Where it says so, e.g. the legal notice's address (optional)"),
+                                                   "required": False}]}})]
+
+
+def _accept_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
+    """Accept findings of an approved dossier as proposed context for a feature (the person still confirms each answer there)."""
+    found = []
+    for session in _sessions(state):
+        dossier = session.get("dossier") or {}
+        if dossier.get("status") != "APPROVED" or not dossier.get("revision"):
+            continue
+        try:
+            from dridh.research import dossier as dossiers
+            from dridh.state.store import StateStore
+
+            with StateStore(info.state_db, info.workspace_id) as store:
+                body = dossiers.dossier_json(store.read(), session["session_id"], int(dossier["revision"]))
+        except Exception:  # noqa: BLE001
+            continue
+        options = [{"value": str(item.get("id")), "label": f"{item.get('id')}: {str(item.get('claim') or '')[:70]}"}
+                   for item in body.get("findings") or [] if item.get("id")]
+        if not options:
+            continue
+        sid = session["session_id"]
+        found.append(Decision("research.accept", sid, f"Accept findings of {sid} for a feature",
+                              detail=f"**Accept findings of {sid}**\n\nAccepted findings become proposed context for the Ideator and the "
+                                     "Technical Designer; you still confirm each answer there.",
+                              answers=(Answer("accept", "Choose the findings"), Answer(NOT_NOW, "Not now")),
+                              extra={"argv": {"accept": ["research", "accept", sid, "{findings*}", "--reviewer", "{reviewer}"]},
+                                     "inputs": {"accept": [_input("findings", "multiselect", "Which findings?", minItems=1,
+                                                                  maxItems=len(options), options=options)]}}))
+    return found
+
+
+def _plan_review_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
+    """The plan is generated and its review not opened yet: opening it is one click (then its checklist and approval follow)."""
+    feature = _feature(state)
+    plan = ((state.get("documents") or {}).get("plan") or {}) if feature else {}
+    if not plan or plan.get("review") is not None or not plan.get("session_id") or not plan.get("document"):
+        return []
+    sid = str(plan["session_id"])
+    return [Decision("document.open_review", sid, "The plan is ready for review",
+                     detail=f"**The plan is ready for review**\n\nDocument: {plan.get('document')}\n\nOpening the review shows its checklist; "
+                            "you tick it and approve the plan in the form that follows.",
+                     answers=(Answer("open", "Open the review"), Answer(NOT_NOW, "Not now")),
+                     extra={"argv": {"open": ["planner", "review", sid]}})]
+
+
 SPECS: tuple[Spec, ...] = (
     Spec("execute.run", waiting=_run_waiting),
     Spec("execute.control", offers=_run_offers),
@@ -178,6 +282,11 @@ SPECS: tuple[Spec, ...] = (
     Spec("execute.discard", offers=_discard_offers),
     Spec("deliver", offers=_delivery_offers),
     Spec("feature.complete", waiting=_complete_waiting),
+    Spec("research.control", offers=_research_offers),
+    Spec("research.prune", offers=_prune_offers),
+    Spec("research.owner", offers=_owner_offers),
+    Spec("research.accept", offers=_accept_offers),
+    Spec("document.open_review", waiting=_plan_review_waiting),
 )
 
 # Answers that decide to do nothing: recorded as the person's "not now", no job.
@@ -186,7 +295,8 @@ NOT_NOW = "not-now"
 
 def kinds() -> set[str]:
     """Every decision kind an action can have (deliver.run and deliver.merge share one spec)."""
-    return {"execute.run", "execute.control", "execute.lot", "execute.discard", "deliver.run", "deliver.merge", "feature.complete"}
+    return {"execute.run", "execute.control", "execute.lot", "execute.discard", "deliver.run", "deliver.merge", "feature.complete",
+            "research.control", "research.prune", "research.owner", "research.accept", "document.open_review"}
 
 
 def waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
@@ -229,8 +339,13 @@ def command_for(now: dict[str, Any], answer: str, values: dict[str, Any], review
     filled: dict[str, str] = {"reviewer": reviewer}
     for key, field in asked.items():
         value = _one((values or {}).get(key))
+        if isinstance(value, list):  # several choices (findings): each is checked where the command takes the list
+            continue
         text = "" if value is None else str(value).strip()
         options = [str(option.get("value")) for option in field.get("options") or []]
+        if not text and field.get("required") is False:
+            filled[key] = ""
+            continue
         if options and text not in options:
             raise DridhError(ErrorCode.VALIDATION_FAILED, f"That is not one of the choices for {key}.", details=(text[:80],))
         if field.get("type") in ("integer", "number") and text:
@@ -243,20 +358,39 @@ def command_for(now: dict[str, Any], answer: str, values: dict[str, Any], review
         filled[key] = text
 
     def fill(argv: list[str]) -> list[str]:
-        out = []
+        out: list[str] = []
         for index, word in enumerate(argv):
-            if word.startswith("{") and word.endswith("}"):
-                value = str(filled.get(word[1:-1]) or "").strip()
-                if not value:
-                    raise DridhError(ErrorCode.VALIDATION_FAILED, f"The form needs a value for {word[1:-1]}.")
-                if index and argv[index - 1].startswith("--"):  # an option's value: joined to it, so it is never read as another option
-                    out[-1] = f"{out[-1]}={value}"
-                    continue
-                if value.startswith("-"):  # an argument on its own is never an option of the command
-                    raise DridhError(ErrorCode.VALIDATION_FAILED, f"{word[1:-1]} cannot start with '-'.")
-                out.append(value)
-            else:
+            if not (word.startswith("{") and word.endswith("}")):
                 out.append(word)
+                continue
+            name, optional, many = word[1:-1].rstrip("?*"), word.endswith("?}"), word.endswith("*}")
+            after_option = bool(index and argv[index - 1].startswith("--"))
+            raw = (values or {}).get(name) if many else filled.get(name)
+            items = [str(item).strip() for item in (raw if isinstance(raw, list) else [raw]) if str(item or "").strip()] if many else []
+            value = str(raw or "").strip() if not many else ""
+            if many:
+                if not items:
+                    raise DridhError(ErrorCode.VALIDATION_FAILED, f"The form needs at least one {name}.")
+                spec = asked.get(name) or {}
+                allowed = [str(option.get("value")) for option in spec.get("options") or []]
+                if allowed and any(item not in allowed for item in items):
+                    raise DridhError(ErrorCode.VALIDATION_FAILED, f"That is not one of the choices for {name}.")
+                if any(item.startswith("-") for item in items):
+                    raise DridhError(ErrorCode.VALIDATION_FAILED, f"{name} cannot start with '-'.")
+                out.extend(items)
+                continue
+            if not value:
+                if optional:
+                    if after_option:
+                        out.pop()  # the option goes with its empty value
+                    continue
+                raise DridhError(ErrorCode.VALIDATION_FAILED, f"The form needs a value for {name}.")
+            if after_option:  # an option's value: joined to it, so it is never read as another option
+                out[-1] = f"{out[-1]}={value}"
+                continue
+            if value.startswith("-"):  # an argument on its own is never an option of the command
+                raise DridhError(ErrorCode.VALIDATION_FAILED, f"{name} cannot start with '-'.")
+            out.append(value)
         return out
 
     then = (now.get("then") or {}).get(answer)

@@ -2377,6 +2377,7 @@ export default Plugin.define({
         }
         if (verb === "accept") {
           if (v.dossier?.status !== "APPROVED") return ctx.ui.toast.show({ message: "Findings can be accepted for a feature once the dossier is approved.", variant: "info" })
+          if (inChat(`Accept findings of research ${props.session}`, ["research", "accept"])) return
           const name = await reviewer()
           if (!name) return
           await keySettled()

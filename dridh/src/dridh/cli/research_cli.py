@@ -462,10 +462,12 @@ def research_accept(session: str = typer.Argument(...), findings_: list[str] = F
     from dridh.research import handoff
 
     _human_only()
-    if not sys.stdin.isatty():
+    from dridh.approvals.human_approval import form_confirmed
+
+    if not sys.stdin.isatty() and not form_confirmed():  # a person at a terminal, or their answer in a chat form
         from dridh.common.errors import DridhError, ErrorCode
 
-        raise DridhError(ErrorCode.AUTHORIZATION_DENIED, "Accepting findings needs an interactive terminal.")
+        raise DridhError(ErrorCode.AUTHORIZATION_DENIED, "Accepting findings needs an interactive terminal or the chat's form.")
     info, store = _store(project)
     with store, store.transaction() as connection:
         _cli()._emit(handoff.accept(connection, session, list(findings_), reviewer))

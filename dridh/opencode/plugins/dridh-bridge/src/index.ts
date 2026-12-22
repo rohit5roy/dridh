@@ -898,7 +898,7 @@ export default Plugin.define({
         postedForms.delete(formKey(known.decision))
         const job = String((recorded as { job?: string }).job ?? "")
         if (job) void watchJob(job, sessionID, known.decision, fields.answer)
-        if (fields.answer === CHANGE_NAME || fields.answer === TICK) { scheduleDecisionForms(sessionID); return }  // no decision: the card, again, as it stands now  // the name is kept: the same decision, again, with it
+        if (fields.answer === CHANGE_NAME || fields.answer === TICK || fields.answer === "comment") { scheduleDecisionForms(sessionID); return }  // no decision: the card, again, as it stands now  // the name is kept: the same decision, again, with it
         await clearNotice(formKey(known.decision))
         const wake = wakeText(known.decision, fields.answer)
         // As Dridh's own message (synthetic), never as the person's - and only when work goes on.

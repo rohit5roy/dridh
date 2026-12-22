@@ -10,7 +10,8 @@ test("decisions that are forms in the chat, and the evaluator's key, have a rout
     ["research", "budget", "RS-001", "--max-total-tokens", "8000000"], ["research", "continue", "RS-001"], ["research", "confirm", "RS-001"],
     ["ideator", "approve", "s1"], ["designer", "approve", "s1"], ["planner", "approve", "s1"], ["reviews", "checklist", "r1", "--all"],
     ["execute", "start", "f"], ["execute", "review", "r", "1"], ["execute", "discard", "r", "ST-1"], ["deliver", "run", "r"], ["deliver", "merge", "r"],
-    ["feature", "complete", "f"]]) {
+    ["feature", "complete", "f"], ["research", "close", "RS-001"], ["research", "accept", "RS-001", "F-001"], ["research", "owner", "d", "o"],
+    ["reviews", "comment", "r1", "text"], ["planner", "review", "s1"]]) {
     assert.match(inOpenCodeRoute(args) ?? "", /form in your chat/, args.join(" "))
   }
   assert.match(inOpenCodeRoute(["jev", "key", "judge"]) ?? "", /key screen/)

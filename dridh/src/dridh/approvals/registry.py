@@ -13,14 +13,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-CHAT, PENDING = "chat", "pending"
+CHAT, PENDING, AGENT = "chat", "pending", "agent"
 
 
 @dataclass(frozen=True)
 class Action:
     kind: str                      # the decision kind (research.plan, document.use_cases, ...) or an action name
     commands: tuple[str, ...]      # the CLI commands that are this action, as `dridh <group> <command>`
-    where: str                     # CHAT or PENDING
+    where: str                     # CHAT, PENDING, or AGENT (read-only: the agents read it with their tools, nothing to decide)
     title: str                     # what a person reads
     note: str = ""                 # for PENDING: what is missing
 
@@ -32,18 +32,20 @@ ACTIONS: tuple[Action, ...] = (
     Action("research.budget", ("research budget", "research continue"), CHAT, "Raise a paused limit and continue"),
     Action("research.comparison", ("research confirm",), CHAT, "Confirm a comparison (proposed with the plan: agreeing the plan confirms it)",
            "a comparison defined later, apart from a plan, has no form yet"),
-    Action("research.cancel", ("research cancel",), PENDING, "Cancel research", "no form yet"),
-    Action("research.stop", ("research stop", "research resume", "research close"), PENDING, "Stop, resume or close a session", "no form yet"),
-    Action("research.prune", ("research prune",), PENDING, "Prune old research files", "no form yet"),
-    Action("research.owner", ("research owner",), PENDING, "Name the owner of a research domain", "no form yet"),
-    Action("research.accept", ("research accept",), PENDING, "Accept findings for hand-off", "no form yet"),
+    Action("research.cancel", ("research cancel",), CHAT, "Cancel research before it starts (on the plan's form)"),
+    Action("research.stop", ("research stop", "research resume", "research close"), CHAT, "Stop, resume or close a session (/dridh-actions)"),
+    Action("research.prune", ("research prune",), CHAT, "Remove old captures never cited (/dridh-actions, when there are any)"),
+    Action("research.owner", ("research owner",), CHAT, "Record who owns a web domain (/dridh-actions)"),
+    Action("research.accept", ("research accept",), CHAT, "Accept findings of an approved dossier for a feature (/dridh-actions)"),
     # ---- documents: the card, the checklist on one page, then Approve, Request changes or Reject
     Action("document.use_cases", ("ideator approve",), CHAT, "Approve the use cases"),
     Action("document.design", ("designer approve",), CHAT, "Approve the technical design"),
     Action("document.plan", ("planner approve",), CHAT, "Approve the plan"),
     Action("document.review", ("reviews approve", "reviews reject", "reviews checklist"), CHAT, "Tick a review's checklist, then approve or reject"),
-    Action("document.extras", ("reviews comment", "planning evidence-list", "planner review"), PENDING,
-           "Comment on a review, list planning evidence, run the plan's pre-review", "no form yet"),
+    Action("document.comment", ("reviews comment",), CHAT, "Comment on a review (\"Add a comment\" on the document's form)"),
+    Action("document.open_review", ("planner review",), CHAT, "Open the plan's review (it waits for you once the plan is generated)"),
+    Action("planning.evidence", ("planning evidence-list",), AGENT,
+           "List recorded test evidence: read-only; the lot's card shows each story's evidence and the agents read it with their tools"),
     # ---- execution and delivery
     Action("execute.run", ("execute start", "execute pause", "execute resume", "execute stop"), CHAT,
            "Start a run (it waits for you when the plan is approved); pause, resume or stop it from /dridh-actions"),

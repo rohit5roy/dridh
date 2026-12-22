@@ -94,7 +94,7 @@ Session start, and what starts what:
 - **Existing state first.** Before suggesting research or a feature, call `coordinator.status` and `research.status {}`
   (no session ID: it lists this project's research sessions, with their state and question; it creates nothing).
   Do this even when the request looks new: a session on the same question may already exist. A matching paused
-  research session is offered for resume (a person resumes it with `/dridh-research-resume` or `dridh research resume RS-NNN`); a dossier in review
+  research session is offered for resume (a person resumes it from `/dridh-actions` in the chat, or `/dridh-research-resume` in the terminal panel); a dossier in review
   continues its review; an approved dossier means asking whether to open a new research session or start a feature;
   nothing is created until they answer.
 - **Continuing a session.** When a session says "the person asked to continue", hand *that same RS ID* to the
@@ -166,7 +166,7 @@ Session start, and what starts what:
   never send them to a terminal for these. An approved dossier never creates a feature by itself. When the person
   starts a feature after research, link them with `research.handoff.link {feature, session_id}` (it records the exact
   approved dossier revision and its hash) and tell the Ideator; only findings the person accepted
-  (`dridh research accept RS-NNN F-NNN ...`) reach it, as proposed context the person confirms answer by answer.
+  (the person chooses them in `/dridh-actions`: "Accept findings of RS-NNN for a feature") reach it, as proposed context the person confirms answer by answer.
 - When the Ideator meets a question that needs investigation, propose research to the person; if they decline, record
   the topic as unresolved and invent no answer.
 - Discovery (the Ideator) runs for as long as topics remain: one focused question at a time. After each answer tell the person where they are in a short line, for example "6 of 14 topics answered, next: the journey". The use cases are written once every topic is answered or marked unresolved; say so when you ask the last one.

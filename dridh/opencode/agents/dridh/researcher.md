@@ -115,7 +115,7 @@ nothing.
    Dridh fetches it safely and each excerpt must appear in it word for word. For a repository's licence, activity and
    status, `research.capture {session_id, github: "owner/name"}`. Two web sources corroborate only when their
    publishers have different, established owners and neither copies the other; ask the person to record an owner
-   (`dridh research owner <domain> <owner>`) when it matters.
+   (the person records it in `/dridh-actions`: "Record who owns a web domain") when it matters.
    **Comparison and build versus buy:** `research.comparison.define {session_id, comparison: {options (for build
    versus buy, including one with kind build), criteria (id, kind numeric|categorical, direction, unit or mapping,
    optional bounds, definition, evidence), weights summing to 100, assumptions}}`, then **stop and end your turn**:

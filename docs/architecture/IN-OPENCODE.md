@@ -25,6 +25,13 @@ fails when a command that needs a person has no entry, and keeps the list of wha
 | Review a lot, with each story's evidence (it waits for you); discard a story's work (`/dridh-actions`) | `dridh execute review`, `dridh execute discard` |
 | Deliver a run, and merge its pull requests in dependency order (`/dridh-actions`) | `dridh deliver run`, `dridh deliver merge` |
 | Complete a feature (it waits for you in delivery review) | `dridh feature complete` |
+| Cancel research before it starts (on the plan's form) | `dridh research cancel` |
+| Stop, resume or close a research session (`/dridh-actions`) | `dridh research stop`, `dridh research resume`, `dridh research close` |
+| Remove old captures never cited (`/dridh-actions`, when there are any) | `dridh research prune` |
+| Record who owns a web domain (`/dridh-actions`) | `dridh research owner` |
+| Accept findings of an approved dossier for a feature (`/dridh-actions`) | `dridh research accept` |
+| Comment on a review ("Add a comment" on the document's form) | `dridh reviews comment` |
+| Open the plan's review (it waits for you once the plan is generated) | `dridh planner review` |
 
 The evaluator's key is set on OpenCode's own key screen (Integrations, then "Dridh: Jev evaluator"). OpenCode stores it; Dridh
 saves a copy for the person only, checks it, and posts a card without the key. Disconnecting it on that screen deletes
@@ -34,12 +41,6 @@ Dridh's copy too; a key the person saved themselves is never removed for them. A
 
 | Action | Commands | What is missing |
 |---|---|---|
-| Cancel research | `dridh research cancel` | no form yet |
-| Stop, resume or close a session | `dridh research stop`, `dridh research resume`, `dridh research close` | no form yet |
-| Prune old research files | `dridh research prune` | no form yet |
-| Name the owner of a research domain | `dridh research owner` | no form yet |
-| Accept findings for hand-off | `dridh research accept` | no form yet |
-| Comment on a review, list planning evidence, run the plan's pre-review | `dridh reviews comment`, `dridh planning evidence-list`, `dridh planner review` | no form yet |
 | Sign off, or pause and resume automation | `dridh automation signoff`, `dridh automation dependency`, `dridh automation pause`, `dridh automation resume`, `dridh automation stop` | no form yet |
 | Approve or reject a deviation | `dridh ledger approve`, `dridh ledger reject` | no form yet |
 | Accept an engineering exception | `dridh quality accept` | no form yet |
@@ -58,6 +59,11 @@ process of its own runs the same command the command line has, with its "Proceed
 one (a run, a delivery) shows "Started", then a card with the result and a phone notification. The command it runs is read
 from Dridh's own decision, never from the reply; a value the form asks for (a story, a reason) is checked against the form's
 own choices and is always one argument, never an option.
+
+## Read-only, for the agents
+
+- `dridh planning evidence-list`: lists recorded test evidence. Nothing to decide: a lot's card shows each story's evidence,
+  and the agents read the same with their tools.
 
 ## Not an action a person takes
 

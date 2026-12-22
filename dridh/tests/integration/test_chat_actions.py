@@ -172,3 +172,84 @@ def test_the_runner_is_a_process_of_its_own_that_claims_the_job_once(delivery_re
     assert status["status"] == "DONE", status
     with sqlite3.connect(info.state_db) as connection:
         assert connection.execute("SELECT stage FROM feature").fetchone()[0] == "COMPLETED"
+
+
+# ------------------------------------------------------------------------------------------------ research (batch 2)
+
+BRIEF = {"title": "Job queues for a small service", "restated": "Which job queue libraries suit a small Python service?",
+         "questions": ["Which libraries are maintained?"], "scope": {"in": ["app"], "out": ["mobile"]},
+         "sources": [{"kind": "web", "why": "the libraries' own docs"}], "deliverables": ["a shortlist"], "method": "Read the docs."}
+
+
+@pytest.fixture
+def research(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DRIDH_RESEARCH_BRIEF", "wait")
+    root = tmp_path / "queues"
+    root.mkdir()
+    subprocess.run(["git", "-C", str(root), "init", "-q", "-b", "main"], check=True)
+    info, _ = init_workspace(root, mode="new")
+    from dridh.research import brief, sessions
+    from dridh.state.store import StateStore
+
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        sessions.start(connection, info, question="Which job queue libraries suit a small Python service?", mode="technology",
+                       actor="agent:dridh/coordinator")
+        brief.record(connection, info, "RS-001", BRIEF, "agent:dridh/researcher")
+    ok(call(info, "approval.secret", {"secret": SECRET}))
+    return info
+
+
+def _state(info, session: str = "RS-001") -> str:
+    with sqlite3.connect(info.state_db) as connection:
+        return connection.execute("SELECT state FROM research_session WHERE id=?", (session,)).fetchone()[0]
+
+
+def test_cancelling_at_the_plan_closes_the_session_and_gathers_nothing(research) -> None:
+    plan = _decision(research, "research.plan")
+    assert "cancel" in [a["value"] for a in plan["answers"]]
+    ok(form(research, {"kind": "research.plan", "subject": "RS-001", "revision": plan["revision"], "sha256": plan["sha256"],
+                       "answer": "cancel", "reviewer": "Rohit Roy"}, form_id="frm_cancel"))
+    assert _state(research) == "CLOSED"
+
+
+def test_a_session_is_closed_from_the_actions_menu_and_closing_is_final(research) -> None:
+    offer = _decision(research, "research.control", offers=True)
+    assert offer["offer"] is True and "close" in [a["value"] for a in offer["answers"]]
+    assert not any(item["kind"] == "research.control" for item in ok(call(research, "approval.pending"))["decisions"])  # offered, not posted
+    queued = ok(form(research, {"kind": "research.control", "subject": "RS-001", "answer": "close", "reviewer": "Rohit Roy"}, form_id="frm_close"))
+    result = jobs.run(research, queued["job"])
+    assert result and result["ok"], result
+    assert _state(research) == "CLOSED"
+    assert not any(item["kind"] == "research.control" for item in ok(call(research, "approval.pending", {"offers": True}))["decisions"])
+
+
+def test_a_domain_owner_is_recorded_from_a_form_and_its_optional_detail_may_be_left_out(research) -> None:
+    offer = _decision(research, "research.owner", offers=True)
+    fields = {field["key"]: field for field in offer["inputs"]["record"]}
+    assert set(fields) == {"domain", "owner", "basis", "detail"} and fields["detail"]["required"] is False
+    queued = ok(form(research, {"kind": "research.owner", "subject": "domain", "answer": "record", "reviewer": "Rohit Roy",
+                                "values": {"domain": "vendor.example", "owner": "Vendor Ltd", "basis": ["person"]}}, form_id="frm_owner"))
+    result = jobs.run(research, queued["job"])
+    assert result and result["ok"], result
+    # a basis outside the choices is refused before anything is queued
+    refused(form(research, {"kind": "research.owner", "subject": "domain", "answer": "record", "reviewer": "Rohit Roy",
+                            "values": {"domain": "other.example", "owner": "X", "basis": ["--all"]}}, form_id="frm_owner2"), "not one of the choices")
+
+
+def test_optional_and_list_values_fill_the_command_exactly() -> None:
+    now = {"argv": {"record": ["research", "owner", "{domain}", "{owner}", "--basis", "{basis}", "--detail", "{detail?}"],
+                    "accept": ["research", "accept", "RS-1", "{findings*}", "--reviewer", "{reviewer}"]},
+           "inputs": {"record": [{"key": "domain", "type": "string"}, {"key": "owner", "type": "string"},
+                                 {"key": "basis", "type": "multiselect", "options": [{"value": "person"}, {"value": "legal_notice"}]},
+                                 {"key": "detail", "type": "string", "required": False}],
+                      "accept": [{"key": "findings", "type": "multiselect", "options": [{"value": "F-001"}, {"value": "F-002"}]}]}}
+    argv, _, _ = actions.command_for(now, "record", {"domain": "v.example", "owner": "V", "basis": ["person"]}, "R")
+    assert argv == ["research", "owner", "v.example", "V", "--basis=person"]  # the empty optional detail and its option are left out
+    argv, _, _ = actions.command_for(now, "record", {"domain": "v.example", "owner": "V", "basis": ["person"], "detail": "https://v.example/legal"}, "R")
+    assert argv[-1] == "--detail=https://v.example/legal"
+    argv, _, _ = actions.command_for(now, "accept", {"findings": ["F-001", "F-002"]}, "R")
+    assert argv == ["research", "accept", "RS-1", "F-001", "F-002", "--reviewer=R"]
+    from dridh.common.errors import DridhError
+
+    with pytest.raises(DridhError, match="not one of the choices"):
+        actions.command_for(now, "accept", {"findings": ["F-001", "F-999"]}, "R")
