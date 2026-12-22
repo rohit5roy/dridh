@@ -90,7 +90,7 @@ def test_the_plugin_and_the_coordinator_may_read_what_waits_but_no_other_agent(p
     listed = ok(call(project, "approval.pending"))
     plan = next((item for item in listed["decisions"] if item["kind"] == "research.plan"), None)
     assert plan is not None, listed
-    assert [answer["value"] for answer in plan["answers"]] == ["start", "weights", "change"]
+    assert [answer["value"] for answer in plan["answers"]] == ["start", "weights", "change", "show-plan"]  # and one that only shows the whole plan
     assert plan["continues"] == "Continue RS-001."
     assert ok(call(project, "approval.pending", agent=COORDINATOR))["decisions"]
     # the Researcher is refused even earlier: it may use research operations only
@@ -276,7 +276,7 @@ def _dossier_payload(waiting: dict, answer: str, **more) -> dict:
 
 def test_a_dossier_offers_approve_request_changes_and_reject(project, monkeypatch: pytest.MonkeyPatch) -> None:
     waiting = _dossier_decision(project, monkeypatch)
-    assert [item["value"] for item in waiting["answers"]] == ["approve", "request-changes", "reject"]
+    assert [item["value"] for item in waiting["answers"]] == ["approve", "next-section", "show-sources", "request-changes", "reject"]
     assert waiting["fields"] == []  # a reason is part of every dossier form, not an extra input of this kind
 
 
@@ -399,3 +399,68 @@ def test_the_decisions_card_is_empty_when_nothing_waits(project) -> None:
                       "answer": "start", "reviewer": "Rohit Roy"}, form_id="frm_plan"))
     empty = ok(call(project, "approval.card", {"which": "decisions"}))
     assert empty["count"] == 0 and "Nothing" in empty["title"]
+
+
+def test_the_plan_form_says_what_is_being_approved(project) -> None:
+    plan = ok(call(project, "approval.pending", {}, source="plugin"))["decisions"][0]
+    text = plan["detail"]
+    assert "Which job queue libraries suit a small Python service?" in text
+    assert "Which libraries are maintained?" in text                      # the sub-questions
+    assert "Scope: in app; out mobile" in text                            # scope in and out
+    assert "Sources:" in text and "Budget: 4M tokens" in text                       # the sources and the budget
+    assert len(text) <= 900
+    full = ok(call(project, "approval.card", {"which": "plan", "subject": "RS-001"}))
+    assert full["title"].startswith("The full plan") and "Method:" in full["text"] and "It will produce:" in full["text"]
+    assert "In scope:" in full["text"] and "Out of scope:" in full["text"]
+
+
+def test_the_paused_card_names_the_limit_what_was_used_and_how_far_it_got(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DRIDH_RESEARCH_BRIEF", "auto")
+    from dridh.research import sessions as sessions_module
+
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        sid = sessions_module.start(connection, project, question="Which job queues have a hosted free tier?", mode="technology",
+                                    actor="agent:dridh/coordinator", new=True)["session_id"]
+        limit = json.loads(sessions_module.get(connection, sid)["budget_json"])["max_total_tokens"]
+        sessions_module.record_usage(connection, sid, "tokens", limit)
+        with pytest.raises(Exception):  # noqa: B017 - the refusal that pauses it
+            sessions_module.require_open(connection, sid, "agent:dridh/researcher")
+    paused = next(d for d in ok(call(project, "approval.pending", {}, source="plugin"))["decisions"] if d["kind"] == "research.budget")
+    assert f"{limit:,} of {limit:,}" in paused["detail"] and "Tokens" in paused["detail"]
+    assert "Progress:" in paused["detail"]
+    assert paused["limit"] == {"current": limit, "suggested": limit * 2}
+
+
+def test_the_dossier_form_summarises_and_opens_sections_and_sources(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    waiting = _dossier_decision(project, monkeypatch)
+    assert "Revision 1" in waiting["detail"] and "1 finding (" in waiting["detail"] and "1 of 1 question answered" in waiting["detail"]
+    first = ok(call(project, "approval.card", {"which": "dossier-section", "subject": waiting["subject"], "index": 0}))
+    assert first["more"] is True and "(1 of" in first["title"]
+    last = ok(call(project, "approval.card", {"which": "dossier-section", "subject": waiting["subject"], "index": 99}))
+    assert last["more"] is False
+    sources = ok(call(project, "approval.card", {"which": "dossier-sources", "subject": waiting["subject"]}))
+    assert "app/orders.py" in sources["text"]
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    for answer in ("show-plan", "next-section", "show-sources"):  # they show, they never decide
+        assert not form(project, {"kind": waiting["kind"], "subject": waiting["subject"], "revision": waiting["revision"],
+                                  "sha256": waiting["sha256"], "answer": answer, "reviewer": "Rohit Roy"}, form_id=f"frm_{answer}")["ok"]
+
+
+def test_a_new_limit_must_be_higher(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    monkeypatch.setenv("DRIDH_RESEARCH_BRIEF", "auto")
+    from dridh.research import sessions as sessions_module
+
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        sid = sessions_module.start(connection, project, question="Which job queues have a hosted free tier?", mode="technology",
+                                    actor="agent:dridh/coordinator", new=True)["session_id"]
+        limit = json.loads(sessions_module.get(connection, sid)["budget_json"])["max_total_tokens"]
+        sessions_module.record_usage(connection, sid, "tokens", limit)
+        with pytest.raises(Exception):  # noqa: B017
+            sessions_module.require_open(connection, sid, "agent:dridh/researcher")
+    for given in (limit, limit - 1):
+        refused = form(project, {"kind": "research.budget", "subject": sid, "answer": "raise", "reviewer": "Rohit Roy", "limit": given},
+                       form_id=f"frm_{given}")
+        assert not refused["ok"], given
+    assert ok(form(project, {"kind": "research.budget", "subject": sid, "answer": "raise", "reviewer": "Rohit Roy", "limit": limit * 2},
+                   form_id="frm_higher"))["recorded"] is True

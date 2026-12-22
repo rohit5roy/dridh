@@ -338,6 +338,11 @@ def main() -> int:
         step("1a-plan-form-shape", fields["answer"]["type"] == "multiselect" and fields["answer"]["maxItems"] == 1
              and fields["name"].get("required") is True and "when" not in fields["name"] and list(fields) == ["answer", "name"],
              f"fields {list(fields)}; the name is asked the first time", session)
+        said = fields["answer"].get("description", "")
+        step("1a2-plan-says-what-is-approved", all(part in said for part in ("Which job queue libraries suit a small Python service?",
+             "Which libraries are maintained?", "Scope: in app; out mobile", "Sources:", "Budget:"))
+             and [o["value"] for o in fields["answer"]["options"]][-1] == "show-plan",
+             "the form shows the question, sub-questions, scope in and out, sources and budget, and offers the whole plan", session)
         server.reply(session, plan["id"], {"answer": ["start"], "name": "Rohit Roy"})
         agreed = wait_until(lambda: database(project).execute(
             "SELECT 1 FROM approval_form_use WHERE form_id=?", (plan["id"],)).fetchone(), 60)
@@ -384,14 +389,18 @@ def main() -> int:
         step("2-second-plan-form", bool(second), "a form for the second plan", session)
         stale_chat, stale = second[0]
         again = {f["key"]: f for f in server.form(stale_chat, stale["id"])["fields"]}
-        step("2-name-remembered", list(again) == ["answer"] and again["answer"].get("description", "").endswith(". Deciding as Rohit Roy.")
+        step("2-name-remembered", list(again) == ["answer"] and again["answer"].get("description", "").endswith("Deciding as Rohit Roy.")
              and again["answer"]["options"][-1]["value"] == "change-name",
              "the name typed once is not a page: the form says 'Deciding as Rohit Roy.' and offers Change my name", stale_chat)
         change_plan(project, "RS-002")
         server.reply(stale_chat, stale["id"], {"answer": ["start"]})
-        refused = wait_until(lambda: "did not record" in messages(server, stale_chat)[0], 60)
+        note = "Your answer wasn't recorded: it changed."
+        fresh_first = wait_until(lambda: waiting("RS-002", not_ids=(stale["id"],)), 60)
+        said = server.form(fresh_first[0][0], fresh_first[0][1]["id"])["fields"][0].get("description", "") if fresh_first else ""
         row = database(project).execute("SELECT 1 FROM approval_form_use WHERE form_id=?", (stale["id"],)).fetchone()
-        step("2a-outdated-refused", bool(refused) and row is None, "nothing was recorded for the old revision; Dridh said why", stale_chat)
+        step("2a-outdated-refused", bool(fresh_first) and said.startswith(note) and row is None
+             and "did not record" not in messages(server, stale_chat)[0],
+             "nothing was recorded; the fresh card says so at the top, and no message was posted to the chat", fresh_first[0][0] if fresh_first else stale_chat)
 
         def why() -> str:
             from dridh.approvals import pending as approvals
@@ -412,10 +421,17 @@ def main() -> int:
         budget_chat, raise_it = raise_form[0]
         step("3a-decision-form-is-the-choice-alone", [f["key"] for f in server.form(budget_chat, raise_it["id"])["fields"]] == ["answer"],
              "the form is the choice and Send: the limit is not one of its pages", budget_chat)
+        said = server.form(budget_chat, raise_it["id"])["fields"][0].get("description", "")
+        step("3a1-paused-card-says-which-limit", "Tokens: 4,000,000 of 4,000,000" in said and "Progress:" in said,
+             f"the form shows the limit, used of allowed, and progress: {said[:120]!r}", budget_chat)
         server.reply(budget_chat, raise_it["id"], {"answer": ["raise"]})
         limit_form = followup(budget_chat, budget, "limit")
         step("3a2-limit-asked-after-raising", bool(limit_form) and limit_form["fields"][0]["type"] == "integer",
              "raising it asks for the new limit in a short form of its own", budget_chat)
+        low = limit_form["fields"][0]
+        status, refusal = server.reply(budget_chat, limit_form["id"], {"limit": 4_000_000}, expect=())
+        step("3a3-limit-must-be-higher", "now 4,000,000" in low["title"] and low.get("default") == 8_000_000 and status == 400,
+             f"the form shows the current limit and suggests 8,000,000; 4,000,000 is refused ({status})", budget_chat)
         server.reply(budget_chat, limit_form["id"], {"limit": 8_000_000})
         raised = wait_until(lambda: json.loads(database(project).execute(
             "SELECT budget_json FROM research_session WHERE id=?", (budget,)).fetchone()[0])["max_total_tokens"] == 8_000_000, 60)
@@ -430,8 +446,32 @@ def main() -> int:
         approve_chat, approval = approve_form[0]
         fields = server.form(approve_chat, approval["id"])["fields"]
         step("4a-decision-form-is-the-choice-alone", [f["key"] for f in fields] == ["answer"]
-             and [o["value"] for o in fields[0]["options"]] == ["approve", "request-changes", "reject", "change-name"],
-             "approve, request changes, reject, change my name: the choice and Send, no reason page", approve_chat)
+             and [o["value"] for o in fields[0]["options"]] == ["approve", "next-section", "show-sources", "request-changes", "reject", "change-name"]
+             and "Revision 1" in fields[0]["description"] and "question answered" in fields[0]["description"],
+             "summary, Approve, Show next section, Show sources, Request changes, Reject, Change my name", approve_chat)
+
+        def reopen(kind: str, label: str, answer: str) -> dict:
+            """Answer with a show: a card appears, then the same decision is posted again (a new form of the same revision)."""
+            nonlocal approval
+            server.reply(approve_chat, approval["id"], {"answer": [answer]})
+            shown = wait_until(lambda: [f for f in server.forms(approve_chat) if f["metadata"].get("kind") == kind], 60)
+            card_form = server.form(approve_chat, shown[0]["id"]) if shown else {}
+            # the app shows one form at a time: while the card is open the decision is not posted again
+            hidden = not [f for f in waiting(approve_sid, not_ids=(approval["id"],))]
+            step(label, bool(shown) and hidden, f"{answer} showed a card; the decision is posted again once it is read", approve_chat)
+            if shown:
+                server.reply(approve_chat, shown[0]["id"], {"answer": ["ok"]})
+            fresh_decision = wait_until(lambda: waiting(approve_sid, not_ids=(approval["id"],)), 60)
+            if not fresh_decision:
+                raise Failed(f"{label}: the decision was not posted again")
+            approval = fresh_decision[0][1]
+            return card_form
+
+        section = reopen("card.dossier-section", "4c-next-section-card", "next-section")
+        step("4c2-section-text", "(1 of" in section["fields"][0]["description"] and "The question" in section["fields"][0]["description"],
+             "the first section, with its place in the dossier", approve_chat)
+        sources = reopen("card.dossier-sources", "4d-sources-card", "show-sources")
+        step("4d2-sources-text", "app/jobs.py" in sources["fields"][0]["description"], "the sources the findings rest on", approve_chat)
         server.reply(approve_chat, approval["id"], {"answer": ["approve"]})
         approved = wait_until(lambda: database(project).execute(
             "SELECT 1 FROM approval_form_use WHERE form_id=?", (approval["id"],)).fetchone(), 60)
@@ -493,7 +533,7 @@ def main() -> int:
         decisions_card = card(other_chat, "dridh-decisions", "card.decisions")
         text = (decisions_card or {}).get("fields", [{}])[0].get("description", "")
         copies = [f for f in server.forms(other_chat) if str(f["metadata"].get("kind", "")).startswith("research.")]
-        step("5e-second-session-card", bool(decisions_card) and "RS-002" in text and not copies,
+        step("5e-second-session-card", bool(decisions_card) and "RS-002" in text and "the form is in the chat" in text and not copies,
              f"the second session shows the card ({text[:60]!r}) and no form of a decision", other_chat)
         if decisions_card:
             server.reply(other_chat, decisions_card["id"], {"answer": ["ok"]})

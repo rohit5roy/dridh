@@ -14,16 +14,18 @@ const path = require("path")
 
 const STEPS = {
   "1-plan-form-posted": [
-    { name: "plan-choice", wait: "The research plan is waiting for you" },
-    { name: "plan-name", wait: "The research plan is waiting for you", taps: ["Start research with this plan", "Next"], after: "Your name" },
+    { name: "plan-choice", wait: "Questions:" },
+    { name: "plan-name", wait: "Questions:", taps: ["Start research with this plan", "Next"], after: "Your name" },
   ],
   "1d-status-card": [{ name: "status-card", wait: "Research sessions" }],
   "5e-second-session-card": [{ name: "second-session-card", wait: "What waits for your decision" }],
-  "2a-outdated-refused": [{ name: "outdated-refused", wait: "Not recorded" }],
+  "2a-outdated-refused": [{ name: "outdated-refused", wait: "wasn't recorded" }],
+  "4c-next-section-card": [{ name: "dossier-section-card", wait: "(1 of" }],
+  "4d-sources-card": [{ name: "dossier-sources-card", wait: "Sources (" }],
   "2b-fresh-card": [{ name: "fresh-card", wait: "Deciding as Rohit Roy." }],
-  "3-budget-form": [{ name: "paused-at-limit", wait: "Deciding as Rohit Roy." }],
+  "3-budget-form": [{ name: "paused-at-limit", wait: "Progress:" }],
   "4-dossier-form": [{ name: "dossier-choice", wait: "Deciding as Rohit Roy." }],
-  "5-reject-asks-for-its-reason": [{ name: "dossier-reason", wait: "needs a reason" }],
+  "5-reject-asks-for-its-reason": [{ name: "dossier-reason", wait: "a reason is needed" }],
   "3a2-limit-asked-after-raising": [{ name: "limit-asked", wait: "New token limit" }],
   "5b-change-my-name": [{ name: "name-changed", wait: "Deciding as R. Roy." }],
 }
@@ -61,8 +63,15 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
       await sleep(1200)
       return true
     }
+    // A browser that has never seen the plugin asks whether to enable it (a dialog over everything): "Not now" closes it
+    // and the form underneath is what is photographed. The panel is not what this checks.
+    const dismissTrust = async () => {
+      if (await page.evaluate(() => document.body.innerText.includes("Enable plugin"))) await tap("Not now")
+    }
     for (const shot of plan) {
+      await dismissTrust()
       let seen = await has(shot.wait)
+      await dismissTrust()
       for (const text of shot.taps || []) if (!(await tap(text))) seen = false
       if (shot.after) seen = (await has(shot.after)) && seen
       await sleep(1500)

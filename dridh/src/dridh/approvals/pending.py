@@ -22,6 +22,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from dridh.approvals import chat_cards
 from dridh.approvals.decisions import Answer, Decision
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.workspace.layout import WorkspaceInfo
@@ -64,6 +65,10 @@ YES_NO = (Answer("yes", "Yes, go ahead"), Answer("no", "No, leave it"))
 DOSSIER = (Answer("approve", "Approve the dossier"), Answer("request-changes", "Request changes"), Answer("reject", "Reject it"))
 PLAN = (Answer("start", "Start research with this plan"), Answer("weights", "Use equal weights"),
         Answer("change", "Change the plan"))
+SHOW_PLAN = Answer("show-plan", "Show the full plan")
+SHOW_SECTION, SHOW_SOURCES = Answer("next-section", "Show next section"), Answer("show-sources", "Show sources")
+# Answers that show something and decide nothing: the plugin answers them with a card, and approval.record refuses them.
+SHOWS = frozenset({"show-plan", "next-section", "show-sources"})
 
 
 def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED, recovery: str | None = None) -> DridhError:
@@ -90,7 +95,7 @@ def _check_caller(operation: str, agent: str | None, source: str | None = None) 
         raise _error(f"{RECORD} is recorded by the server plugin's form handler only.", str(source), code=ErrorCode.AUTHORIZATION_DENIED)
 
 
-def card(info: WorkspaceInfo, which: str) -> dict[str, Any]:
+def card(info: WorkspaceInfo, which: str, subject: str = "", index: int = 0) -> dict[str, Any]:
     """A read-only card for the chat (the status, or what waits), short lines and no table. Every number and name in it is
     read from Dridh's records here; the plugin only shows the text."""
     from dridh.ui.state import workspace_state
@@ -102,9 +107,12 @@ def card(info: WorkspaceInfo, which: str) -> dict[str, Any]:
         if not waiting:
             return {"title": "Nothing is waiting for you", "text": "Nothing needs your decision right now.", "count": 0}
         return {"title": f"{len(waiting)} waiting for you",
+                "items": [{"subject": item["subject"], "kind": item["kind"], "what": where.get(item["kind"], item["title"].lower())} for item in waiting],
                 "text": "What waits for your decision:\n\n" + "\n".join(lines_waiting)
                 + "\n\nEach has its own form in the chat where the work started: answer it there.",
                 "count": len(waiting)}
+    if which in ("plan", "dossier-section", "dossier-sources"):
+        return _detail_card(info, which, subject, index)
     if which != "status":
         raise _error("Unknown card.", which, recovery="Ask for the status or the decisions.")
     state = workspace_state(info)
@@ -120,6 +128,43 @@ def card(info: WorkspaceInfo, which: str) -> dict[str, Any]:
             "count": len(waiting)}
 
 
+def _detail_card(info: WorkspaceInfo, which: str, subject: str, index: int) -> dict[str, Any]:
+    """The longer card a form opens: the whole plan, a section of the dossier in review, or its sources."""
+    from dridh.ui.state import workspace_state
+
+    session = next((item for item in (workspace_state(info).get("research") or {}).get("sessions") or []
+                    if item["session_id"] == subject), None)
+    if session is None:
+        raise _error("There is no such research session.", subject, recovery="Ask for the decisions card.")
+    if which == "plan":
+        summary, full = chat_cards.plan_texts(session, _comparison_text(info, session))
+        return {"title": f"The full plan for {subject}", "text": full}
+    from dridh.research import dossier
+    from dridh.state.store import StateStore
+
+    revision = (session.get("dossier") or {}).get("revision")
+    if not revision:
+        raise _error("There is no dossier in review for this session.", subject)
+    with StateStore(info.state_db, info.workspace_id) as store:
+        body = dossier.dossier_json(store.read(), subject, int(revision))
+    return chat_cards.sources_card(body) if which == "dossier-sources" else chat_cards.section_card(body, index)
+
+
+def _comparison_text(info: WorkspaceInfo, session: dict[str, Any]) -> str:
+    """The options, criteria and weights of the plan's comparison, as the person confirms them; empty when it has none."""
+    if not session.get("comparison"):
+        return ""
+    try:
+        from dridh.research import comparison, sessions
+        from dridh.state.store import StateStore
+
+        with StateStore(info.state_db, info.workspace_id) as store:
+            definition = (sessions.current_plan(store.read(), session["session_id"]) or {}).get("comparison") or {}
+        return comparison.summary_text(definition) if definition else ""
+    except Exception:  # noqa: BLE001 - the card shows the rest of the plan
+        return ""
+
+
 def _store(info: WorkspaceInfo) -> sqlite3.Connection:
     from dridh.state.store import StateStore
 
@@ -131,7 +176,7 @@ def _bound(decision: Decision, agent: str | None) -> dict[str, Any]:
             "revision": decision.revision, "sha256": decision.sha256,
             "answers": [{"value": answer.value, "label": answer.label} for answer in decision.answers],
             "continues": decision.extra.get("continues"), "fields": list(decision.extra.get("fields") or []),
-            "asked_by": agent}
+            "detail": decision.detail, "limit": decision.extra.get("limit"), "asked_by": agent}
 
 
 def pending(info: WorkspaceInfo, agent: str | None = None) -> dict[str, Any]:
@@ -144,19 +189,27 @@ def pending(info: WorkspaceInfo, agent: str | None = None) -> dict[str, Any]:
     for session in (state.get("research") or {}).get("sessions") or []:
         if session.get("state") == "BRIEFING" and session.get("brief"):
             brief = session["brief"]
-            decisions.append(Decision("research.plan", session["session_id"], "The research plan is waiting for you",
-                                      revision=brief.get("revision"), sha256=brief.get("sha256"), answers=PLAN,
+            summary, full = chat_cards.plan_texts(session, _comparison_text(info, session))
+            decisions.append(Decision("research.plan", session["session_id"], "The research plan is waiting for you", detail=summary,
+                                      revision=brief.get("revision"), sha256=brief.get("sha256"),
+                                      answers=PLAN + ((SHOW_PLAN,) if len(full) > len(summary) else ()),
                                       extra={"continues": f"Continue {session['session_id']}."}))
         if session.get("dossier") and session["dossier"].get("status") == "IN_REVIEW":
             dossier = session["dossier"]
             decisions.append(Decision("research.dossier", session["session_id"], "The research dossier is waiting for your decision",
-                                      revision=dossier.get("revision"), sha256=dossier.get("markdown_sha256"), answers=DOSSIER,
+                                      detail=chat_cards.dossier_summary(session),
+                                      revision=dossier.get("revision"), sha256=dossier.get("markdown_sha256"),
+                                      answers=(DOSSIER[0], SHOW_SECTION, SHOW_SOURCES, *DOSSIER[1:]),
                                       extra={"continues": f"Carry on after {session['session_id']}'s decision."}))
         if session.get("state") == "PAUSED" and session.get("pause_reason") == "budget":
+            shown = session.get("budget_shown") or {}
+            current = int(float((session.get("budget") or {}).get("total_tokens", {}).get("limit") or shown.get("limit") or 0))
             decisions.append(Decision("research.budget", session["session_id"],
                                       f"{session['session_id']} paused at a limit: raise it and continue, or leave it paused",
+                                      detail=chat_cards.paused_text(session),
                                       answers=(Answer("raise", "Raise the limit and continue"), Answer("no", "Leave it paused")),
-                                      extra={"continues": f"Continue {session['session_id']}.", "fields": ["limit"]}))
+                                      extra={"continues": f"Continue {session['session_id']}.", "fields": ["limit"],
+                                             "limit": {"current": current, "suggested": current * 2}}))
     for key, document in (state.get("documents") or {}).items():
         review, summary = document.get("review") or {}, document.get("status")
         if review.get("status") == "OPEN" and summary not in ("APPROVED",):
@@ -198,6 +251,8 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
     answer, reviewer = str(payload.get("answer") or ""), str(payload.get("reviewer") or "").strip()
     if not reviewer:
         raise _error("A decision needs the person's name (asked once, then remembered).")
+    if answer in SHOWS:
+        raise _error("That answer shows something and decides nothing.", answer, recovery="Choose one of the decisions.")
     if answer == "change-name":  # no decision: the person gave another name; keep it, the card is posted again with it
         from dridh.approvals import decisions as service
 

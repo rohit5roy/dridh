@@ -622,7 +622,11 @@ export default Plugin.define({
     // its [y/N] for a person at a terminal.
     const forms = ctx.session.form
     const postedForms = new Set<string>()             // formKey: posted in this run (or found already waiting)
-    const formDecisions = new Map<string, { decision: PendingDecision; sessionID: string; reviewer: string; followup?: boolean }>()
+    // What a person must still be told about their last answer (it was not recorded), shown at the top of the card that
+    // replaces it: a message of its own would start a model turn.
+    const notes = new Map<string, string>()
+    const sectionIndex = new Map<string, number>()
+    const formDecisions = new Map<string, { decision: PendingDecision; sessionID: string; reviewer: string; followup?: boolean; card?: boolean }>()
     const formTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
     function scheduleDecisionForms(sessionID: string, agent?: string): void {
@@ -649,12 +653,13 @@ export default Plugin.define({
                 postedForms.add(key)
                 continue
             }
-            const fields = formFields(decision, reviewer)
+            const fields = formFields(decision, reviewer, notes.get(decision.subject) ?? "")
             try {
                 const made = await forms.create({ sessionID, title: decision.title, fields, metadata: formMetadata(decision) } as never)
                 const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
                 if (!madeID) continue
                 postedForms.add(key)
+                notes.delete(decision.subject)
                 formDecisions.set(madeID, { decision, sessionID, reviewer })
             } catch (error) {
                 console.warn(`dridh: could not post the decision form (${(error as Error).message})`)
@@ -672,9 +677,26 @@ export default Plugin.define({
         const detail = ((got as { data?: unknown } | undefined)?.data ?? got) as Parameters<typeof decisionFrom>[0]
         if (!detail) return
         formDecisions.delete(formID)
+        if (known.card) { postedForms.delete(formKey(known.decision)); scheduleDecisionForms(sessionID); return }  // the card was read: the decision again
         if (!isCurrent(detail.metadata, known.decision)) { postedForms.delete(formKey(known.decision)); return }  // an older card: Dridh would refuse it too
         const next = settledAnswer(detail, known.decision)
         if (!next) { postedForms.delete(formKey(known.decision)); return }
+        if (next.step === "followup" && next.kind === "show") {
+          // A card, then the same decision again: nothing is decided by looking.
+          const which = next.answer === "show-plan" ? "plan" : next.answer === "show-sources" ? "dossier-sources" : "dossier-section"
+          const indexKey = `${known.decision.subject}|${known.decision.revision ?? ""}`
+          const shown = await client.call("approval.card", { which, subject: known.decision.subject, index: sectionIndex.get(indexKey) ?? 0 },
+            { caller: { source: "plugin" } as never, timeoutMs: 30_000 }).catch(() => undefined) as { title?: string; text?: string; more?: boolean } | undefined
+          if (shown?.text) {
+            if (which === "dossier-section") sectionIndex.set(indexKey, shown.more ? (sectionIndex.get(indexKey) ?? 0) + 1 : 0)
+            // The app shows one form at a time, the oldest first: the decision is posted again when the card is answered.
+            const cardID = await postCard(sessionID, String(shown.title ?? "Dridh"), shown.text, `card.${which}`)
+            if (cardID) { formDecisions.set(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
+          }
+          postedForms.delete(formKey(known.decision))
+          scheduleDecisionForms(sessionID)
+          return
+        }
         if (next.step === "followup") {
           // What only some answers need (a reason, a limit, a new name) is asked in a short form of its own, so the
           // decision form is the choice and Send. The decision stays posted: nothing is recorded until it is answered.
@@ -696,9 +718,12 @@ export default Plugin.define({
             { ok?: boolean; error?: { message?: string } }
         if (recorded.ok === false) {
             const why = String(recorded.error?.message ?? "it was refused").replace(/^\w*Error: /, "")
-            // a synthetic message shows in the chat (one line, opened by a tap) only with a description: the line a person reads
-            await ctx.session.synthetic({ sessionID, text: `Dridh did not record that: ${why}`, description: refusalNotice(why) }).catch(() => undefined)
-            scheduleDecisionForms(sessionID)  // an outdated form gets a fresh card for what waits now
+            // Not a message in the chat (that starts a model turn): the person is told on the card that takes its place, or,
+            // when nothing waits any more, on a card of its own.
+            notes.set(known.decision.subject, refusalNotice(why))
+            await postDecisionForms(sessionID)
+            const left = notes.get(known.decision.subject)
+            if (left) { notes.delete(known.decision.subject); await postCard(sessionID, "Not recorded", left, "card.note") }
             return
         }
         if (fields.answer === CHANGE_NAME) { scheduleDecisionForms(sessionID); return }  // the name is kept: the same decision, again, with it
@@ -710,16 +735,32 @@ export default Plugin.define({
     // /dridh-status and /dridh-decisions: a read-only card in the chat where the person typed them (a form whose only
     // answer is OK, so it works the same on the phone, the web and the desktop). Its text is Dridh's own records, read by
     // approval.card; a decision still has its one form, in the chat where the work started, never a second copy here.
-    async function showCard(sessionID: string, which: "status" | "decisions"): Promise<void> {
-      if (!forms) return
-      const reply = await client.call("approval.card", { which }, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
-        .catch(() => undefined) as { title?: string; text?: string } | undefined
-      if (!reply?.text) return
+    async function postCard(sessionID: string, title: string, text: string, kind: string): Promise<string> {
+      if (!forms) return ""
       // paragraphs and bullets render as they are written; a single line break does not (the app joins the lines)
-      const card = { title: fit(String(reply.title ?? "Dridh"), 120), description: fit(`**${reply.title}**\n\n${reply.text}`) }
-      await forms.create({ sessionID, title: card.title, fields: [{ key: "answer", type: "multiselect", title: card.title,
+      const card = { title: fit(title, 120), description: fit(`**${title}**\n\n${text}`) }
+      const made = await forms.create({ sessionID, title: card.title, fields: [{ key: "answer", type: "multiselect", title: card.title,
         description: card.description, required: true, minItems: 1, maxItems: 1, options: [{ value: "ok", label: "OK" }] }],
-        metadata: { kind: `card.${which}` } } as never).catch((error) => console.warn(`dridh: could not show the ${which} card (${(error as Error).message})`))
+        metadata: { kind } } as never).catch((error) => { console.warn(`dridh: could not show a card (${(error as Error).message})`); return undefined })
+      return String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
+    }
+
+    async function showCard(sessionID: string, which: "status" | "decisions"): Promise<void> {
+      const reply = await client.call("approval.card", { which }, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+        .catch(() => undefined) as { title?: string; text?: string; items?: { subject: string; what: string }[] } | undefined
+      if (!reply?.text) return
+      let text = reply.text
+      if (which === "decisions" && reply.items?.length) {
+        // where each form is: the session where the work started, by its title
+        const lines: string[] = []
+        for (const item of reply.items) {
+          const where = [...formDecisions.values()].find((entry) => entry.decision.subject === item.subject && !entry.followup)?.sessionID
+          const title = where ? await Promise.resolve((ctx.session as unknown as { get?: (input: unknown) => Promise<unknown> }).get?.({ sessionID: where })).then((got) => String(((got as { data?: { title?: string } })?.data ?? got as { title?: string })?.title ?? "")).catch(() => "") : ""
+          lines.push(`- ${item.subject}: ${item.what}` + (where ? (where === sessionID ? " (the form is in this chat)" : ` (the form is in the chat "${title || where}")`) : ""))
+        }
+        text = `What waits for your decision:\n\n${lines.join("\n")}\n\nAnswer each in the chat where its form is.`
+      }
+      await postCard(sessionID, String(reply.title ?? "Dridh"), text, `card.${which}`)
     }
     quietly(Promise.resolve(ctx.command?.transform?.((editor) => {
       editor.add({ name: "dridh-status", description: "What Dridh is doing, and what waits for you", execute: async (input) => showCard(String(input.sessionID), "status") })

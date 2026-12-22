@@ -22,7 +22,12 @@ export interface PendingDecision {
   readonly sha256?: string
   readonly continues?: string    // what the Coordinator should do after an affirmative answer
   readonly fields?: readonly string[]  // extra inputs this decision asks for (research.budget: "limit")
+  readonly detail?: string       // what is being decided, written by Dridh from its records (paragraphs and bullets)
+  readonly limit?: { readonly current: number; readonly suggested: number }  // research.budget: where the limit is, and a next one
 }
+
+/** Answers that show something and decide nothing: the plugin answers them with a card, then posts the decision again. */
+export const SHOW_ANSWERS: readonly string[] = ["show-plan", "next-section", "show-sources"]
 
 /** The answers that need a reason: Python refuses an empty one for these, and the form shows the field only for them. */
 export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes"]
@@ -42,15 +47,19 @@ export function decidingAs(reviewer: string): string {
  *  - the name is known: the choice alone, with the question and "Deciding as <name>." as its text, and "Change my name" as
  *    one more choice. A decision is the choice and Send;
  *  - the name is not known: the choice and the name, on a page of its own, asked this once. */
-export function formFields(decision: PendingDecision, reviewer = ""): Record<string, unknown>[] {
+export function formFields(decision: PendingDecision, reviewer = "", note = ""): Record<string, unknown>[] {
   const options = decision.answers.map((answer) => ({ value: answer.value, label: answer.label }))
   if (reviewer) options.push({ value: CHANGE_NAME, label: "Change my name" })
+  const asked = /[.?!]$/.test(decision.question) ? decision.question : `${decision.question}.`
+  // the app shows a field's description in place of its title: so it is the whole text, as paragraphs. A note (an answer that
+  // was not recorded) comes first; then what is being decided; then who is deciding.
+  const text = [note, decision.detail ? decision.detail : asked, reviewer ? decidingAs(reviewer) : ""]
+    .filter(Boolean).join("\n\n")
   const fields: Record<string, unknown>[] = [{
     key: "answer",
     type: "multiselect",
     title: decision.question,
-    // the app shows a field's description in place of its title, so the question and who is deciding are one text
-    ...(reviewer ? { description: `${/[.?!]$/.test(decision.question) ? decision.question : `${decision.question}.`} ${decidingAs(reviewer)}` } : {}),
+    ...(reviewer || decision.detail || note ? { description: text } : {}),
     required: true,
     minItems: 1,
     maxItems: 1,
@@ -62,9 +71,10 @@ export function formFields(decision: PendingDecision, reviewer = ""): Record<str
 
 /** What an answer still needs from the person, asked in a short form of its own: a reason to reject or ask for changes
  *  (Python refuses an empty one), the new limit when raising it, or the new name. Null when the answer is complete. */
-export type Followup = "reason" | "limit" | "name"
+export type Followup = "reason" | "limit" | "name" | "show"
 export function followupFor(decision: PendingDecision, answer: string): Followup | null {
   if (answer === CHANGE_NAME) return "name"
+  if (SHOW_ANSWERS.includes(answer)) return "show"
   if (REASON_ANSWERS.includes(answer)) return "reason"
   if (answer === "raise" && (decision.fields ?? []).includes("limit")) return "limit"
   return null
@@ -72,9 +82,16 @@ export function followupFor(decision: PendingDecision, answer: string): Followup
 
 /** The follow-up form's one field. */
 export function followupFields(kind: Followup, decision: PendingDecision, answer: string): Record<string, unknown>[] {
-  const label = decision.answers.find((item) => item.value === answer)?.label ?? answer
-  if (kind === "reason") return [{ key: "reason", type: "string", title: `Why? ${label} needs a reason.`, required: true }]
-  if (kind === "limit") return [{ key: "limit", type: "integer", title: "New token limit", minimum: 1, required: true }]
+  if (kind === "reason") {
+    const ask = answer === "reject" ? "Why are you rejecting it?" : "What should change?"
+    return [{ key: "reason", type: "string", title: `${ask} (a reason is needed)`, required: true }]
+  }
+  if (kind === "limit") {
+    const { current = 0, suggested = 0 } = decision.limit ?? {}
+    return [{ key: "limit", type: "integer", title: current
+        ? `New token limit (now ${current.toLocaleString("en-US")}; it must be higher, for example ${suggested.toLocaleString("en-US")})`
+        : "New token limit", minimum: current + 1, ...(suggested ? { default: suggested } : {}), required: true }]
+  }
   return [{ key: "name", type: "string", title: "Your name", required: true }]
 }
 
@@ -119,13 +136,13 @@ export function wakeNotice(decision: PendingDecision, chosen: string | null): st
   return `Dridh: continuing ${decision.subject}`
 }
 
-/** The line for a refusal: the reason in a few words (the full reason stays in the message the Coordinator reads). */
+/** What the card that replaces an outdated one says first, in the person's words. */
 export function refusalNotice(reason: string): string {
   const text = reason.replace(/^\w*Error: /, "").trim()
-  if (/changed since/i.test(text)) return "Not recorded: it changed, see the new card"
-  if (/already answered|replayed/i.test(text)) return "Not recorded: already answered"
-  if (/no longer waiting/i.test(text)) return "Not recorded: already decided"
-  return `Not recorded: ${text}`.slice(0, 120)
+  if (/changed since/i.test(text)) return "Your answer wasn't recorded: it changed."
+  if (/already answered|replayed/i.test(text)) return "Your answer wasn't recorded: it was already answered."
+  if (/no longer waiting/i.test(text)) return "Your answer wasn't recorded: it was already decided."
+  return `Your answer wasn't recorded: ${text}`.slice(0, 160)
 }
 
 /** Which session a decision form goes to: the one where the work started (a Coordinator turn's own session), or,

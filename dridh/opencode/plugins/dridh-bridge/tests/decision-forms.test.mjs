@@ -28,7 +28,7 @@ test("a known name is not a page of the form: 'Deciding as <name>.' is said with
   const known = forms.formFields(decision, "Rohit Roy")
   serverAccepts(known)
   assert.deepEqual(known.map((item) => item.key), ["answer"])  // the choice alone: a decision is the choice and Send
-  assert.equal(field(known, "answer").description, "Start research with this plan? Deciding as Rohit Roy.")  // the app shows it in place of the title
+  assert.equal(field(known, "answer").description, "Start research with this plan?\n\nDeciding as Rohit Roy.")  // the app shows it in place of the title
   assert.equal(forms.decidingAs("Rohit Roy"), "Deciding as Rohit Roy.")
   assert.deepEqual(field(known, "answer").options.at(-1), { value: "change-name", label: "Change my name" })
   // the first time there is no name: asked on a page of its own, and no Change my name choice
@@ -63,7 +63,8 @@ test("what only some answers need is asked in a short form of its own, never as 
   assert.equal(forms.followupFor(decision, "start"), null)
   assert.equal(forms.followupFor({ ...budget, fields: [] }, "raise"), null)
   assert.equal(field(forms.followupFields("limit", budget, "raise"), "limit").type, "integer")
-  assert.match(field(forms.followupFields("reason", dossier, "reject"), "reason").title, /Reject it/)
+  assert.equal(field(forms.followupFields("reason", dossier, "reject"), "reason").title, "Why are you rejecting it? (a reason is needed)")
+  assert.equal(field(forms.followupFields("reason", dossier, "request-changes"), "reason").title, "What should change? (a reason is needed)")
   assert.deepEqual(forms.followupMetadata(dossier, "reason", "reject"),
     { kind: "research.dossier", subject: "RS-7", revision: "1", sha256: "c".repeat(64), followup: "reason", answer: "reject" })
 })
@@ -149,9 +150,34 @@ test("the line the chat shows is short enough for a phone: what continues first,
   assert.equal(forms.wakeNotice(decision, "start"), "Dridh: continuing RS-900")
   assert.ok(forms.wakeNotice(dossier, "approve").length <= 45)
   assert.equal(forms.wakeNotice({ ...decision, continues: undefined }, "start"), null)
-  assert.equal(forms.refusalNotice("BridgeError: The object changed since this form was posted, so nothing was recorded."), "Not recorded: it changed, see the new card")
-  assert.equal(forms.refusalNotice("This form was already answered (a replayed form)."), "Not recorded: already answered")
-  assert.equal(forms.refusalNotice("That decision is no longer waiting: it was decided or the work moved on."), "Not recorded: already decided")
-  assert.ok(forms.refusalNotice("BridgeError: " + "x".repeat(400)).length <= 120)
+  assert.equal(forms.refusalNotice("BridgeError: The object changed since this form was posted, so nothing was recorded."), "Your answer wasn't recorded: it changed.")
+  assert.equal(forms.refusalNotice("This form was already answered (a replayed form)."), "Your answer wasn't recorded: it was already answered.")
+  assert.equal(forms.refusalNotice("That decision is no longer waiting: it was decided or the work moved on."), "Your answer wasn't recorded: it was already decided.")
+  assert.ok(forms.refusalNotice("BridgeError: " + "x".repeat(400)).length <= 160)
 })
 
+
+test("the form says what is being decided: Dridh's own summary, then who is deciding, and a note when an answer was not recorded", () => {
+  const detailed = { ...decision, detail: "**Which job queues?**\n\nQuestions:\n- Which are maintained?\n\nIn scope: app" }
+  const known = field(forms.formFields(detailed, "Rohit Roy"), "answer")
+  assert.equal(known.description, detailed.detail + "\n\nDeciding as Rohit Roy.")
+  assert.match(forms.formFields(detailed, "")[0].description, /Which job queues/)  // the first time too: the summary is shown, then the name page
+  const noted = field(forms.formFields(detailed, "Rohit Roy", "Your answer wasn't recorded: it changed."), "answer")
+  assert.ok(noted.description.startsWith("Your answer wasn't recorded: it changed.\n\n"))  // the note comes first
+  serverAccepts(forms.formFields(detailed, "Rohit Roy", "note"))
+})
+
+test("raising a limit shows where it is, suggests a next one and refuses one that is not higher", () => {
+  const paused = { ...budget, limit: { current: 4000000, suggested: 8000000 } }
+  const fields = forms.followupFields("limit", paused, "raise")
+  serverAccepts(fields)
+  assert.match(fields[0].title, /now 4,000,000.*higher.*8,000,000/)
+  assert.equal(fields[0].minimum, 4000001)  // the server refuses 4,000,000 and below
+  assert.equal(fields[0].default, 8000000)
+})
+
+test("the answers that only show a card are followed by a card, never recorded", () => {
+  for (const answer of forms.SHOW_ANSWERS) assert.equal(forms.followupFor({ ...dossier, answers: [...dossier.answers] }, answer), "show")
+  const detail = { id: "frm_s", metadata: forms.formMetadata(dossier), state: { status: "answered", answer: { answer: ["next-section"] } } }
+  assert.deepEqual(forms.settledAnswer(detail, dossier), { step: "followup", kind: "show", answer: "next-section" })
+})

@@ -22,17 +22,21 @@ The same journey runs in CI against a real OpenCode server (`dridh/tests/e2e/cha
 Take one screenshot per step (the CI screenshots are named `phone-<step>-<light|dark>.png`) and tick each line.
 
 1. **Status.** Type `/dridh-status`. A card shows what is waiting for you and the one next action.
-2. **The plan.** A form "The research plan is waiting for you" appears. One choice, then Next and Send. The name page says
-   "Deciding as <your name> (change it in the name field)." and is asked the first time only. After you answer, Dridh says in
-   the chat: `Dridh: you answered "<choice>" for RS-N — continuing.`
-3. **An outdated form.** Change the plan on the computer, then answer the old form on the phone. Nothing is recorded, Dridh says
-   why, and a fresh form for the new revision appears.
-4. **A limit.** When research pauses at a limit, the form asks for the new limit only after you choose to raise it.
-5. **The dossier.** When a dossier enters review, its report is written before the form is offered. Approve is available once
-   the report exists.
-6. **Reject.** Choose Reject (or Request changes): a reason is asked, and the form cannot be sent without one.
-7. **A second session.** Open another session in the same project and type `/dridh-decisions`: the card lists what waits, with no
-   second copy of a form already on screen.
+2. **The plan.** A form appears with what you are approving: the question, the sub-questions, scope in and out, sources and
+   budget (and, for a comparison, its options and weights). "Show the full plan" opens the whole plan as a card. One choice,
+   then Send. The first time only, a page asks your name; after that the form says "Deciding as <your name>." and offers
+   "Change my name". After you answer, Dridh says in the chat: `Dridh: continuing RS-N`.
+3. **An outdated form.** Change the plan on the computer, then answer the old form on the phone. Nothing is recorded and no
+   message is posted; the fresh form for the new revision starts with "Your answer wasn't recorded: it changed."
+4. **A limit.** When research pauses, the form says which limit, used of allowed (for example "Tokens: 4,000,000 of 4,000,000")
+   and how far it got. Choosing to raise it asks for the new limit, shows the current one and suggests a higher one; a value
+   that is not higher is refused.
+5. **The dossier.** The form summarises the dossier. "Show next section" and "Show sources" open a card each (read it, press
+   Send, and the decision comes back). Approve is one choice and Send.
+6. **Reject.** Choose Reject (or Request changes), press Send, and a second form asks "Why are you rejecting it? (a reason is
+   needed)"; it cannot be sent empty.
+7. **A second session.** Open another session in the same project and type `/dridh-decisions`: the card lists what waits and
+   names the chat where each form is, with no second copy of a form already on screen.
 
 ## What to look for on every screen
 
