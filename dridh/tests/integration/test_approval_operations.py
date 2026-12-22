@@ -38,6 +38,7 @@ def form_secret(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 
     monkeypatch.setattr(approvals_module, "_FORM_SECRET", None)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))  # never the person's real state folder
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))  # nor their settings file: a form's name is remembered there
 
 
 def form(info, payload: dict, *, secret: str | None = SECRET, source: str = "plugin-form", form_id: str = "frm_test") -> dict:
@@ -318,3 +319,14 @@ def test_a_form_decision_is_recorded_as_chat_even_though_every_bridge_call_carri
 
     with pytest.raises(DridhError):
         refuse_agent_session()
+
+
+def test_the_name_given_on_a_form_is_remembered_for_the_next_one(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dridh.approvals import decisions as service
+
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    waiting = _dossier_decision(project, monkeypatch)
+    assert not ok(call(project, "approval.pending", {}, source="plugin"))["reviewer_known"]  # the first time: asked
+    ok(form(project, _dossier_payload(waiting, "approve"), form_id="frm_name"))
+    assert service.remembered() == "Rohit Roy"
+    assert ok(call(project, "approval.pending", {}, source="plugin"))["reviewer"] == "Rohit Roy"

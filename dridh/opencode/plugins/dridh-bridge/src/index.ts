@@ -33,7 +33,7 @@ import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
 import { PROTECTED_REASON, protects } from "./agent-guard.js"
-import { decisionFrom, formFields, formKey, formMetadata, formSession, isCurrent, wakeText, type PendingDecision } from "./decision-forms.js"
+import { decisionFrom, formFields, formKey, formMetadata, formSession, isCurrent, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
@@ -680,13 +680,15 @@ export default Plugin.define({
             { caller: { source: "plugin-form" } as never, timeoutMs: 60_000 }).catch((error) => ({ ok: false, error: { message: String(error) } })) as
             { ok?: boolean; error?: { message?: string } }
         if (recorded.ok === false) {
-            await ctx.session.synthetic({ sessionID, text: `Dridh did not record that: ${recorded.error?.message ?? "it was refused"}` }).catch(() => undefined)
+            const why = String(recorded.error?.message ?? "it was refused").replace(/^\w*Error: /, "")
+            // a synthetic message shows in the chat (one line, opened by a tap) only with a description: the line a person reads
+            await ctx.session.synthetic({ sessionID, text: `Dridh did not record that: ${why}`, description: refusalNotice(why) }).catch(() => undefined)
             scheduleDecisionForms(sessionID)  // an outdated form gets a fresh card for what waits now
             return
         }
         const wake = wakeText(known.decision, fields.answer)
         // As Dridh's own message (synthetic), never as the person's - and only when work goes on.
-        if (wake) await ctx.session.synthetic({ sessionID, text: wake }).catch(() => undefined)
+        if (wake) await ctx.session.synthetic({ sessionID, text: wake, description: wakeNotice(known.decision, fields.answer) ?? undefined }).catch(() => undefined)
     }
 
     const events = new AbortController()

@@ -331,6 +331,8 @@ def decide(request: dict) -> dict:
                 return _execute(EXECUTE_STEPS["info"], "call_probe_info_1")
             return {"content": "RUNTIME_PROBE_DONE"}
 
+        if user_text.startswith("Dridh:"):  # Dridh's own line after a decision (the wake line): the Coordinator carries on
+            return {"content": "Continuing."}
         return {"content": "NO_SCRIPT_FOR_MESSAGE"}
 
     return {"content": "NO_SCRIPT_FOR_ROLE"}

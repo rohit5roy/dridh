@@ -130,3 +130,13 @@ test("the reason and the limit ride along when they were given", () => {
   assert.equal(forms.decisionFrom(raised, "R").limit, 8000000)
   assert.equal("reason" in forms.decisionFrom({ ...rejected, state: { status: "answered", answer: { answer: ["reject"] } } }, "R"), false)
 })
+
+test("the line the chat shows is short enough for a phone: what continues first, the reason in a few words", () => {
+  assert.equal(forms.wakeNotice(decision, "start"), "Dridh: continuing RS-900")
+  assert.ok(forms.wakeNotice(dossier, "approve").length <= 45)
+  assert.equal(forms.wakeNotice({ ...decision, continues: undefined }, "start"), null)
+  assert.equal(forms.refusalNotice("BridgeError: The object changed since this form was posted, so nothing was recorded."), "Not recorded: it changed, see the new card")
+  assert.equal(forms.refusalNotice("This form was already answered (a replayed form)."), "Not recorded: already answered")
+  assert.equal(forms.refusalNotice("That decision is no longer waiting: it was decided or the work moved on."), "Not recorded: already decided")
+  assert.ok(forms.refusalNotice("BridgeError: " + "x".repeat(400)).length <= 120)
+})

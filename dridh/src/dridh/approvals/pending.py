@@ -198,6 +198,12 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
         connection.execute("INSERT INTO approval_form_use (form_id, workspace_id, kind, subject, answer, reviewer, recorded_at) "
                            "VALUES (?, ?, ?, ?, ?, ?, ?)", (form_id, info.workspace_id, kind, subject, answer, reviewer,
                                                             __import__("dridh.state.store", fromlist=["utc_now"]).utc_now()))
+    from dridh.approvals import decisions as service
+
+    try:
+        service.remember(reviewer)  # asked once: the next form fills the name in (the person can still change it)
+    except Exception:  # noqa: BLE001 - the decision is recorded; a settings file that cannot be written loses only the convenience
+        pass
     return {"recorded": True, "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **result}
 
 

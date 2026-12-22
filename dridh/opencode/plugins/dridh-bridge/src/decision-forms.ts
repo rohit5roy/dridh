@@ -94,6 +94,22 @@ export function wakeText(decision: PendingDecision, chosen: string | null): stri
   return `Dridh: you answered "${label}" for ${decision.subject} \u2014 continuing. ${decision.continues}`
 }
 
+/** The one line the chat shows for that message. OpenCode's app cuts a notice at the screen's width (about 45 characters on
+ *  a phone) and its opened view repeats the same line, so the line carries what matters first: who is continuing, and for what. */
+export function wakeNotice(decision: PendingDecision, chosen: string | null): string | null {
+  if (!wakeText(decision, chosen)) return null
+  return `Dridh: continuing ${decision.subject}`
+}
+
+/** The line for a refusal: the reason in a few words (the full reason stays in the message the Coordinator reads). */
+export function refusalNotice(reason: string): string {
+  const text = reason.replace(/^\w*Error: /, "").trim()
+  if (/changed since/i.test(text)) return "Not recorded: it changed, see the new card"
+  if (/already answered|replayed/i.test(text)) return "Not recorded: already answered"
+  if (/no longer waiting/i.test(text)) return "Not recorded: already decided"
+  return `Not recorded: ${text}`.slice(0, 120)
+}
+
 /** Which session a decision form goes to: the one where the work started (a Coordinator turn's own session), or,
  *  without one, the latest Coordinator session of the project, or else the session that triggered it. One form per
  *  decision (the caller keys them), so other sessions get the /dridh-decisions card, never a second form. */

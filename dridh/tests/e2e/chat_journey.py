@@ -341,11 +341,15 @@ def main() -> int:
         second = wait_until(lambda: waiting("RS-002"), PROMPT_TIMEOUT)
         step("2-second-plan-form", bool(second), "a form for the second plan", session)
         stale_chat, stale = second[0]
+        again = {f["key"]: f for f in server.form(stale_chat, stale["id"])["fields"]}
+        step("2-name-remembered", again["name"].get("default") == "Rohit Roy" and not again["name"].get("required")
+             and again["name"]["title"] == "Deciding as Rohit Roy (change it in the name field).",
+             "the name typed once is filled in, and the form says who is deciding", stale_chat)
         change_plan(project, "RS-002")
         server.reply(stale_chat, stale["id"], {"answer": ["start"], "name": "Rohit Roy"})
         refused = wait_until(lambda: "did not record" in messages(server, stale_chat)[0], 60)
         row = database(project).execute("SELECT 1 FROM approval_form_use WHERE form_id=?", (stale["id"],)).fetchone()
-        step("2a-outdated-refused", bool(refused) and row is None, "nothing was recorded for the old revision; Dridh said why", session)
+        step("2a-outdated-refused", bool(refused) and row is None, "nothing was recorded for the old revision; Dridh said why", stale_chat)
 
         def why() -> str:
             from dridh.approvals import pending as approvals

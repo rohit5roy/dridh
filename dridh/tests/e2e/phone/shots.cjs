@@ -15,14 +15,15 @@ const path = require("path")
 const STEPS = {
   "1-plan-form-posted": [
     { name: "plan-choice", wait: "The research plan is waiting for you" },
-    { name: "plan-name", taps: ["Start research with this plan", "Next"], wait: "Your name" },
+    { name: "plan-name", wait: "The research plan is waiting for you", taps: ["Start research with this plan", "Next"], after: "Your name" },
   ],
-  "2a-outdated-refused": [{ name: "outdated-refused", wait: "did not record" }],
+  "2a-outdated-refused": [{ name: "outdated-refused", wait: "Not recorded" }],
   "2b-fresh-card": [{ name: "fresh-card", wait: "The research plan is waiting for you" }],
   "3-budget-form": [{ name: "paused-at-limit", wait: "paused at a limit" }],
   "4-dossier-form": [{ name: "dossier-choice", wait: "The research dossier is waiting for your decision" }],
   "5-reject-needs-a-reason": [
-    { name: "dossier-reject", wait: "The research dossier is waiting for your decision", taps: ["Reject it", "Next"], wait2: "Your name" },
+    { name: "dossier-name", wait: "The research dossier is waiting for your decision", taps: ["key:3", "Next"], after: "Deciding as" },
+    { name: "dossier-reason", wait: "Deciding as", taps: ["Next"], after: "Reason (needed to reject" },
   ],
 }
 
@@ -41,10 +42,13 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     const page = await context.newPage()
     await page.goto(`${base}/?auth_token=${token}`, { waitUntil: "load", timeout: 90000 })
     await page.waitForFunction(() => document.body.innerText.includes("New session") || document.body.innerText.includes("Send"), null, { timeout: 90000 }).catch(() => undefined)
+    await sleep(8000) // the app loads its list of sessions in the background; a session opened before that stays on its skeleton
     await page.goto(`${base}/${Buffer.from(project).toString("base64url")}/session/${session}`, { waitUntil: "load", timeout: 90000 })
     const has = (text) => page.waitForFunction((t) => document.body.innerText.toLowerCase().includes(t.toLowerCase()), text, { timeout: 90000 }).then(() => true, () => false)
     const tap = async (text) => {
-      const box = await page.getByText(text, { exact: true }).first().boundingBox({ timeout: 15000 }).catch(() => null)
+      if (text.startsWith("key:")) { await page.keyboard.press(text.slice(4)); await sleep(800); return true } // the options' own number keys
+      const locator = text.startsWith("re:") ? page.getByText(new RegExp(text.slice(3))) : page.getByText(text, { exact: true })
+      const box = await locator.first().boundingBox({ timeout: 15000 }).catch(() => null)
       if (!box) return false
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
       await sleep(1200)
@@ -53,7 +57,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     for (const shot of plan) {
       let seen = await has(shot.wait)
       for (const text of shot.taps || []) if (!(await tap(text))) seen = false
-      if (shot.wait2) seen = (await has(shot.wait2)) && seen
+      if (shot.after) seen = (await has(shot.after)) && seen
       await sleep(1500)
       const measured = await page.evaluate(() => {
         const controls = [...document.querySelectorAll("button, [role=option], textarea, input")]
