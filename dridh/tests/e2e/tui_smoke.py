@@ -679,6 +679,7 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
                                           "--project", str(project)], timeout=300, env=env)
     if merged.exit_code != 0 or "notifications #1" not in merged.output:
         raise StepFailed(f"19-merged: the merge did not run in order: {merged.output[-600:]}")
+    smoke.save_plain("19-merged")
     smoke.steps.append({"step": "19-merged", "saw": "merged in dependency order (notifications #1 first)"})
     keys("/dridh")
     time.sleep(1)
@@ -1306,6 +1307,7 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
             raise StepFailed(f"{step}: OpenCode stepped aside for a terminal confirmation; a decision is a form in the chat")
         if query(database, "SELECT count(*) FROM human_decision") != [(0,)]:
             raise StepFailed(f"{step}: pressing the key recorded a decision (the form in the chat records it)")
+        smoke.save_plain(step)
         smoke.steps.append({"step": step, "saw": "in the chat, no terminal"})
         keys("Escape")
 
