@@ -102,8 +102,8 @@ def card(info: WorkspaceInfo, which: str) -> dict[str, Any]:
         if not waiting:
             return {"title": "Nothing is waiting for you", "text": "Nothing needs your decision right now.", "count": 0}
         return {"title": f"{len(waiting)} waiting for you",
-                "text": "\n".join(["What waits for your decision:", *lines_waiting, "",
-                                  "Each has its own form in the chat where the work started: answer it there."]),
+                "text": "What waits for your decision:\n\n" + "\n".join(lines_waiting)
+                + "\n\nEach has its own form in the chat where the work started: answer it there.",
                 "count": len(waiting)}
     if which != "status":
         raise _error("Unknown card.", which, recovery="Ask for the status or the decisions.")
@@ -115,8 +115,8 @@ def card(info: WorkspaceInfo, which: str) -> dict[str, Any]:
     nxt = (f"Next: answer {waiting[0]['subject']}'s form ({waiting[0]['title'].lower()})." if waiting
            else "Next: nothing needs you.")
     return {"title": "Dridh status",
-            "text": "\n".join([f"Research sessions: {len(sessions)}", *(lines or ["- none yet"]), "",
-                               f"Waiting for you: {len(waiting)}", nxt]),
+            "text": f"Research sessions: {len(sessions)}\n\n" + "\n".join(lines or ["- none yet"])
+            + f"\n\nWaiting for you: {len(waiting)}\n\n{nxt}",
             "count": len(waiting)}
 
 

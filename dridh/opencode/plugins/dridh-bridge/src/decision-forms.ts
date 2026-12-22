@@ -35,13 +35,13 @@ export function decidingAs(reviewer: string): string {
   return `Deciding as ${reviewer}.`
 }
 
-/** The form's fields, in the shape the server takes (a non-empty list, each with its key):
- *  - `answer`: one multiselect capped at one choice. When the name is known it says "Deciding as <name>." and offers
- *    "Change my name" as one more choice, so a decision is the choice and Send (no name page);
- *  - `name`: asked only the first time (a required page before the choice's Send), or after "Change my name";
- *  - `reason`: shown only for an answer that needs one (Reject, Request changes), and required then (the server
- *    refuses the reply without it, and Python refuses an empty reason too);
- *  - `limit`: the new token limit, shown only for the answer that raises it. */
+/** The decision form's fields, in the shape the server takes (a non-empty list, each with its key). OpenCode's app turns
+ *  every field into a page and ignores `when` when it pages, so a field that only some answers need would be a page for
+ *  all of them. The decision form is therefore one field, the choice, and what only some answers need is asked in a
+ *  short form of its own after it (see `followupFor`):
+ *  - the name is known: the choice alone, with the question and "Deciding as <name>." as its text, and "Change my name" as
+ *    one more choice. A decision is the choice and Send;
+ *  - the name is not known: the choice and the name, on a page of its own, asked this once. */
 export function formFields(decision: PendingDecision, reviewer = ""): Record<string, unknown>[] {
   const options = decision.answers.map((answer) => ({ value: answer.value, label: answer.label }))
   if (reviewer) options.push({ value: CHANGE_NAME, label: "Change my name" })
@@ -50,28 +50,38 @@ export function formFields(decision: PendingDecision, reviewer = ""): Record<str
     type: "multiselect",
     title: decision.question,
     // the app shows a field's description in place of its title, so the question and who is deciding are one text
-    ...(reviewer ? { description: `${decision.question}\n${decidingAs(reviewer)}` } : {}),
+    ...(reviewer ? { description: `${/[.?!]$/.test(decision.question) ? decision.question : `${decision.question}.`} ${decidingAs(reviewer)}` } : {}),
     required: true,
     minItems: 1,
     maxItems: 1,
     options,
   }]
-  fields.push(reviewer
-    ? { key: "name", type: "string", title: "Your name", required: true, when: [{ key: "answer", op: "eq", value: CHANGE_NAME }] }
-    : { key: "name", type: "string", title: "Your name (asked once, then remembered)", placeholder: "Deciding as ...", required: true })
-  const asking = decision.answers.filter((answer) => REASON_ANSWERS.includes(answer.value))
-  if (asking.length) {
-    // `when` conditions are all required to hold, so "any of these answers" is written as "none of the others".
-    const others = options.filter((option) => !REASON_ANSWERS.includes(option.value))
-    fields.push({ key: "reason", type: "string", title: "Reason (needed to reject or ask for changes)", required: true,
-      when: others.map((option) => ({ key: "answer", op: "neq", value: option.value })) })
-  }
-  if ((decision.fields ?? []).includes("limit")) {
-    const raising = decision.answers.find((answer) => answer.value === "raise")
-    fields.push({ key: "limit", type: "integer", title: "New token limit", minimum: 1, required: true,
-      ...(raising ? { when: [{ key: "answer", op: "eq", value: raising.value }] } : {}) })
-  }
+  if (!reviewer) fields.push({ key: "name", type: "string", title: "Your name (asked once, then remembered)", placeholder: "Deciding as ...", required: true })
   return fields
+}
+
+/** What an answer still needs from the person, asked in a short form of its own: a reason to reject or ask for changes
+ *  (Python refuses an empty one), the new limit when raising it, or the new name. Null when the answer is complete. */
+export type Followup = "reason" | "limit" | "name"
+export function followupFor(decision: PendingDecision, answer: string): Followup | null {
+  if (answer === CHANGE_NAME) return "name"
+  if (REASON_ANSWERS.includes(answer)) return "reason"
+  if (answer === "raise" && (decision.fields ?? []).includes("limit")) return "limit"
+  return null
+}
+
+/** The follow-up form's one field. */
+export function followupFields(kind: Followup, decision: PendingDecision, answer: string): Record<string, unknown>[] {
+  const label = decision.answers.find((item) => item.value === answer)?.label ?? answer
+  if (kind === "reason") return [{ key: "reason", type: "string", title: `Why? ${label} needs a reason.`, required: true }]
+  if (kind === "limit") return [{ key: "limit", type: "integer", title: "New token limit", minimum: 1, required: true }]
+  return [{ key: "name", type: "string", title: "Your name", required: true }]
+}
+
+/** A follow-up form's metadata: the decision's own (object, revision, hash), which follow-up it is and the answer it
+ *  belongs to, so an outdated follow-up is refused like an outdated form. */
+export function followupMetadata(decision: PendingDecision, kind: Followup, answer: string): Record<string, string> {
+  return { ...formMetadata(decision), followup: kind, answer }
 }
 
 /** The form's metadata: what is decided, for which revision and hash (an outdated reply is refused against it). */
@@ -147,16 +157,19 @@ export function isCurrent(replyMetadata: Record<string, unknown> | undefined, de
 /** The decision data the handler records, taken only from the settled form's own detail (`session.form.get`):
  *  the answer, the revision and hash it was posted against, the name given (or the remembered one), the reason and
  *  the limit when asked, and the form's id (what makes a second answer impossible). The server keeps the reply under
- *  `state.answer` once `state.status` is "answered". An event payload can say anything - it is never read here. */
+ *  `state.answer` once `state.status` is "answered". An event payload can say anything - it is never read here.
+ *  A decision form that needs a follow-up (a reason, a limit, a name) returns null here: `settledAnswer` says so.
+ *  A follow-up form carries its answer in its metadata and the one thing it asked in its reply. */
 export function decisionFrom(detail: { id?: string; metadata?: Record<string, unknown>;
                                        state?: { status?: string; answer?: Record<string, unknown> } } | undefined,
                              remembered: string): { form_id: string; kind: string; subject: string; revision?: number;
                                sha256?: string; answer: string; reviewer: string; reason?: string; limit?: number } | null {
   if (!detail || !detail.metadata || detail.state?.status !== "answered" || !detail.id) return null
   const answered = detail.state.answer
-  const chosen = answerFrom({ answer: answered })
-  if (!chosen) return null
   const metadata = detail.metadata
+  const followup = typeof metadata.followup === "string" ? metadata.followup : ""
+  const chosen = followup ? String(metadata.answer ?? "") : answerFrom({ answer: answered })
+  if (!chosen) return null
   const revision = metadata.revision === undefined ? undefined : Number(metadata.revision)
   const reason = String(answered?.reason ?? "").trim()
   const limit = answered?.limit === undefined ? undefined : Number(answered.limit)
@@ -167,4 +180,16 @@ export function decisionFrom(detail: { id?: string; metadata?: Record<string, un
     reviewer: String(answered?.name ?? "").trim() || remembered,
     ...(reason ? { reason } : {}),
     ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}) }
+}
+
+/** What a settled form's answer calls for: the choice of a decision form that needs a follow-up asks for it; a complete
+ *  answer, or a follow-up's, is recorded. */
+export function settledAnswer(detail: Parameters<typeof decisionFrom>[0], decision: PendingDecision):
+    { step: "followup"; kind: Followup; answer: string } | { step: "record" } | null {
+  if (!detail || detail.state?.status !== "answered") return null
+  if (typeof detail.metadata?.followup === "string") return { step: "record" }
+  const chosen = answerFrom({ answer: detail.state.answer })
+  if (!chosen) return null
+  const kind = followupFor(decision, chosen)
+  return kind ? { step: "followup", kind, answer: chosen } : { step: "record" }
 }

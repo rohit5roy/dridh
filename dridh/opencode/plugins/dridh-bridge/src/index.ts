@@ -33,8 +33,8 @@ import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
 import { PROTECTED_REASON, protects } from "./agent-guard.js"
-import { readOnlyCard } from "./cards.js"
-import { CHANGE_NAME, decisionFrom, formFields, formKey, formMetadata, formSession, isCurrent, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
+import { fit } from "./cards.js"
+import { CHANGE_NAME, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
@@ -622,7 +622,7 @@ export default Plugin.define({
     // its [y/N] for a person at a terminal.
     const forms = ctx.session.form
     const postedForms = new Set<string>()             // formKey: posted in this run (or found already waiting)
-    const formDecisions = new Map<string, { decision: PendingDecision; sessionID: string; reviewer: string }>()
+    const formDecisions = new Map<string, { decision: PendingDecision; sessionID: string; reviewer: string; followup?: boolean }>()
     const formTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
     function scheduleDecisionForms(sessionID: string, agent?: string): void {
@@ -672,8 +672,22 @@ export default Plugin.define({
         const detail = ((got as { data?: unknown } | undefined)?.data ?? got) as Parameters<typeof decisionFrom>[0]
         if (!detail) return
         formDecisions.delete(formID)
+        if (!isCurrent(detail.metadata, known.decision)) { postedForms.delete(formKey(known.decision)); return }  // an older card: Dridh would refuse it too
+        const next = settledAnswer(detail, known.decision)
+        if (!next) { postedForms.delete(formKey(known.decision)); return }
+        if (next.step === "followup") {
+          // What only some answers need (a reason, a limit, a new name) is asked in a short form of its own, so the
+          // decision form is the choice and Send. The decision stays posted: nothing is recorded until it is answered.
+          try {
+            const made = await forms.create({ sessionID, title: known.decision.title, fields: followupFields(next.kind, known.decision, next.answer),
+              metadata: followupMetadata(known.decision, next.kind, next.answer) } as never)
+            const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
+            if (madeID) { formDecisions.set(madeID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true }); return }
+          } catch (error) { console.warn(`dridh: could not ask for the rest (${(error as Error).message})`) }
+          postedForms.delete(formKey(known.decision))
+          return
+        }
         postedForms.delete(formKey(known.decision))
-        if (!isCurrent(detail.metadata, known.decision)) return  // an older card: Dridh would refuse it too
         // Everything recorded comes from the settled form's own detail (decisionFrom, tested): never the event payload.
         const fields = decisionFrom(detail, known.reviewer)
         if (!fields) return
@@ -701,15 +715,16 @@ export default Plugin.define({
       const reply = await client.call("approval.card", { which }, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
         .catch(() => undefined) as { title?: string; text?: string } | undefined
       if (!reply?.text) return
-      const card = readOnlyCard(String(reply.title ?? "Dridh"), `${reply.title}\n${reply.text}`)
+      // paragraphs and bullets render as they are written; a single line break does not (the app joins the lines)
+      const card = { title: fit(String(reply.title ?? "Dridh"), 120), description: fit(`**${reply.title}**\n\n${reply.text}`) }
       await forms.create({ sessionID, title: card.title, fields: [{ key: "answer", type: "multiselect", title: card.title,
         description: card.description, required: true, minItems: 1, maxItems: 1, options: [{ value: "ok", label: "OK" }] }],
         metadata: { kind: `card.${which}` } } as never).catch((error) => console.warn(`dridh: could not show the ${which} card (${(error as Error).message})`))
     }
-    quietly(ctx.command.transform((editor) => {
+    quietly(Promise.resolve(ctx.command?.transform?.((editor) => {
       editor.add({ name: "dridh-status", description: "What Dridh is doing, and what waits for you", execute: async (input) => showCard(String(input.sessionID), "status") })
       editor.add({ name: "dridh-decisions", description: "What waits for your decision", execute: async (input) => showCard(String(input.sessionID), "decisions") })
-    }))
+    })))
 
     const events = new AbortController()
     // The plugin owns the subscription: it never waits for server.connected (plugins do not receive it). When the stream

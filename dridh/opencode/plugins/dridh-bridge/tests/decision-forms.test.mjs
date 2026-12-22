@@ -24,19 +24,18 @@ test("the choice is a multiselect capped at one, so one click plus Submit decide
   assert.deepEqual(answer.options.map((option) => option.value), ["start", "weights", "change-name"])  // and Change my name, a choice of its own
 })
 
-test("a known name is not a page of the form: 'Deciding as <name>.' is said under the question, and Change my name is a choice", () => {
+test("a known name is not a page of the form: 'Deciding as <name>.' is said with the question, and Change my name is a choice", () => {
   const known = forms.formFields(decision, "Rohit Roy")
   serverAccepts(known)
-  assert.equal(field(known, "answer").description, `${decision.question}\nDeciding as Rohit Roy.`)  // the app shows it in place of the title
+  assert.deepEqual(known.map((item) => item.key), ["answer"])  // the choice alone: a decision is the choice and Send
+  assert.equal(field(known, "answer").description, "Start research with this plan? Deciding as Rohit Roy.")  // the app shows it in place of the title
   assert.equal(forms.decidingAs("Rohit Roy"), "Deciding as Rohit Roy.")
   assert.deepEqual(field(known, "answer").options.at(-1), { value: "change-name", label: "Change my name" })
-  // the name field is hidden unless the person chose to change it, so a decision is the choice and Send
-  assert.deepEqual(field(known, "name").when, [{ key: "answer", op: "eq", value: "change-name" }])
-  assert.equal(field(known, "name").required, true)
   // the first time there is no name: asked on a page of its own, and no Change my name choice
   const first = forms.formFields(decision, "")
   serverAccepts(first)
-  assert.equal(field(first, "name").when, undefined)
+  assert.deepEqual(first.map((item) => item.key), ["answer", "name"])
+  assert.equal(field(first, "name").when, undefined)  // the app ignores `when` when it pages: no hidden-field tricks
   assert.equal(field(first, "name").required, true)
   assert.match(field(first, "name").title, /asked once/)
   assert.equal(field(first, "answer").options.some((option) => option.value === "change-name"), false)
@@ -46,25 +45,45 @@ const dossier = { kind: "research.dossier", subject: "RS-7", title: "The dossier
   answers: [{ value: "approve", label: "Approve the dossier" }, { value: "request-changes", label: "Request changes" }, { value: "reject", label: "Reject it" }],
   revision: 1, sha256: "c".repeat(64), continues: "Carry on after RS-7's decision." }
 
-test("a reason is asked only for Reject and Request changes, and required then", () => {
-  const fields = forms.formFields(dossier, "Rohit Roy")
-  serverAccepts(fields)
-  const reason = field(fields, "reason")
-  assert.equal(reason.required, true)
-  // visible for Reject and Request changes only: not for Approve, and not for Change my name
-  assert.deepEqual(reason.when, [{ key: "answer", op: "neq", value: "approve" }, { key: "answer", op: "neq", value: "change-name" }])
-  // a decision with no such answer has no reason field
-  assert.equal(field(forms.formFields(decision, "R"), "reason"), undefined)
-  assert.equal(field(forms.formFields({ ...decision, answers: [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }] }, "R"), "reason"), undefined)
+const budget = { kind: "research.budget", subject: "RS-3", title: "Paused at a limit", question: "Raise the limit?",
+  answers: [{ value: "raise", label: "Raise the limit and continue" }, { value: "no", label: "Leave it paused" }], fields: ["limit"] }
+
+test("what only some answers need is asked in a short form of its own, never as a field of the decision form", () => {
+  for (const [item, answer, kind] of [[dossier, "reject", "reason"], [dossier, "request-changes", "reason"], [budget, "raise", "limit"],
+                                      [decision, "change-name", "name"]]) {
+    assert.equal(forms.followupFor(item, answer), kind, `${item.kind} ${answer}`)
+    const fields = forms.followupFields(kind, item, answer)
+    serverAccepts(fields)
+    assert.equal(fields.length, 1)  // one field: the person answers it and Sends
+    assert.equal(fields[0].required, true)
+    assert.equal(fields[0].when, undefined)
+  }
+  assert.equal(forms.followupFor(dossier, "approve"), null)  // approving needs nothing more
+  assert.equal(forms.followupFor(budget, "no"), null)
+  assert.equal(forms.followupFor(decision, "start"), null)
+  assert.equal(forms.followupFor({ ...budget, fields: [] }, "raise"), null)
+  assert.equal(field(forms.followupFields("limit", budget, "raise"), "limit").type, "integer")
+  assert.match(field(forms.followupFields("reason", dossier, "reject"), "reason").title, /Reject it/)
+  assert.deepEqual(forms.followupMetadata(dossier, "reason", "reject"),
+    { kind: "research.dossier", subject: "RS-7", revision: "1", sha256: "c".repeat(64), followup: "reason", answer: "reject" })
 })
 
-test("a budget form asks for the new limit, only when raising it", () => {
-  const budget = { kind: "research.budget", subject: "RS-3", title: "Paused at a limit", question: "Raise the limit?",
-    answers: [{ value: "raise", label: "Raise the limit and continue" }, { value: "no", label: "Leave it paused" }], fields: ["limit"] }
-  const fields = forms.formFields(budget, "R")
-  serverAccepts(fields)
-  assert.deepEqual(field(fields, "limit").when, [{ key: "answer", op: "eq", value: "raise" }])
-  assert.equal(field(fields, "limit").type, "integer")
+test("a choice that needs a follow-up records nothing yet; a complete answer, or a follow-up's, is recorded", () => {
+  const settled = (metadata, answer) => ({ id: "frm_1", metadata, state: { status: "answered", answer } })
+  assert.deepEqual(forms.settledAnswer(settled(forms.formMetadata(dossier), { answer: ["reject"] }), dossier), { step: "followup", kind: "reason", answer: "reject" })
+  assert.deepEqual(forms.settledAnswer(settled(forms.formMetadata(dossier), { answer: ["approve"] }), dossier), { step: "record" })
+  assert.deepEqual(forms.settledAnswer(settled(forms.followupMetadata(dossier, "reason", "reject"), { reason: "Thin." }), dossier), { step: "record" })
+  assert.equal(forms.settledAnswer({ id: "frm_1", metadata: {}, state: { status: "waiting" } }, dossier), null)
+  // the follow-up carries the answer in its metadata and the one thing it asked in its reply
+  const taken = forms.decisionFrom(settled(forms.followupMetadata(dossier, "reason", "reject"), { reason: "  The conclusion outruns the evidence.  " }), "Rohit Roy")
+  assert.equal(taken.answer, "reject")
+  assert.equal(taken.reason, "The conclusion outruns the evidence.")
+  assert.equal(taken.reviewer, "Rohit Roy")
+  assert.equal(taken.form_id, "frm_1")
+  const raised = forms.decisionFrom(settled(forms.followupMetadata(budget, "limit", "raise"), { limit: 8000000 }), "R")
+  assert.equal(raised.limit, 8000000)
+  const renamed = forms.decisionFrom(settled(forms.followupMetadata(decision, "name", "change-name"), { name: "R. Roy" }), "Rohit Roy")
+  assert.deepEqual([renamed.answer, renamed.reviewer], ["change-name", "R. Roy"])
 })
 
 test("one form per object, revision and hash - not one per poll", () => {
@@ -126,18 +145,6 @@ test("the recorded decision comes from the settled form only, never from an even
   assert.equal(forms.decisionFrom(undefined, "R"), null)
 })
 
-test("the reason and the limit ride along when they were given", () => {
-  const rejected = { id: "frm_2", metadata: forms.formMetadata(dossier),
-    state: { status: "answered", answer: { answer: ["reject"], name: "Rohit Roy", reason: "  The conclusion outruns the evidence.  " } } }
-  const fields = forms.decisionFrom(rejected, "R")
-  assert.equal(fields.reason, "The conclusion outruns the evidence.")
-  assert.equal(fields.answer, "reject")
-  const raised = { id: "frm_3", metadata: { kind: "research.budget", subject: "RS-3" },
-    state: { status: "answered", answer: { answer: ["raise"], name: "Rohit Roy", limit: 8000000 } } }
-  assert.equal(forms.decisionFrom(raised, "R").limit, 8000000)
-  assert.equal("reason" in forms.decisionFrom({ ...rejected, state: { status: "answered", answer: { answer: ["reject"] } } }, "R"), false)
-})
-
 test("the line the chat shows is short enough for a phone: what continues first, the reason in a few words", () => {
   assert.equal(forms.wakeNotice(decision, "start"), "Dridh: continuing RS-900")
   assert.ok(forms.wakeNotice(dossier, "approve").length <= 45)
@@ -148,10 +155,3 @@ test("the line the chat shows is short enough for a phone: what continues first,
   assert.ok(forms.refusalNotice("BridgeError: " + "x".repeat(400)).length <= 120)
 })
 
-test("Change my name is no decision: the name given comes back so Dridh keeps it and posts the card again", () => {
-  const detail = { id: "frm_9", metadata: forms.formMetadata(decision),
-    state: { status: "answered", answer: { answer: ["change-name"], name: "R. Roy" } } }
-  const taken = forms.decisionFrom(detail, "Rohit Roy")
-  assert.equal(taken.answer, "change-name")
-  assert.equal(taken.reviewer, "R. Roy")
-})

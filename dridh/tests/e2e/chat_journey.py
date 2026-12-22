@@ -336,7 +336,7 @@ def main() -> int:
         plan = server.form(session, posted[0]["id"])
         fields = {f["key"]: f for f in plan["fields"]}
         step("1a-plan-form-shape", fields["answer"]["type"] == "multiselect" and fields["answer"]["maxItems"] == 1
-             and fields["name"].get("required") is True and "reason" not in fields,
+             and fields["name"].get("required") is True and "when" not in fields["name"] and list(fields) == ["answer", "name"],
              f"fields {list(fields)}; the name is asked the first time", session)
         server.reply(session, plan["id"], {"answer": ["start"], "name": "Rohit Roy"})
         agreed = wait_until(lambda: database(project).execute(
@@ -372,14 +372,19 @@ def main() -> int:
 
         def waiting(subject: str, *, not_ids: tuple[str, ...] = ()) -> list[tuple[str, dict]]:
             return [(chat, f) for chat in chats for f in server.forms(chat)
-                    if f["metadata"].get("subject") == subject and f["id"] not in not_ids]
+                    if f["metadata"].get("subject") == subject and f["id"] not in not_ids and "followup" not in f["metadata"]]
+
+        def followup(chat: str, subject: str, kind: str) -> dict | None:
+            """The short form that asks for what only some answers need: a reason, a limit, a new name."""
+            found = wait_until(lambda: [f for f in server.forms(chat) if f["metadata"].get("subject") == subject
+                                        and f["metadata"].get("followup") == kind], 60)
+            return server.form(chat, found[0]["id"]) if found else None
 
         second = wait_until(lambda: waiting("RS-002"), PROMPT_TIMEOUT)
         step("2-second-plan-form", bool(second), "a form for the second plan", session)
         stale_chat, stale = second[0]
         again = {f["key"]: f for f in server.form(stale_chat, stale["id"])["fields"]}
-        step("2-name-remembered", again["answer"].get("description", "").endswith("\nDeciding as Rohit Roy.")
-             and again["name"].get("when") == [{"key": "answer", "op": "eq", "value": "change-name"}]
+        step("2-name-remembered", list(again) == ["answer"] and again["answer"].get("description", "").endswith(". Deciding as Rohit Roy.")
              and again["answer"]["options"][-1]["value"] == "change-name",
              "the name typed once is not a page: the form says 'Deciding as Rohit Roy.' and offers Change my name", stale_chat)
         change_plan(project, "RS-002")
@@ -405,10 +410,13 @@ def main() -> int:
         raise_form = wait_until(lambda: waiting(budget), PROMPT_TIMEOUT)
         step("3-budget-form", bool(raise_form), f"a form for {budget}, paused at its limit", raise_form[0][0] if raise_form else session)
         budget_chat, raise_it = raise_form[0]
-        limit_field = next(f for f in server.form(budget_chat, raise_it["id"])["fields"] if f["key"] == "limit")
-        step("3a-limit-asked-only-when-raising", limit_field["type"] == "integer" and limit_field["when"][0]["value"] == "raise",
-             "the new limit is asked only for the answer that raises it", budget_chat)
-        server.reply(budget_chat, raise_it["id"], {"answer": ["raise"], "limit": 8_000_000})
+        step("3a-decision-form-is-the-choice-alone", [f["key"] for f in server.form(budget_chat, raise_it["id"])["fields"]] == ["answer"],
+             "the form is the choice and Send: the limit is not one of its pages", budget_chat)
+        server.reply(budget_chat, raise_it["id"], {"answer": ["raise"]})
+        limit_form = followup(budget_chat, budget, "limit")
+        step("3a2-limit-asked-after-raising", bool(limit_form) and limit_form["fields"][0]["type"] == "integer",
+             "raising it asks for the new limit in a short form of its own", budget_chat)
+        server.reply(budget_chat, limit_form["id"], {"limit": 8_000_000})
         raised = wait_until(lambda: json.loads(database(project).execute(
             "SELECT budget_json FROM research_session WHERE id=?", (budget,)).fetchone()[0])["max_total_tokens"] == 8_000_000, 60)
         state = database(project).execute("SELECT state FROM research_session WHERE id=?", (budget,)).fetchone()[0]
@@ -420,10 +428,10 @@ def main() -> int:
         approve_form = wait_until(lambda: waiting(approve_sid), PROMPT_TIMEOUT)
         step("4-dossier-form", bool(approve_form), f"a form for {approve_sid}, whose dossier is in review", approve_form[0][0] if approve_form else session)
         approve_chat, approval = approve_form[0]
-        reason = next(f for f in server.form(approve_chat, approval["id"])["fields"] if f["key"] == "reason")
-        step("4a-reason-only-for-reject-and-changes", reason["required"] is True and reason["when"] == [{"key": "answer", "op": "neq", "value": "approve"},
-                                                                 {"key": "answer", "op": "neq", "value": "change-name"}],
-             "the reason is required, and shown only for Request changes and Reject", approve_chat)
+        fields = server.form(approve_chat, approval["id"])["fields"]
+        step("4a-decision-form-is-the-choice-alone", [f["key"] for f in fields] == ["answer"]
+             and [o["value"] for o in fields[0]["options"]] == ["approve", "request-changes", "reject", "change-name"],
+             "approve, request changes, reject, change my name: the choice and Send, no reason page", approve_chat)
         server.reply(approve_chat, approval["id"], {"answer": ["approve"]})
         approved = wait_until(lambda: database(project).execute(
             "SELECT 1 FROM approval_form_use WHERE form_id=?", (approval["id"],)).fetchone(), 60)
@@ -435,18 +443,26 @@ def main() -> int:
         turn("A turn ends")
         reject_form = wait_until(lambda: waiting(reject_sid), PROMPT_TIMEOUT)
         reject_chat, rejection = reject_form[0]
-        status, refusal = server.reply(reject_chat, rejection["id"], {"answer": ["reject"]}, expect=())
+        server.reply(reject_chat, rejection["id"], {"answer": ["reject"]})
+        reason_form = followup(reject_chat, reject_sid, "reason")
+        step("5-reject-asks-for-its-reason", bool(reason_form) and not database(project).execute("SELECT 1 FROM human_decision").fetchall()[1:],
+             "choosing Reject asks for the reason in a short form of its own; nothing is recorded yet", reject_chat)
+        status, refusal = server.reply(reject_chat, reason_form["id"], {}, expect=())
         step("5-reject-needs-a-reason", status >= 400 and "reason" in json.dumps(refusal),
              f"the server answered {status} without a reason: {json.dumps(refusal)[:100]}", reject_chat)
-        server.reply(reject_chat, rejection["id"], {"answer": ["reject"], "reason": "The conclusion is thinner than the question."})
+        server.reply(reject_chat, reason_form["id"], {"reason": "The conclusion is thinner than the question."})
         rejected = wait_until(lambda: database(project).execute(
-            "SELECT 1 FROM approval_form_use WHERE form_id=?", (rejection["id"],)).fetchone(), 60)
-        step("5a-rejected-with-its-reason", bool(rejected), "rejected, and the reason was recorded", session)
+            "SELECT 1 FROM approval_form_use WHERE form_id=?", (reason_form["id"],)).fetchone(), 60)
+        reasoned = database(project).execute("SELECT reason FROM human_decision WHERE decision='REJECTED'").fetchone()
+        step("5a-rejected-with-its-reason", bool(rejected) and reasoned is not None and "thinner" in reasoned[0],
+             "rejected, and the reason was recorded", session)
 
         # 5b · Change my name: no decision, the name is kept, and the same decision is posted again saying who is deciding
         before = database(project).execute("SELECT count(*) FROM human_decision").fetchone()[0]
         rename = wait_until(lambda: waiting("RS-002"), 60)
-        server.reply(rename[0][0], rename[0][1]["id"], {"answer": ["change-name"], "name": "R. Roy"})
+        server.reply(rename[0][0], rename[0][1]["id"], {"answer": ["change-name"]})
+        name_form = followup(rename[0][0], "RS-002", "name")
+        server.reply(rename[0][0], name_form["id"], {"name": "R. Roy"})
         renamed = wait_until(lambda: waiting("RS-002", not_ids=(rename[0][1]["id"],)), 60)
         said = server.form(renamed[0][0], renamed[0][1]["id"])["fields"][0].get("description") if renamed else None
         step("5b-change-my-name", bool(renamed) and str(said).endswith("Deciding as R. Roy.")

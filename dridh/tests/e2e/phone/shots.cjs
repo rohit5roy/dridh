@@ -21,11 +21,10 @@ const STEPS = {
   "5e-second-session-card": [{ name: "second-session-card", wait: "What waits for your decision" }],
   "2a-outdated-refused": [{ name: "outdated-refused", wait: "Not recorded" }],
   "2b-fresh-card": [{ name: "fresh-card", wait: "Deciding as Rohit Roy." }],
-  "3-budget-form": [{ name: "paused-at-limit", wait: "paused at a limit" }],
+  "3-budget-form": [{ name: "paused-at-limit", wait: "Deciding as Rohit Roy." }],
   "4-dossier-form": [{ name: "dossier-choice", wait: "Deciding as Rohit Roy." }],
-  "5-reject-needs-a-reason": [
-    { name: "dossier-reason", wait: "The research dossier is waiting for your decision", taps: ["opt:Reject it", "Next"], after: "Reason (needed to reject" },
-  ],
+  "5-reject-asks-for-its-reason": [{ name: "dossier-reason", wait: "needs a reason" }],
+  "3a2-limit-asked-after-raising": [{ name: "limit-asked", wait: "New token limit" }],
   "5b-change-my-name": [{ name: "name-changed", wait: "Deciding as R. Roy." }],
 }
 
