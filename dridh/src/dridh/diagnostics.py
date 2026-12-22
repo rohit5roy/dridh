@@ -171,7 +171,7 @@ def check_workspace(project: Path | None) -> Check | None:
                          "backup) the next time Dridh opens the project")
         if kind == "too_new":
             return Check("workspace", "Project workspace", FAIL, f"State schema version {version} was written by a newer Dridh.",
-                         "Update Dridh (`dridh update`), or `dridh update rollback` to restore the pre-upgrade state.")
+                         "Update Dridh (“Update Dridh now” in /dridh-actions), or roll back from /dridh-actions (Dridh updates) to restore the pre-upgrade state.")
         return Check("workspace", "Project workspace", FAIL,
                      f"State schema version is {version}; this Dridh upgrades {MIN_MIGRATABLE_SCHEMA}..{STATE_SCHEMA_VERSION}.",
                      "Back up the project and re-create the workspace with `dridh init` (state older than that is not migrated).")
@@ -276,10 +276,10 @@ def check_searxng() -> Check:
     if state["how"] is None:
         return Check("searxng", "Web search (Dridh's SearXNG)", WARN,
                      "neither Docker nor a native install is available, so research can search only the codebase.",
-                     "Start Docker, or run `dridh searxng install --native`; or add a provider under research.search in dridh.yaml.")
+                     "Start Docker, or choose “Prepare it without Docker” in /dridh-actions; or add a provider under research.search in dridh.yaml.")
     if not state["prepared"]:
         return Check("searxng", "Web search (Dridh's SearXNG)", PASS,
-                     f"{state['how']}: the image is fetched by the first web search.", "Run `dridh searxng install` to fetch it now.")
+                     f"{state['how']}: the image is fetched by the first web search.", "Choose “Prepare it (with Docker)” in /dridh-actions to fetch it now.")
     return Check("searxng", "Web search (Dridh's SearXNG)", PASS,
                  f"{state['how']}, ready{', running' if state['running'] else ''}; engines {', '.join(state['engines'])}.")
 

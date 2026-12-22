@@ -41,7 +41,7 @@ ALL_MODES = (*FIRST_RELEASE_MODES, *WEB_MODES, *GENERAL_MODES, *MARKET_MODES)
 SOURCES = ("web", "code", "provided")  # where a session's evidence comes from: public web pages, this code, the person
 IMPLIED_SOURCES = {"codebase": ("code",), "problem": ("code",), "build_vs_buy": ("web",), "market": ("web",),
                    "competitive": ("web",)}  # comparison, technology and feasibility say theirs
-WEB_SETUP = ("Start Docker (Dridh then runs its own SearXNG for web search), or run `dridh searxng install --native`; or "
+WEB_SETUP = ("Start Docker (Dridh then runs its own SearXNG for web search), or choose “Prepare it without Docker” in /dridh-actions; or "
              "add a web search provider under research.search in dridh.yaml (SearXNG, Brave, Tavily or Exa: a name, its "
              "kind and the environment variable holding its key). Then start again. Or research what this codebase or "
              "information you provide can establish.")

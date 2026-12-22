@@ -32,6 +32,9 @@ fails when a command that needs a person has no entry, and keeps the list of wha
 | Accept findings of an approved dossier for a feature (`/dridh-actions`) | `dridh research accept` |
 | Comment on a review ("Add a comment" on the document's form) | `dridh reviews comment` |
 | Open the plan's review (it waits for you once the plan is generated) | `dridh planner review` |
+| Prepare, start or stop Dridh's web search (`/dridh-actions`) | `dridh searxng install`, `dridh searxng start`, `dridh searxng stop` |
+| Update Dridh, switch automatic updates off or on, or roll back (`/dridh-actions`; then `/reload`) | `dridh update`, `dridh update off`, `dridh update on`, `dridh update rollback` |
+| Change a setting, checked by the same rules as the file (`/dridh-actions`; never a key) | `dridh config edit`, `dridh config set` |
 
 The evaluator's key is set on OpenCode's own key screen (Integrations, then "Dridh: Jev evaluator"). OpenCode stores it; Dridh
 saves a copy for the person only, checks it, and posts a card without the key. Disconnecting it on that screen deletes
@@ -47,9 +50,6 @@ Dridh's copy too; a key the person saved themselves is never removed for them. A
 | Recreate or move a workspace, or migrate it | `dridh workspace recreate`, `dridh workspace relocate`, `dridh recovery migration` | no form yet |
 | Add or clone a repository | `dridh repo add`, `dridh repo clone` | no form yet |
 | Choose, add or switch the evaluator | `dridh jev setup`, `dridh jev add`, `dridh jev use`, `dridh jev remove` | no form yet |
-| Prepare, start or stop web search | `dridh searxng install`, `dridh searxng start`, `dridh searxng stop`, `dridh searxng watch` | no form yet |
-| Update Dridh, switch updates off or on, or roll back | `dridh update`, `dridh update off`, `dridh update on`, `dridh update rollback` | no form yet |
-| Change a setting | `dridh config edit` | no form yet |
 
 ## How an action runs
 
@@ -73,4 +73,5 @@ Each is exempt from the registry for one reason:
 - `dridh upgrade`: bootstrap: replaces Dridh itself, before the plugin it would run in
 - `dridh bridge`: internal: the plugin's own process, never typed by a person
 - `dridh start`: internal: starts Dridh's services for the plugin
+- `dridh searxng watch`: internal: Dridh runs it beside its SearXNG, to stop it once idle
 - `dridh ideator start`: starts a session and reads the OS user name; it decides nothing (the agent runs it)

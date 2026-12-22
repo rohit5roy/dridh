@@ -200,7 +200,7 @@ def auto_disabled(state: dict[str, Any], environ: dict[str, str] | None = None) 
     """Why automatic updates are off, or None when they are on."""
     env = os.environ if environ is None else environ
     if state.get("auto") is False:
-        return "automatic updates are off (dridh update on turns them back on)"
+        return "automatic updates are off (/dridh-actions turns them back on)"
     if env.get("DRIDH_NO_AUTO_UPDATE", "").strip() not in ("", "0", "false", "no"):
         return "DRIDH_NO_AUTO_UPDATE is set"
     if env.get("CI", "").strip() not in ("", "0", "false"):
@@ -410,7 +410,7 @@ def auto(base: Path | None = None, runtime: Runtime | None = None, *, environ: d
         return {"action": "off", "reason": off, "version": current}
     if rollback_intent_path(base).exists():
         return {"action": "rollback_in_progress", "version": current,
-                "reason": "a rollback is in progress; run `dridh update rollback` to finish it"}
+                "reason": "a rollback is in progress; finish it: roll back from /dridh-actions (Dridh updates)"}
     not_release = runtime.installed()
     if not_release:
         return {"action": "skipped", "reason": not_release, "version": current}
@@ -461,7 +461,7 @@ def update_now(base: Path | None = None, runtime: Runtime | None = None, *,
                 "reason": f"{not_release}; update it the way it was installed (for a checkout: ./install.sh)"}
     if rollback_intent_path(base).exists():
         return {"ok": False, "action": "refused", "version": current,
-                "reason": "a rollback is in progress; run `dridh update rollback` to finish it"}
+                "reason": "a rollback is in progress; finish it: roll back from /dridh-actions (Dridh updates)"}
     with exclusive(base) as mine:
         if not mine:
             return {"ok": False, "action": "skipped", "version": current, "reason": "another update is running"}
@@ -565,7 +565,7 @@ def refuse_if_rollback_pending(workspace_dir: Path, base: Path | None = None) ->
 
         raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "A rollback is in progress for this project.",
                          details=(str(Path(workspace_dir).parent.parent),),
-                         recovery="Run `dridh update rollback` to finish it. Nothing was changed.")
+                         recovery="Finish it: roll back from /dridh-actions (Dridh updates). Nothing was changed.")
 
 
 def _preflight(project: dict[str, Any]) -> dict[str, Any]:
@@ -734,7 +734,7 @@ def rollback(base: Path | None = None, runtime: Runtime | None = None, *, discar
                     return {"ok": False, "action": "refused", "version": current, "projects": checks,
                             "reason": "nothing was changed: " + ("a backup does not verify or there is no room to restore it"
                                                                  if blocked else "some projects changed since the upgrade; "
-                                                                 "`dridh update rollback --discard-changes` keeps their newer state aside")}
+                                                                 "a rollback that keeps their newer state aside (`update rollback --discard-changes` on the command line) keeps their newer state aside")}
                 if changed:
                     if confirm is None:
                         return {"ok": False, "action": "refused", "version": current, "projects": checks,
@@ -753,14 +753,14 @@ def rollback(base: Path | None = None, runtime: Runtime | None = None, *, discar
                 for project in intent["projects"]:
                     if Path(project["workspace_dir"]).is_dir():
                         rollback_marker(Path(project["workspace_dir"])).write_text(
-                            f"Rolling back Dridh {current} to {previous}. Run `dridh update rollback` to finish.\n", encoding="utf-8")
+                            f"Rolling back Dridh {current} to {previous}. Finish it: roll back from /dridh-actions (Dridh updates).\n", encoding="utf-8")
             for index in range(len(intent["projects"])):
                 _restore_project(base, intent, index)
             outcome = install_release(previous, base, runtime)
             if not outcome["ok"]:
                 return {"ok": False, "action": "failed", "version": current, "reason": outcome["error"],
                         "projects": [p["project"] for p in intent["projects"]],
-                        "next": "every project is restored; run `dridh update rollback` again to finish the reinstall"}
+                        "next": "every project is restored; roll back from /dridh-actions (Dridh updates) again to finish the reinstall"}
             for project in intent["projects"]:
                 rollback_marker(Path(project["workspace_dir"])).unlink(missing_ok=True)
             rollback_intent_path(base).unlink(missing_ok=True)
@@ -773,7 +773,7 @@ def rollback(base: Path | None = None, runtime: Runtime | None = None, *, discar
         return {"ok": True, "action": "rolled_back", "from": current, "version": previous,
                 "projects": [{"project": p["project"], "kept_aside": str(Path(p["workspace_dir"]) / p["aside_name"])}
                              for p in intent["projects"]],
-                "reason": f"{current} is held back from automatic updates; dridh update installs it again"}
+                "reason": f"{current} is held back from automatic updates; “Update Dridh now” in /dridh-actions installs it again"}
 
 
 def set_auto(enabled: bool, base: Path | None = None, environ: dict[str, str] | None = None) -> dict[str, Any]:
@@ -800,10 +800,10 @@ def health_check(base: Path | None = None, environ: dict[str, str] | None = None
     pending, error = info.get("pending"), info.get("last_error")
     if pending and newer(pending.get("version", ""), version):
         return ("warn", f"Dridh {pending['version']} is out, but {pending.get('reason', 'it needs your go-ahead')}.",
-                "Finish or back up your current work, then run `dridh update` (it asks first).")
+                "Finish or back up your current work, then choose “Update Dridh now” in /dridh-actions (it asks first).")
     if error and newer(error.get("version", ""), version):
         return ("warn", f"Updating to Dridh {error['version']} failed: {error.get('error', 'unknown error')}.",
-                "Run `dridh update` to try again; the log is in the OpenCode configuration under dridh/update.log.")
+                "Choose “Update Dridh now” in /dridh-actions to try again; the log is in the OpenCode configuration under dridh/update.log.")
     if not info["automatic"]:
         return ("info", f"Dridh {version}; {info['off_reason']}.", "")
     updated = f", updated {info['updated_at'][:10]}" if info.get("updated_at") else ""

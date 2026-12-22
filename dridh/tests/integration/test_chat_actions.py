@@ -253,3 +253,40 @@ def test_optional_and_list_values_fill_the_command_exactly() -> None:
 
     with pytest.raises(DridhError, match="not one of the choices"):
         actions.command_for(now, "accept", {"findings": ["F-001", "F-999"]}, "R")
+
+
+# ------------------------------------------------------------------------------------------ search, updates, settings (batch 3)
+
+def test_a_setting_is_changed_from_a_form_checked_by_the_schema_and_never_a_key(delivery_review) -> None:
+    info = delivery_review
+    offer = _decision(info, "settings.edit", offers=True)
+    keys = [option["value"] for option in offer["inputs"]["project"][0]["options"]]
+    assert "research.budget.max_total_tokens" in keys
+    assert not any(part in key for key in keys for part in ("jev.keys", "api_key", "workspace."))
+    queued = ok(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "project", "reviewer": "Rohit Roy",
+                            "values": {"key": ["research.budget.max_total_tokens"], "value": "9000000"}}, form_id="frm_setting"))
+    result = jobs.run(info, queued["job"])
+    assert result and result["ok"] and result["data"]["to"] == 9000000, result
+    # a value the schema refuses changes nothing; the card says why
+    queued = ok(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "project", "reviewer": "Rohit Roy",
+                            "values": {"key": ["research.budget.max_total_tokens"], "value": "lots"}}, form_id="frm_setting_bad"))
+    result = jobs.run(info, queued["job"])
+    assert result and not result["ok"] and "not a valid" in result["error"]["message"]
+    from dridh.config.dridh_yaml import load_config
+
+    assert load_config(info.root / "dridh.yaml").research.budget.max_total_tokens == 9000000
+
+
+def test_settings_values_may_be_negative_after_the_separator_and_the_user_scope_is_a_flag() -> None:
+    now = {"argv": {"user": ["config", "set", "{key}", "--user", "--", "{value}"]},
+           "inputs": {"user": [{"key": "key", "type": "multiselect", "options": [{"value": "a.b"}]}, {"key": "value", "type": "string"}]}}
+    argv, _, _ = actions.command_for(now, "user", {"key": ["a.b"], "value": "-1"}, "R")
+    assert argv == ["config", "set", "a.b", "--user", "--", "-1"]
+
+
+def test_search_and_updates_are_offered_with_the_commands_they_run(delivery_review) -> None:
+    search = _decision(delivery_review, "search.setup", offers=True)
+    assert search["argv"]["prepare-native"] == ["searxng", "install", "--native"] and "prepare" in search["long"]
+    update = _decision(delivery_review, "update.run", offers=True)
+    assert update["argv"]["update"] == ["update"] and update["argv"]["update-anyway"] == ["update", "--yes"]
+    assert ("off" in update["argv"]) != ("on" in update["argv"])

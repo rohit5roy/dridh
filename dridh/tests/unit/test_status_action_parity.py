@@ -34,7 +34,7 @@ def test_too_new_offers_manual_steps_not_a_button(tmp_path: Path) -> None:
     with mock.patch.object(repair, "diagnose", return_value={"verdict": "too_new", "why": "A newer Dridh wrote this workspace."}):
         item = ui_state.workspace_problem_view(tmp_path)["status"]["items"][0]
     assert item["action"] is None
-    assert "`dridh update`" in item["reason"] and "reopen OpenCode" in item["reason"]
+    assert "/dridh-actions" in item["reason"] and "reopen OpenCode" in item["reason"]
 
 
 def test_no_verdict_offers_a_command_no_panel_runs(tmp_path: Path) -> None:

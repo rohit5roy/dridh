@@ -275,6 +275,64 @@ def _plan_review_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
                      extra={"argv": {"open": ["planner", "review", sid]}})]
 
 
+# --------------------------------------------------------------------------------------------- search, updates, settings
+
+def _search_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
+    item = next((entry for entry in (state.get("status") or {}).get("items") or [] if entry.get("id") == "search"), {})
+    return [Decision("search.setup", "searxng", "Dridh's web search",
+                     detail=f"**Dridh's web search (SearXNG)**\n\n{item.get('reason') or ''}\n\nPreparing downloads it once (with Docker, or "
+                            "natively without it); it then starts by itself for each web search and stops after 30 idle minutes.".strip(),
+                     answers=(Answer("prepare", "Prepare it (with Docker)"), Answer("prepare-native", "Prepare it without Docker"),
+                              Answer("start", "Start it now"), Answer("stop", "Stop it"), Answer(NOT_NOW, "Not now")),
+                     extra={"argv": {"prepare": ["searxng", "install"], "prepare-native": ["searxng", "install", "--native"],
+                                     "start": ["searxng", "start"], "stop": ["searxng", "stop"]},
+                            "long": ["prepare", "prepare-native", "start"]})]
+
+
+def _update_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
+    from dridh import updates
+
+    now = updates.status()
+    answers = [Answer("update", "Update Dridh now (a safe release only)"),
+               Answer("update-anyway", "Update even if it must migrate my projects (backed up first)")]
+    argv: dict[str, list[str]] = {"update": ["update"], "update-anyway": ["update", "--yes"]}
+    if now.get("automatic"):
+        answers.append(Answer("off", "Stop automatic updates"))
+        argv["off"] = ["update", "off"]
+    else:
+        answers.append(Answer("on", "Turn automatic updates back on"))
+        argv["on"] = ["update", "on"]
+    if now.get("previous"):
+        answers.append(Answer("rollback", f"Go back to {now['previous']}"))
+        argv["rollback"] = ["update", "rollback", "--yes"]
+    latest = f" The last check found {now['latest']}." if now.get("latest") else ""
+    return [Decision("update.run", "dridh", f"Dridh {now.get('version')}: updates",
+                     detail=f"**Dridh {now.get('version')}**\n\nUpdates are {'automatic' if now.get('automatic') else 'off'}.{latest} An update "
+                            "replaces Dridh's own program; your projects are migrated only after a verified backup. After it, /reload "
+                            "(or restart OpenCode) uses the new panel.",
+                     answers=(*answers, Answer(NOT_NOW, "Not now")), extra={"argv": argv, "long": ["update", "update-anyway", "rollback"]})]
+
+
+def _settings_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
+    from dridh.cli.main import SECRET_SETTING_PARTS, _dotted
+    from dridh.config.dridh_yaml import CONFIG_FILENAME, load_config
+
+    values = _dotted(load_config(info.root / CONFIG_FILENAME).model_dump(mode="json"))
+    keys = sorted(key for key in values if not key.startswith("workspace.")
+                  and not any(part.lower() in SECRET_SETTING_PARTS or part.lower().endswith(("_key", "_token", "_secret")) for part in key.split(".")))
+    options = [{"value": key, "label": f"{key} (now {str(values[key])[:40]})"} for key in keys]
+    fields = [_input("key", "multiselect", "Which setting?", minItems=1, maxItems=1, options=options),
+              _input("value", "string", "Its new value (a number, true or false, a word, or a list such as [a, b])")]
+    return [Decision("settings.edit", "settings", "Change a setting",
+                     detail="**Change a setting**\n\nThe new value is checked against the same rules as the settings file; the previous file "
+                            "is kept as .bak. Keys are never a setting: they are set on OpenCode's own key screen.",
+                     answers=(Answer("project", "Change it for this project"), Answer("user", "Change it for all my projects"),
+                              Answer(NOT_NOW, "Not now")),
+                     extra={"argv": {"project": ["config", "set", "{key}", "--", "{value}"],
+                                     "user": ["config", "set", "{key}", "--user", "--", "{value}"]},
+                            "inputs": {"project": fields, "user": fields}})]
+
+
 SPECS: tuple[Spec, ...] = (
     Spec("execute.run", waiting=_run_waiting),
     Spec("execute.control", offers=_run_offers),
@@ -287,6 +345,9 @@ SPECS: tuple[Spec, ...] = (
     Spec("research.owner", offers=_owner_offers),
     Spec("research.accept", offers=_accept_offers),
     Spec("document.open_review", waiting=_plan_review_waiting),
+    Spec("search.setup", offers=_search_offers),
+    Spec("update.run", offers=_update_offers),
+    Spec("settings.edit", offers=_settings_offers),
 )
 
 # Answers that decide to do nothing: recorded as the person's "not now", no job.
@@ -296,7 +357,8 @@ NOT_NOW = "not-now"
 def kinds() -> set[str]:
     """Every decision kind an action can have (deliver.run and deliver.merge share one spec)."""
     return {"execute.run", "execute.control", "execute.lot", "execute.discard", "deliver.run", "deliver.merge", "feature.complete",
-            "research.control", "research.prune", "research.owner", "research.accept", "document.open_review"}
+            "research.control", "research.prune", "research.owner", "research.accept", "document.open_review",
+            "search.setup", "update.run", "settings.edit"}
 
 
 def waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
@@ -359,12 +421,15 @@ def command_for(now: dict[str, Any], answer: str, values: dict[str, Any], review
 
     def fill(argv: list[str]) -> list[str]:
         out: list[str] = []
+        positional_only = False  # after "--" every word is an argument, so a value may start with "-" (a negative number)
         for index, word in enumerate(argv):
+            if word == "--":
+                positional_only = True
             if not (word.startswith("{") and word.endswith("}")):
                 out.append(word)
                 continue
             name, optional, many = word[1:-1].rstrip("?*"), word.endswith("?}"), word.endswith("*}")
-            after_option = bool(index and argv[index - 1].startswith("--"))
+            after_option = bool(index and argv[index - 1].startswith("--") and argv[index - 1] != "--")  # an option's value, not "--" itself
             raw = (values or {}).get(name) if many else filled.get(name)
             items = [str(item).strip() for item in (raw if isinstance(raw, list) else [raw]) if str(item or "").strip()] if many else []
             value = str(raw or "").strip() if not many else ""
@@ -388,7 +453,7 @@ def command_for(now: dict[str, Any], answer: str, values: dict[str, Any], review
             if after_option:  # an option's value: joined to it, so it is never read as another option
                 out[-1] = f"{out[-1]}={value}"
                 continue
-            if value.startswith("-"):  # an argument on its own is never an option of the command
+            if value.startswith("-") and not positional_only:  # an argument on its own is never an option of the command
                 raise DridhError(ErrorCode.VALIDATION_FAILED, f"{name} cannot start with '-'.")
             out.append(value)
         return out

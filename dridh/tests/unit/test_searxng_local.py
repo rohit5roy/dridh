@@ -82,7 +82,7 @@ def test_turning_dridhs_searxng_off_keeps_the_project_to_codebase_research(proje
 
 def test_without_docker_or_a_native_install_it_says_what_to_do(project) -> None:  # type: ignore[no-untyped-def]
     ok, why = sx.available(run=Docker(usable=False))
-    assert not ok and "start Docker" in why and "dridh searxng install --native" in why
+    assert not ok and "start Docker" in why and "/dridh-actions" in why
 
 
 def test_it_can_be_turned_off_for_a_process(project, monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -123,7 +123,7 @@ def test_a_native_install_needs_uv_and_says_so(project, monkeypatch) -> None:  #
     monkeypatch.setattr(sx, "_uv", lambda: None)
     with pytest.raises(DridhError) as raised:
         sx.install_native(run=Docker(), fetch=lambda url: b"")
-    assert "needs uv" in raised.value.message and "dridh searxng install" in (raised.value.recovery or "")
+    assert "needs uv" in raised.value.message and "/dridh-actions" in (raised.value.recovery or "")
 
 
 def test_the_first_health_check_runs_a_real_search_and_remembers_that_it_worked(project, monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -163,7 +163,7 @@ def test_health_shows_web_research_through_dridhs_searxng_and_otherwise_how_to_g
 
     monkeypatch.setattr(sx, "available", lambda run=None: (False, "start Docker, or run `dridh searxng install --native`"))
     check = health._research(project, live=False)  # noqa: SLF001
-    assert check["state"] == "info" and "Codebase research only" in check["detail"] and "dridh searxng install" in check["fix"]
+    assert check["state"] == "info" and "Codebase research only" in check["detail"] and "/dridh-actions" in check["fix"]
     monkeypatch.setattr(sx, "available", lambda run=None: (True, ""))
     monkeypatch.setattr(sx, "status", lambda run=None: {"how": "docker", "prepared": True, "running": False})
     check = health._research(project, live=False)  # noqa: SLF001

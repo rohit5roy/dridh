@@ -62,7 +62,7 @@ def test_a_database_from_a_newer_dridh_is_refused_unchanged(tmp_path):
     with pytest.raises(DridhError) as refused:
         StateStore(info.state_db, info.workspace_id).open()
     assert refused.value.code is ErrorCode.SCHEMA_UNSUPPORTED and "newer Dridh" in refused.value.message
-    assert "dridh update" in refused.value.recovery
+    assert "/dridh-actions" in refused.value.recovery
     assert _digest(info.state_db) == before
 
 

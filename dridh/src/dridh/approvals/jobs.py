@@ -91,7 +91,8 @@ def run_command(info: WorkspaceInfo, argv: list[str]) -> dict[str, Any]:
     command = typer_command(argv)
     args = list(argv)
     if command is not None and any("--project" in getattr(param, "opts", []) for param in command.params):
-        args += ["--project", str(info.project_root)]
+        at = args.index("--") if "--" in args else len(args)  # before "--": after it every word is an argument
+        args[at:at] = ["--project", str(info.project_root)]
     out = io.StringIO()
     forced = getattr(render, "_FORCED_JSON", False)
     render._FORCED_JSON = True  # noqa: SLF001 - the result is read back, never shown in a terminal

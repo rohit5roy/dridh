@@ -129,8 +129,8 @@ def too_new_error(found: int) -> DridhError:
         ErrorCode.SCHEMA_UNSUPPORTED,
         "This project was opened by a newer Dridh, so this Dridh cannot open it.",
         details=(f"found schema {found}, this Dridh supports up to {target_version()}",),
-        recovery="Nothing was changed. Update Dridh (`dridh update`), or restore the pre-migration backup the newer "
-                 "Dridh made with `dridh update rollback`.",
+        recovery="Nothing was changed. Update Dridh (“Update Dridh now” in /dridh-actions), or roll back from /dridh-actions to "
+                 "restore the pre-migration backup the newer Dridh made.",
     )
 
 

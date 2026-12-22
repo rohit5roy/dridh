@@ -98,7 +98,7 @@ def _research(info: WorkspaceInfo, live: bool) -> dict[str, str]:
     providers, why = sessions.search_providers(info)
     if not providers:  # information, not a fault: codebase research works; the fix says how to add web search
         return _check("research", "Research", INFO, f"Codebase research only: {why}.",
-                      "Start Docker, or run `dridh searxng install --native`; or add a provider under research.search in "
+                      "Start Docker, or choose “Prepare it without Docker” in /dridh-actions; or add a provider under research.search in "
                       "dridh.yaml (SearXNG, Brave, Tavily or Exa).")
     first = providers[0]
     managed = searxng_local.is_managed(first)
@@ -114,7 +114,7 @@ def _research(info: WorkspaceInfo, live: bool) -> dict[str, str]:
     if managed:
         state = searxng_local.status()
         when = "running" if state["running"] else "starts when a search needs it" if state["prepared"] else \
-            "the first web search fetches it; `dridh searxng install` prepares it now"
+            "the first web search fetches it; “Prepare it (with Docker)” in /dridh-actions prepares it now"
         return _check("research", "Research", OK, f"Codebase and web research via Dridh's own SearXNG ({state['how']}; {when}).")
     return _check("research", "Research", OK, f"Codebase and web research via {names}.")
 

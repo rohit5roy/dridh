@@ -651,7 +651,7 @@ WORKSPACE_ACTIONS = {"too_old": ("Rebuild the workspace", ["workspace", "recreat
                      # No button: updating Dridh is not something a panel runs (it replaces the program that runs the panel), so
                      # the reason says how, in words that fit every way Dridh is installed.
                      "too_new": None}
-UPDATE_STEPS = ("Update Dridh in a terminal with `dridh update` (or reinstall it the way you installed it), then reopen OpenCode. "
+UPDATE_STEPS = ("Update Dridh: “Update Dridh now” in /dridh-actions (or reinstall it the way you installed it), then reopen OpenCode. "
                 "This workspace is not changed in the meantime.")
 
 

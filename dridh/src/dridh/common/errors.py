@@ -96,7 +96,7 @@ RECOVERY_GUIDANCE.update(
             "Keep the damaged files for diagnosis. Restore them from a backup or reinitialise the workspace, then retry."
         ),
         ErrorCode.SCHEMA_UNSUPPORTED: (
-            "Open the project with a Dridh that can upgrade or open it (`dridh update`), or re-create the workspace "
+            "Open the project with a Dridh that can upgrade or open it (“Update Dridh now” in /dridh-actions), or re-create the workspace "
             "with this Dridh version if its state is older than any version this Dridh upgrades, then retry."
         ),
         ErrorCode.INVALID_TRANSITION: (

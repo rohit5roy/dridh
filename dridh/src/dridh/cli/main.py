@@ -557,7 +557,7 @@ def update_command(
         if yes:
             return True
         if not sys.stdin.isatty():
-            return False
+            return False  # a chat form never answers this one: "Install it anyway" is its own answer (--yes)
         return typer.confirm(question, default=False)
 
     _update_result(updates.update_now(confirm=confirm))
@@ -3116,6 +3116,71 @@ def config_edit(user: bool = typer.Option(False, "--user", help="Edit your own s
                          "The settings are not valid. The file was kept for you to fix; the previous one is the .bak beside it.",
                          details=(str(exc)[:600],)) from None
     _emit({"ok": True, "file": str(path), "backup": str(backup), "validated": True})
+
+
+# Settings a person changes in the chat (\"Change a setting\"): never a key or a credential, which have their own screen.
+SECRET_SETTING_PARTS = ("key", "keys", "api_key", "token", "secret", "password", "credential", "credentials", "credentials_env")
+
+
+@config_app.command("set")
+def config_set(key: str = typer.Argument(..., help="A dotted setting, for example research.budget.max_total_tokens."),
+               value: str = typer.Argument(..., help="Its new value (a number, true/false, a word or a list as YAML)."),
+               user: bool = typer.Option(False, "--user", help="Change your own settings file instead of the project's."),
+               project: str = PROJECT_OPTION) -> None:
+    """Change one setting, validated by the same schema as the file. The previous file is kept as .bak, the new one written
+    at once (never half). A key or a credential is never a setting here: those are set on OpenCode's own key screen."""
+    import os
+
+    import yaml
+
+    from dridh.approvals.human_approval import refuse_agent_session
+    from dridh.config.dridh_yaml import CONFIG_FILENAME, DridhConfig, UserConfig, load_config, user_config_path
+
+    refuse_agent_session()
+    parts = [part for part in key.strip().split(".") if part]
+    if not parts or any(part.lower() in SECRET_SETTING_PARTS or part.lower().endswith(("_key", "_token", "_secret")) for part in parts):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"{key} cannot be changed here.",
+                         recovery="Keys are set on OpenCode's own key screen (Integrations), never as a setting.")
+    if parts[0] == "workspace":
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "The workspace's own identity is not a setting.")
+    workspace = _workspace(project)
+    path = user_config_path() if user else workspace.root / CONFIG_FILENAME
+    current = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
+    known = _dotted((UserConfig() if user else DridhConfig.model_validate(load_config(workspace.root / CONFIG_FILENAME).model_dump())).model_dump(mode="json"))
+    if key not in known and not any(name.startswith(key + ".") for name in known):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"No setting named {key}.", recovery="/dridh-actions lists every setting you can change.")
+    try:
+        parsed = yaml.safe_load(value)
+    except yaml.YAMLError:
+        parsed = value
+    before = known.get(key)
+    node = current
+    for part in parts[:-1]:
+        child = node.get(part)
+        if child is None:
+            child = node[part] = {}
+        if not isinstance(child, dict):
+            raise DridhError(ErrorCode.VALIDATION_FAILED, f"{key} is inside a value that is not a section.")
+        node = child
+    node[parts[-1]] = parsed
+    try:
+        if user:
+            UserConfig.model_validate(current)
+        else:
+            DridhConfig.model_validate(current)
+    except Exception as exc:  # noqa: BLE001 - the schema's own words, nothing written
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"{value!r} is not a valid {key}. Nothing was changed.", details=(str(exc)[:600],)) from None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = path.with_name(path.name + ".bak")
+    if path.is_file():
+        backup.write_bytes(path.read_bytes())
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(yaml.safe_dump(current, sort_keys=False), encoding="utf-8")
+    if user:
+        os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+    _emit({"ok": True, "key": key, "from": before, "to": parsed, "file": str(path), "backup": str(backup) if backup.is_file() else None,
+           "scope": "user" if user else "project"})
 
 
 quality_app = typer.Typer(

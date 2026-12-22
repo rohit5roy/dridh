@@ -119,5 +119,5 @@ def refuse_during_rollback(workspace_dir: Path) -> None:
             ErrorCode.DEPENDENCY_NOT_READY,
             "A rollback is in progress for this project.",
             details=(str(Path(workspace_dir).parent.parent),),
-            recovery="Run `dridh update rollback` to finish it. Nothing was changed.",
+            recovery="Finish it: roll back from /dridh-actions (Dridh updates). Nothing was changed.",
         )

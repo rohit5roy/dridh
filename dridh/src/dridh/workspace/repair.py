@@ -224,7 +224,7 @@ def recreate(project_root: Path, confirm: Callable[[str, str], None], *, force: 
     verdict = found["verdict"]
     if verdict == "too_new":
         raise DridhError(ErrorCode.SCHEMA_UNSUPPORTED, "Update Dridh or use the supported rollback: a newer runtime wrote this state.",
-                         details=(found["why"],), recovery="Run `dridh update`, or `dridh update rollback` to restore the state a newer Dridh upgraded.")
+                         details=(found["why"],), recovery="Choose “Update Dridh now” in /dridh-actions, or roll back from /dridh-actions (Dridh updates) to restore the state a newer Dridh upgraded.")
     if verdict == "root_mismatch":
         raise DridhError(ErrorCode.WORKSPACE_ROOT_MISMATCH, "This workspace belongs to another folder; rebuilding would lose its history.",
                          details=(found["why"],), recovery="Run `dridh workspace relocate` if this is the same project, moved.")

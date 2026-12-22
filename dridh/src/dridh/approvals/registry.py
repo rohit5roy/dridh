@@ -65,9 +65,11 @@ ACTIONS: tuple[Action, ...] = (
     # ---- Jev, search, updates, settings
     Action("jev.setup", ("jev setup", "jev add", "jev use", "jev remove"), PENDING, "Choose, add or switch the evaluator", "no form yet"),
     Action("jev.key", ("jev key",), CHAT, "Set the evaluator's key, on OpenCode's own key screen (never a chat form)"),
-    Action("search.setup", ("searxng install", "searxng start", "searxng stop", "searxng watch"), PENDING, "Prepare, start or stop web search", "no form yet"),
-    Action("update.run", ("update", "update off", "update on", "update rollback"), PENDING, "Update Dridh, switch updates off or on, or roll back", "no form yet"),
-    Action("settings.edit", ("config edit",), PENDING, "Change a setting", "no form yet"),
+    Action("search.setup", ("searxng install", "searxng start", "searxng stop"), CHAT, "Prepare, start or stop web search (/dridh-actions)"),
+    Action("update.run", ("update", "update off", "update on", "update rollback"), CHAT,
+           "Update Dridh, switch automatic updates off or on, or roll back (/dridh-actions; then /reload)"),
+    Action("settings.edit", ("config edit", "config set"), CHAT,
+           "Change a setting (/dridh-actions: checked by the same rules as the file; never a key)"),
 )
 
 # Commands that need no entry, each for one reason.
@@ -77,6 +79,7 @@ EXEMPT: dict[str, str] = {
     "bridge": "internal: the plugin's own process, never typed by a person",
     "start": "internal: starts Dridh's services for the plugin",
     "ideator start": "starts a session and reads the OS user name; it decides nothing (the agent runs it)",
+    "searxng watch": "internal: Dridh runs it beside its SearXNG, to stop it once idle",
 }
 
 
