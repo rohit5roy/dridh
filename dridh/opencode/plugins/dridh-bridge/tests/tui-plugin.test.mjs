@@ -222,3 +222,10 @@ test("every shell hand-off left in the terminal panel is a command OpenCode answ
   assert.ok(calls.length >= 10, `found ${calls.length} hand-offs`)
   for (const args of calls) assert.ok(inOpenCodeRoute(args), `${args.join(" ")} would open a shell`)
 })
+
+test("a run driven in the background, from the panel or a chat form, is told which OpenCode to drive its agents with", () => {
+  const panel = readFileSync(new URL("../tui/index.tsx", import.meta.url), "utf8")
+  assert.match(panel, /dridhJson\(\["execute", "resume", run\.id, "--background"\], root\(\), 60_000, opencodeEnv\(\)\)/)
+  const server = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8")
+  assert.match(server, /env: \{ DRIDH_AGENT_SESSION: "1", \.\.\.serverOpencode\(\) \}/)  // the bridge, and the action runner it starts
+})

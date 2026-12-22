@@ -38,6 +38,7 @@ import { PROTECTED_REASON, protects } from "./agent-guard.js"
 import { fit } from "./cards.js"
 import { CHANGE_NAME, TICK, answerFrom, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
+import { panelOpencode } from "./executable.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
 
 const DEFAULT_RUNTIME_TIMEOUT_MS = 30_000
@@ -174,11 +175,17 @@ export default Plugin.define({
     // The form handler's secret: regenerated every start, kept in memory, and given to the bridge process over
     // stdin (one call), never in the environment or on a command line, so it is not in `ps` or /proc/environ.
     const formSecret = randomBytes(32).toString("hex")
+    const serverOpencode = (): Record<string, string> => {
+      const here = panelOpencode(process.env, [/^opencode(\.exe)?$/i.test(String(process.execPath).split(/[\\/]/).pop() ?? "") ? process.execPath : undefined])
+      return here ? { DRIDH_OPENCODE_BIN: here } : {}
+    }
     const client = new BridgeClient({
       executable: process.env.DRIDH_BIN,
       workspaceRoot: workspaceRoot(ctx),
       timeoutMs: positiveNumberFromEnvironment("DRIDH_BRIDGE_TIMEOUT_MS", DEFAULT_RUNTIME_TIMEOUT_MS),
-      env: { DRIDH_AGENT_SESSION: "1" }, // every bridge call comes from an agent: Dridh refuses decisions in it
+      // every bridge call comes from an agent: Dridh refuses decisions in it. An action the person answers in a chat form
+      // (start a run, resume after a lot) drives agents through the OpenCode this server runs in, which need not be on PATH.
+      env: { DRIDH_AGENT_SESSION: "1", ...serverOpencode() },
     })
     const workflowTimeoutMs = positiveNumberFromEnvironment("DRIDH_WORKFLOW_TIMEOUT_MS", DEFAULT_WORKFLOW_TIMEOUT_MS)
     startUpdateCheck(client.executable)

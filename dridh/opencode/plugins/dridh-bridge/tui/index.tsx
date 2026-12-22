@@ -43,10 +43,10 @@ const opencodeEnv = (): Record<string, string> => {
 const bin = () => resolveDridhExecutable()
 
 /** Run a read-only or record-only Dridh command and parse its JSON. */
-function dridhJson(args: string[], cwd: string, timeout = 60_000): Promise<Json> {
+function dridhJson(args: string[], cwd: string, timeout = 60_000, extraEnv: Record<string, string> = {}): Promise<Json> {
   return new Promise((resolve, reject) => {
     const executable = bin()
-    execFile(executable, [...args, "--json", "--project", cwd], { cwd, timeout, maxBuffer: 8 << 20, env: { ...process.env, DRIDH_OUTPUT: "json" } },
+    execFile(executable, [...args, "--json", "--project", cwd], { cwd, timeout, maxBuffer: 8 << 20, env: { ...process.env, ...extraEnv, DRIDH_OUTPUT: "json" } },
       (error, stdout, stderr) => {
         if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return reject(new Error(missingExecutableMessage(executable)))
         try {
@@ -1233,7 +1233,7 @@ export default Plugin.define({
       if (action === "resume") {  // inside OpenCode: the run is driven in the background, as the desktop app does
         try {
           quiet()
-          await busyWith(`resuming run ${run.id.slice(0, 8)}`, () => dridhJson(["execute", "resume", run.id, "--background"], root()))
+          await busyWith(`resuming run ${run.id.slice(0, 8)}`, () => dridhJson(["execute", "resume", run.id, "--background"], root(), 60_000, opencodeEnv()))
           await refresh()
           return ctx.ui.toast.show({ message: `Run ${run.id.slice(0, 8)} resumed: it continues where it stopped; agents edit only story worktrees.`, variant: "success" })
         } catch (e) {
