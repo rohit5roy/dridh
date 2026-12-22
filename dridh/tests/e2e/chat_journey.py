@@ -280,7 +280,7 @@ def main() -> int:
         steps.append({"step": name, "passed": bool(ok), "detail": str(detail)})
         print(f"{'PASS' if ok else 'FAIL'} {name} {detail}", flush=True)
         if args.on_step and ok:
-            hook = {**env, "JOURNEY_STEP": name, "JOURNEY_SESSION": session, "JOURNEY_BASE_URL": f"http://127.0.0.1:{server_port}",
+            hook = {**os.environ, "JOURNEY_STEP": name, "JOURNEY_SESSION": session, "JOURNEY_BASE_URL": f"http://127.0.0.1:{server_port}",
                     "JOURNEY_AUTH_TOKEN": base64.b64encode(f"opencode:{PASSWORD}".encode()).decode(),
                     "JOURNEY_PROJECT": str(project), "JOURNEY_OUT": str(out)}
             hooked = subprocess.run(args.on_step, shell=True, env=hook, check=False, timeout=900)  # noqa: S602 - the caller's own command
