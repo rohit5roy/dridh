@@ -34,6 +34,9 @@ export function briefAnswerRequest(call: ToolAfter): { agent: string; session_id
 
 /** What the agent is told Dridh recorded, so it goes on in the same turn. */
 export function briefAnswerNote(recorded: Recorded): string {
+  if (recorded.decision === "NOT_RECORDED") {
+    return `\n\n[Dridh did not record this answer for ${recorded.session_id}: ${recorded.note ?? "it was not the waiting plan"}.]`
+  }
   const said = recorded.decision === "AGREED"
     ? `agreed; ${recorded.session_id} is now ${recorded.state}: hand it to the Researcher to start gathering evidence`
     : recorded.decision === "CANCELLED" ? `cancelled; ${recorded.session_id} is closed and nothing is gathered`

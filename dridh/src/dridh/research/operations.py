@@ -374,13 +374,14 @@ OPERATIONS: dict[str, dict[str, Any]] = {
                                               "conclusions": ["…"]}}),
     "research.review.respond": _op(
         "Answer Jev's advisory concerns: ADDRESSED or DISAGREE, with a note.",
-        {"session_id": SESSION, "review_id": {"type": "string"},
-         "responses": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["concern", "response", "note"],
-                                                                 "properties": {"concern": {"type": "string"},
+        {"session_id": SESSION, "review_id": {"type": ["integer", "string"]},
+         "responses": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["key", "response", "note"],
+                                                                 "properties": {"key": {"type": "string", "description":
+                                                                                        "The concern's key, exactly as the review lists it (F-001.support)."},
                                                                                 "response": {"enum": ["ADDRESSED", "DISAGREE"]},
                                                                                 "note": TEXT}}}},
         ["session_id", "responses"],
-        {"session_id": "RS-001", "responses": [{"concern": "C-1", "response": "ADDRESSED", "note": "Re-captured the page."}]}),
+        {"session_id": "RS-001", "responses": [{"key": "F-001.support", "response": "ADDRESSED", "note": "Re-captured the page."}]}),
 }
 
 DRY_RUN_OPERATIONS = frozenset(op for op, spec in OPERATIONS.items() if spec["dry_run"])

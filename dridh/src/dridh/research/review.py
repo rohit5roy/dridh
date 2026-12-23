@@ -524,7 +524,9 @@ def respond(connection: sqlite3.Connection, session_id: str, responses: list[dic
     now = utc_now()
     recorded_in: list[int] = []
     for entry in responses:
-        key, answer, note = str(entry.get("key", "")).strip(), str(entry.get("response", "")).upper(), str(entry.get("note", "")).strip()
+        # "key" is the field the schema and the Researcher use; "concern" is the older name, still read
+        key = str(entry.get("key") or entry.get("concern") or "").strip()
+        answer, note = str(entry.get("response", "")).upper(), str(entry.get("note", "")).strip()
         # the newest review that raised this concern: the Researcher may be answering the review of an earlier revision, after
         # a newer revision was reviewed (its review may raise nothing)
         owner = next((row for row in reviews if key in concerns[row["id"]]), None)

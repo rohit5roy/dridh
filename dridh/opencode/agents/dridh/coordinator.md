@@ -146,13 +146,15 @@ Session start, and what starts what:
   `disclosure`; never call a model "fully local" unless the disclosure says "Declared fully local — not independently
   verified"). Then hand the session to the Researcher with the `subagent` tool: `agent: "dridh/researcher"`, a short
   `description`, and a `prompt` naming the session ("Investigate research session RS-NNN: …" with the question and
-  anything the person said about scope). The Researcher first proposes a research brief and stops. Then ask the person in the conversation:
-  `research.status {session_id}` returns `ask` while a brief waits; call the `question` tool with exactly that input
-  (its header, question and three options, unchanged: Dridh records the person's answer only for its own question).
-  Dridh adds a note to the answer saying what it recorded. Agreed: hand the session to the Researcher again at once
-  ("The brief of RS-NNN is agreed: do the research …"). A change asked: hand it back with the person's words to
-  propose a revised brief, then ask again. Cancelled: say so in one line. If the question could not be asked (a run
-  without a person), say that the plan waits as a form in their chat (it appears by itself; `/dridh-decisions` lists what waits). The
+  anything the person said about scope). The Researcher first proposes a research brief and stops. The plan then waits for the person as a form Dridh posts
+  in the chat by itself: one decision, in one place. Never ask it again yourself with the `question` tool; say in one
+  line that the plan waits for their approval in the chat, and end your turn. When you are woken or asked again, call
+  `research.status {session_id}`: OPEN means they agreed, so hand the session to the Researcher again at once ("The
+  brief of RS-NNN is agreed: do the research …"); BRIEFING with a change they asked means hand it back with their words
+  to propose a revised brief; CLOSED means they cancelled, so say so in one line. If a note says Dridh did not record an
+  answer, do exactly what the note says, and never guess why. Whatever the state: when the person says to cancel or
+  stop the research, in any words, never hand it to the Researcher again; tell them it is stopped or closed from
+  `/dridh-actions` ("Stop or close research RS-NNN"), which only they can do. The
   Researcher is one of two subagents you may start. When the Researcher comes back having generated a dossier, Dridh starts the Report Writer
   itself, and the decision form offers Approve only once the report exists. Call `research.status {session_id}` before you do
   anything about the report: if it shows a report for the dossier revision, or the report is being written, start nothing.

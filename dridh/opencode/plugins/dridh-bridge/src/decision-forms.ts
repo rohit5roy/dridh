@@ -247,3 +247,8 @@ export function noticeFor(decision: PendingDecision): { title: string; body: str
     : decision.kind === "feature.complete" ? "Ready to complete" : "Waiting for you"
   return { title, body: `${decision.subject}: ${decision.title}` }
 }
+
+/** The decision without some of its answers: a choice that would start what is already running is not offered twice. */
+export function withoutAnswers(decision: PendingDecision, values: readonly string[]): PendingDecision {
+  return { ...decision, answers: decision.answers.filter((answer) => !values.includes(answer.value)) }
+}

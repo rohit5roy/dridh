@@ -33,3 +33,22 @@ test("the agent is told what Dridh recorded, so it goes on in the same turn", ()
   assert.match(briefAnswerNote({ session_id: "RS-001", revision: 1, decision: "CHANGES_ASKED", state: "BRIEFING", note: "add pricing" }),
     /a change was asked \(add pricing\); have the Researcher propose a revised brief/)
 })
+
+test("an answer Dridh did not record says why, so the agent never guesses or asks again", async () => {
+  const { briefAnswerNote } = await import("../dist/brief-answer.js")
+  const note = briefAnswerNote({ session_id: "RS-004", revision: 1, decision: "NOT_RECORDED", state: "OPEN",
+    note: "the person chose Cancel research, but the research had already started (OPEN); do not continue it, and tell them they can stop or close it from /dridh-actions" })
+  assert.match(note, /Dridh did not record this answer for RS-004: .*do not continue it.*\/dridh-actions/)
+})
+
+test("one Report Writer at a time: tapping Write the readable report again never starts a second", async () => {
+  const { readFileSync } = await import("node:fs")
+  const { withoutAnswers } = await import("../dist/decision-forms.js")
+  const decision = { kind: "research.dossier", subject: "RS-004", title: "t", answers: [
+    { value: "write-report", label: "Write the readable report" }, { value: "show-sources", label: "Show sources" }] }
+  assert.deepEqual(withoutAnswers(decision, ["write-report"]).answers.map((a) => a.value), ["show-sources"])
+  const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8")
+  assert.match(source, /if \(force && !reportRunning\(key\)\) reportsStarted\.delete\(key\)/)  // a tap restarts only a writer that had its time
+  assert.equal((source.match(/formFields\(asPosted\(decision\)/g) ?? []).length, 2)              // both places a card is posted
+  assert.doesNotMatch(source, /formFields\(decision,/)
+})

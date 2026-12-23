@@ -36,7 +36,7 @@ import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
 import { PROTECTED_REASON, protects } from "./agent-guard.js"
 import { fit } from "./cards.js"
-import { CHANGE_NAME, TICK, answerFrom, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
+import { CHANGE_NAME, TICK, answerFrom, withoutAnswers, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { panelOpencode } from "./executable.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
@@ -674,13 +674,20 @@ export default Plugin.define({
     // The readable report comes before the decision: when a dossier enters review, Dridh starts the Report Writer itself (a
     // session of its own, on the Report Writer agent), and Approve is offered only once the report exists. The form is
     // replaced when it does. "Write the readable report" starts the writer again if the first run did not finish.
-    const reportsStarted = new Set<string>()
+    // When each dossier's Report Writer was started: one at a time. A second is started only when the first has had
+    // its time (DRIDH_REPORT_RETRY_MS, 20 minutes) without the report appearing, never because the card was tapped again.
+    const reportsStarted = new Map<string, number>()
+    const reportRetryMs = Number(process.env.DRIDH_REPORT_RETRY_MS) || 20 * 60_000
+    const reportRunning = (key: string): boolean => Date.now() - (reportsStarted.get(key) ?? -Infinity) < reportRetryMs
+    // While it is written, the card shows the sections and sources, not "Write the readable report" again.
+    const asPosted = (decision: PendingDecision): PendingDecision =>
+      decision.kind === "research.dossier" && reportRunning(formKey(decision)) ? withoutAnswers(decision, ["write-report"]) : decision
     const reportWatch = new Map<string, ReturnType<typeof setTimeout>>()
     async function startReportWriter(decision: PendingDecision, sessionID: string, force = false): Promise<void> {
       const key = formKey(decision)
-      if (force) reportsStarted.delete(key)
+      if (force && !reportRunning(key)) reportsStarted.delete(key)  // the earlier writer had its time: try again
       if (!reportsStarted.has(key)) {
-        reportsStarted.add(key)
+        reportsStarted.set(key, Date.now())
         try {
           const made = await ctx.session.create({ title: `Report for ${decision.subject}`, agent: "dridh/reporter", parentID: sessionID } as never)
           const writerID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
@@ -751,7 +758,7 @@ export default Plugin.define({
                 postedForms.add(key)
                 continue
             }
-            const fields = formFields(decision, givenName || reviewer, notes.get(decision.subject) ?? "")
+            const fields = formFields(asPosted(decision), givenName || reviewer, notes.get(decision.subject) ?? "")
             try {
                 const made = await forms.create({ sessionID, title: decision.title, fields, metadata: formMetadata(decision) } as never)
                 const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
@@ -770,7 +777,7 @@ export default Plugin.define({
     /** One decision's form, posted now (an action chosen from /dridh-actions: it is not posted by itself). */
     async function postOneDecision(decision: PendingDecision, sessionID: string, reviewer: string): Promise<void> {
       if (!forms) return
-      const fields = formFields(decision, givenName || reviewer, notes.get(decision.subject) ?? "")
+      const fields = formFields(asPosted(decision), givenName || reviewer, notes.get(decision.subject) ?? "")
       const made = await forms.create({ sessionID, title: decision.title, fields, metadata: formMetadata(decision) } as never)
         .catch((error) => { console.warn(`dridh: could not post the action (${(error as Error).message})`); return undefined })
       const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
@@ -854,9 +861,10 @@ export default Plugin.define({
         if (next.step === "followup" && next.kind === "show") {
           // A card, then the same decision again: nothing is decided by looking.
           if (next.answer === "write-report") {
+            const already = reportRunning(formKey(known.decision))
             await startReportWriter(known.decision, sessionID, true)
-            const cardID = await postCard(sessionID, "Writing the readable report",
-              `The Report Writer is writing the readable report for ${known.decision.subject}.\n\nApprove appears on the decision when it is ready.`, "card.report")
+            const cardID = await postCard(sessionID, already ? "The readable report is being written" : "Writing the readable report",
+              `${already ? "The Report Writer is already writing" : "The Report Writer is writing"} the readable report for ${known.decision.subject}.\n\nApprove appears on the decision when it is ready.`, "card.report")
             if (cardID) { formDecisions.set(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
             postedForms.delete(formKey(known.decision))
             scheduleDecisionForms(sessionID)

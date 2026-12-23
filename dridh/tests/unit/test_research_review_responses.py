@@ -60,3 +60,23 @@ def test_naming_the_review_still_answers_only_that_reviews_concerns(project) -> 
             review.respond(c, sid, [{"key": "F-001.support", "response": "ADDRESSED", "note": "x"}], ACTOR, review_id=second["review_id"])
         assert review.respond(c, sid, [{"key": "F-001.support", "response": "ADDRESSED", "note": "Done."}], ACTOR,
                               review_id=first["review_id"])["recorded"] == 1
+
+
+def test_an_answer_written_as_the_tool_and_the_researcher_say_passes_the_tool_check_and_is_recorded(project) -> None:  # noqa: F811 - the review tests' fixture
+    """Found in use: the tool's schema required "concern" while Dridh read "key" (and the Researcher's guide said "key"),
+    so every answer failed, one way or the other. The payload the guide shows now passes the tool's own check and is
+    recorded; the older field name is still read; the review's id may be a number."""
+    from dridh.research import operations
+
+    sid = make_session(project)
+    generate(project, sid)
+    first = run(project, sid, Jev(lambda key, criteria: "partly" if key == "F-001.support" else next(iter(criteria))))
+    payload = {"session_id": sid, "review_id": first["review_id"],
+               "responses": [{"key": "F-001.support", "response": "DISAGREE", "note": "The code is quoted in full."}]}
+    operations.check("research.review.respond", payload)  # what the tool call is checked against: no problem
+    operations.check("research.review.respond", operations.OPERATIONS["research.review.respond"]["example"])
+    with tx(project) as c:
+        assert review.respond(c, sid, payload["responses"], ACTOR, payload["review_id"])["recorded"] == 1
+        older = [{"concern": "F-001.support", "response": "ADDRESSED", "note": "Rewrote the conclusion."}]
+        assert review.respond(c, sid, older, ACTOR)["recorded"] == 1
+    assert [r[1:] for r in _responses(project, sid)] == [("F-001.support", "DISAGREE"), ("F-001.support", "ADDRESSED")]

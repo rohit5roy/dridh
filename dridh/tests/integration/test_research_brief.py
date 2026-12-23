@@ -184,7 +184,8 @@ def test_the_person_answers_the_brief_in_the_conversation_and_dridh_records_it(p
         assert part in asked["question"], part
     # A reworded question is not Dridh's: nothing is recorded, whatever the answer.
     reworded = [{**asked, "question": asked["question"].replace("Start the research", "Shall we begin")}]
-    assert answer_in_chat(project, reworded, [["Start research"]])["data"]["recorded"] == []
+    ignored = answer_in_chat(project, reworded, [["Start research"]])["data"]["recorded"]
+    assert [r["decision"] for r in ignored] == ["NOT_RECORDED"] and "do not ask it yourself" in ignored[0]["note"]
     # Dridh's exact question, answered by the person: agreed, source CHAT, the session opens.
     done = answer_in_chat(project, [asked], [["Start research"]])["data"]["recorded"]
     assert done == [{"session_id": session, "revision": 1, "decision": "AGREED", "note": None, "state": "OPEN"}]
@@ -200,10 +201,24 @@ def test_a_typed_answer_asks_for_that_change_and_a_new_revision_is_asked_again(p
     assert done[0]["decision"] == "CHANGES_ASKED" and done[0]["note"] == "Also check the webhook retries"
     again = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]["ask"]["questions"][0]
     assert again["question"].startswith(f"{session}, brief revision 2:")
-    assert answer_in_chat(project, [asked], [["Start research"]])["data"]["recorded"] == []  # the old revision's question
+    old = answer_in_chat(project, [asked], [["Start research"]])["data"]["recorded"]  # the old revision's question
+    assert [r["decision"] for r in old] == ["NOT_RECORDED"]
 
 
 def test_only_the_coordinator_or_researcher_conversation_counts(project) -> None:
     session = call(project, "research.start", {"question": "q?", "mode": "codebase"})["data"]["session_id"]
     asked = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]["ask"]["questions"][0]
     assert answer_in_chat(project, [asked], [["Start research"]], agent="dridh/ideator")["data"]["recorded"] == []
+
+
+def test_a_cancel_after_the_research_started_is_not_recorded_and_says_how_to_stop_it(project) -> None:
+    """The Coordinator asked the plan a second time after it was agreed; the person chose Cancel research. Nothing is
+    recorded for the old question, and the note tells the agent not to continue and where the person stops it."""
+    session = call(project, "research.start", {"question": "q?", "mode": "codebase"})["data"]["session_id"]
+    asked = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]["ask"]["questions"][0]
+    assert answer_in_chat(project, [asked], [["Start research"]])["data"]["recorded"][0]["state"] == "OPEN"
+    late = answer_in_chat(project, [asked], [["Cancel research"]])["data"]["recorded"]
+    assert late[0]["decision"] == "NOT_RECORDED" and late[0]["state"] == "OPEN"
+    assert "do not continue it" in late[0]["note"] and "/dridh-actions" in late[0]["note"]
+    again = answer_in_chat(project, [asked], [["Start research"]])["data"]["recorded"]
+    assert "do not ask again" in again[0]["note"]
