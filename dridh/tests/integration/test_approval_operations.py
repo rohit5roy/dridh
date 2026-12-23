@@ -413,12 +413,11 @@ def test_the_plan_form_says_what_is_being_approved(project) -> None:
     text = plan["detail"]
     assert "Which job queue libraries suit a small Python service?" in text
     assert "Which libraries are maintained?" in text                      # the sub-questions
-    assert "In scope: app  \nOut of scope: mobile" in text                            # scope in and out
-    assert text.index("Budget: 4M tokens") < text.index("Sources:")                    # the budget before the sources: the app cuts a long form
-    assert "Sources:" in text                       # the sources and the budget
-    assert len(text) <= 900
+    assert "In scope: app; Out of scope: mobile" in text                  # scope in and out
+    assert "Budget: 4M tokens" in text
+    assert len(text.split("\n")) <= 11                                    # what leaves the choices on screen in 24 rows
     full = ok(call(project, "approval.card", {"which": "plan", "subject": "RS-001"}))
-    assert full["title"].startswith("The full plan") and "Method:" in full["text"] and "It will produce:" in full["text"]
+    assert full["title"].startswith("The full plan") and "Sources:" in full["text"] and "Method:" in full["text"] and "It will produce:" in full["text"]
     assert "In scope:" in full["text"] and "Out of scope:" in full["text"]
 
 
@@ -487,8 +486,8 @@ def test_the_plan_card_shows_the_proposed_comparison_one_line_per_fact(project) 
     with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
         brief.record(connection, project, "RS-001", {**BRIEF, "comparison": comparison}, "agent:dridh/researcher")
     plan = ok(call(project, "approval.pending", {}, source="plugin"))["decisions"][0]
-    assert "Compares: Library A, Library B  \nWeights (suggested): Fit 100" in plan["detail"]
-    assert "?**\n\n- Which libraries are maintained?\n- Which fit Python and AWS?" in plan["detail"]  # one sub-question per line
+    assert "Compares: Library A, Library B  \nWeights (suggested): Fit 100  \n" in plan["detail"]
+    assert "?\n\n- Which libraries are maintained?\n- Which fit Python and AWS?" in plan["detail"]  # one sub-question per line
     full = ok(call(project, "approval.card", {"which": "plan", "subject": "RS-001"}))["text"]
     assert "Comparison:" in full and "Options: Library A, Library B" in full  # the whole table is in the full plan
 

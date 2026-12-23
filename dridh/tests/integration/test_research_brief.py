@@ -67,7 +67,7 @@ def test_a_new_session_waits_for_a_brief_and_gathers_nothing_before_it_is_agreed
     assert not capture["ok"] and "brief is not agreed yet" in capture["error"]["message"]
     recorded = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]
     assert recorded["revision"] == 1 and [q["id"] for q in recorded["questions"]] == ["Q1", "Q2"]
-    assert recorded["state"] == "BRIEFING" and "Start research" in recorded["next"]
+    assert recorded["state"] == "BRIEFING" and "Dridh asks them itself" in recorded["next"]
     status = decide(project, session, "AGREED", revision=1)
     assert status["state"] == "OPEN" and status["brief"]["decision"]["decision"] == "AGREED"
     assert call(project, "research.capture_code", {"session_id": session, "path": "orders/payments.py", "excerpts": [[2, 2]]})["ok"]
@@ -170,10 +170,22 @@ def answer_in_chat(info, questions, answers, agent: str = "dridh/coordinator") -
     return handle_request(json.dumps(request)).model_dump()
 
 
+def question_for(info, session: str) -> dict:
+    with StateStore(info.state_db, info.workspace_id) as store:
+        return brief.ask(store.read(), session)["questions"][0]
+
+
+def propose(info, session: str) -> dict:
+    call(info, "research.brief", {"session_id": session, "brief": BRIEF})
+    return question_for(info, session)
+
+
 def test_the_person_answers_the_brief_in_the_conversation_and_dridh_records_it(project) -> None:
     session = call(project, "research.start", {"question": "q?", "mode": "codebase"})["data"]["session_id"]
     recorded = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]
-    asked = recorded["ask"]["questions"][0]
+    assert "ask" not in recorded and "nobody asks it again" in recorded["next"]  # Dridh's form is the one place it is asked
+    assert "ask" not in call(project, "research.status", {"session_id": session})["data"]
+    asked = question_for(project, session)
     assert [o["label"] for o in asked["options"]] == ["Start research", "Change the brief", "Cancel research"]
     assert asked["question"].startswith(f"{session}, brief revision 1: What refund subtracts")
     # What the person is agreeing to is in the question itself, not only its title.
@@ -196,10 +208,10 @@ def test_the_person_answers_the_brief_in_the_conversation_and_dridh_records_it(p
 
 def test_a_typed_answer_asks_for_that_change_and_a_new_revision_is_asked_again(project) -> None:
     session = call(project, "research.start", {"question": "q?", "mode": "codebase"})["data"]["session_id"]
-    asked = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]["ask"]["questions"][0]
+    asked = propose(project, session)
     done = answer_in_chat(project, [asked], [["Also check the webhook retries"]])["data"]["recorded"]
     assert done[0]["decision"] == "CHANGES_ASKED" and done[0]["note"] == "Also check the webhook retries"
-    again = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]["ask"]["questions"][0]
+    again = propose(project, session)
     assert again["question"].startswith(f"{session}, brief revision 2:")
     old = answer_in_chat(project, [asked], [["Start research"]])["data"]["recorded"]  # the old revision's question
     assert [r["decision"] for r in old] == ["NOT_RECORDED"]
@@ -207,7 +219,7 @@ def test_a_typed_answer_asks_for_that_change_and_a_new_revision_is_asked_again(p
 
 def test_only_the_coordinator_or_researcher_conversation_counts(project) -> None:
     session = call(project, "research.start", {"question": "q?", "mode": "codebase"})["data"]["session_id"]
-    asked = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]["ask"]["questions"][0]
+    asked = propose(project, session)
     assert answer_in_chat(project, [asked], [["Start research"]], agent="dridh/ideator")["data"]["recorded"] == []
 
 
@@ -215,10 +227,20 @@ def test_a_cancel_after_the_research_started_is_not_recorded_and_says_how_to_sto
     """The Coordinator asked the plan a second time after it was agreed; the person chose Cancel research. Nothing is
     recorded for the old question, and the note tells the agent not to continue and where the person stops it."""
     session = call(project, "research.start", {"question": "q?", "mode": "codebase"})["data"]["session_id"]
-    asked = call(project, "research.brief", {"session_id": session, "brief": BRIEF})["data"]["ask"]["questions"][0]
+    asked = propose(project, session)
     assert answer_in_chat(project, [asked], [["Start research"]])["data"]["recorded"][0]["state"] == "OPEN"
     late = answer_in_chat(project, [asked], [["Cancel research"]])["data"]["recorded"]
     assert late[0]["decision"] == "NOT_RECORDED" and late[0]["state"] == "OPEN"
     assert "do not continue it" in late[0]["note"] and "/dridh-actions" in late[0]["note"]
     again = answer_in_chat(project, [asked], [["Start research"]])["data"]["recorded"]
     assert "do not ask again" in again[0]["note"]
+
+
+def test_every_criterion_to_correct_is_named_at_once(project) -> None:
+    session = call(project, "research.start", {"question": "q?", "mode": "technology"})["data"]["session_id"]
+    good = {"kind": "numeric", "definition": "d", "evidence": "e", "unit": "USD", "direction": "lower"}
+    comparison = {"options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}], "weights": {"cost": 60, "fee": 40},
+                  "criteria": [{**good, "id": "cost", "unit": "% of the total"}, {**good, "id": "fee", "direction": "best"}]}
+    refused = call(project, "research.brief", {"session_id": session, "brief": {**BRIEF, "comparison": comparison}})
+    said = json.dumps(refused["error"])
+    assert "cost" in said and "for example percent" in said and "fee" in said and "higher or lower" in said

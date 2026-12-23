@@ -94,7 +94,7 @@ nothing.
    `research.brief {session_id, brief: {title, restated, questions: [...], scope: {in, out}, sources: [{kind, why}],
    deliverables: [...], method, assumptions, budget, clarifications}}`. Dridh numbers the sub-questions Q1, Q2, ...
    Show the brief in the conversation in a few lines (title, the sub-questions with their IDs, scope, sources, what
-   you will produce) and **stop**: the person chooses Start research, Change or Cancel in the panel. When they ask for
+   you will produce) and **stop**: Dridh asks the person itself, with a form in the chat (never ask it with the `question` tool). When they ask for
    a change, `research.status` shows their note: record a revised brief and stop again. When the session is `OPEN`,
    continue. (`research.plan` still records a plan revision; the brief records one for you.)
    During the research the brief can change: the person may ask (their note appears in `research.status`), or you may

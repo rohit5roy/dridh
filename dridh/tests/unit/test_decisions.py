@@ -112,7 +112,7 @@ def test_an_agent_session_neither_decides_nor_changes_the_remembered_name(monkey
     assert decisions.remembered() == "Rohit Roy"  # refused before anything was remembered
 
 
-def test_the_comparison_summary_is_a_readable_table() -> None:
+def test_the_comparison_summary_is_one_readable_line_per_criterion() -> None:
     from dridh.research import comparison
 
     definition = {
@@ -127,11 +127,10 @@ def test_the_comparison_summary_is_a_readable_table() -> None:
     assert comparison.summary_text(definition) == "\n".join([
         "Options: Alpha, Beta",
         "Criteria (2):",
-        "  ID      Weight  Direction  Unit        What it measures",
-        "  price       60  lower      USD         The published price",
-        "  licence     40  higher     -           How it is licensed",
+        "- price: weight 60, lower is better, in USD. The published price",
+        "- licence: weight 40, higher is better. How it is licensed",
         "Assumptions (1):",
-        "  volume: Messages a month = 3000000 messages",
+        "- volume: Messages a month = 3000000 messages",
     ])
 
 

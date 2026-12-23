@@ -61,17 +61,19 @@ def plan_texts(session: dict[str, Any], comparison_text: str = "") -> tuple[str,
         names = {"total_tokens": "tokens", "model_cost_usd": "USD", "duration_minutes": "min"}
         budget_line = ", ".join(f"{_short(limits[key]['limit'])} {label}" for key, label in names.items() if (limits.get(key) or {}).get("limit"))
     head = [f"**{brief.get('restated') or session.get('question') or brief.get('title') or session['session_id']}**"]
-    short = [*head]
+    short = [_cut(str(brief.get("restated") or session.get("question") or brief.get("title") or session["session_id"]), 130)]
     full = [*head]
     # The app shows about five short paragraphs of a form's text before it cuts it, so the summary is one line per fact:
-    # the questions, the scope, the sources, the budget. The full plan has everything.
+    # the questions, the scope, the comparison, the budget. The full plan has everything. It is sized for a terminal
+    # of 24 rows, where a form does not scroll: the choices under it must stay on screen.
     if questions:
-        short.append(_bullets(questions, 3))  # right under the heading: a label would cost a line of the screen
+        short.append(_bullets([_cut(q, 64) for q in questions], 2 if len(questions) > 3 else 3))  # right under the heading: a label would cost a line of the screen
         full.append("Questions:\n" + _bullets(questions, 99))
     ins, outs = [str(v) for v in scope.get("in") or []], [str(v) for v in scope.get("out") or []]
     scope_lines = [f"{label}: {', '.join(values[:3])}" for label, values in (("In scope", ins), ("Out of scope", outs)) if values]
+    facts: list[str] = []  # one line each, one paragraph: the choices stay on screen under them
     if scope_lines:
-        short.append(HARD_BREAK.join(scope_lines))  # two lines, one paragraph
+        facts.append(_cut("; ".join(scope_lines), 66))
     for label, values in (("In scope", ins), ("Out of scope", outs)):
         if values:
             full.append(f"{label}:\n" + _bullets(values, 99))
@@ -81,14 +83,13 @@ def plan_texts(session: dict[str, Any], comparison_text: str = "") -> tuple[str,
         weights = comparison.get("weights") or {}
         names = {c.get("id"): str(c.get("label") or c.get("definition") or c.get("id")) for c in comparison.get("criteria") or []}
         weighed = ", ".join(f"{_cut(names.get(c.get('id'), c.get('id')), 22)} {_number(weights[c.get('id')])}" for c in comparison.get("criteria") or [] if c.get("id") in weights)
-        short.append(HARD_BREAK.join([f"Compares: {options}", f"Weights (suggested): {weighed}"]))
+        facts += [_cut(f"Compares: {options}", 66), _cut(f"Weights (suggested): {weighed}", 132)]
         if comparison_text:
             full.append("Comparison:\n" + comparison_text)
     if budget_line:
-        short.append(f"Budget: {budget_line}")
+        facts.append(f"Budget: {budget_line}")
         full.append(f"Budget: {budget_line}")
     if sources:
-        short.append("Sources: " + "; ".join(sources[:2]) + (f" (+{len(sources) - 2} more)" if len(sources) > 2 else ""))
         full.append("Sources:\n" + _bullets(sources, 99))
     if brief.get("deliverables"):
         full.append("It will produce:\n" + _bullets([str(d) for d in brief["deliverables"]], 99))
@@ -96,6 +97,8 @@ def plan_texts(session: dict[str, Any], comparison_text: str = "") -> tuple[str,
         full.append(f"Method: {brief['method']}")
     if brief.get("assumptions"):
         full.append("Assumptions:\n" + _bullets([str(a) for a in brief["assumptions"]], 99))
+    if facts:
+        short.append(HARD_BREAK.join(facts))
     summary = "\n\n".join(short)
     if len(summary) > SUMMARY_CHARS:
         summary = summary[: SUMMARY_CHARS - 1].rsplit("\n", 1)[0] + "\n…"

@@ -138,7 +138,7 @@ def _discard_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
                      detail="**Discard a story's worktree and branch** so it can start again. Its attempts stay on record.",
                      answers=(Answer("discard", "Choose the story to discard"), Answer("not-now", "Not now")),
                      extra={"argv": {"discard": ["execute", "discard", run["id"], "{story}", "--reviewer", "{reviewer}"]},
-                            "inputs": {"discard": [_input("story", "multiselect", "Which story?", minItems=1, maxItems=1,
+                            "inputs": {"discard": [_input("story", "string", "Which story?",
                                                           options=[{"value": story, "label": story} for story in stories])]}})]
 
 
@@ -228,7 +228,7 @@ def _owner_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
                      extra={"argv": {"record": ["research", "owner", "{domain}", "{owner}", "--basis", "{basis}", "--detail", "{detail?}"]},
                             "inputs": {"record": [_input("domain", "string", "The domain, e.g. vendor.example"),
                                                   _input("owner", "string", "The organisation that owns it"),
-                                                  _input("basis", "multiselect", "How do you know?", minItems=1, maxItems=1,
+                                                  _input("basis", "string", "How do you know?",
                                                          options=[{"value": "person", "label": "I confirm it myself"},
                                                                   {"value": "legal_notice", "label": "Its legal notice says so"}]),
                                                   {**_input("detail", "string", "Where it says so, e.g. the legal notice's address (optional)"),
@@ -340,10 +340,10 @@ def _setting_field(key: str, now: Any, spec: dict[str, Any]) -> list[dict[str, A
     said = f"{explained.name}: {explained.purpose} Now: {shown_value(now)}."
     kinds = {item.get("type") for item in spec.get("anyOf", [])} | {spec.get("type")}
     if "boolean" in kinds:
-        field = _input("value", "multiselect", explained.name, minItems=1, maxItems=1,
+        field = _input("value", "string", explained.name,
                        options=[{"value": "true", "label": "On"}, {"value": "false", "label": "Off"}])
     elif spec.get("enum"):
-        field = _input("value", "multiselect", explained.name, minItems=1, maxItems=1,
+        field = _input("value", "string", explained.name,
                        options=[{"value": str(choice), "label": str(choice)} for choice in spec["enum"]])
     elif kinds & {"integer", "number"} and "array" not in kinds:
         bounds = {name: spec[name] for name in ("minimum", "maximum") if name in spec}
@@ -365,7 +365,7 @@ def _setting_field(key: str, now: Any, spec: dict[str, Any]) -> list[dict[str, A
         if "null" in kinds:
             said += " Type null to clear it."
     field["description"] = said
-    scope = _input("scope", "multiselect", "For which projects?", minItems=1, maxItems=1,
+    scope = _input("scope", "string", "For which projects?",
                    options=[{"value": "project", "label": "This project only"}, {"value": "user", "label": "All my projects"}])
     return [field, scope]
 
@@ -400,13 +400,13 @@ def _jev_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
     presets = [{"value": item["id"], "label": item.get("label") or item["id"]} for item in providers.preset_list()]
     answers, argv, inputs = [Answer("add", "Add or replace an evaluator")], {}, {}
     argv["add"] = ["jev", "add", "--preset", "{preset}", "--model", "{model}", "--base-url", "{base_url?}", "--kind", "{kind}"]
-    inputs["add"] = [_input("preset", "multiselect", "Where does its advice come from?", minItems=1, maxItems=1, options=presets),
+    inputs["add"] = [_input("preset", "string", "Where does its advice come from?", options=presets),
                      _input("model", "string", "The model's name",
                             description="As the service lists it, for example jev-1.13-free for OpenCode's free model."),
                      {**_input("base_url", "string", "The service's web address (optional)",
                                description="Needed for a custom service, for example http://localhost:4000 for a LiteLLM proxy. "
                                            "Leave it empty for the others."), "required": False},
-                     _input("kind", "multiselect", "What kind of model is it?", minItems=1, maxItems=1,
+                     _input("kind", "string", "What kind of model is it?",
                             description="A decision model gives typed answers with how sure it is; a chat model's answers are "
                                         "advice only. Not sure: let Dridh test it.", options=[
                          {"value": "auto", "label": "Test which it is"}, {"value": "decision", "label": "Decision model (typed answers)"},
@@ -414,12 +414,12 @@ def _jev_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
     if len(named) > 1:
         answers.append(Answer("use", "Use another evaluator first"))
         argv["use"] = ["jev", "use", "{provider}"]
-        inputs["use"] = [_input("provider", "multiselect", "Which evaluator should Jev use?", minItems=1, maxItems=1,
+        inputs["use"] = [_input("provider", "string", "Which evaluator should Jev use?",
                                 options=[{"value": name, "label": name} for name in named])]
     if named:
         answers.append(Answer("remove", "Remove an evaluator"))
         argv["remove"] = ["jev", "remove", "{provider}"]
-        inputs["remove"] = [_input("provider", "multiselect", "Which evaluator should be removed?", minItems=1, maxItems=1,
+        inputs["remove"] = [_input("provider", "string", "Which evaluator should be removed?",
                                    options=[{"value": name, "label": name} for name in named])]
     active = f"Now: {now.get('active')} ({now.get('model')})." if now.get("active") else "No evaluator is set up yet."
     return [Decision("jev.setup", "jev", "The evaluator (Jev)",
@@ -552,10 +552,10 @@ def _quality_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
                      extra={"argv": {"accept": ["quality", "accept", "{finding}", "--reviewer", "{reviewer}", "--reason", "{reason}",
                                                 "--scope", "{scope}", "--expires", "{expires}"]},
                             "inputs": {"accept": [
-                                _input("finding", "multiselect", "Which finding?", minItems=1, maxItems=1,
+                                _input("finding", "string", "Which finding?",
                                        options=[{"value": key, "label": label} for key, label in list(findings.items())[:40]]),
                                 *_reason("Why is it accepted?"),
-                                _input("scope", "multiselect", "What does it cover?", minItems=1, maxItems=1,
+                                _input("scope", "string", "What does it cover?",
                                        options=[{"value": "feature", "label": "Any story of the feature"}, {"value": "story", "label": "This story only"}]),
                                 _input("expires", "string", f"Until when? (YYYY-MM-DD, for example {soon})")]}})]
 

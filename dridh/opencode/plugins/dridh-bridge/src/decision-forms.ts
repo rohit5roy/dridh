@@ -2,8 +2,11 @@
 // in the panels and the CLI). Pure rules only, so they are tested without the host:
 //
 // * one form per decision, not per poll: its identity is the object, the revision and the hash;
-// * the choice is a multiselect capped at one, plus the form's own Submit: one click on an answer, one on Submit,
-//   no typing (there is no single-choice field type);
+// * the choice is a string field with options, OpenCode's own single choice (its question tool uses the same): alone in a
+//   form, choosing it with Enter or a click answers the form. A multiselect capped at one only toggles, and leaves the
+//   person looking for a Submit tab; it is kept for questions that really take several answers;
+// * a form does not scroll in the terminal: what does not fit pushes the choices off the screen. So text is kept to
+//   MAX_LINES, and the rest is read page by page;
 // * the revision and hash ride in the form's metadata, so an outdated reply can be refused;
 // * the Coordinator is woken only when the answer moves work on, with the same object ID.
 
@@ -32,7 +35,7 @@ export interface PendingDecision {
 }
 
 /** Answers that show something and decide nothing: the plugin answers them with a card, then posts the decision again. */
-export const SHOW_ANSWERS: readonly string[] = ["show-plan", "next-section", "show-sources", "write-report"]
+export const SHOW_ANSWERS: readonly string[] = ["show-plan", "next-section", "show-sources", "write-report", "show-all"]
 
 /** The answers that need a reason: Python refuses an empty one for these, and the form shows the field only for them. */
 export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes"]
@@ -40,6 +43,53 @@ export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes"]
 /** The answer that is no decision: the person gives another name, and Dridh posts the same decision again with it. */
 export const CHANGE_NAME = "change-name"
 export const TICK = "tick-checklist"
+
+/** How many rows of text stand above a decision's choices, and above a card's two: what leaves them on screen in a terminal
+ *  of 80 by 24. A choice that is not seen can still be chosen by its number, so none may be pushed off. */
+export const MAX_LINES = 11
+export const PAGE_LINES = 12
+const LINE_CHARS = 68
+
+/** The rows a text takes when it is wrapped. */
+export function rowsOf(text: string): number {
+  return text.split("\n").reduce((rows, line) => rows + Math.max(1, Math.ceil(line.trimEnd().length / LINE_CHARS)), 0)
+}
+
+/** A text as pages that each fit above the choices. It breaks between lines, and inside one only when that line alone is
+ *  more than a page. Nothing is left out. */
+export function pagesOf(text: string, rows = PAGE_LINES): string[] {
+  const pages: string[] = []
+  let page: string[] = []
+  const close = (): void => {
+    const body = page.join("\n").replace(/^\n+|\s+$/g, "")
+    if (body) pages.push(body)
+    page = []
+  }
+  const pieces = text.split("\n").flatMap((line) => {
+    if (rowsOf(line) <= rows) return [line]
+    const parts = [""]
+    for (const word of line.split(" ")) {
+      const last = parts[parts.length - 1]
+      if (last && last.length + word.length + 1 > rows * LINE_CHARS * 0.9) parts.push(word)
+      else parts[parts.length - 1] = last ? `${last} ${word}` : word
+    }
+    return parts
+  })
+  for (const line of pieces) {
+    if (page.length && rowsOf([...page, line].join("\n")) > rows) close()
+    page.push(line)
+  }
+  close()
+  return pages.length ? pages : [""]
+}
+
+/** Text without bold marks: the terminal's form shows them as they are written. */
+export const plain = (text: string): string => text.replace(/\*\*(.+?)\*\*/g, "$1")
+
+/** One choice of several: choosing it is the answer. */
+export function choiceField(title: string, description: string | undefined, options: readonly { value: string; label: string }[]): Record<string, unknown> {
+  return { key: "answer", type: "string", title, ...(description ? { description } : {}), required: true, options: [...options] }
+}
 
 /** Who is deciding, said where the person reads the question. */
 export function decidingAs(reviewer: string): string {
@@ -55,22 +105,15 @@ export function decidingAs(reviewer: string): string {
  *  - the name is not known: the choice and the name, on a page of its own, asked this once. */
 export function formFields(decision: PendingDecision, reviewer = "", note = ""): Record<string, unknown>[] {
   const options = decision.answers.map((answer) => ({ value: answer.value, label: answer.label }))
+  const detail = decision.detail ? pagesOf(plain(decision.detail), MAX_LINES) : []
+  if (detail.length > 1 && !decision.answers.some((answer) => answer.value === "show-plan")) options.push({ value: "show-all", label: "Show all of it" })
   if (reviewer) options.push({ value: CHANGE_NAME, label: "Change my name" })
   const asked = /[.?!]$/.test(decision.question) ? decision.question : `${decision.question}.`
   // the app shows a field's description in place of its title: so it is the whole text, as paragraphs. A note (an answer that
   // was not recorded) comes first; then what is being decided; then who is deciding.
-  const text = [note, decision.detail ? decision.detail : asked, reviewer ? decidingAs(reviewer) : ""]
+  const text = [note, decision.detail ? detail[0] + (detail.length > 1 ? "\n\u2026" : "") : asked, reviewer ? decidingAs(reviewer) : ""]
     .filter(Boolean).join("\n\n")
-  const fields: Record<string, unknown>[] = [{
-    key: "answer",
-    type: "multiselect",
-    title: decision.question,
-    ...(reviewer || decision.detail || note ? { description: text } : {}),
-    required: true,
-    minItems: 1,
-    maxItems: 1,
-    options,
-  }]
+  const fields: Record<string, unknown>[] = [choiceField(decision.question, reviewer || decision.detail || note ? text : undefined, options)]
   if (!reviewer) fields.push({ key: "name", type: "string", title: "Your name (asked once, then remembered)", placeholder: "Deciding as ...", required: true })
   return fields
 }
@@ -169,13 +212,13 @@ export function formSession(triggering: string | undefined, coordinator: string 
   return coordinator ?? triggering
 }
 
-/** The waiting form of a decision, if it was posted: matched by the metadata (object, revision, hash), never by
+/** The waiting form of a decision, if it was posted (never one of its follow-ups): matched by the metadata (object, revision, hash), never by
  *  position, so a form for an older revision is never answered. */
 export function findForm(forms: readonly { id?: string; metadata?: Record<string, unknown> }[] | undefined,
                          decision: PendingDecision): { id: string; metadata: Record<string, unknown> } | null {
   const wanted = formMetadata(decision)
   const found = (forms ?? []).find((form) => form && typeof form.id === "string"
-    && Object.entries(wanted).every(([key, value]) => String(form.metadata?.[key] ?? "") === value))
+    && !form.metadata?.followup && Object.entries(wanted).every(([key, value]) => String(form.metadata?.[key] ?? "") === value))
   return found ? { id: String(found.id), metadata: found.metadata ?? {} } : null
 }
 

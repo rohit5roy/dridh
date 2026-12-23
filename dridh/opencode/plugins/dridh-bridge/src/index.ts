@@ -19,7 +19,7 @@
  *   reconciling after every (re)subscription and gap (RESEARCH.md §3.2; see research-events.ts).
  * The experimental idle hook is not used, so no workflow correctness depends on it.
  */
-import { briefAnswerNote, briefAnswerRequest, type Recorded, type ToolAfter } from "./brief-answer.js"
+import { PLAN_QUESTION_REFUSED, briefAnswerNote, briefAnswerRequest, isPlanQuestion, type Recorded, type ToolAfter } from "./brief-answer.js"
 import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { appendFileSync, watch } from "node:fs"
@@ -36,7 +36,7 @@ import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
 import { PROTECTED_REASON, protects } from "./agent-guard.js"
 import { fit } from "./cards.js"
-import { CHANGE_NAME, TICK, answerFrom, withoutAnswers, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
+import { CHANGE_NAME, TICK, answerFrom, choiceField, findForm, pagesOf, plain, withoutAnswers, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { panelOpencode } from "./executable.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
@@ -547,6 +547,7 @@ export default Plugin.define({
         if (!isDridh(input.agent)) return
         markDridh(input.sessionID, input.agent)
         if (isDecisionCommand(input.tool, input.input)) throw new Error(DECISION_REFUSED_MESSAGE)
+        if (isPlanQuestion(input.tool, input.input)) throw new Error(PLAN_QUESTION_REFUSED)
         // MCP tools (and OpenCode Browse) for the Researcher: Dridh decides every call, whatever the model attempts. The
         // server must be named in the agreed brief and the tool must only read (research/mcp.py).
         if (input.agent === RESEARCHER && isMcpTool(input.tool)) {
@@ -638,6 +639,9 @@ export default Plugin.define({
     let givenName = ""
     const notes = new Map<string, string>()
     const sectionIndex = new Map<string, number>()
+    const dismissed = new Set<string>()               // formKey: closed by the person without an answer
+    interface CardPages { title: string; pages: string[]; page: number; kind: string; done: string }
+    const cardPages = new Map<string, CardPages>()    // a long card's form: the pages after it
     const formDecisions = new Map<string, { decision: PendingDecision; sessionID: string; reviewer: string; followup?: boolean; card?: boolean;
       menu?: PendingDecision[] }>()
     const formTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -683,6 +687,35 @@ export default Plugin.define({
     const asPosted = (decision: PendingDecision): PendingDecision =>
       decision.kind === "research.dossier" && reportRunning(formKey(decision)) ? withoutAnswers(decision, ["write-report"]) : decision
     const reportWatch = new Map<string, ReturnType<typeof setTimeout>>()
+    const reportWriters = new Map<string, { decision: PendingDecision; sessionID: string }>()  // the writer's own session
+    /** The posted card no longer says what is true (the report exists now, or its writer stopped): a fresh one replaces it. */
+    async function replaceDossierForm(decision: PendingDecision, sessionID: string): Promise<void> {
+      for (const [formID, entry] of [...formDecisions]) {
+        if (entry.decision.subject === decision.subject && !entry.followup) {
+          formDecisions.delete(formID)
+          await forms?.cancel({ sessionID: entry.sessionID, formID } as never).catch(() => undefined)
+        }
+      }
+      postedForms.delete(formKey(decision))
+      dismissed.delete(formKey(decision))
+      scheduleDecisionForms(sessionID)
+    }
+    /** A writer's turn ended. Without a report there is nothing to approve, so its card offers to write it again, and says why. */
+    async function reportWriterEnded(writerID: string): Promise<void> {
+      const writer = reportWriters.get(writerID)
+      if (!writer) return
+      reportWriters.delete(writerID)
+      const key = formKey(writer.decision)
+      const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+        .catch(() => undefined) as { decisions?: PendingDecision[] } | undefined
+      const now = reply?.decisions?.find((item) => formKey(item) === key)
+      if (!now || now.report?.exists) return  // decided, or written: the watch replaces the card
+      reportsStarted.delete(key)
+      reportsStopped.add(key)
+      notes.set(writer.decision.subject, "The readable report was not finished. You can have it written again.")
+      await replaceDossierForm(writer.decision, writer.sessionID)
+    }
+    const reportsStopped = new Set<string>()  // its writer stopped without a report: written again only when the person asks
     async function startReportWriter(decision: PendingDecision, sessionID: string, force = false): Promise<void> {
       const key = formKey(decision)
       if (force && !reportRunning(key)) reportsStarted.delete(key)  // the earlier writer had its time: try again
@@ -691,6 +724,7 @@ export default Plugin.define({
         try {
           const made = await ctx.session.create({ title: `Report for ${decision.subject}`, agent: "dridh/reporter", parentID: sessionID } as never)
           const writerID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
+          if (writerID) reportWriters.set(writerID, { decision, sessionID })
           if (writerID) await ctx.session.prompt({ sessionID: writerID, text: `Write the report for research session ${decision.subject}` } as never)
         } catch (error) {
           reportsStarted.delete(key)
@@ -711,14 +745,7 @@ export default Plugin.define({
         if (!now) { reportWatch.delete(key); return }  // decided elsewhere
         if (now.report?.exists) {
           reportWatch.delete(key)
-          for (const [formID, entry] of [...formDecisions]) {  // the old form has no Approve: replace it
-            if (entry.decision.subject === decision.subject && !entry.followup) {
-              formDecisions.delete(formID)
-              await forms?.cancel({ sessionID: entry.sessionID, formID } as never).catch(() => undefined)
-            }
-          }
-          postedForms.delete(key)
-          scheduleDecisionForms(sessionID)
+          await replaceDossierForm(decision, sessionID)  // the old form has no Approve
           return
         }
         if (Date.now() > until) { reportWatch.delete(key); return }
@@ -750,12 +777,15 @@ export default Plugin.define({
         }
         for (const decision of reply?.decisions ?? []) {
             const key = formKey(decision)
-            if (postedForms.has(key)) continue
+            if (postedForms.has(key) || dismissed.has(key)) continue
             const listed = await forms.list({ sessionID } as never).catch(() => undefined)
-            const waiting = (Array.isArray(listed) ? listed : ((listed as { data?: unknown[] } | undefined)?.data ?? [])) as { metadata?: Record<string, unknown> }[]
-            // One form per decision, also across restarts: an existing unsettled one with the same metadata is it.
-            if (waiting.some((form) => form.metadata && formKey({ ...decision, revision: Number(form.metadata.revision), sha256: String(form.metadata.sha256) }) === key)) {
+            const waiting = (Array.isArray(listed) ? listed : ((listed as { data?: unknown[] } | undefined)?.data ?? [])) as { id?: string; metadata?: Record<string, unknown> }[]
+            // One form per decision, also across restarts: an existing unsettled one with the same metadata is it. It is
+            // tracked again, or the person's answer to it would be recorded nowhere.
+            const existing = findForm(waiting, decision)
+            if (existing) {
                 postedForms.add(key)
+                if (!formDecisions.has(existing.id)) formDecisions.set(existing.id, { decision, sessionID, reviewer })
                 continue
             }
             const fields = formFields(asPosted(decision), givenName || reviewer, notes.get(decision.subject) ?? "")
@@ -766,7 +796,7 @@ export default Plugin.define({
                 postedForms.add(key)
                 notes.delete(decision.subject)
                 void notify(decision, sessionID, key)
-                if (decision.kind === "research.dossier" && decision.report && !decision.report.exists) void startReportWriter(decision, sessionID)
+                if (decision.kind === "research.dossier" && decision.report && !decision.report.exists && !reportsStopped.has(key)) void startReportWriter(decision, sessionID)
                 formDecisions.set(madeID, { decision, sessionID, reviewer })
             } catch (error) {
                 console.warn(`dridh: could not post the decision form (${(error as Error).message})`)
@@ -798,9 +828,8 @@ export default Plugin.define({
         return
       }
       const options = offers.map((decision, index) => ({ value: String(index), label: decision.title.slice(0, 80) }))
-      const made = await forms.create({ sessionID, title: "What would you like to do?", fields: [{ key: "answer", type: "multiselect",
-        title: "What would you like to do?", description: "Choose one; its own card follows, and nothing is done until you answer it.",
-        required: true, minItems: 1, maxItems: 1, options: [...options, { value: "none", label: "Nothing now" }] }], metadata: { kind: "menu.actions" } } as never)
+      const made = await forms.create({ sessionID, title: "What would you like to do?", fields: [choiceField("What would you like to do?",
+        "Choose one; its own card follows, and nothing is done until you answer it.", [...options, { value: "none", label: "Nothing now" }])], metadata: { kind: "menu.actions" } } as never)
         .catch(() => undefined)
       const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
       if (madeID) formDecisions.set(madeID, { decision: offers[0], sessionID, reviewer: String(reply?.reviewer ?? ""), menu: offers })
@@ -841,13 +870,27 @@ export default Plugin.define({
     async function settleDecisionForm(sessionID: string, formID: string): Promise<void> {
         if (!forms) return
         const known = formDecisions.get(formID)
-        if (!known) return
+        if (!known) {
+          const reading = cardPages.get(formID)  // a long card that belongs to no decision
+          if (!reading) return
+          cardPages.delete(formID)
+          const got = await forms.get({ sessionID, formID } as never).catch(() => undefined) as { data?: unknown } | undefined
+          const answered = (got?.data ?? got) as { state?: { answer?: Record<string, unknown> } } | undefined
+          if (answerFrom({ answer: answered?.state?.answer }) === "next") await postPage(sessionID, { ...reading, page: reading.page + 1 })
+          return
+        }
+        const reading = cardPages.get(formID)
         const got = await forms.get({ sessionID, formID } as never).catch(() => undefined) as
             { data?: unknown } | undefined
         // the server wraps a form in { data }: the plugin API may hand either
         const detail = ((got as { data?: unknown } | undefined)?.data ?? got) as Parameters<typeof decisionFrom>[0]
         if (!detail) return
         formDecisions.delete(formID)
+        cardPages.delete(formID)
+        if (reading && answerFrom({ answer: (detail as { state?: { answer?: Record<string, unknown> } }).state?.answer }) === "next") {
+          const nextID = await postPage(sessionID, { ...reading, page: reading.page + 1 })
+          if (nextID) { formDecisions.set(nextID, known); return }
+        }
         if (known.menu) {  // the /dridh-actions menu: post the chosen action's own form
           const chosen = answerFrom({ answer: (detail as { state?: { answer?: Record<string, unknown> } }).state?.answer })
           const offer = chosen && chosen !== "none" ? known.menu[Number(chosen)] : undefined
@@ -870,6 +913,13 @@ export default Plugin.define({
             scheduleDecisionForms(sessionID)
             return
           }
+          if (next.answer === "show-all") {
+            const cardID = await postCard(sessionID, known.decision.title, known.decision.detail ?? "", "card.detail", "Back to the decision")
+            if (cardID) { formDecisions.set(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
+            postedForms.delete(formKey(known.decision))
+            scheduleDecisionForms(sessionID)
+            return
+          }
           const which = next.answer === "show-plan" ? "plan" : next.answer === "show-sources" ? "dossier-sources" : "dossier-section"
           const indexKey = `${known.decision.subject}|${known.decision.revision ?? ""}`
           const shown = await client.call("approval.card", { which, subject: known.decision.subject, index: sectionIndex.get(indexKey) ?? 0 },
@@ -877,7 +927,7 @@ export default Plugin.define({
           if (shown?.text) {
             if (which === "dossier-section") sectionIndex.set(indexKey, shown.more ? (sectionIndex.get(indexKey) ?? 0) + 1 : 0)
             // The app shows one form at a time, the oldest first: the decision is posted again when the card is answered.
-            const cardID = await postCard(sessionID, String(shown.title ?? "Dridh"), shown.text, `card.${which}`)
+            const cardID = await postCard(sessionID, String(shown.title ?? "Dridh"), shown.text, `card.${which}`, "Back to the decision")
             if (cardID) { formDecisions.set(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
           }
           postedForms.delete(formKey(known.decision))
@@ -933,14 +983,36 @@ export default Plugin.define({
     // /dridh-status and /dridh-decisions: a read-only card in the chat where the person typed them (a form whose only
     // answer is OK, so it works the same on the phone, the web and the desktop). Its text is Dridh's own records, read by
     // approval.card; a decision still has its one form, in the chat where the work started, never a second copy here.
-    async function postCard(sessionID: string, title: string, text: string, kind: string): Promise<string> {
+    async function postCard(sessionID: string, title: string, text: string, kind: string, done = "OK"): Promise<string> {
+      return postPage(sessionID, { title: fit(title, 120), pages: pagesOf(plain(text)), page: 0, kind, done })
+    }
+
+    /** One page of a card. A form does not scroll, so a long text is read page by page, and can be left at any page. */
+    async function postPage(sessionID: string, card: CardPages): Promise<string> {
       if (!forms) return ""
+      const more = card.page < card.pages.length - 1
+      const place = card.pages.length > 1 ? ` (${card.page + 1} of ${card.pages.length})` : ""
       // paragraphs and bullets render as they are written; a single line break does not (the app joins the lines)
-      const card = { title: fit(title, 120), description: fit(`**${title}**\n\n${text}`) }
-      const made = await forms.create({ sessionID, title: card.title, fields: [{ key: "answer", type: "multiselect", title: card.title,
-        description: card.description, required: true, minItems: 1, maxItems: 1, options: [{ value: "ok", label: "OK" }] }],
-        metadata: { kind } } as never).catch((error) => { console.warn(`dridh: could not show a card (${(error as Error).message})`); return undefined })
-      return String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
+      const made = await forms.create({ sessionID, title: card.title + place, fields: [choiceField(card.title + place,
+        `${card.title}${place}\n\n${card.pages[card.page]}`, [...(more ? [{ value: "next", label: "Next page" }] : []), { value: "ok", label: card.done }])],
+        metadata: { kind: card.kind } } as never).catch((error) => { console.warn(`dridh: could not show a card (${(error as Error).message})`); return undefined })
+      const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
+      if (madeID && more) cardPages.set(madeID, card)
+      return madeID
+    }
+
+    // Esc closes a form without an answer. A card or a follow-up that is closed goes back to its decision; a closed decision is
+    // left alone (it still waits, and is not pushed back at the person) until they ask for it with /dridh-decisions.
+    function formDismissed(sessionID: string, formID: string): void {
+      cardPages.delete(formID)
+      const known = formDecisions.get(formID)
+      if (!known) return  // Dridh's own cancel removes its entry first
+      formDecisions.delete(formID)
+      if (known.menu) return
+      const key = formKey(known.decision)
+      postedForms.delete(key)
+      if (known.card || known.followup) scheduleDecisionForms(sessionID)
+      else dismissed.add(key)
     }
 
     async function showCard(sessionID: string, which: "status" | "decisions" | "research" | "docs"): Promise<void> {
@@ -948,6 +1020,11 @@ export default Plugin.define({
         .catch(() => undefined) as { title?: string; text?: string; items?: { subject: string; what: string }[] } | undefined
       if (!reply?.text) return
       let text = reply.text
+      if (which === "decisions" && dismissed.size) {  // the ones they closed come back, instead of a list that points nowhere
+        dismissed.clear()
+        await postDecisionForms(sessionID)
+        return
+      }
       if (which === "decisions" && reply.items?.length) {
         // where each form is: the session where the work started, by its title
         const lines: string[] = []
@@ -1030,7 +1107,9 @@ export default Plugin.define({
           pendingDurable.set(aggregate, [...(pendingDurable.get(aggregate) ?? []), raw].slice(-200))
         }
         // A decision form settles through the handler only; Dridh's own work settling may have posted new ones.
+        if (["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"].includes(raw.type)) void reportWriterEnded(String(raw.data?.sessionID ?? aggregate ?? ""))
         if (raw.type === "form.replied" && raw.data?.sessionID) void settleDecisionForm(String(raw.data.sessionID), String((raw.data as { id?: string }).id ?? ""))
+        else if (raw.type === "form.cancelled" && raw.data?.sessionID) formDismissed(String(raw.data.sessionID), String((raw.data as { id?: string }).id ?? ""))
         else if (["session.idle", "session.step.ended", "session.execution.succeeded"].includes(raw.type) && raw.data?.sessionID && dridhSessions.has(raw.data.sessionID)) scheduleDecisionForms(raw.data.sessionID)
         if (!(RECORDED_EVENTS as readonly string[]).includes(raw.type)) return
         const sessionID = raw.data?.sessionID

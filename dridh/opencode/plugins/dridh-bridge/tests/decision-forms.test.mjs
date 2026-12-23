@@ -13,13 +13,13 @@ const decision = { kind: "research.plan", subject: "RS-900", title: "The researc
   answers: [{ value: "start", label: "Start research with this plan" }, { value: "weights", label: "Use equal weights" }],
   revision: 2, sha256: "a".repeat(64), continues: "Continue RS-900." }
 
-test("the choice is a multiselect capped at one, so one click plus Submit decides", () => {
+test("the choice is a single-choice field, so choosing an answer submits it (a multiselect only toggles in the terminal)", () => {
   const fields = forms.formFields(decision, "Rohit Roy")
   serverAccepts(fields)
   const answer = field(fields, "answer")
-  assert.equal(answer.type, "multiselect")
-  assert.equal(answer.maxItems, 1)
-  assert.equal(answer.minItems, 1)
+  assert.equal(answer.type, "string")
+  assert.equal(answer.custom, undefined)  // only the choices offered
+  assert.equal(fields.length, 1)          // the terminal submits on Enter only when the choice is the whole form
   assert.equal(answer.required, true)
   assert.deepEqual(answer.options.map((option) => option.value), ["start", "weights", "change-name"])  // and Change my name, a choice of its own
 })
@@ -160,7 +160,7 @@ test("the line the chat shows is short enough for a phone: what continues first,
 test("the form says what is being decided: Dridh's own summary, then who is deciding, and a note when an answer was not recorded", () => {
   const detailed = { ...decision, detail: "**Which job queues?**\n\nQuestions:\n- Which are maintained?\n\nIn scope: app" }
   const known = field(forms.formFields(detailed, "Rohit Roy"), "answer")
-  assert.equal(known.description, detailed.detail + "\n\nDeciding as Rohit Roy.")
+  assert.equal(known.description, forms.plain(detailed.detail) + "\n\nDeciding as Rohit Roy.")
   assert.match(forms.formFields(detailed, "")[0].description, /Which job queues/)  // the first time too: the summary is shown, then the name page
   const noted = field(forms.formFields(detailed, "Rohit Roy", "Your answer wasn't recorded: it changed."), "answer")
   assert.ok(noted.description.startsWith("Your answer wasn't recorded: it changed.\n\n"))  // the note comes first
@@ -222,4 +222,37 @@ test("a decision with no revision (a paused limit) carries none: a null is not t
   assert.deepEqual(forms.formMetadata(paused), { kind: "research.budget", subject: "RS-3" })
   const detail = { id: "frm_b", metadata: forms.followupMetadata(paused, "limit", "raise"), state: { status: "answered", answer: { limit: 8000000 } } }
   assert.equal("revision" in forms.decisionFrom(detail, "R"), false)
+})
+
+test("a long text never pushes the choices off the screen: it is cut above them, and all of it is read page by page", () => {
+  const lines = Array.from({ length: 40 }, (_, i) => `- item ${i + 1}: ${"word ".repeat(30).trim()}`)
+  const long = { ...decision, detail: `**Heading**\n\n${lines.join("\n")}` }
+  const [answer] = forms.formFields(long, "Rohit Roy")
+  serverAccepts([answer])
+  assert.ok(forms.rowsOf(answer.description) <= forms.MAX_LINES + 4, `${forms.rowsOf(answer.description)} rows`)
+  assert.ok(answer.options.some((option) => option.value === "show-all"))
+  assert.equal(forms.followupFor(long, "show-all"), "show")
+  const pages = forms.pagesOf(forms.plain(long.detail))
+  assert.ok(pages.every((page) => forms.rowsOf(page) <= forms.PAGE_LINES))
+  for (const line of lines) assert.ok(pages.some((page) => page.includes(line)), line)  // nothing is lost
+  const words = Array.from({ length: 900 }, (_, i) => `w${i}`).join(" ")  // one paragraph longer than a page
+  assert.equal(forms.pagesOf(words).join(" ").split(/\s+/).length, 900)
+  assert.ok(!forms.formFields(decision, "Rohit Roy")[0].options.some((option) => option.value === "show-all"))
+})
+
+test("no form offers one choice as a multiselect, and a closed form is handled", async () => {
+  const { readFileSync } = await import("node:fs")
+  for (const path of ["../src/index.ts", "../src/decision-forms.ts", "../../../../src/dridh/approvals/actions.py"]) {
+    const source = readFileSync(new URL(path, import.meta.url), "utf8")
+    assert.doesNotMatch(source, /"multiselect"[^}\]]{0,200}max_?Items[:=] ?1\b/i, path)
+  }
+  assert.match(readFileSync(new URL("../src/index.ts", import.meta.url), "utf8"), /"form\.cancelled"[^\n]*formDismissed/)
+})
+
+test("a decision's follow-up form is never taken for the decision's own form", () => {
+  const metadata = forms.formMetadata(decision)
+  assert.equal(forms.findForm([{ id: "frm_1", metadata: { ...metadata, followup: "reason" } }], decision), null)
+  assert.equal(forms.findForm([{ id: "frm_2", metadata }], { ...decision }).id, "frm_2")
+  const document = { ...decision, revision: "abc-def" }  // a document's revision is no number
+  assert.equal(forms.findForm([{ id: "frm_3", metadata: forms.formMetadata(document) }], document).id, "frm_3")
 })

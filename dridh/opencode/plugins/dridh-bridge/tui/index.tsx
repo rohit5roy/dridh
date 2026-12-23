@@ -300,6 +300,14 @@ export default Plugin.define({
     onCleanup(() => { clearInterval(followTimer); unsubscribe?.(); for (const reader of readers.values()) reader.dispose(); readers.clear() })
     const [researchStamp] = createSignal("")
     void researchStamp
+    // A form a server plugin posts comes with an event that names no location, and OpenCode's terminal drops such an event: the
+    // form would show only after the session is opened again. So the terminal is asked to read that session's forms.
+    onCleanup(ctx.data.on("form.created", (event) => {
+      if ((event as { location?: unknown }).location) return
+      const { sessionID } = event.data.form
+      ctx.data.session.form.invalidate(sessionID)
+      void ctx.data.session.form.sync(sessionID).catch(() => undefined)
+    }))
     // What waits for the person, a progress note and a ready dossier are announced once each, in either panel's words.
     const announced = new Map<string, string>()
     createEffect(on(() => state()?.research?.sessions, (sessions?: Json[]) => {
@@ -308,7 +316,7 @@ export default Plugin.define({
         const key = need ? `${need.kind}:${r.brief?.revision ?? ""}:${r.dossier?.revision ?? ""}` : ""
         const seen = announced.get(r.session_id)
         if (seen !== undefined && key && key !== seen) {
-          ctx.ui.toast.show({ title: `Research ${r.session_id}`, message: `${need.title}. e opens the Research tab.`, variant: "warning", duration: 8000 })
+          ctx.ui.toast.show({ title: `Research ${r.session_id}`, message: `${need.title}: the form is in the chat.`, variant: "warning", duration: 8000 })
         }
         announced.set(r.session_id, key)
         const note = r.checkpoint?.at ? `note:${r.checkpoint.at}` : ""
@@ -2068,6 +2076,8 @@ export default Plugin.define({
       }
       if (working()) return `${spin()}dridh · ${step} · ${working()}`
       if (state()?.human_action?.kind === "index") return `dridh · ${step} · /dridh-index to index the code`
+      const underWay = (state()?.research?.sessions ?? []).find((item: any) => ["OPEN", "BRIEFING", "PAUSED"].includes(item.state))
+      if (underWay) return `dridh · ${underWay.session_id} · ${underWay.state === "BRIEFING" ? "the plan waits for you in the chat" : underWay.state === "PAUSED" ? "paused" : "research under way"}`
       const agent = sessionID ? (ctx.data.session.get(sessionID) as { agent?: string } | undefined)?.agent : undefined
       return `dridh · ${step} · ${agent === "dridh/coordinator" ? "describe a feature to start" : "Shift+Tab: Dridh/Coordinator, describe a feature"}`
     }

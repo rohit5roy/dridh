@@ -32,6 +32,20 @@ export function briefAnswerRequest(call: ToolAfter): { agent: string; session_id
   return { agent: call.agent as string, session_id: call.sessionID, questions, answers }
 }
 
+export const PLAN_QUESTION_REFUSED = "Dridh already asks the person about this plan, with a form in the chat: asking it again would give one plan two answers. "
+  + "Do not ask. Say in one line that the plan waits for their approval, and end your turn; you are called when they answer."
+
+/** Whether a question tool call asks the person to decide a research plan, which only Dridh's own form does. */
+export function isPlanQuestion(tool: string, input: unknown): boolean {
+  if (tool !== "question") return false
+  const questions = (input as { questions?: unknown } | undefined)?.questions
+  return (Array.isArray(questions) ? questions : []).some((item: { question?: unknown; options?: unknown }) => {
+    const labels = (Array.isArray(item?.options) ? item.options : []).map((option: { label?: unknown }) => String(option?.label ?? "").toLowerCase())
+    return /\bRS-\d+, brief revision \d+/i.test(String(item?.question ?? ""))
+      || (labels.some((label) => label.startsWith("start research")) && labels.some((label) => label.startsWith("cancel research")))
+  })
+}
+
 /** What the agent is told Dridh recorded, so it goes on in the same turn. */
 export function briefAnswerNote(recorded: Recorded): string {
   if (recorded.decision === "NOT_RECORDED") {

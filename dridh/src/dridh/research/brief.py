@@ -181,10 +181,9 @@ def record(connection: sqlite3.Connection, workspace: Any, session_id: str, brie
         result["state"] = "OPEN"
         result["next"] = "The project agrees briefs automatically (research.brief: auto): research can start."
     elif row["state"] == "BRIEFING":
-        result["ask"] = ask(connection, session_id)
-        result["next"] = ("Show the person this brief in the conversation in a few lines and stop. The Coordinator then "
-                          "puts `ask` to them with the question tool (Start research, Change the brief, Cancel research); "
-                          "research starts when they choose Start research, there or in the panel.")
+        # one plan, one question: the agents are given no question of their own to put (two gave one plan two answers)
+        result["next"] = ("Show the person this brief in the conversation in a few lines and stop. Dridh asks them itself, with a "
+                          "form in the chat; nobody asks it again with the question tool. Research starts when they choose it there.")
     else:
         result["next"] = ("The brief changed during the research. Say so in one line, with what changed, and continue; "
                           "the person sees the new revision in the panel and can step in.")
@@ -327,8 +326,8 @@ def waiting(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] |
 
 
 def ask(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
-    """The question to put to the person in the conversation, exactly (the `question` tool's input): three buttons, and
-    a typed answer for a change. Dridh records the answer the person gives (hook.brief_answer), never the agent."""
+    """The question to put to the person in the conversation, exactly: three buttons, and a typed
+    answer for a change. No agent is given it: Dridh asks with its own form. It is what an answer is matched against."""
     brief = waiting(connection, session_id)
     if brief is None:
         return None
