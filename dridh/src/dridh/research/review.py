@@ -510,23 +510,34 @@ def respond(connection: sqlite3.Connection, session_id: str, responses: list[dic
     if sessions.get(connection, session_id)["state"] not in ("OPEN", "IN_REVIEW"):
         raise _error("A session that is paused, closed or decided takes no more responses.", session_id,
                      code=ErrorCode.INVALID_TRANSITION)
-    row = (connection.execute("SELECT * FROM research_review WHERE id=? AND session_id=?", (review_id, session_id)).fetchone()
-           if review_id else connection.execute("SELECT * FROM research_review WHERE session_id=? AND status IN "
-                                                "('COMPLETED','PARTIAL') ORDER BY id DESC LIMIT 1", (session_id,)).fetchone())
-    if row is None:
-        raise _error("There is no review to respond to.", session_id)
-    keys = {i["key"] for i in json.loads(row["items_json"]) if i["severity"] != "ok"}
     if not responses:
         raise _error("Say which concerns you are answering.")
+    if review_id:
+        named = connection.execute("SELECT * FROM research_review WHERE id=? AND session_id=?", (review_id, session_id)).fetchone()
+        reviews = [] if named is None else [named]
+    else:  # every completed review of the session, newest first: a concern is answered in the review that raised it
+        reviews = connection.execute("SELECT * FROM research_review WHERE session_id=? AND status IN ('COMPLETED','PARTIAL') "
+                                     "ORDER BY id DESC", (session_id,)).fetchall()
+    if not reviews:
+        raise _error("There is no review to respond to.", session_id)
+    concerns = {row["id"]: {i["key"] for i in json.loads(row["items_json"]) if i["severity"] != "ok"} for row in reviews}
     now = utc_now()
+    recorded_in: list[int] = []
     for entry in responses:
-        key, answer, note = str(entry.get("key", "")), str(entry.get("response", "")).upper(), str(entry.get("note", "")).strip()
-        if key not in keys:
-            raise _error("That is not a concern of this review.", key, f"concerns: {', '.join(sorted(keys)) or 'none'}")
+        key, answer, note = str(entry.get("key", "")).strip(), str(entry.get("response", "")).upper(), str(entry.get("note", "")).strip()
+        # the newest review that raised this concern: the Researcher may be answering the review of an earlier revision, after
+        # a newer revision was reviewed (its review may raise nothing)
+        owner = next((row for row in reviews if key in concerns[row["id"]]), None)
+        if owner is None:
+            every = sorted({k for keys in concerns.values() for k in keys})
+            raise _error("That is not a concern of this review.", key, f"concerns: {', '.join(every) or 'none'}",
+                         recovery="Answer one of the concerns listed (their keys look like F-001.support), exactly as written.")
         if answer not in ("ADDRESSED", "DISAGREE") or not note:
             raise _error("A response is ADDRESSED or DISAGREE, with a note saying what was done or why you disagree.", key)
         connection.execute("INSERT INTO research_review_response (review_id, item_key, response, note, recorded_by, recorded_at) "
-                           "VALUES (?, ?, ?, ?, ?, ?)", (row["id"], key, answer, note[:1000], actor, now))
+                           "VALUES (?, ?, ?, ?, ?, ?)", (owner["id"], key, answer, note[:1000], actor, now))
+        recorded_in.append(owner["id"])
+    row = {"id": recorded_in[-1]}
     return {"review_id": row["id"], "recorded": len(responses)}
 
 

@@ -27,7 +27,7 @@ from dridh.common.redaction import redact
 
 # The database version this Dridh writes. An older database from MIN_MIGRATABLE_SCHEMA onwards is upgraded the first
 # time it is opened (dridh.state.migrations); anything else is refused before anything writes to it.
-STATE_SCHEMA_VERSION = 25
+STATE_SCHEMA_VERSION = 28
 GENESIS_HASH = "0" * 64
 
 # execution/Git, Code Reacher and Jev canonical records.
@@ -787,7 +787,7 @@ def unsupported_version(found: str | None) -> DridhError:
         "This workspace was created by an unsupported Dridh version. Dridh upgrades workspaces from schema "
         f"{MIN_MIGRATABLE_SCHEMA} onwards; older workspace state is not migrated and cannot be resumed.",
         details=(f"found schema {found or 'none'}, supported {STATE_SCHEMA_VERSION}",),
-        recovery="Run `dridh workspace diagnose` for the exact next command. `dridh workspace recreate` backs the workspace up, "
+        recovery="Run `dridh workspace diagnose` for the exact next command. The chat's repair form (“Rebuild the workspace”) backs the workspace up, "
                  "moves it aside (never deletes it) and creates a fresh one at the same place. Your code and the feature "
                  "documents under docs/dridh/ are not part of the workspace and are kept.",
     )

@@ -101,20 +101,16 @@ def main() -> int:
             print(f"{tool} is required", file=sys.stderr)
             return 2
 
-    # Two kinds of app are driven by this file: the Electron releases (up to 2.5, the root holds ai.opencode) with their
-    # own panel, and the native app (2.6 and later). The 2.5 journey is the one that was green; everything written for
-    # the native app (the light-theme request, the plugin modal, the measured dimming) applies to the native app only.
-    native = not (app / "ai.opencode").exists()
+    # OpenCode desktop 2.6 or later: the native app (the Electron panel for 2.5 and older was removed from Dridh).
     steps: list[dict[str, object]] = []
     home = Path(tempfile.mkdtemp(prefix="dridh-desktop-"))
     env = {**{k: v for k, v in os.environ.items() if k not in ("OPENCODE_CONFIG_DIR", "NODE_OPTIONS")},
            "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local/share"),
            "XDG_STATE_HOME": str(home / ".local/state"), "XDG_CACHE_HOME": str(home / ".cache"), "DISPLAY": DISPLAY,
            "DRIDH_SEARXNG": "off"}  # never a real web search from the smoke; Dridh's SearXNG has its own container test
-    if native:
-        # The smoke's OCR and colour checks are written for the light theme; the native app follows the system, which is
-        # dark under Xvfb. Asking GTK for the light variant keeps them meaningful.
-        env["GTK_THEME"] = "Adwaita:light"
+    # The smoke's OCR and colour checks are written for the light theme; the native app follows the system, which is
+    # dark under Xvfb. Asking GTK for the light variant keeps them meaningful.
+    env["GTK_THEME"] = "Adwaita:light"
     xvfb = app_process = recorder = stub = None
     recording: list[float] = []  # when --record started: each step's time in the video, to cut it by step
     code = 1
@@ -313,10 +309,8 @@ def main() -> int:
         # the dialog is waited for, its Enable button clicked, and the result re-checked - retried, never assumed
         # (a single early pixel check once said "closed" while the dialog was still opening, and everything after
         # it was blocked by the modal).
-        if not native:
-            time.sleep(25)  # the Electron app starts its background server and loads the plugin's desktop part
         seen = False
-        for _ in range(3 if native else 0):  # the Electron releases never ask
+        for _ in range(3):
             for _ in range(60):
                 if plugin_modal_open():
                     seen = True
@@ -331,7 +325,7 @@ def main() -> int:
                 time.sleep(1)
             if not plugin_modal_open():
                 break
-        step("1a-plugin-enabled", not native or not plugin_modal_open())
+        step("1a-plugin-enabled", not plugin_modal_open())
 
         # A session in the project (the HOME), created through the app's own server, then opened in the app.
         # The bundled CLI moved from resources/ to usr/share/opencode/ in 2.6.4: find it either way.
@@ -348,42 +342,25 @@ def main() -> int:
             raise Failed(f"could not create a session: {created.stderr[-2500:] if created else ''}")
         click(SESSIONS, 3)
         click(FIRST_SESSION, 6)
-        # No fixed sleep for the app's background server and plugin. The side panel is clicked, then the wait follows
-        # what the app is: desktop 2.6+ opens a menu of Dridh views (its rows carry shortcut badges such as
-        # "Terminal"), and the Dridh row is clicked; the last Electron release (2.5) opens its Dridh panel directly,
-        # so its wait is for that panel's own words. Both are bounded and retried, never a blind sleep.
-        def menu_shown() -> bool:
-            return bool(word_at("Terminal", words=screen_words()))
-
-        def panel_shown() -> bool:
-            words = {w.strip(".,:…").lower() for w, _x, _y in screen_words()}
-            return "dridh" in words and bool(words & {"stage", "stages", "documents", "evaluator", "research"})
-
-        mode = None  # "menu" for 2.6+, "panel" for 2.5
-        if not native:
-            click(SIDE_PANEL, 8)  # the Electron panel opens directly (one click: a second would close it)
-            mode = "panel"
-        for _ in range(6 if native else 0):  # a cold start loads the plugin in its own time: bounded, and retried, never a fixed sleep
+        # No fixed sleep for the app's background server and plugin: the side panel is clicked, and the Dridh views
+        # menu (the observable state, OpenCode desktop 2.6+) is waited for, bounded; the click is retried, never blindly.
+        menu = False
+        for _ in range(6):
             click(SIDE_PANEL, 2)
             for _ in range(15):
-                if menu_shown():
-                    mode = "menu"
-                    break
-                if panel_shown():
-                    mode = "panel"
+                if word_at("Terminal", words=screen_words()):
+                    menu = True
                     break
                 time.sleep(2)
-            if mode:
+            if menu:
                 break
-        if mode is None:
-            raise Failed("neither the Dridh views menu (2.6+) nor the Dridh panel (2.5) appeared within 3 minutes")
-        if mode == "menu":
-            rows = sorted((y, x) for w, x, y in screen_words() if w.strip(".,:…") == "Dridh")
-            if rows:
-                click((PANEL_BODY[0], rows[0][0]), 6)  # the row itself, right of its label
-        # 1b: the first health check sets Jev up. With no working evaluator the picker opens once (each panel in its
-        # own words: the Electron panel "Set up Jev", the native one "Choose the Jev evaluator"); nothing is saved, and
-        # "Not now" keeps the fixed fallback. The title proves the dialog: it is drawn only in it (the dimming check is
+        if not menu:
+            raise Failed("the Dridh views menu did not appear within 3 minutes")
+        rows = sorted((y, x) for w, x, y in screen_words() if w.strip(".,:…") == "Dridh")
+        if rows:
+            click((PANEL_BODY[0], rows[0][0]), 6)  # the row itself, right of its label
+        # 1b: the first health check sets Jev up. With no working evaluator the picker opens once ("Set up Jev" in its
+        # words, or the native picker's title); nothing is saved, and "Not now" keeps the fixed fallback. The title proves the dialog: it is drawn only in it (the dimming check is
         # theme-dependent in the newest release).
         asked = False
         for _ in range(15):
@@ -394,17 +371,12 @@ def main() -> int:
         record = home / ".opencode" / "dridh" / "state" / "jev-first-run.json"
         recorded = json.loads(record.read_text()) if record.is_file() else {}
         jev_listed = state().get("jev", {}).get("configured")
-        if native:
-            # The native picker's small text is not OCR-readable in the dark theme: its presence is measured (the page dims
-            # behind it) and the record proves the first-run hook ran; the OCR title is only reported.
-            shown = dialog_shown()
-            step("1b-jev-first-run-asks", shown and bool(recorded) and not jev_listed,
-                 f"picker measured {shown} (title OCR {asked}); recorded {sorted(recorded)}; configured {jev_listed}")
-        else:
-            step("1b-jev-first-run-asks", asked and dialog_open() and bool(recorded) and not jev_listed,
-                 f"picker shown {asked}; recorded {sorted(recorded)}; configured {jev_listed}")
-        # 1c: the picker's own next step, per panel: the Electron one asks a decision model's path; the native one
-        # lists what it can use.
+        # The native picker's small text is not OCR-readable in the dark theme: its presence is measured (the page dims
+        # behind it) and the record proves the first-run hook ran; the OCR title is only reported.
+        shown = dialog_shown()
+        step("1b-jev-first-run-asks", shown and bool(recorded) and not jev_listed,
+             f"picker measured {shown} (title OCR {asked}); recorded {sorted(recorded)}; configured {jev_listed}")
+        # 1c: the picker's own next step: the native one lists what it can use (its choices are not OCR-readable).
         systemone = sorted((x, y) for w, x, y in screen_words() if w.strip(".,:…") == "SystemOne")
         if systemone:
             click(systemone[0], 5)
@@ -446,14 +418,9 @@ def main() -> int:
         # The key prompt is a dialog whose small text OCR cannot read in the dark theme: its presence is measured
         # (the page dims behind it), and the provider it is for comes from the panel's own state.
         providers = [p["name"] for p in (state().get("jev") or {}).get("providers") or []]
-        if native:
-            opened = dialog_shown(page_before)
-            step("2b-set-key-dialog-for-the-built-in-provider", opened and "opencode" in providers,
-                 f"key dialog measured {opened}; providers {providers}")
-        else:
-            key_dialog = screen_text()
-            step("2b-set-key-dialog-for-the-built-in-provider", "Key for opencode" in key_dialog and "settings file" in key_dialog,
-                 f"key dialog open: {'Key for opencode' in key_dialog}")
+        opened = dialog_shown(page_before)
+        step("2b-set-key-dialog-for-the-built-in-provider", opened and "opencode" in providers,
+             f"key dialog measured {opened}; providers {providers}")
         keys("Escape", wait=1)
         if dialog_open():
             keys("Escape", wait=1)
@@ -524,11 +491,6 @@ def main() -> int:
         review = state()["documents"]["design"]["review"]
         step("6-checklist-ticked", review["ticked"] == review["total"] == 10, f"{review['ticked']} of {review['total']} ticked")
 
-        challenge = run([str(dridh.with_name("python")), "-c",
-                         "import sys; from pathlib import Path; from dridh.workspace.layout import open_workspace;"
-                         "from dridh.designer.service import DesignerService; s=DesignerService(open_workspace(Path(sys.argv[1])));"
-                         "print(s.approval_challenge(sys.argv[2])['confirmation'])",
-                         str(home), str(before["documents"]["design"]["session_id"])], env=env).stdout.strip()
         click(APPROVE, 3)
         into_dialog("7-approve-name")
         keys("ctrl+a")
@@ -536,7 +498,7 @@ def main() -> int:
         step("7-approve-name")
         keys("Return", wait=7)
         step("8-approve-typed-confirmation")
-        type_text(challenge, wait=1.5)
+        type_text("y", wait=1.5)  # one [y/N]: y is Yes
         keys("Return", wait=7)
         after = state()
         approved_by = after["documents"]["design"]["review"].get("approved_by")
@@ -595,7 +557,7 @@ def main() -> int:
         click(MERGE_BUTTON, 6)
         into_dialog("17-merge-confirmation")
         step("17-merge-confirmation")
-        type_text(result["phrase"], wait=1.5)
+        type_text("y", wait=1.5)  # one [y/N]: y is Yes
         keys("Return", wait=30)
         merged = json.loads(run([python, fixture, "merged", str(home)], env=env).stdout)
         heads = [f"{m['repo'].split('/')[1]}:{m['head'].split('/')[-1]}" for m in merged["merges"]]
@@ -1020,9 +982,9 @@ def main() -> int:
                 keys("Tab")
                 type_text(reason)
             step(f"{label}-dialog", dialog_open(), f"{verb}: reviewer {REVIEWER!r}{f' and reason {reason!r}' if reason else ''} typed")
-            keys("Return", wait=6)  # Continue: Dridh starts the command and shows what to type
-            asked = "type exactly" in screen_text()
-            step(f"{label}-challenge", asked, "Dridh's typed confirmation is asked, naming the session, revision and hash")
+            keys("Return", wait=6)  # Continue: Dridh starts the command and shows its one question
+            asked = dialog_open() or "revision 1" in screen_text()
+            step(f"{label}-challenge", asked, "Dridh's [y/N] question is shown, with its readable summary")
             type_text(typed)
             step(f"{label}-typed", dialog_open(), f"typed {typed!r}")
             keys("Return", wait=6)
@@ -1032,14 +994,14 @@ def main() -> int:
             refused = True
             if wrong_first:  # a wrong confirmation: the dialog keeps it from Dridh and says so; nothing is recorded
                 wrong = f"{label.split('-')[0]}a-research-wrong-confirmation"
-                asked_wrong = decision_flow(session, verb, reason, f"{verb} something else", wrong)
+                asked_wrong = decision_flow(session, verb, reason, "n", wrong)  # No: accepted, and it refuses the action
                 refused = asked_wrong and state_of(session)["state"] == "IN_REVIEW" and re.search(
-                    r"Does not match|did not match|Nothing (?:was changed|is recorded)", screen_text()) is not None
+                    r"No was answered|Nothing (?:was changed|is recorded)", screen_text()) is not None
                 step(wrong, refused, f"challenge shown {asked_wrong}; refused and nothing recorded {refused}")
                 keys("Escape", wait=2)
                 if "Request changes" not in screen_text():
                     open_reader(session)
-            return decision_flow(session, verb, reason, phrase(session, verb), label), refused
+            return decision_flow(session, verb, reason, "y", label), refused
 
         def row_shows(session: str, status: str) -> bool:
             """After a decision: the dossier's row on the Research tab, brought into view, shows its new status. The ID and
@@ -1275,9 +1237,9 @@ def main() -> int:
             cont = word_at("Continue")
             if cont:
                 click(cont, 3)
-        asked = "type exactly" in screen_text().lower()
-        step("36c-engineering-challenge", asked, "Dridh asks for the typed confirmation")
-        type_text(f"accept {finding} until {expires}")
+        asked = dialog_open() or "revision" in screen_text().lower()
+        step("36c-engineering-challenge", asked, "Dridh's one question is shown, with its readable summary")
+        type_text("y")  # one [y/N]: y is Yes
         keys("Return", wait=8)
         recorded = run([str(dridh), "quality", "exceptions", "--project", str(home)], env=env).stdout
         accepted = "Rohit" in recorded or REVIEWER in recorded

@@ -250,7 +250,7 @@ def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]
             from dridh.research import report
 
             if operation == "research.report.context":
-                return report.context(connection, session_id)
+                return report.context(connection, session_id, page=payload.get("page"))
             return report.write(connection, workspace, session_id, dict(payload.get("synthesis") or {}), actor)
         if operation in ("research.phases", "research.events", "research.positions", "research.walkthrough"):
             from dridh.research import structure

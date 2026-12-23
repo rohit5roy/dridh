@@ -593,7 +593,7 @@ def generate(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, sessio
     dossier = build(connection, workspace, session_id, sections, model=model or json.loads(row["model_json"] or "{}"))
     problems = [p["message"] for p in dossier["validation"]["mechanical"]["problems"]] + _check_sections(row["mode"], sections)
     if (row["mode"] in SCORED_MODES or "comparison" in (dossier["plan"] or {})) and not dossier["sections"].get("scorecard"):
-        problems.append(f"the comparison is not scored: ask the person to confirm it (`dridh research confirm {session_id}`), "
+        problems.append("the comparison is not scored: ask the person to confirm it (the form in their chat; /dridh-decisions lists what waits), "
                         "then record the evidence map and score it (research.comparison.map, research.comparison.score)")
     if problems:
         raise _error("The dossier cannot be generated until mechanical validation passes.", *problems)
@@ -709,7 +709,7 @@ def confirmation_text(session_id: str, dossier: dict[str, Any], decision: str, r
 def decide(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id: str, decision: str, reviewer: str,
            reason: str = "", expected_revision: int | None = None, expected_sha256: str | None = None,
            source: str | None = None) -> dict[str, Any]:
-    """Record a person's decision on the dossier revision in review (§9). The caller has taken the typed confirmation,
+    """Record a person's decision on the dossier revision in review (§9). The caller has taken the confirmation,
     which names the session, the revision and its hash; ``expected_*`` are what that confirmation named."""
     from dridh.approvals.human_approval import record_human_decision, refuse_agent_session
 

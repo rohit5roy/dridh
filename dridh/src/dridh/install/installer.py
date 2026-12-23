@@ -191,7 +191,7 @@ def resolve_layout(config_dir: str | Path | None = None, config_file: str | None
 
 RUNE_MINIMUM = (2, 6)
 RUNE_EXPORT = "./rune/plugin.toml"
-ELECTRON_EXPORT = "./gui/gui-experimental.cjs"
+TOO_OLD = "Update OpenCode to 2.6 or later"
 
 
 def opencode_version() -> tuple[int, int] | None:
@@ -209,15 +209,10 @@ def opencode_version() -> tuple[int, int] | None:
 
 
 def desktop_export() -> str:
-    """What the package's ./gui-experimental export points at: OpenCode 2.6+ loads a plugin folder (rune/), older desktop
-    apps load one bundle (gui/). DRIDH_DESKTOP_PLUGIN=rune|electron decides explicitly; otherwise the installed
-    OpenCode decides, and without one the newest layout is used."""
+    """What the package's ./gui-experimental export points at: the native panel folder (rune/). Dridh supports
+    OpenCode 2.6 or later, which loads it; there is no older bundle any more."""
 
-    chosen = os.environ.get("DRIDH_DESKTOP_PLUGIN", "").strip().lower()
-    if chosen in ("rune", "electron"):
-        return RUNE_EXPORT if chosen == "rune" else ELECTRON_EXPORT
-    version = opencode_version()
-    return ELECTRON_EXPORT if version is not None and version < RUNE_MINIMUM else RUNE_EXPORT
+    return RUNE_EXPORT
 
 
 def _plugin_files(source: Path) -> dict[str, bytes]:
@@ -233,9 +228,8 @@ def _plugin_files(source: Path) -> dict[str, bytes]:
     manifest = json.loads(package.read_text(encoding="utf-8"))
     manifest.setdefault("exports", {})["./gui-experimental"] = desktop_export()
     files = {"package.json": (json.dumps(manifest, indent=2) + "\n").encode("utf-8")}
-    # tui/: the terminal UI part, compiled by OpenCode at load time; gui/: the desktop part for OpenCode up to 2.5, one
-    # prebuilt bundle; rune/: the desktop part for OpenCode 2.6 and later, a plugin folder.
-    for folder in (dist, source / "tui", source / "gui", source / "rune"):
+    # tui/: the terminal UI part, compiled by OpenCode at load time; rune/: the native desktop part (OpenCode 2.6+).
+    for folder in (dist, source / "tui", source / "rune"):
         for path in sorted(folder.rglob("*")) if folder.is_dir() else ():
             if path.is_file():
                 files[path.relative_to(source).as_posix()] = path.read_bytes()
@@ -324,6 +318,12 @@ def plan_install(
 ) -> InstallPlan:
     """Compute every change without writing anything. ``glow`` is glow's absolute path, recorded for the panel."""
 
+    version = opencode_version()
+    if version is not None and version < RUNE_MINIMUM:
+        raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE,
+                         f"OpenCode {version[0]}.{version[1]} is too old for this Dridh.",
+                         details=(f"found {version[0]}.{version[1]}", "needed 2.6 or later"),
+                         recovery=f"{TOO_OLD}: npm install -g @opencode/cli@latest, or https://opencode.ai")
     desired = desired_files(layout, plugin_source, agent_source, glow)
     manifest = _load_manifest(layout)
     managed: dict[str, str] = dict(manifest.get("files", {})) if manifest else {}

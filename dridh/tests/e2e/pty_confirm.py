@@ -21,12 +21,16 @@ class ConfirmResult:
     prompted: bool
 
 
-def run_with_typed_confirmation(argv: list[str], *, timeout: float = 30.0, answer: str | None = None) -> ConfirmResult:
-    """Run ``argv`` in a pty, wait for the 'Type exactly:' prompt, and type the expected confirmation."""
+def run_with_typed_confirmation(argv: list[str], *, timeout: float = 30.0, answer: str | None = None,
+                                env: dict[str, str] | None = None) -> ConfirmResult:
+    """Run ``argv`` in a pty, wait for Dridh's one ``[y/N]`` question, and answer it (``answer``, default y). ``env``
+    replaces the environment (for example a stand-in ``gh`` first on PATH)."""
 
     pid, descriptor = pty.fork()
     if pid == 0:
-        os.execv(argv[0], argv)
+        if env is None:
+            os.execv(argv[0], argv)
+        os.execve(argv[0], argv, env)
     collected = b""
     prompted = False
     deadline = time.monotonic() + timeout
@@ -42,10 +46,10 @@ def run_with_typed_confirmation(argv: list[str], *, timeout: float = 30.0, answe
                 break
             collected += chunk
             text = collected.decode(errors="replace")
-            match = re.search(r"Type exactly: (.+)\r?\n", text)
+            match = re.search(r"Proceed\? \[(y/N|N/y)\]", text)
             if match and not prompted:
                 prompted = True
-                expected = match.group(1).strip()
+                expected = "y" if match.group(1) == "y/N" else "n"
                 typed = answer if answer is not None else expected
                 os.write(descriptor, (typed + "\n").encode())
     try:

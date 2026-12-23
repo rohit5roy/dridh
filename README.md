@@ -25,7 +25,7 @@ Dridh keeps project knowledge in validated documents and a local database outsid
 
 ## Install
 
-You need **OpenCode 2.2.5 or later** (`npm install -g @opencode/cli@latest`) on Linux or macOS. Then:
+You need **OpenCode 2.6 or later** (`npm install -g @opencode/cli@latest`) on Linux or macOS. Then:
 
 ```bash
 curl -fsSL https://github.com/rohit5roy/dridh/releases/latest/download/install.sh | bash
@@ -254,7 +254,7 @@ Commands print readable text in a terminal and JSON when piped; add `--json` to 
 
 ## Troubleshooting
 
-- **`dridh doctor` fails on OpenCode**: install or upgrade OpenCode to 2.2.5 or later and make sure `opencode` is on PATH.
+- **`dridh doctor` fails on OpenCode**: install or upgrade OpenCode to 2.6 or later and make sure `opencode` is on PATH.
 - **An automatic update failed or waits**: `dridh update status` says why; the install output is in `dridh/update.log` in the OpenCode configuration. Run `dridh update` to try again.
 - **"modified" managed files**: you or another tool edited a Dridh file in the OpenCode configuration; run `dridh upgrade --force` (originals are backed up first).
 - **The model stops with a free-tier limit**: start a new session (`dridh start`); Dridh continues from its own saved state.

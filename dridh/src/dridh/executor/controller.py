@@ -84,7 +84,7 @@ class ExecutionController:
         feature = status["feature"]
         if feature["stage"] != "EXECUTION" or feature["status"] != "ACTIVE":
             raise DridhError(ErrorCode.INVALID_TRANSITION, f"Feature '{feature['slug']}' is at {feature['stage']} ({feature['status']}), not an active EXECUTION stage.",
-                             recovery="Approve the plan (`dridh planner approve`) and run `dridh feature sync`.")
+                             recovery="Approve the plan on its form in the chat, then run `dridh feature sync`.")
         if status["stale"]:
             raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, f"The feature is stale: {status['stale']['reason']}")
         session_id = status["sessions"]["planner_session_id"]
@@ -446,7 +446,7 @@ class ExecutionController:
             self._set_run(run_id, "PAUSED", "Stories are awaiting human review before their dependents can start.", "executor")
         elif self.delivery is not None and any(s["status"] == "NOT_STARTED" and s["dependencies"] and all(
                 d["status"] == "COMPLETED" for d in stories if d["story_id"] in s["dependencies"]) for s in stories):
-            self._set_run(run_id, "PAUSED", "Completed stories await delivery (`dridh deliver run`) before their dependents can start.", "executor")
+            self._set_run(run_id, "PAUSED", "Completed stories await delivery (/dridh-actions: Deliver) before their dependents can start.", "executor")
         else:
             self._set_run(run_id, "PAUSED", "No story can start.", "executor")
         return self.status(run_id)

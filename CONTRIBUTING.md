@@ -10,7 +10,7 @@ comment). You keep the copyright in your work.
 
 ## Set up
 
-Requirements: Python 3.13 with [uv](https://docs.astral.sh/uv/), Node.js 24 with npm, Git, and OpenCode 2.2.5 or later.
+Requirements: Python 3.13 with [uv](https://docs.astral.sh/uv/), Node.js 24 with npm, Git, and OpenCode 2.6 or later.
 
 ```bash
 git clone https://github.com/rohit5roy/dridh && cd dridh/dridh
@@ -28,7 +28,7 @@ DRIDH_OPENCODE_BIN="$(command -v opencode)" uv run pytest -m "not live and not d
 ```
 
 Every pull request runs the same checks in CI (`.github/workflows/ci.yml`), in stages: security and lint first, then
-the tests and the packaged wheel, then the Docker full-system E2E (with real OpenCode terminal UI screenshots) and the desktop app E2E (the real OpenCode desktop app on a virtual screen: review, approve with the typed confirmation, document tree; screenshots in the `desktop-e2e-evidence` artifact). Run the desktop one locally with `python3 dridh/tests/desktop/desktop_smoke.py --app <extracted AppImage> --dridh <dridh> --out <dir>` (needs Xvfb, xdotool and ImageMagick). The `CI gate` job must pass before merging.
+the tests and the packaged wheel, then the Docker full-system E2E (with real OpenCode terminal UI screenshots) and the desktop app E2E (the real OpenCode desktop app on a virtual screen: review, approve with the confirmation, document tree; screenshots in the `desktop-e2e-evidence` artifact). Run the desktop one locally with `python3 dridh/tests/desktop/desktop_smoke.py --app <extracted AppImage> --dridh <dridh> --out <dir>` (needs Xvfb, xdotool and ImageMagick). The `CI gate` job must pass before merging.
 
 To run the suite in Docker locally (same toolchain and commands as CI), see
 [docs/LOCAL-DOCKER-TESTING.md](docs/LOCAL-DOCKER-TESTING.md): `./scripts/test-local.sh full` for the
@@ -38,7 +38,7 @@ mandatory checks, plus the E2E, SearXNG and opt-in live-evaluation commands.
 
 The design notes for the bridge, the plugin, the agent runner and recovery are indexed in [docs/README.md](docs/README.md). Update them in the same change when you alter the behaviour they describe.
 
-- Approvals stay human-only and typed in a terminal; never add a bridge operation or agent tool that approves.
+- Approvals stay human-only and answered in a terminal; never add a bridge operation or agent tool that approves.
 - Every behaviour change comes with a test; a bug fix comes with a test that fails without it.
 - The version is set only in `dridh/src/dridh/__init__.py`, and releases move it forward (see below).
 

@@ -10,7 +10,7 @@ checked and composed by Dridh.
 * Dridh then composes the report deterministically, in the shape of its kind of research: the answer first, what to
   do, key numbers, the kind's own parts (with tables and Mermaid charts built only from recorded data), the requested
   deliverables, what could not be confirmed, and the question as asked. The same synthesis always gives the same file.
-* The decision binds both: the typed confirmation names the dossier and the report hash (dossier.py).
+* The decision binds both: the confirmation names the dossier and the report hash (dossier.py).
 """
 
 from __future__ import annotations
@@ -126,15 +126,126 @@ def deliverable_id(dossier: dict[str, Any], given: Any) -> str | None:
     return None
 
 
-def context(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
+PAGE_CHARS = 30_000  # what one tool answer carries whole: the report agent reads a long dossier in pages of this size
+
+
+def _json_size(value: Any) -> int:
+    return len(json.dumps(value, sort_keys=True, ensure_ascii=False))
+
+
+def _split(value: Any, limit: int) -> list[Any]:
+    """Pieces of `value`, each at most `limit` characters as JSON, that put back together are `value`: a list is cut between
+    its items, a dict between its keys; one item or value that is still too long is cut in its own parts (a long text is
+    cut into chunks marked `[part i of n]`, in order)."""
+    if _json_size(value) <= limit:
+        return [value]
+    if isinstance(value, list):
+        pieces: list[Any] = []
+        group: list[Any] = []
+        for item in value:
+            if _json_size(item) > limit:
+                if group:
+                    pieces.append(group)
+                    group = []
+                pieces.extend([part] for part in _split(item, limit - 2))
+                continue
+            if group and _json_size([*group, item]) > limit:
+                pieces.append(group)
+                group = []
+            group.append(item)
+        if group:
+            pieces.append(group)
+        return pieces
+    if isinstance(value, dict):
+        pieces = []
+        group_d: dict[str, Any] = {}
+        for key, item in value.items():
+            if _json_size({key: item}) > limit:
+                anchor = {k: v for k, v in value.items() if (k == "id" or k.endswith("_id")) and k != key}  # who the part belongs to
+                if group_d and set(group_d) - set(anchor):  # keys that are only the anchor ride with every part instead
+                    pieces.append(group_d)
+                group_d = {}
+                room = limit - len(json.dumps(key)) - len(json.dumps(anchor)) - 4
+                pieces.extend({**anchor, key: part} for part in _split(item, room))
+                continue
+            if group_d and _json_size({**group_d, key: item}) > limit:
+                pieces.append(group_d)
+                group_d = {}
+            group_d[key] = item
+        if group_d:
+            pieces.append(group_d)
+        return pieces
+    text = str(value)
+    size = max(limit - 40, 1000)
+    chunks = [text[i:i + size] for i in range(0, len(text), size)]
+    return [f"[part {n} of {len(chunks)}] {chunk}" for n, chunk in enumerate(chunks, start=1)]
+
+
+def pages(dossier: dict[str, Any]) -> list[dict[str, Any]]:
+    """The dossier in pages for `research.report.context`: each page's content is at most PAGE_CHARS, small keys are packed
+    together, and each page says what it holds. Nothing is left out, and in order the pages are the dossier."""
+    out: list[dict[str, Any]] = []
+    packed: dict[str, Any] = {}
+
+    def flush() -> None:
+        nonlocal packed
+        if packed:
+            out.append({"what": "the dossier's " + ", ".join(packed), "content": packed})
+            packed = {}
+
+    for key, value in dossier.items():
+        if _json_size({key: value}) <= PAGE_CHARS:
+            if packed and _json_size({**packed, key: value}) > PAGE_CHARS:
+                flush()
+            packed[key] = value
+            continue
+        flush()
+        parts = _split(value, PAGE_CHARS - len(json.dumps(key)) - 4)
+        for n, part in enumerate(parts, start=1):
+            what = f"{key}, part {n} of {len(parts)}"
+            if isinstance(part, list) and part and isinstance(part[0], dict):
+                ids = [str(item.get(next((k for k in item if k.endswith("_id") or k == "id"), ""), "")) for item in part]
+                if ids and all(ids):
+                    what = f"{key} {ids[0]} to {ids[-1]} ({n} of {len(parts)})"
+            out.append({"what": what, "content": {key: part}})
+    flush()
+    return out
+
+
+def _check_reportable(connection: sqlite3.Connection, session_id: str) -> str:
+    """The session's state, when a report can be read or written for it; otherwise a refusal that names the next step."""
+    from dridh.research import sessions
+
+    state = sessions.get(connection, session_id)["state"]
+    if state in ("IN_REVIEW", "APPROVED"):
+        return state
+    nxt = {"OPEN": "the Researcher is still working: wait for it to generate the dossier (research.generate), then the report is written",
+           "BRIEFING": "the plan is not agreed yet: the person answers the plan form in their chat first",
+           "PAUSED": "research is paused: the person raises the limit or resumes it from the decision form in their chat",
+           "REJECTED": "the dossier was rejected: a new dossier revision is generated first, then reviewed",
+           "CHANGES_REQUESTED": "changes were requested: generate a new dossier revision first",
+           "CLOSED": "the session is closed: no report is written for it"}.get(state, "the dossier must be in review or approved")
+    raise _error(f"A report is written for a dossier in review or approved, and {session_id} is {state}.", nxt,
+                 code=ErrorCode.INVALID_TRANSITION, recovery=f"Next step: {nxt}.")
+
+
+def context(connection: sqlite3.Connection, session_id: str, page: int | None = None) -> dict[str, Any]:
     """``research.report.context``: everything the report agent may use, and nothing else: the dossier JSON of the latest
     revision, the parts its kind of research needs, and the rules Dridh checks. The short parts come first and the
     dossier last: a client that shortens a long tool answer keeps what the writer must follow."""
     from dridh.research import coverage
     from dridh.research import structure as structures
 
+    state = _check_reportable(connection, session_id)
     row = _dossier_row(connection, session_id)
     dossier = json.loads(row["dossier_json"])
+    paged = pages(dossier)
+    if page is not None:
+        if not isinstance(page, int) or not 1 <= page <= len(paged):
+            raise _error(f"There is no page {page}: the dossier has {len(paged)} pages.", code=ErrorCode.VALIDATION_FAILED,
+                         recovery=f"Ask for a page from 1 to {len(paged)} (research.report.context {{session_id, page}}).")
+        return {"session_id": session_id, "dossier_revision": row["revision"], "page": page, "pages": len(paged),
+                "what": paged[page - 1]["what"], "content": paged[page - 1]["content"]}
     mode = dossier["session"]["mode"]
     snapshot = dossier.get("structure") or structures.snapshot(connection, session_id)
     optional = OPTIONAL_PARTS.get(mode, set())
@@ -190,7 +301,11 @@ def context(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
             "coverage": [{"question": "Q2", "state": "partial | unanswered | blocked", "missing": "for partial: what is not answered",
                           "why": "for unanswered or blocked: why"}],
         },
-        "dossier": dossier,
+        "dossier_state": {"session": state, "dossier_status": row["status"] if "status" in row.keys() else state, "revision": row["revision"],
+                          "report": (latest(connection, session_id, row["revision"]) or {}).get("path")},
+        "pages": len(paged),
+        "dossier_toc": [{"page": n, "what": item["what"], "chars": _json_size(item["content"])} for n, item in enumerate(paged, start=1)],
+        "next": f"Read every page of the dossier with research.report.context {{session_id, page}}, from 1 to {len(paged)}, then write.",
     }
 
 
@@ -1033,8 +1148,7 @@ def write(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
     from dridh.research import dossier as dossiers
     from dridh.research import sessions, structure
 
-    if sessions.get(connection, session_id)["state"] != "IN_REVIEW":
-        raise _error("A report is written for a dossier in review.", session_id, code=ErrorCode.INVALID_TRANSITION)
+    _check_reportable(connection, session_id)  # a dossier in review, or approved: a report may follow a decision too
     revision = synthesis.get("dossier_revision")
     row = _dossier_row(connection, session_id)
     if revision != row["revision"]:

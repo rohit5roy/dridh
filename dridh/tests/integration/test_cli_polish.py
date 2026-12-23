@@ -13,7 +13,7 @@ import pytest
 from dridh.cli.render import render, render_error
 
 FAKE_OPENCODE = """#!/bin/sh
-if [ "$1" = "--version" ]; then echo "opencode v2.2.5"; exit 0; fi
+if [ "$1" = "--version" ]; then echo "opencode v2.6.4"; exit 0; fi
 printf '%s\\n' "$OPENCODE_CONFIG_CONTENT" > "$DRIDH_FAKE_LOG"
 exit 0
 """

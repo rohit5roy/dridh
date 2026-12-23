@@ -90,12 +90,13 @@ def test_jev_missing_a_key_says_which_variable_and_offers_it(tmp_path: Path, mon
     monkeypatch.delenv("OPENCODE_PROVIDER_CREDENTIAL", raising=False)
     items = _items(info)
     assert items["jev"]["state"] == "attention"
-    assert "needs a key" in items["jev"]["reason"] and "dridh jev key opencode" in items["jev"]["reason"]
+    assert "needs a key" in items["jev"]["reason"] and "key screen" in items["jev"]["reason"]
     assert items["jev"]["action"] == {"label": "Set the key", "command": ["jev", "key", "opencode"]}
 
 
 def test_a_new_workspace_with_no_feature_has_the_status_row_too(tmp_path: Path) -> None:
     """Setup is a state the row must be in: the original screenshots were exactly this, before any feature."""
+    from dridh.approvals import decisions
     from dridh.coordinator.lifecycle import FeatureLifecycle
 
     info, _root = _project(tmp_path)
@@ -104,9 +105,13 @@ def test_a_new_workspace_with_no_feature_has_the_status_row_too(tmp_path: Path) 
     assert [item["id"] for item in state["status"]["items"]] == ["jev", "search", "browse", "docker", "workspace"]
     assert state["status"]["summary"]
 
+    assert state["person"] == {"name": ""}
+    decisions.remember("Rohit Roy")  # remembered once, in the person's own settings
+    assert workspace_state(info)["person"] == {"name": "Rohit Roy"}  # still the setup state
     FeatureLifecycle(info).create_feature("Add farewell", actor="test")
     after = workspace_state(info)
     assert after["feature"] is not None
+    assert after["person"] == {"name": "Rohit Roy"}
     assert [item["id"] for item in after["status"]["items"]] == ["jev", "search", "browse", "docker", "workspace"]
 
 

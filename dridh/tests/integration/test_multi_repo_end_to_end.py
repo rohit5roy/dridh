@@ -45,12 +45,12 @@ def test_two_repositories_from_design_to_merge(delivered):
     assert {item["pr"] for item in result["stories"].values() if item["repository"] == "notifications"} == {1, 2}  # each repository's own #1
 
     refused = run_with_typed_confirmation([*DRIDH, "deliver", "merge", result["run_id"], "--project", str(project)], answer="MERGE nope", timeout=120)
-    assert refused.exit_code != 0 and "did not match. Nothing was changed" in refused.output
+    assert refused.exit_code != 0 and "was not understood. Nothing was changed" in refused.output
     assert fixture.merged(project)["merges"] == []
 
     merged = run_with_typed_confirmation([*DRIDH, "deliver", "merge", result["run_id"], "--project", str(project)], timeout=600)
     assert merged.exit_code == 0, merged.output[-2000:]
-    assert f"Type exactly: {result['phrase']}" in merged.output and "notifications #1" in merged.output
+    assert "Proceed? [y/N]" in merged.output and "notifications #1" in merged.output
     state = fixture.merged(project)
     heads = [(item["repo"].split("/")[1], item["head"]) for item in state["merges"]]
     assert [repo for repo, _ in heads[:-1]] == order and heads[-1] == ("orders", "dridh/documents/order-intake")  # documents last

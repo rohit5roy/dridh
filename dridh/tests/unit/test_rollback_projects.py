@@ -276,7 +276,7 @@ def test_a_failed_reinstall_keeps_the_projects_protected_until_the_next_run(tmp_
     (info,) = upgraded(tmp_path, base)
     failing = Fake({updates.release_url("v0.13.0", "install.sh"): b"#!/bin/bash\n"}, installs="0.13.0", install_exit=1)
     result = updates.rollback(base, failing.runtime())
-    assert result["action"] == "failed" and "run `dridh update rollback` again" in result["next"]
+    assert result["action"] == "failed" and "roll back from /dridh-actions (Dridh updates) again" in result["next"]
     assert rollback_marker(info.root).exists()
     assert updates.rollback(base, reinstall().runtime())["action"] == "rolled_back"
     assert not rollback_marker(info.root).exists()

@@ -15,7 +15,7 @@ export const EXECUTION_EVENTS = ["session.execution.started", "session.execution
   "session.execution.interrupted"] as const
 /** A model step's end, with the tokens and cost OpenCode reports for it: Dridh counts them against the research budget. */
 export const USAGE_EVENTS = ["session.step.ended"] as const
-export const MIN_SUPPORTED_OPENCODE = "2.2.5"
+export const MIN_SUPPORTED_OPENCODE = "2.6.0"
 
 export type Forward = {
   sessionID: string

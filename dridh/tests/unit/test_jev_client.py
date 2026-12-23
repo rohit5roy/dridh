@@ -175,7 +175,7 @@ def test_forbidden_provider_error_has_redacted_diagnostic(stub: Stub) -> None:
     stub.mode = "forbidden"
     outcome = client_for(stub).evaluate("state", QUESTIONS, fallback)
     assert outcome.status is JevStatus.KEY_REFUSED  # 401/403 is its own status: the key (or its lack) is the cause
-    assert "refused" in outcome.detail and "dridh jev key" in outcome.detail
+    assert "refused" in outcome.detail and "key screen" in outcome.detail
     assert "not authorised" in outcome.detail
     assert API_KEY not in outcome.detail
     assert outcome.attempts == 1 and len(stub.requests) == 1

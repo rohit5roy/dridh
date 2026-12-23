@@ -95,6 +95,6 @@ def delivery_readiness(workspace: WorkspaceInfo) -> dict[str, Any]:
             blockers.append(f"{flow} ({story}) is not proven by a passing test named for it; add one, or record the flow in the ledger.")
     if awaiting:
         blockers.append(f"{len(awaiting)} ledger entr{'y' if len(awaiting) == 1 else 'ies'} await a human decision: "
-                        + ", ".join(f"`dridh ledger approve {ldg} --reviewer <name>`" for ldg in awaiting[:5]))
+                        + ", ".join(awaiting[:5]) + " (each waits for you in the chat)")
     return {"ready": not blockers, "blockers": blockers, "awaiting_approval": awaiting, "flows": outcome,
             "superseded": sorted(superseded)}

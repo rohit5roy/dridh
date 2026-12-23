@@ -1,7 +1,7 @@
 """A status action the backend offers is one every panel can run: no button that does nothing on one surface.
 
 The backend's commands are collected from what ``status_view`` and ``workspace_problem_view`` can really emit; each is then given to
-the three panels' own routers (the 2.6 plugin's and the Electron plugin's, run with node; the terminal panel's by its source)."""
+the two panels' own routers (the native panel's, run with node; the terminal panel's by its source)."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def test_too_new_offers_manual_steps_not_a_button(tmp_path: Path) -> None:
     with mock.patch.object(repair, "diagnose", return_value={"verdict": "too_new", "why": "A newer Dridh wrote this workspace."}):
         item = ui_state.workspace_problem_view(tmp_path)["status"]["items"][0]
     assert item["action"] is None
-    assert "`dridh update`" in item["reason"] and "reopen OpenCode" in item["reason"]
+    assert "/dridh-actions" in item["reason"] and "reopen OpenCode" in item["reason"]
 
 
 def test_no_verdict_offers_a_command_no_panel_runs(tmp_path: Path) -> None:
@@ -52,16 +52,14 @@ def test_every_emitted_command_is_routed_by_the_2_6_and_electron_panels(tmp_path
     emitted += [json.loads(m) for m in literals if m.startswith('["') and "(" not in m]
     assert {tuple(c[:2]) for c in emitted} >= {("jev", "setup"), ("jev", "key"), ("jev", "check"), ("searxng", "first-run")}, emitted
     script = (
-        "const m=require(process.argv[1]);const e=import(process.argv[2]);"
-        "e.then((x)=>{const c=JSON.parse(process.argv[3]);"
-        "console.log(JSON.stringify(c.map((a)=>[m.statusAction(a).kind,x.statusAction(a).kind])))})"
+        "const m=require(process.argv[1]);const c=JSON.parse(process.argv[2]);"
+        "console.log(JSON.stringify(c.map((a)=>m.statusAction(a).kind)))"
     )
-    done = subprocess.run(
-        [NODE, "-e", script, str(PLUGIN / "rune" / "model.js"), str(PLUGIN / "gui" / "src" / "status-actions.ts"), json.dumps(emitted)], capture_output=True, text=True, check=False
-    )
+    done = subprocess.run([NODE, "-e", script, str(PLUGIN / "rune" / "model.js"), json.dumps(emitted)],
+                          capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
-    for command, (rune, electron) in zip(emitted, json.loads(done.stdout), strict=True):
-        assert rune != "none" and electron != "none", f"{command}: 2.6 plugin {rune}, Electron plugin {electron}"
+    for command, kind in zip(emitted, json.loads(done.stdout), strict=True):
+        assert kind != "none", f"{command}: the native panel does not route it"
 
 
 def test_the_terminal_panel_handles_every_command_family() -> None:

@@ -32,7 +32,6 @@ from dridh.config.dridh_yaml import (
     CONFIG_FILENAME,
     DridhConfig,
     JevProviderConfig,
-    UserConfig,
     decision_path,
     load_config,
     load_user_config,
@@ -228,7 +227,7 @@ class ProviderSpec:
         if self.key_requirement == "optional" and self.preset == "opencode":
             return "no key needed for this model"
         names = BUILTIN_KEY_ENVS if self.builtin else ((self.key_env,) if self.key_env else ())
-        return ("no key found; set it with `dridh jev key " + self.name + "`" + (f" or the variable {names[0]}" if names else ""))
+        return ("no key found; set it on OpenCode's key screen (Integrations, then “Dridh: Jev evaluator”)" + (f" or the variable {names[0]}" if names else ""))
 
     @property
     def kind_label(self) -> str:
@@ -280,7 +279,7 @@ def tracked_by_git(path: Path) -> bool:
 
 
 LITERAL_IN_GIT = ("A key itself is not used from dridh.yaml while Git tracks that file, so it is never committed. "
-                  "Move it to {user} with `dridh jev key {name}`, or write it as {{env:NAME}}.")
+                  "Move it to {user} on OpenCode's key screen (Integrations, then “Dridh: Jev evaluator”), or write it as {{env:NAME}}.")
 
 
 def preset_list() -> list[dict[str, Any]]:
@@ -522,7 +521,7 @@ def probe(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None, timeo
         return {"ok": False, "status": "KEY_REFUSED", "latency_ms": 0, "detail": spec.refused, **spec.public()}
     if key == "missing":
         return {"ok": False, "status": "KEY_MISSING", "latency_ms": 0,
-                "detail": f"{spec.model} needs a key and none was found ({spec.key_hint()}). Save one with `dridh jev key {spec.name}`, "
+                "detail": f"{spec.model} needs a key and none was found ({spec.key_hint()}). Save one on OpenCode's key screen (Integrations, then “Dridh: Jev evaluator”), "
                           "use the panel's Set key…, or choose a free model, which needs none.",
                 **spec.public()}
     if spec.kind == "auto":  # a decision model is tried first; a chat model only when the decision API does not answer
@@ -566,7 +565,7 @@ def _save(workspace: WorkspaceInfo, providers: list[JevProviderConfig]) -> None:
     if literal and tracked_by_git(path):
         raise DridhError(ErrorCode.CONFIGURATION_ERROR, "A key itself cannot be saved in dridh.yaml while Git tracks it.",
                          details=(f"providers: {', '.join(literal)}",),
-                         recovery=f"Save the key in {user_config_path()} with `dridh jev key <name>`, or use {{env:NAME}}.")
+                         recovery=f"Save the key in {user_config_path()} on OpenCode's key screen (Integrations, then “Dridh: Jev evaluator”), or use {{env:NAME}}.")
     data = load_config(path).model_dump()
     data["jev"]["providers"] = [provider.model_dump() for provider in providers]
     try:
@@ -605,27 +604,43 @@ def select(workspace: WorkspaceInfo, name: str, *, model: str | None = None) -> 
     if chosen is None:
         raise DridhError(ErrorCode.VALIDATION_FAILED, f"'{name}' is not a configured Jev provider.",
                          details=(f"configured: {', '.join(p.name for p in current) or 'none'}",),
-                         recovery="Add it first with `dridh jev setup` or from the panel's Settings.")
+                         recovery="Add it first with “The evaluator (Jev)” in /dridh-actions or from the panel's Settings.")
     if model is not None:
         chosen = JevProviderConfig.model_validate({**chosen.model_dump(), "model": model})
     _save(workspace, [chosen] + [p for p in current if p.name != name])
     return specs(workspace)
 
 
-def set_key(name: str, reference: str) -> Path:
+def set_key(name: str, reference: str, *, from_opencode: bool = False) -> Path:
     """Save a provider's key in the person's own file (readable only by them), by provider name. ``reference`` is the
-    key itself, {env:NAME} or {file:path}. Returns the file's path; the key is never returned or printed."""
+    key itself, {env:NAME} or {file:path}. ``from_opencode`` marks a key handed over from OpenCode's key screen, so that
+    disconnecting it there removes this copy too. Returns the file's path; the key is never returned or printed."""
     JevProviderConfig.model_validate({"name": name, "kind": "systemone", "base_url": "https://example.invalid", "model": "m",
                                       "api_key": reference})
     current = load_user_config()
     keys = {**current.jev.keys, name: reference.strip()}
-    return save_user_config(UserConfig.model_validate({"jev": {**current.jev.model_dump(), "keys": keys}}))
+    marked = sorted({*current.jev.from_opencode, name} if from_opencode else set(current.jev.from_opencode) - {name})
+    # Update in place: rebuilding the config from one section would drop the others (the remembered name).
+    return save_user_config(current.model_copy(update={"jev": current.jev.model_copy(update={"keys": keys, "from_opencode": marked})}))
 
 
 def clear_key(name: str) -> Path:
     current = load_user_config()
     keys = {k: v for k, v in current.jev.keys.items() if k != name}
-    return save_user_config(UserConfig.model_validate({"jev": {**current.jev.model_dump(), "keys": keys}}))
+    marked = [k for k in current.jev.from_opencode if k != name]
+    return save_user_config(current.model_copy(update={"jev": current.jev.model_copy(update={"keys": keys, "from_opencode": marked})}))
+
+
+def clear_opencode_keys() -> list[str]:
+    """Remove every saved key that came from OpenCode's key screen (it was disconnected there). Keys the person saved
+    themselves stay. Returns the provider names cleared."""
+    current = load_user_config()
+    names = [name for name in current.jev.from_opencode if name in current.jev.keys]
+    for name in names:
+        clear_key(name)
+    if current.jev.from_opencode and not names:  # stale marks with no key: tidy them
+        save_user_config(current.model_copy(update={"jev": current.jev.model_copy(update={"from_opencode": []})}))
+    return names
 
 
 def remove(workspace: WorkspaceInfo, name: str) -> list[ProviderSpec]:

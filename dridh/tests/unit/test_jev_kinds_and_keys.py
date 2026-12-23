@@ -216,7 +216,7 @@ def test_a_key_itself_is_refused_in_a_file_git_tracks(chat: Provider, workspace)
     spec = providers.specs(workspace)[0]
     assert spec.key_status() == "refused" and spec.api_key() is None
     result = providers.probe(spec)
-    assert result["status"] == "KEY_REFUSED" and "dridh jev key gw" in result["detail"] and chat.requests == []
+    assert result["status"] == "KEY_REFUSED" and "key screen" in result["detail"] and chat.requests == []
     with pytest.raises(DridhError, match="cannot be saved in dridh.yaml while Git tracks it"):
         providers.upsert(workspace, JevProviderConfig(name="other", kind="openai_compatible", base_url=f"{chat.url}/v1", model="c",
                                                       api_key=KEY), first=False)
@@ -255,7 +255,7 @@ def test_the_builtin_systemone_reads_opencodes_own_key_name_and_says_when_none_i
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DRIDH_JEV_MODEL", "jev-1.13")  # a model that needs a key (the free one needs none)
     missing = providers.probe(providers.builtin_spec())
-    assert missing["status"] == "KEY_MISSING" and "dridh jev key opencode" in missing["detail"] and "address" not in missing["detail"]
+    assert missing["status"] == "KEY_MISSING" and "key screen" in missing["detail"] and "address" not in missing["detail"]
     monkeypatch.delenv("DRIDH_JEV_MODEL")
     monkeypatch.setenv("OPENCODE_API_KEY", KEY)
     spec = providers.builtin_spec()

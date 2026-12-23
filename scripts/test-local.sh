@@ -13,7 +13,6 @@
 #   ./scripts/test-local.sh plugin          # plugin build + TypeScript tests, like CI
 #   ./scripts/test-local.sh wheel           # clean-room wheel install + bridge smoke, like CI
 #   ./scripts/test-local.sh e2e             # full-system Docker E2E from the host
-#   ./scripts/test-local.sh compat 2.2.5    # CI's opencode-compat job for one exact older OpenCode
 #   ./scripts/test-local.sh desktop         # CI's desktop-e2e job, natively (the arm64 app on Apple silicon)
 #
 # Everything runs in containers for this machine's architecture (arm64 or amd64); DRIDH_TEST_ARCH=amd64|arm64 overrides.
@@ -246,43 +245,6 @@ reuse older results as proof for a newer request set or revision.
 EOF
 }
 
-cmd_compat() {
-  # CI's opencode-compat job for one exact older OpenCode release (2.2.5, 2.2.6):
-  # the tests that run OpenCode itself, then the two terminal-panel journeys.
-  local version="${1:?usage: test-local.sh compat <opencode version, e.g. 2.2.5>}"
-  mkdir -p "$ROOT/.local-evidence"
-  compose run --rm --no-deps -e CLI="$version" test bash -lc '
-    set -euo pipefail
-    T=/tmp/compat; E=/repo/.local-evidence/compat-$CLI; rm -rf "$E"; mkdir -p "$T/opencode-old" "$E"
-    (cd "$T/opencode-old" && npm init -y >/dev/null && npm install --no-audit --no-fund --save-exact "@opencode/cli@$CLI" >/dev/null)
-    test "$($T/opencode-old/node_modules/.bin/opencode --version)" = "opencode v$CLI"
-    uv sync --frozen >/dev/null 2>&1
-    (cd opencode/plugins/dridh-bridge && npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null)
-    uv run --no-sync python scripts/build_assets.py >/dev/null
-    DRIDH_SKIP_ASSET_BUILD=1 uv build --wheel --out-dir "$T/dist" >/dev/null 2>&1
-    python3 -m venv "$T/venv" && "$T/venv/bin/python" -m pip install --quiet "$T"/dist/dridh-*.whl
-    DRIDH_OPENCODE_BIN="$T/opencode-old/node_modules/.bin/opencode" uv run --no-sync pytest -m "not live and not docker" -q -rs \
-      tests/contract/test_orchestration_bridge_contract.py tests/integration/test_opencode_config.py \
-      tests/integration/test_doctor.py tests/integration/test_cli_polish.py tests/integration/test_research_routing.py
-    cd /repo
-    uv run --no-project --with pillow==13.0.0 python dridh/tests/e2e/tui_smoke.py \
-      --opencode "$T/opencode-old/node_modules/.bin/opencode" --dridh "$T/venv/bin/dridh" --out "$E/first-run" --first-run-only
-    python3 dridh/tests/e2e/tui_smoke_contract.py "$E/first-run" --first-run-only --summary "$E/summary.md"
-    py="$T/venv/bin/python"
-    "$py" dridh/tests/e2e/multi_repo_fixture.py prepare "$T/work/orders" >/dev/null
-    "$py" dridh/tests/e2e/multi_repo_fixture.py deliver "$T/work/orders" > "$T/delivered.json"
-    phrase=$("$py" -c "import json,sys; print(json.load(open(sys.argv[1]))[\"phrase\"])" "$T/delivered.json")
-    uv run --no-project --with pillow==13.0.0 python dridh/tests/e2e/tui_smoke.py \
-      --opencode "$T/opencode-old/node_modules/.bin/opencode" --dridh "$T/venv/bin/dridh" \
-      --out "$E/merge" --multi-project "$T/work/orders" --merge-phrase "$phrase" --multi-only
-    python3 dridh/tests/e2e/tui_smoke_contract.py "$E/merge" --multi-only --summary "$E/summary.md"
-    "$py" dridh/tests/e2e/multi_repo_fixture.py merged "$T/work/orders" \
-      | "$py" -c "import json,sys; m=json.load(sys.stdin)[\"merges\"]; assert len(m)==11 and m[-1][\"head\"]==\"dridh/documents/order-intake\", m; print(\"merged in order:\", len(m))"
-    python3 .github/scripts/scan_secrets.py --paths "$E"
-    echo "compat $CLI passed; evidence in .local-evidence/compat-$CLI"
-  '
-}
-
 # The newest OpenCode desktop app (AppImage, digest-verified like CI, cached per release tag) and the wheel in a
 # clean venv, then $1 run inside the desktop container (the host's architecture) with $app and /tmp/venv/bin/dridh set.
 # GitHub's API allows 60 anonymous requests an hour, which a day of local runs uses up (curl: 403). Signed in with the
@@ -419,7 +381,6 @@ case "$command" in
   plugin) cmd_plugin ;;
   wheel) cmd_wheel ;;
   e2e) cmd_e2e ;;
-  compat) cmd_compat "$@" ;;
   desktop) cmd_desktop "$@" ;;
   desktop-capture) cmd_desktop_capture "$@" ;;
   site-media) cmd_site_media ;;

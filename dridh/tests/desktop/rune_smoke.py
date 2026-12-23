@@ -5,8 +5,9 @@ The same path a person takes: `dridh install` writes the plugin into a throwaway
 runner credential reaches the app; the only thing sent to a model is the single word "hello", to open a session, and
 nothing from Dridh); the app starts on a virtual screen (Xvfb, Vulkan software rendering); it asks once whether to enable the "Dridh" package plugin and the test presses Enable; a session opens; the
 side panel's launcher lists Dridh; and the Dridh panel is read back with OCR: the status row, the next step, the evaluator.
-The evaluator dialog and the key dialog are opened and closed (a key is never typed). Exit code 0 only when every check
-passed.
+The evaluator dialog is opened and closed. The panel asks for no decision and no key itself: Set key points to OpenCode's
+own key screen, and Approve says the approval waits in the chat (a form, one click), with nothing recorded from the panel;
+once the approval is recorded as the chat records it, the panel shows it. Exit code 0 only when every check passed.
 
 Usage: rune_smoke.py --app DIR --dridh PATH --out DIR [--record]
   --app    the extracted AppImage (the folder holding usr/bin/opencode)
@@ -39,11 +40,24 @@ class Failed(Exception):
     pass
 
 
+def display_of(read_end: int, xvfb: subprocess.Popen) -> str:
+    """The display number Xvfb chose (it writes it to the -displayfd pipe once it accepts connections)."""
+    import select
+
+    ready, _, _ = select.select([read_end], [], [], 30)
+    number = os.read(read_end, 32).decode().strip() if ready else ""
+    os.close(read_end)
+    if not number.isdigit():
+        raise Failed(f"the virtual screen did not start (Xvfb {'exited' if xvfb.poll() is not None else 'gave no display'})")
+    return f":{number}"
+
+
 def run(args: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(args, capture_output=True, text=True, check=False, **kwargs)  # noqa: S603
 
 
 def main() -> int:
+    global DISPLAY  # chosen by Xvfb at start (-displayfd)
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", required=True)
     parser.add_argument("--dridh", required=True)
@@ -120,8 +134,12 @@ def main() -> int:
         return " ".join(read.split())
 
     def word_at(word: str, left_of: int = WIDTH) -> tuple[int, int]:
-        """Where a word is on screen (the lowest match), read back with OCR on the enlarged screen; the screen is read
-        twice, as it is and inverted, because dark text on a light button only reads inverted."""
+        """Where a word is on screen (the lowest match)."""
+        return max(words_at(word, left_of), key=lambda point: point[1])
+
+    def words_at(word: str, left_of: int = WIDTH) -> list[tuple[int, int]]:
+        """Every place a word is on screen, read back with OCR on the enlarged screen; the screen is read twice, as it is
+        and inverted, because dark text on a light button only reads inverted."""
         found = []
         for invert in ([], ["-negate"]):
             shot = out / ".ocr.png"
@@ -139,7 +157,17 @@ def main() -> int:
                         found.append(point)
         if not found:
             raise Failed(f"{word!r} is not on screen")
-        return max(found, key=lambda point: point[1])
+        return found
+
+    def notice(phrases: tuple[str, ...], seconds: float = 10) -> str:
+        """A toast's words (bottom right, light text on dark): read whole and cropped-inverted until one phrase shows."""
+        deadline, seen = time.time() + seconds, ""
+        while time.time() < deadline:
+            seen = f"{text()} {dialog_text('560x260+840+620')}"
+            if any(p.lower() in seen.lower() for p in phrases):
+                return seen
+            time.sleep(1)
+        return seen
 
     def wait_for(phrases: tuple[str, ...], seconds: float) -> str:
         deadline, seen = time.time() + seconds, ""
@@ -165,8 +193,22 @@ def main() -> int:
         if not step_ok or shipped != "./rune/plugin.toml":
             raise Failed(f"install: the 2.6 desktop plugin was not shipped ({shipped})")
 
-        xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-ac"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # noqa: S603
-        time.sleep(2)
+        # A display of its own: Xvfb picks a free number and says which (-displayfd), so a leftover server or lock on a fixed
+        # number can never answer for it. Before the app starts, this server must be alive and must answer a client.
+        read_end, write_end = os.pipe()
+        xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(write_end), "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-ac", "-nolisten", "tcp"],  # noqa: S603
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(write_end,))
+        os.close(write_end)
+        DISPLAY = display_of(read_end, xvfb)
+        env["DISPLAY"] = DISPLAY
+        for _ in range(30):
+            if xvfb.poll() is not None:
+                raise Failed(f"the virtual screen exited at start (code {xvfb.returncode})")
+            if run(["xdotool", "getdisplaygeometry"], env=env).returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            raise Failed(f"the virtual screen {DISPLAY} did not answer within 30 s")
         if args.record and shutil.which("ffmpeg"):
             recorder = subprocess.Popen(
                 [
@@ -188,8 +230,14 @@ def main() -> int:
                 ],
                 stdin=subprocess.PIPE,
             )
-        log = (out / "app.log").open("w")
+        # One start: the screen answered above, so an app that cannot connect is a real failure, shown with its log.
+        log = (out / "app.log").open("a")
         app_process = subprocess.Popen([str(app / "usr/bin/opencode")], env=env, stdout=log, stderr=subprocess.STDOUT, cwd=home)  # noqa: S603
+        for _ in range(10):
+            time.sleep(1)
+            if app_process.poll() is not None:
+                tail = (out / "app.log").read_text(errors="replace")[-1500:]
+                raise Failed(f"the app exited at start (code {app_process.returncode}) on {DISPLAY}: {tail}")
 
         seen = wait_for(("opencode",), 60)
         step("01-app-started", "opencode" in seen.lower() or "ask anything" in seen.lower(), "the native app is on screen")
@@ -267,12 +315,27 @@ def main() -> int:
         )
         run(["xdotool", "key", "Escape"], env=env)
         time.sleep(1)
-        click(word_at("Set"), 3)
-        keydialog = dialog_text("480x340+460+300")
-        step("07-key-dialog", "key for" in keydialog.lower(), "Set key opens a password-style prompt; nothing is typed")
-        run(["xdotool", "key", "Escape"], env=env)
-        time.sleep(1)
-        step("08-closed-again", "Choose evaluator" in text(), "closing the dialogs leaves the panel as it was")
+        click(word_at("Set"), 1)
+        said = notice(("Integrations", "key screen"))
+        step("07-key-on-opencodes-screen", ("integrations" in said.lower() or "key screen" in said.lower())
+             and "key for" not in dialog_text("480x340+460+300").lower(),
+             "Set key opens no prompt: it points to OpenCode's own key screen (Integrations, then Dridh: Jev evaluator)")
+        time.sleep(6)  # the toast goes
+        # The panel redraws after the dialog closes: waited for, not assumed, and read with the robust OCR helper
+        # (normal and inverted, sparse mode) rather than one page-layout pass that misses the small button text.
+        back = False
+        for _ in range(60):
+            for landmark in ("Workspace", "Status"):  # a bright status row, or the section heading (dim grey: OCR misses it at times)
+                try:
+                    word_at(landmark, left_of=700)
+                    back = True
+                    break
+                except Failed:
+                    continue
+            if back:
+                break
+            time.sleep(1)
+        step("08-closed-again", back, "closing the dialogs leaves the panel as it was")
 
         # --- approvals: the technical design, from the panel, with a typed confirmation -------------------------------------
         def design() -> dict:
@@ -284,72 +347,44 @@ def main() -> int:
                 run([str(dridh), "reviews", "checklist", review["id"], item["item"], "--checked", "--json", "--project", str(project)], env=env)
         ticked = design()["review"]
         step("09-checklist-complete", ticked["ticked"] == ticked["total"] == 10, f"{ticked['ticked']} of {ticked['total']} ticked")
-        challenge = run(
-            [
-                python,
-                "-c",
-                "import sys; from pathlib import Path; from dridh.workspace.layout import open_workspace;"
-                "from dridh.designer.service import DesignerService; s=DesignerService(open_workspace(Path(sys.argv[1])));"
-                "print(s.approval_challenge(sys.argv[2])['confirmation'])",
-                str(project),
-                design()["session_id"],
-            ],
-            env=env,
-        ).stdout.strip()
-        if not challenge:
-            raise Failed("could not read the confirmation phrase Dridh expects")
 
-        def start_approval(label: str) -> None:
-            time.sleep(4)  # the panel redraws after the ticks
-            for _ in range(3):  # a toast or a slow redraw can swallow a click; OCR of a dark dialog misses now and then
-                row = word_at("technical", left_of=700)  # not the one in a toast
-                click((row[0] + 160, row[1]), 3)  # the light Approve… button on the design's row: OCR cannot read it
-                if "approve" in dialog_text("480x340+460+300").lower():
-                    break
-            else:
-                raise Failed(f"{label}: the approve dialog did not open")
-            run(["xdotool", "key", "ctrl+a"], env=env)
-            run(["xdotool", "type", "--delay", "30", REVIEWER], env=env)
-            time.sleep(1)
-            run(["xdotool", "key", "Return"], env=env)
-            time.sleep(6)
+        # The panel's Approve: no dialog and no typed answer. The approval waits in the chat (a form, one click), so the panel
+        # says so and records nothing itself.
+        time.sleep(4)  # the panel redraws after the ticks
+        said = ""
+        for _ in range(3):  # a toast or a slow redraw can swallow a click
+            row = word_at("technical", left_of=700)
+            click((row[0] + 160, row[1]), 1)  # the Approve button on the design's row: OCR cannot read the light button
+            said = notice(("your chat", "form in"))
+            if "chat" in said.lower():
+                break
+        step("10-approval-in-the-chat", "chat" in said.lower() and "approve the technical" not in dialog_text("480x420+460+250").lower(),
+             "Approve opens no dialog: it says the approval waits in the chat")
+        step("11-nothing-recorded-from-the-panel", design()["status"] != "APPROVED" and design()["review"].get("approved_by") is None,
+             "pressing Approve in the panel recorded nothing")
 
-        # 1) cancelled at the confirmation: nothing is recorded
-        start_approval("10-approve-cancel")
-        asked = dialog_text("480x420+460+250")
-        step(
-            "10-confirmation-asked",
-            any(w in asked.lower() for w in ("type exactly", "to confirm", "approve the technical", "sha-256")),
-            "Dridh's own phrase is shown for the person to type",
-        )
-        run(["xdotool", "key", "Escape"], env=env)
-        time.sleep(5)
-        step("11-cancel-records-nothing", design()["status"] != "APPROVED" and design()["review"].get("approved_by") is None, "cancelling the confirmation approved nothing")
+        # The approval as the chat's form records it: the same command, with its one confirmation answered (tests/e2e covers
+        # the form itself against a real OpenCode server). The panel then shows the design approved.
+        sys.path.insert(0, str(repo / "tests" / "e2e"))
+        from pty_confirm import run_with_typed_confirmation
 
-        # 2) a wrong phrase is refused by Dridh
-        start_approval("12-approve-wrong")
-        run(["xdotool", "type", "--delay", "30", "approve it"], env=env)
-        run(["xdotool", "key", "Return"], env=env)
-        time.sleep(6)
-        said = text()
-        step(
-            "12-wrong-phrase-refused",
-            design()["status"] != "APPROVED" and '{"ok"' not in said,
-            "a wrong phrase approved nothing, and the refusal is shown as a message, not as raw JSON",
-        )
-
-        # 3) the exact phrase approves, under the reviewer's name
-        start_approval("13-approve")
-        run(["xdotool", "type", "--delay", "30", challenge], env=env)
-        time.sleep(1)
-        run(["xdotool", "key", "Return"], env=env)
-        time.sleep(8)
+        approve = [str(dridh), *design()["approve"], "--reviewer", REVIEWER, "--project", str(project)]
+        recorded = run_with_typed_confirmation(approve, timeout=120, env=env)
         done = design()
-        step(
-            "13-approved",
-            done["status"] == "APPROVED" and done["review"].get("approved_by") == REVIEWER,
-            f"status {done['status']}, approved by {done['review'].get('approved_by')}",
-        )
+        step("12-approved-as-the-chat-records-it", recorded.exit_code == 0 and done["status"] == "APPROVED" and done["review"].get("approved_by") == REVIEWER,
+             f"status {done['status']}, approved by {done['review'].get('approved_by')}")
+        # "approved" on the technical design's own row (the use cases above it are approved already)
+        on_row = False
+        for _ in range(30):
+            try:
+                row_y = word_at("technical", left_of=700)[1]
+                on_row = any(abs(y - row_y) <= 10 for _, y in words_at("approved", left_of=700))
+            except Failed:
+                on_row = False
+            if on_row:
+                break
+            time.sleep(1)
+        step("13-panel-shows-approved", on_row, "the panel redraws with the technical design approved, on its own row")
         code = 0
     except Failed as failure:
         print(f"FAILED: {failure}", file=sys.stderr)

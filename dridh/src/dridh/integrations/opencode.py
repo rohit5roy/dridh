@@ -30,7 +30,7 @@ from dridh.workspace.paths import validate_workspace_root
 # The newest OpenCode version this Dridh release was verified on, recorded in the automation qualification fingerprint.
 # CI itself always tests the newest release (.github/scripts/opencode-cli resolves it when a job runs); move this when a
 # release is cut. tests/integration/test_automation_runtime.py keeps it at or above the supported minimum.
-PINNED_OPENCODE_VERSION = "2.4.4"
+PINNED_OPENCODE_VERSION = "2.6.7"  # what CI ran when this was last moved (OpenCode 2.6 or later is supported)
 
 _SESSION_ID = re.compile(r"^ses_[A-Za-z0-9_-]{8,}$")
 _QUOTA_MARKERS = (

@@ -7,7 +7,7 @@ evidence is gathered.
 * Nothing that gathers or records evidence runs until the person agrees: ``require_open`` refuses it while the session
   is ``BRIEFING`` (sessions.py). The person agrees, asks for changes (with a note the Researcher reads) or cancels, in
   either panel or with ``dridh research agree|change|cancel``. Agreeing is one action, recorded with who and when; it is
-  not a typed confirmation, because it decides nothing irreversible.
+  not a confirmation, because it decides nothing irreversible.
 * During the research the brief can change: the person asks (``change`` while open) or the Researcher proposes one at
   a checkpoint. Each change is a new revision, shown in both panels; the research continues.
 * Each revision also becomes the plan revision the rest of research uses, so findings name a brief question by its ID.
@@ -99,7 +99,13 @@ def check(brief: dict[str, Any]) -> dict[str, Any]:
     budget = brief.get("budget") or {}
     if not isinstance(budget, dict) or not all(isinstance(v, int | float) and v > 0 for v in budget.values()):
         raise _error("The brief's expected budget gives positive numbers (for example {\"max_duration_minutes\": 30}).")
+    stored_comparison: dict[str, Any] = {}
+    if brief.get("comparison") is not None:  # the options, criteria and suggested weights, proposed with the brief
+        from dridh.research import comparison as comparison_module
+
+        stored_comparison = {"comparison": comparison_module._check_definition(brief["comparison"], require_build=False)}
     return {
+        **stored_comparison,
         "title": title, "restated": restated, "questions": questions,
         "scope": {"in": _strings(scope.get("in"), "scope.in"), "out": _strings(scope.get("out"), "scope.out")},
         "sources": sources,
@@ -146,6 +152,10 @@ def record(connection: sqlite3.Connection, workspace: Any, session_id: str, brie
         raise _error("The brief can change only before or during the research.", f"{session_id} is {row['state']}",
                      code=ErrorCode.INVALID_TRANSITION)
     stored = check(brief)
+    if stored.get("comparison"):  # a build-versus-buy brief compares building in house too
+        from dridh.research import comparison as comparison_module
+
+        comparison_module._check_definition(stored["comparison"], require_build=row["mode"] == "build_vs_buy")
     revision = connection.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM research_brief WHERE session_id=?",
                                   (session_id,)).fetchone()[0]
     body = canonical_json(stored)
@@ -157,7 +167,8 @@ def record(connection: sqlite3.Connection, workspace: Any, session_id: str, brie
     sessions.record_plan(connection, session_id, {
         **carried, "questions": [q["text"] for q in stored["questions"]], "question_ids": [q["id"] for q in stored["questions"]],
         "method": stored["method"], "scope": stored["scope"], "sources": stored["sources"],
-        "deliverables": stored["deliverables"], "title": stored["title"], "brief_revision": revision}, actor)
+        "deliverables": stored["deliverables"], "title": stored["title"], "brief_revision": revision,
+        **({"comparison": stored["comparison"]} if stored.get("comparison") else {})}, actor)
     sessions._event(connection, session_id, "brief", actor, detail={"revision": revision, "sha256": digest})
     append_ledger(connection, "RESEARCH_BRIEF_RECORDED", actor, {"session_id": session_id, "revision": revision, "sha256": digest})
     result = {"session_id": session_id, "revision": revision, "sha256": digest, "questions": stored["questions"],
@@ -213,6 +224,8 @@ def decide(connection: sqlite3.Connection, session_id: str, decision: str, *, ac
                         source, utc_now()))
     append_ledger(connection, "RESEARCH_BRIEF_" + decision, actor,
                   {"session_id": session_id, "revision": brief["revision"], "sha256": brief["sha256"], "source": source})
+    if decision == "AGREED":
+        confirm_proposed_comparison(connection, session_id, actor)  # one decision: the brief and the comparison proposed with it
     if decision == "AGREED" and row["state"] == "BRIEFING":
         connection.execute("UPDATE research_session SET state='OPEN', updated_at=? WHERE id=?", (utc_now(), session_id))
         sessions._event(connection, session_id, "brief_agreed", actor, from_state="BRIEFING", to_state="OPEN",
@@ -222,6 +235,55 @@ def decide(connection: sqlite3.Connection, session_id: str, decision: str, *, ac
     else:
         sessions._event(connection, session_id, "brief_changes_asked", actor, detail={"revision": brief["revision"], "note": note})
     return sessions.status(connection, session_id)
+
+
+def confirm_proposed_comparison(connection: sqlite3.Connection, session_id: str, actor: str) -> bool:
+    """Agreeing a brief that proposes a comparison also confirms that comparison (its options, criteria and weights, as shown
+    with the brief), so the person decides once. The confirmation is bound to the plan revision and the comparison's hash,
+    and records who agreed: the person, or ``dridh:auto`` when the project set ``research.brief: auto``. A comparison
+    defined later, apart from a brief, still needs its own confirmation."""
+    from dridh.research import comparison, sessions
+
+    plan = sessions.current_plan(connection, session_id) or {}
+    if not plan.get("comparison") or not current(connection, session_id) or not (current(connection, session_id) or {}).get("comparison"):
+        return False
+    if comparison.confirmation(connection, session_id) is not None:
+        return False
+    digest = comparison.comparison_hash(plan["comparison"])
+    connection.execute("INSERT INTO research_confirmation (session_id, plan_revision, comparison_sha256, confirmed_by, confirmed_at) "
+                       "VALUES (?, ?, ?, ?, ?)", (session_id, plan["revision"], digest, actor, utc_now()))
+    append_ledger(connection, "RESEARCH_COMPARISON_CONFIRMED", actor,
+                  {"session_id": session_id, "plan_revision": plan["revision"], "comparison_sha256": digest, "with": "the brief"})
+    return True
+
+
+def equal_weights(comparison: dict[str, Any]) -> dict[str, str]:
+    """100 shared equally between the criteria, to the cent, summing to exactly 100."""
+    from decimal import Decimal
+
+    ids = [c["id"] for c in comparison["criteria"]]
+    share = (Decimal(100) / len(ids)).quantize(Decimal("0.01"))
+    weights = {i: share for i in ids}
+    weights[ids[-1]] += Decimal(100) - sum(weights.values())
+    return {i: format(w.normalize(), "f") for i, w in weights.items()}
+
+
+def agree_with_equal_weights(connection: sqlite3.Connection, session_id: str, *, actor: str, source: str,
+                             expected_revision: int | None = None) -> dict[str, Any]:
+    """The person accepts the brief's comparison with the weights shared equally instead of the suggested ones: a new plan
+    revision carries them, and agreeing then confirms exactly that."""
+    from dridh.research import comparison, sessions
+
+    brief = current(connection, session_id)
+    if brief is None or not brief.get("comparison"):
+        raise _error("This brief proposes no comparison, so there are no weights to share.", session_id)
+    if expected_revision is not None and expected_revision != brief["revision"]:
+        raise _error("The brief changed since it was shown: read the new revision first.", code=ErrorCode.INVALID_TRANSITION)
+    equal = {**brief["comparison"], "weights": equal_weights(brief["comparison"])}
+    plan = sessions.current_plan(connection, session_id) or {}
+    base = {k: v for k, v in plan.items() if k not in ("revision", "plan_sha256")}
+    sessions.record_plan(connection, session_id, {**base, "comparison": comparison._check_definition(equal, require_build=False)}, actor)
+    return decide(connection, session_id, "AGREED", actor=actor, source=source, expected_revision=brief["revision"], note="equal weights")
 
 
 def checkpoint(connection: sqlite3.Connection, session_id: str, note: dict[str, Any], actor: str) -> dict[str, Any]:
@@ -306,6 +368,10 @@ def _brief_text(brief: dict[str, Any]) -> str:
         lines += ["", "Out of scope:", *listed(scope["out"], "", 6)]
     if brief.get("method"):
         lines += ["", f"How: {str(brief['method'])[:400]}"]
+    if brief.get("comparison"):
+        from dridh.research import comparison as comparison_module
+
+        lines += ["", "Comparison to confirm with it:", *comparison_module.summary_text(brief["comparison"]).split("\n")]
     if brief.get("budget"):
         lines += ["", "Expected limits: " + ", ".join(f"{key.replace('max_', '').replace('_', ' ')} {value}" for key, value in sorted(brief["budget"].items()))]
     return "\n".join(lines)

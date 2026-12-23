@@ -211,7 +211,7 @@ def test_a_breaking_release_waits_for_the_person_and_is_shown_in_health(base: Pa
     assert result["action"] == "waiting_for_you" and not fake.install_runs
     state, detail, fix = updates.health_check(base, NO_ENV)
     assert state == "warn" and "0.14.0 is out" in detail and "cannot open projects made with Dridh 0.13.0" in detail
-    assert "dridh update" in fix
+    assert "/dridh-actions" in fix
 
 
 def test_a_release_that_does_not_say_what_it_opens_is_treated_as_breaking(base: Path) -> None:

@@ -1923,7 +1923,7 @@ class PlannerService:
             raise DridhError(ErrorCode.INVALID_TRANSITION, "This plan is already approved.")
         review = payload.get("review")
         if not isinstance(review, dict):
-            raise DridhError(ErrorCode.INVALID_TRANSITION, "Open the plan review first.", recovery=f"Run `dridh planner review {session_id}`, tick the checklist, then approve.")
+            raise DridhError(ErrorCode.INVALID_TRANSITION, "Open the plan review first.", recovery="Open the review on its form in the chat (it waits for you), tick the checklist, then approve.")
         digest = self.plan_definition_digest(session_id)
         return {
             "session_id": session_id, "plan_digest": digest, "review_id": review["review_id"],
@@ -1949,7 +1949,7 @@ class PlannerService:
                 revision = DocumentRepository(connection, self.workspace.workspace_id).current_revision(central_path)
                 if revision is None or revision.id != payload["review"]["revision_id"]:
                     raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "The Central Plan changed since the review opened; open a new review.",
-                                     recovery=f"Run `dridh planner review {session_id}` again.")
+                                     recovery="Open a new review from its form in the chat.")
                 approval_id = ReviewRepository(connection, self.workspace.workspace_id).decide(
                     challenge["review_id"], decision="APPROVED", reviewer=reviewer,
                     reason=f"Approved the generated plan (definition digest {challenge['plan_digest'][:12]}).",

@@ -64,7 +64,9 @@ export const HOOK_OPERATIONS = ["hook.context", "hook.tool_call", "hook.session_
 export type BridgeOperation = (typeof HOOK_OPERATIONS)[number] | (typeof RESEARCH_OPERATIONS)[number] | (typeof RUNTIME_OPERATIONS)[number] | (typeof JEV_OPERATIONS)[number] | (typeof IDEATOR_OPERATIONS)[number] | (typeof DESIGNER_OPERATIONS)[number] | (typeof PLANNER_OPERATIONS)[number] | (typeof COORDINATOR_OPERATIONS)[number] | (typeof CODE_REACHER_OPERATIONS)[number] | (typeof WORKSPACE_OPERATIONS)[number]
 
 export interface BridgeCaller {
-  source: "plugin"
+  /** "plugin" everywhere a tool or hook calls; "plugin-form" only the server plugin's decision-form handler, which
+   *  Dridh accepts for approval.record (with a secret the tools never hold). */
+  source: "plugin" | "plugin-form"
   agent?: string
   session_id?: string
 }

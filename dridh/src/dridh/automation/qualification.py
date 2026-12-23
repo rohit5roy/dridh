@@ -117,7 +117,7 @@ def import_report(workspace: WorkspaceInfo, report: dict[str, Any], *, kind: str
 
 
 def sign_off(workspace: WorkspaceInfo, qualification_id: str, *, reviewer: str) -> dict[str, Any]:
-    """The human QUALIFICATION_SIGNOFF for one passing report (the CLI asks for the typed confirmation first)."""
+    """The human QUALIFICATION_SIGNOFF for one passing report (the CLI asks for the confirmation first)."""
     from dridh.approvals.human_approval import record_human_decision
 
     with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
@@ -151,4 +151,4 @@ def usable(workspace: WorkspaceInfo) -> tuple[bool, str]:
     if row:
         return True, f"{row['kind']} qualification {row['id'][:8]} matches this runtime."
     return False, ("No signed-off qualification matches this runtime (Dridh version, OpenCode, models, agent instructions, standards "
-                   "and policies). Run `dridh automation pilot`, then `dridh automation signoff <id>`.")
+                   "and policies). Run `dridh automation pilot`, then sign it off in the chat (it waits for you there).")

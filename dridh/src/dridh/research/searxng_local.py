@@ -213,8 +213,8 @@ def available(run: Runner = _run) -> tuple[bool, str]:
         return False, "Dridh's own SearXNG is turned off here (DRIDH_SEARXNG=off)"
     if docker_usable(run) or native_installed():
         return True, ""
-    return False, ("Dridh's own SearXNG needs Docker running, or a native install: start Docker, or run "
-                   "`dridh searxng install --native`.")
+    return False, ("Dridh's own SearXNG needs Docker running, or a native install: start Docker, or choose "
+                   "“Prepare it without Docker” in /dridh-actions.")
 
 
 # --- installing -----------------------------------------------------------------------------------------------------------
@@ -227,8 +227,8 @@ def install(*, native: bool = False, run: Runner = _run, fetch: Callable[[str], 
         if pulled.returncode != 0:
             raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "Docker could not fetch the SearXNG image.",
                              details=((pulled.stderr or pulled.stdout).strip()[-300:],),
-                             recovery="Check the network (or a registry mirror), then run `dridh searxng install` again; "
-                                      "`dridh searxng install --native` installs it without Docker.")
+                             recovery="Check the network (or a registry mirror), then choose “Prepare it (with Docker)” in /dridh-actions again; "
+                                      "“Prepare it without Docker” in /dridh-actions installs it without Docker.")
         _write_state({**_read_state(), "image": IMAGE})
         return {"how": "docker", "image": IMAGE, "detail": "The SearXNG image is ready; it starts with the first web search."}
     return install_native(run=run, fetch=fetch)
@@ -247,12 +247,12 @@ def install_native(*, run: Runner = _run, fetch: Callable[[str], bytes] | None =
     uv = _uv()
     if uv is None:
         raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "Installing SearXNG natively needs uv, which was not found.",
-                         recovery="Install uv (install.sh does), or start Docker and run `dridh searxng install`.")
+                         recovery="Install uv (install.sh does), or start Docker and choose “Prepare it (with Docker)” in /dridh-actions.")
     try:
         archive = (fetch or _download)(SOURCE_URL)
     except (urllib.error.URLError, OSError) as exc:
         raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, f"SearXNG's source could not be downloaded ({type(exc).__name__}).",
-                         recovery="Check the network, then run `dridh searxng install --native` again.") from None
+                         recovery="Check the network, then choose “Prepare it without Docker” in /dridh-actions again.") from None
     if hashlib.sha256(archive).hexdigest() != SOURCE_SHA256:
         raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "SearXNG's source did not match its pinned checksum; nothing was installed.",
                          recovery="Try again later; if it keeps failing, report it.")
@@ -270,7 +270,7 @@ def install_native(*, run: Runner = _run, fetch: Callable[[str], bytes] | None =
         if done.returncode != 0:
             raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "SearXNG's Python packages could not be installed.",
                              details=((done.stderr or done.stdout).strip()[-400:],),
-                             recovery="Check the network, then run `dridh searxng install --native` again.")
+                             recovery="Check the network, then choose “Prepare it without Docker” in /dridh-actions again.")
     _remove_older_native()
     return {"how": "native", "detail": "SearXNG is installed natively; it starts with the first web search."}
 
@@ -374,7 +374,7 @@ def ensure_running(*, run: Runner = _run, timeout: float = START_TIMEOUT_SECONDS
         time.sleep(1.0)
     raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, f"Dridh's SearXNG did not answer within {timeout:g} seconds.",
                      recovery=("Look at `docker logs dridh-searxng`" if how == "docker" else f"Look at {home() / 'searxng.log'}")
-                     + ", then try again; `dridh searxng stop` and a new search start it afresh.")
+                     + ", then try again; stopping it in /dridh-actions and a new search start it afresh.")
 
 
 def stop(run: Runner = _run) -> dict[str, Any]:
