@@ -748,7 +748,7 @@ def main() -> int:
         done = wait_until(lambda: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "card.job"], 120)
         text = server.form(actions_chat, done[0]["id"])["fields"][0].get("description", "") if done else ""
         written = yaml.safe_load((project / ".opencode" / "dridh" / "dridh.yaml").read_text(encoding="utf-8")) or {}
-        step("8c-setting-changed", "done." in text and "Token limit for a new session is now 9000000" in text
+        step("8c-setting-changed", "done." in text and "Token limit for a new session is now 9000000" in text and "(now " not in text
              and ((written.get("research") or {}).get("budget") or {}).get("max_total_tokens") == 9000000
              and (project / ".opencode" / "dridh" / "dridh.yaml.bak").is_file(),
              f"the card says {text[:90]!r}; the project's settings hold the new value, the previous file is kept as .bak", actions_chat)

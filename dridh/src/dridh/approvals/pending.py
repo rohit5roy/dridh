@@ -330,6 +330,16 @@ def current(info: WorkspaceInfo, kind: str, subject: str) -> dict[str, Any] | No
     return next((item for item in pending(info, offers=True)["decisions"] if item["kind"] == kind and item["subject"] == subject), None)
 
 
+def _job_title(title: str, label: str) -> str:
+    """The result card's title: the decision and the answer chosen, without the value it had (the card says the new one)."""
+    import re
+
+    label = re.sub(r" \(now [^)]*\)$", "", label)
+    if " · " not in label and len(label) > 1 and label[1].islower():
+        label = label[0].lower() + label[1:]
+    return f"{title}: {label}"
+
+
 def check_form_handler(payload: dict[str, Any], caller: Any) -> None:
     """Only the plugin's form handler records: its source, no agent, and its secret."""
     agent = getattr(caller, "agent", None)
@@ -404,7 +414,7 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
 
         label = next((item["label"] for item in now["answers"] if item["value"] == answer), answer)
         queued = jobs.queue(info, form_id=form_id, kind=kind, subject=subject, answer=answer, argv=argv, then=then,
-                            reviewer=reviewer, title=f"{now['title']}: {label[0].lower()}{label[1:]}")
+                            reviewer=reviewer, title=_job_title(now["title"], label))
         return {"recorded": True, "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **queued}
     if kind.startswith("document."):  # the services open their own transactions: apply first, then keep the form's id
         from dridh.approvals import documents as document_decisions
