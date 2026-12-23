@@ -5,7 +5,7 @@ All commits are authored as Rohit Roy, unsigned (you sign them at the end), with
 
 ## What a person can now do without a terminal
 
-Everything except the first install. Three ways in, the same in every OpenCode app (desktop, web, phone):
+Everything except the first install. Three ways in, the same in the terminal and the desktop app:
 
 - **It waits for you:** a form posts itself in the chat when Dridh needs a decision.
 - **You start it:** `/dridh-actions` lists what you can do right now. Pick one, its own form follows, then a "Done" card.
@@ -55,10 +55,10 @@ All against OpenCode 2.6.7, the newest release (`@opencode/cli` and `@opencode/p
 
 - Python suite: 2394 passed, 0 failed.
 - Plugin tests: 157 passed, built against `@opencode/plugin` 2.6.7.
-- Chat journey against a real OpenCode 2.6.7 server, here and in CI: 57 of 57 steps passed, including `/dridh-actions`, with phone screenshots (light and dark).
+- Chat journey against a real OpenCode 2.6.7 server, here and in CI: 57 of 57 steps passed, including `/dridh-actions`, with phone-size screenshots of the web app (light and dark).
 - CI on 1daac38: every check passes, including the Docker full-system E2E (`opencode v2.6.7`) and the desktop app E2E (newest release).
 
 ## Where it stands
 
-- CI's phone screenshots of `/dridh-actions` (light and dark) are in `docs/pr-evidence/phone-action*.png`.
+- CI's phone-size screenshots of `/dridh-actions` (OpenCode's web app at 390 px, light and dark; not the phone app itself) are in `docs/pr-evidence/phone-action*.png`.
 - The PR is still a draft. Nothing was merged, marked ready, or released.

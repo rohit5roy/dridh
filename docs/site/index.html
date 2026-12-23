@@ -252,20 +252,6 @@
     </div>
   </section>
 
-  <section class="spec" id="anywhere" data-stage="4">
-    <div class="wrap cols">
-      <h2 class="label">on every app</h2>
-      <div class="desk">
-        <p class="desk-lead">Everything you decide happens inside OpenCode: in the desktop app, in the terminal, or in the phone app. What waits for your approval comes to the chat with what you need to decide, and approving takes one click. <code>/dridh-actions</code> lists what else you can do right now, such as a run to start, pull requests to merge or a setting to change. Nothing asks you to open a terminal; installing Dridh is the only command.</p>
-        <div class="shots three">
-          <figure><a href="assets/img/phone-actions-menu.png"><img src="assets/img/phone-actions-menu.png" width="390" height="844" loading="lazy" alt="OpenCode's chat on a phone: the /dridh-actions list, with stopping or closing a research session, recording a domain's owner, web search, updates, changing a setting, the evaluator and repositories"></a><figcaption>What you can do now, from /dridh-actions.</figcaption></figure>
-          <figure><a href="assets/img/phone-dossier-choice.png"><img src="assets/img/phone-dossier-choice.png" width="390" height="844" loading="lazy" alt="A research dossier waiting for approval on a phone: its question, its answer, the readable report already written, its top findings, and approve, request changes or reject"></a><figcaption>A dossier waits for your approval, its report already written.</figcaption></figure>
-          <figure><a href="assets/img/phone-action-done.png"><img src="assets/img/phone-action-done.png" width="390" height="844" loading="lazy" alt="A card on a phone: the setting Token limit for a new session changed, and its new value"></a><figcaption>A setting changed by its plain name, and what it is now.</figcaption></figure>
-        </div>
-      </div>
-    </div>
-  </section>
-
   <section class="spec" id="desktop" data-stage="4">
     <div class="wrap cols">
       <h2 class="label">in the desktop app</h2>
@@ -322,9 +308,8 @@
         <details><summary>How do I know Dridh is ready?</summary><p>Ask for <code>/dridh-status</code> in the chat, open the panel, or run <code>dridh health</code>. It checks the workspace, model credentials, the evaluator, the code index, repositories and automation, and gives a fix for each problem. The panels also show whether Dridh is working or idle, and how far discovery has got. Nothing starts by itself: the Coordinator asks before it starts a feature.</p></details>
         <details><summary>How does Dridh update?</summary><p>By itself. Once a day, when OpenCode starts, Dridh checks for a newer stable release. One that opens the same projects installs on its own, while no Dridh work is running. One that could not open your current projects is not installed: Dridh tells you once, and you update when your work is done. From <code>/dridh-actions</code> you can also turn automatic updates off or on, or go back to the previous version.</p></details>
         <details><summary>What does the Researcher do?</summary><p>It answers a question with evidence before you decide: why something in your code behaves as it does, which option to choose, whether something is feasible, or what the market offers. Dridh captures the evidence itself, from your code and its Git history, or from the web through its own SearXNG, which it runs on your machine with no setup (or Brave, Tavily or Exa if you prefer). It can also read the MCP servers or the browser you name in the brief, through tools that only read. First you agree its brief, in the chat with one click. The Researcher is a read-only agent that analyses what Dridh captured; Dridh checks every quote against its source and every number with its own calculator, and scores comparisons itself. A separate Report Writer then writes the report, and Dridh refuses any sentence or number that the record does not support. Jev may advise, apart from it. Once the report is written, you approve, ask for changes or reject, and the findings you accept can feed a feature's use cases and design. Ask the Coordinator, or use <code>/dridh-research</code> or <i>Start research</i> in the desktop app.</p></details>
-        <details><summary>Can I use Dridh from my phone?</summary><p>Yes, in OpenCode's phone app. What waits for your approval comes to the chat with what you need to decide, and OpenCode notifies you; approving takes one tap. <code>/dridh-actions</code> lists what else you can do, and <code>/dridh-status</code>, <code>/dridh-research</code> and <code>/dridh-docs</code> show where things stand. The panels are not in the phone app yet.</p></details>
         <details><summary>Can I pause work and pick it up later?</summary><p>Yes. Pause a feature's execution run with <code>/dridh-run-pause</code>, the Pause button on the Execution card, or <code>/dridh-actions</code>: no new story starts, the agents at work stop within seconds, and their worktrees and commits are kept. Resume carries on where it stopped. Stop ends a run for good. Automation and research sessions pause and resume the same way.</p></details>
-        <details><summary>Which platforms are supported?</summary><p>Linux and macOS with OpenCode 2.6 or later. What waits for your approval and <code>/dridh-actions</code> work in every OpenCode app; the panels load in the terminal and the desktop app, not yet in the browser or phone app. Every change is tested on the newest OpenCode release. Windows is not supported. Dridh is pre-1.0.</p></details>
+        <details><summary>Which platforms are supported?</summary><p>Linux and macOS with OpenCode 2.6 or later, in the terminal and the desktop app. Every change is tested on the newest OpenCode release. Windows is not supported. Dridh is pre-1.0.</p></details>
       </div>
     </div>
   </section>

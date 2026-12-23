@@ -1,7 +1,7 @@
 # Everything in OpenCode: no step a person takes needs a terminal
 
 The goal is that no step a person takes in Dridh needs a terminal. A person answers in OpenCode, in whichever app they use:
-a form in the chat (the same on the desktop, the web and the phone), the native desktop panel, or the terminal panel, which stays
+a form in the chat (the same in the terminal and the desktop app), the native desktop panel, or the terminal panel, which stays
 inside OpenCode and never hands the screen to a shell. The one step before the plugin exists is the first install (`install.sh`).
 The `dridh` command line stays as an alternative for those who want it.
 
@@ -52,7 +52,7 @@ Dridh's copy too; a key the person saved themselves is never removed for them. A
 An action that does something (start a run, merge, complete a feature) is answered in a form Dridh posts, and recorded by the
 server plugin's form handler (with its secret; never an agent). It is then queued once (`approval_action_job`) and a runner
 process of its own runs the same command the command line has, with its "Proceed? [y/N]" already answered by the form. A long
-one (a run, a delivery) shows "Started", then a card with the result and a phone notification. The command it runs is read
+one (a run, a delivery) shows "Started", then a card with the result and a notification. The command it runs is read
 from Dridh's own decision, never from the reply; a value the form asks for (a story, a reason) is checked against the form's
 own choices and is always one argument, never an option.
 
