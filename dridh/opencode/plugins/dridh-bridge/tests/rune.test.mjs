@@ -1,4 +1,4 @@
-// The OpenCode 2.6 desktop plugin (rune/): its pure logic, its reader, and that its pty helper is the one the 2.5 plugin ships.
+// The OpenCode 2.6 desktop plugin (rune/): its pure logic, and its reader; a decision is a form in the chat and a key is set on OpenCode's key screen, never in the panel.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -7,7 +7,6 @@ import test from "node:test"
 const require = createRequire(import.meta.url)
 const model = require("../rune/model.js")
 const { createReader } = require("../rune/reader.js")
-const helper = require("../rune/helper.js")
 
 test("a bridge reply is the data, or Dridh's own error", () => {
   assert.deepEqual(model.parseResult('{"a":1}', "", false), { ok: true, data: { a: 1 } })
@@ -182,4 +181,16 @@ test("a refused key says so first, and the provider's JSON is a sentence or noth
   assert.equal(model.keySavedTitle({ ok: true }, "opencode"), "Key saved for opencode")
   assert.equal(model.keySavedTitle({ ok: false, status: "UNAVAILABLE", name: "x", base_url: "https://example.org" }, "x"), "Key saved, but x could not be reached")
   assert.equal(model.keySavedTitle({ ok: false, status: "WHATEVER" }, "x"), "Key saved, but the check failed")
+})
+
+test("the desktop panel asks for no decision and no key itself: it says where, as the terminal panel does", async () => {
+  const { readFileSync } = await import("node:fs")
+  const source = readFileSync(new URL("../rune/init.js", import.meta.url), "utf8")
+  assert.doesNotMatch(source, /decide\(|helper|secret: true|PromptAsync|"jev", "key"/)  // no typed confirmation, no key prompt
+  for (const call of ["approveDocument", "Continue", "Raise budget"]) assert.match(source, new RegExp(call))
+  assert.match(source, /if \(act\.kind === "workspace"\) return inChat\(/)
+  assert.match(source, /button\("Set key", ctxHandler\(\(\) => keyScreen\(p\.name\)\)\)/)
+  const { inOpenCodeRoute } = await import("../dist/in-opencode.js")
+  assert.equal(model.IN_CHAT, inOpenCodeRoute(["designer", "approve"]))  // the same words in both panels
+  assert.equal(model.KEY_SCREEN, inOpenCodeRoute(["jev", "key"]))
 })

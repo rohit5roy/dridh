@@ -729,22 +729,29 @@ def main() -> int:
         server.reply(actions_chat, menu[0]["id"], {"answer": [next(o["value"] for o in options if o["label"] == "Change a setting")]})
         setting = wait_until(lambda: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "settings.edit"
                                       and "followup" not in f["metadata"]], 60)
-        said = server.form(actions_chat, setting[0]["id"])["fields"][0].get("description", "") if setting else ""
-        step("8a-setting-form", bool(setting) and "never a setting" in said, "the action's own form follows; it says keys are never a setting", actions_chat)
-        server.reply(actions_chat, setting[0]["id"], {"answer": ["project"]})
+        first = server.form(actions_chat, setting[0]["id"])["fields"][0] if setting else {}
+        said, choices = first.get("description", ""), [o["label"] for o in first.get("options", [])]
+        budget = next((o["value"] for o in first.get("options", []) if o["value"] == "research.budget.max_total_tokens"), None)
+        step("8a-setting-form", bool(setting) and "never a setting" in said and budget is not None
+             and any(label.startswith("Research · Token limit for a new session (now ") for label in choices)
+             and not any(label.split(" (now")[0].count(".") for label in choices),
+             f"each setting is chosen by what it is for, with its value now ({len(choices)} choices, no dotted key)", actions_chat)
+        server.reply(actions_chat, setting[0]["id"], {"answer": [budget]})
         asked = followup(actions_chat, "settings", "input")
         fields = {field["key"]: field for field in (asked or {}).get("fields", [])}
-        offered = [option["value"] for option in fields.get("key", {}).get("options", [])]
-        step("8b-setting-values-asked", list(fields)[:2] == ["key", "value"] and "research.budget.max_total_tokens" in offered
-             and not any("jev.keys" in key or key.startswith("workspace.") for key in offered),
-             f"the follow-up asks {list(fields)}, from {len(offered)} settings (no key, no workspace identity)", actions_chat)
-        server.reply(actions_chat, asked["id"], {"key": ["research.budget.max_total_tokens"], "value": "9000000"})
+        value = fields.get("value", {})
+        step("8b-setting-values-asked", list(fields) == ["value", "scope"] and value.get("type") == "integer" and value.get("minimum") == 1000
+             and value.get("title") == "Token limit for a new session" and "pauses and asks you" in value.get("description", "")
+             and "Now: 4000000." in value.get("description", ""),
+             "the setting's own question: a whole number with its range, what it does, its value now, and for which projects", actions_chat)
+        server.reply(actions_chat, asked["id"], {"value": 9000000, "scope": ["project"]})
         done = wait_until(lambda: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "card.job"], 120)
         text = server.form(actions_chat, done[0]["id"])["fields"][0].get("description", "") if done else ""
         written = yaml.safe_load((project / ".opencode" / "dridh" / "dridh.yaml").read_text(encoding="utf-8")) or {}
-        step("8c-setting-changed", "done." in text and "research.budget.max_total_tokens is now 9000000" in text and ((written.get("research") or {}).get("budget") or {}).get("max_total_tokens") == 9000000
+        step("8c-setting-changed", "done." in text and "Token limit for a new session is now 9000000" in text
+             and ((written.get("research") or {}).get("budget") or {}).get("max_total_tokens") == 9000000
              and (project / ".opencode" / "dridh" / "dridh.yaml.bak").is_file(),
-             f"the card says {text[:80]!r}; the project's settings hold the new value, the previous file is kept as .bak", actions_chat)
+             f"the card says {text[:90]!r}; the project's settings hold the new value, the previous file is kept as .bak", actions_chat)
         if done:
             server.reply(actions_chat, done[0]["id"], {"answer": ["ok"]})
         code = 0

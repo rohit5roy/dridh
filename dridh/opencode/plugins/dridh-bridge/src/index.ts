@@ -814,8 +814,10 @@ export default Plugin.define({
           const failed = status.status === "FAILED"
           const why = failed ? `\n\n${String(status.result?.error?.message ?? "It did not finish.")}${status.result?.error?.recovery ? `\n\n${status.result.error.recovery}` : ""}` : ""
           // what changed, where the command says it plainly (a setting's new value)
-          const data = (status.result as { data?: { key?: string; to?: unknown } } | undefined)?.data
-          const changed = !failed && data?.key ? `\n\n${data.key} is now ${JSON.stringify(data.to)}.` : ""
+          const data = (status.result as { data?: { key?: string; name?: string; to?: unknown } } | undefined)?.data
+          const said = (value: unknown): string => value === true ? "On" : value === false ? "Off" : value === null || value === undefined || value === ""
+            ? "not set" : Array.isArray(value) ? (value.join(", ") || "none") : String(value)
+          const changed = !failed && data?.key ? `\n\n${data.name ?? data.key} is now ${said(data.to)}.` : ""
           await postCard(sessionID, failed ? "Not done" : "Done", `${status.title ?? decision.title}: ${failed ? "it did not finish." : "done."}${why}${changed}`, "card.job")
           if (long) {
             const id = `dridh:job:${job}`

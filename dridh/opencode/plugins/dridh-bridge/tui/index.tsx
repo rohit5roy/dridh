@@ -1489,15 +1489,17 @@ export default Plugin.define({
       const load = () => dridhJson(["config", "show"], root()).then((v: Json) => { setData(v); setProblem(undefined) })
         .catch((e) => setProblem((e as Error).message))
       void load()
-      useKeyboard((key) => { if (props.active() && key.name === "e") void onTerminal("Edit the settings", ["The file opens in your editor; Dridh validates it when you save and keeps the previous one as .bak."], ["config", "edit"]) })
+      useKeyboard((key) => { if (props.active() && key.name === "e") void onTerminal("Change a setting", [], ["config", "edit"]) })  // says: in the chat
       const grouped = createMemo(() => {
         const out = new Map<string, Json[]>()
         for (const value of data()?.values ?? []) {
-          const group = String(value.key).split(".")[0]
+          const group = String(value.area ?? String(value.key).split(".")[0])
           out.set(group, [...(out.get(group) ?? []), value])
         }
         return [...out.entries()]
       })
+      const shownSetting = (value: unknown): string => value === true ? "On" : value === false ? "Off" : value === null || value === undefined || value === ""
+        ? "not set" : Array.isArray(value) ? (value.join(", ") || "none") : String(value)
       const range = (v: Json) => [v.minimum !== undefined ? `>= ${v.minimum}` : "", v.maximum !== undefined ? `<= ${v.maximum}` : "", v.enum ? `one of ${v.enum.join(", ")}` : ""].filter(Boolean).join(" ")
       return (
         <box flexDirection="column" gap={1}>
@@ -1506,15 +1508,17 @@ export default Plugin.define({
             <box flexDirection="column">
               <text fg={c.heading}>{group[0]}</text>
               <For each={group[1]}>{(v: Json) => (
-                <text><span style={{ fg: c.text }}>{`  ${String(v.key).slice(group[0].length + 1).padEnd(28)}`}</span>
-                  <span style={{ fg: c.accent }}>{String(v.value).slice(0, 40).padEnd(42)}</span>
-                  <span style={{ fg: v.source === "project" ? c.ok : v.source === "user" ? c.warn : c.muted }}>{v.source.padEnd(9)}</span>
-                  <span style={{ fg: c.dim }}>{range(v)}</span></text>
+                <box flexDirection="column">
+                  <text><span style={{ fg: c.text }}>{`  ${String(v.name ?? v.key).slice(0, 40).padEnd(42)}`}</span>
+                    <span style={{ fg: c.accent }}>{shownSetting(v.value).slice(0, 34).padEnd(36)}</span>
+                    <span style={{ fg: v.source === "project" ? c.ok : v.source === "user" ? c.warn : c.muted }}>{v.source === "default" ? "default" : v.source === "user" ? "all your projects" : "this project"}</span></text>
+                  <Show when={v.purpose}><text fg={c.dim}>{`    ${v.purpose}`}</text></Show>
+                </box>
               )}</For>
             </box>
           )}</For>
           <text fg={c.muted}>{`Project file: ${data()?.project_file ?? "?"} · user file: ${data()?.user_file ?? "?"}`}</text>
-          <text fg={c.muted}>Read-only here: e edits the file on the terminal, and Dridh validates it on save.</text>
+          <text fg={c.muted}>Read-only here. To change one: /dridh-actions in the chat, then Change a setting (e says the same).</text>
         </box>
       )
     }

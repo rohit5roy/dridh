@@ -18,8 +18,7 @@ DOCS = ("RESEARCH-USE.md", "ENGINEERING-STANDARDS.md", "POST-APPROVAL-AUTOMATION
 
 def files() -> list[Path]:
     found = [*ROOT.glob("src/dridh/**/*.py"), *ROOT.glob("opencode/**/*.md"),
-             ROOT / "opencode" / "plugins" / "dridh-bridge" / "gui" / "src" / "confirm.py",
-             ROOT / "opencode" / "plugins" / "dridh-bridge" / "rune" / "helper.js"]
+             ROOT / "opencode" / "plugins" / "dridh-bridge" / "rune" / "init.js"]
     found += [ROOT.parent / "docs" / "architecture" / name for name in DOCS]
     found.append(ROOT.parent / "CONTRIBUTING.md")
     return [path for path in found if path.is_file() and "__pycache__" not in path.parts and "node_modules" not in path.parts]

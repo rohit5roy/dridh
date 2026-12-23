@@ -1,13 +1,14 @@
 // Dridh for OpenCode Desktop 2.6+ (Rune): the side panel, the research list and the palette commands.
-// Everything shown comes from `dridh ui state --json`; everything recorded is a `dridh ...` command. Decisions (approvals)
-// run through helper.js on a pseudo-terminal and only with the person's typed confirmation: the app never types it.
+// Everything shown comes from `dridh ui state --json`. A decision (an approval, a budget, a repair) is a form in the chat,
+// the same on every app, answered with one click and recorded by the server plugin; a key is set on OpenCode's own key
+// screen. The panel shows what waits and says where; it never asks for a decision or a key itself. What needs no decision
+// (pause, resume or stop a run, close a session) is a `dridh ...` command run from here.
 "use strict";
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const model = require("./model.js");
 const { createReader } = require("./reader.js");
-const helper = require("./helper.js");
 
 let BIN = "dridh";
 try { BIN = require("./dridh-bin.json").bin || "dridh"; } catch (_e) { /* not installed by `dridh install`: use PATH */ }
@@ -103,75 +104,16 @@ module.exports = plugin.defineWindow((ctx) => {
         return reply;
     }
 
-    /** A decision: Dridh asks for a typed phrase on a terminal; the person types it here and only the exact text goes back. */
-    async function decide(project, args, title, options) {
-        const child = Process.Spawn({ program: "python3", args: ["-I", "-c", helper.SOURCE, JSON.stringify([BIN, ...args, "--json", "--project", project])], cwd: project, keepStdin: true });
-        const events = [];
-        const waiting = [];
-        let buffer = "";
-        const deliver = (event) => (waiting.length ? waiting.shift()(event) : events.push(event));
-        child.Output.Connect((stream, text) => {
-            if (stream !== "stdout") return;
-            buffer += text;
-            let at;
-            while ((at = buffer.indexOf("\n")) >= 0) {
-                const event = model.parseHelperLine(buffer.slice(0, at));
-                buffer = buffer.slice(at + 1);
-                if (!event) continue;
-                if (event.event === "exit") {
-                    helperExit = event;
-                    if (hostExit) finish(helperExit);
-                    else finish(event);
-                    continue;
-                }
-                deliver(event);
-            }
-        });
-        // The host's Exited signal can arrive before the helper's own {"event":"exit",…} line (which has the output):
-        // the host's is used only if the helper's does not come within 2 s.
-        let hostExit = null;
-        let helperExit = null;
-        let exited = false;
-        let settle = null;
-        const finish = (event) => {
-            if (exited) return;
-            exited = true;
-            clearTimeout(settle);
-            deliver(event);
-        };
-        child.Exited.Connect((exit) => {
-            hostExit = { event: "exit", code: exit.code === undefined ? -1 : exit.code, stdout: "",
-                         tty: exit.error || "The confirmation helper stopped before Dridh answered." };
-            if (helperExit) finish(helperExit);
-            else settle = setTimeout(() => finish(hostExit), 2000);
-        });
-        const next = () => new Promise((resolve) => (events.length ? resolve(events.shift()) : waiting.push(resolve)));
-        let event = await next();
-        let cancelled = false;
-        if (event.event === "prompt") {
-            // A button's own answer is written directly (the click is the decision); otherwise the person answers
-            // the one question here. Dridh checks everything again.
-            const given = options && options.answer;
-            const typed = given !== undefined ? given : await ask({ title,
-                body: `${event.summary}\n\n${event.choices ? `Answer one: ${event.choices.join(" / ")}` : "Proceed?"}`,
-                placeholder: String(event.expected || "y"), confirmLabel: "Confirm", secret: Boolean(event.secret) });
-            cancelled = typed === null || typed === undefined;
-            child.Write(`${cancelled ? "" : typed}\n`, true);
-            event = await next();
-        }
-        if (event.event !== "exit") { child.Kill(); return { ok: false, error: { message: "Dridh asked for a second confirmation." } }; }
-        // Dridh's answer is on stdout; a refusal can come on the terminal instead, among its prompt text: look for the JSON there too.
-        const inTty = (event.tty || "").slice((event.tty || "").indexOf("{"), (event.tty || "").lastIndexOf("}") + 1);
-        let reply = model.parseResult(event.stdout, "", event.code !== 0);
-        if (!reply.ok && !reply.error.code && inTty) reply = model.parseResult(inTty, event.tty, true);
-        if (!reply.ok && !reply.error.code) {  // the real error line of the terminal, never the generic fallback
-            const line = model.firstErrorLine(event.tty);
-            reply = line ? { ok: false, error: { message: line } } : model.parseResult(event.stdout, event.tty, true);
-        }
-        if (!reply.ok && cancelled) return toast(`${title}: cancelled`, "Nothing was recorded.", "default"), Object.assign(reply, { cancelled: true });
-        if (!reply.ok) return refuse(`${title}: nothing was recorded`, reply.error), reply;
-        await readerFor(project).refresh();
-        return reply;
+    /** A decision waits in the chat as a form (one click, the same on the desktop, the web and the phone): the panel
+     *  says so, and records nothing itself. */
+    function inChat(title) {
+        toast(title, model.IN_CHAT, "default");
+        return Promise.resolve({ ok: false, routed: true, error: { message: model.IN_CHAT } });
+    }
+
+    /** A key is connected on OpenCode's own key screen; Dridh saves it from there and checks it. Never typed here. */
+    function keyScreen(provider) {
+        toast(`Key for ${provider}`, model.KEY_SCREEN, "default");
     }
 
     /** Prepare Dridh's SearXNG as an ordinary command: progress while it runs, then the CLI's own result or error. */
@@ -189,41 +131,9 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    /** A text prompt that says so, in the console and a toast, when it cannot open (a host that lacks it, a failure in it)
-     *  instead of leaving the person with nothing. A secret prompt is always asked with `secret: true` and never falls back
-     *  to a plain one: if it cannot open, nothing is typed, nothing is saved, and the toast says how to do it in a terminal. */
-    async function ask(spec) {
-        try {
-            return await Dialog.PromptAsync(spec);
-        } catch (error) {
-            const why = String((error && error.message) || error || "unknown error");
-            console.warn(`dridh: the "${spec.title}" prompt could not open: ${why}`);
-            toast("The prompt could not open", `${spec.title}: ${why}. Nothing was changed.${spec.secret ? " Save the key in a terminal instead: dridh jev key NAME." : ""}`, "error");
-            return undefined;
-        }
-    }
-
-    async function approveDocument(project, doc, noun) {
-        if (!doc || !Array.isArray(doc.approve)) return;
-        // The remembered name is the default, shown as "Deciding as <name> (change)": asked at most once.
-        const known = String(((readerFor(project).snapshot().state || {}).person || {}).name || "").trim();
-        const who = await ask({ title: known ? `Deciding as ${known} (change)` : `Approve the ${noun}`,
-            body: "Your approval is recorded under your name. Agents cannot approve; only you can, by answering its one question.",
-            value: known, placeholder: "Your name", confirmLabel: "Continue" });
-        if (!who || !who.trim()) return;
-        const reply = await decide(project, [...doc.approve, "--reviewer", who.trim()], `Approve the ${noun}`);
-        if (reply.ok) toast(`${noun[0].toUpperCase()}${noun.slice(1)} approved`, `Recorded by Dridh under ${who.trim()}.`, "success");
-    }
-
-    async function setKey(project, provider) {
-        const key = await ask({ title: `Key for ${provider}`, body: "Saved by Dridh on this computer. It is passed to Dridh's terminal command and never shown or logged.", confirmLabel: "Save key", secret: true });
-        if (!key) return;
-        const keyReply = await run(project, ["jev", "key", provider], { stdin: `${key}\n`, noProject: true });
-        if (!keyReply.ok) return refuse("The key was not saved", keyReply.error);
-        const check = await run(project, ["jev", "check", "--provider", provider]);
-        const result = check.ok ? model.pickCheck(check.data, provider) : { ok: false, status: "FAILED", detail: check.error.message };
-        toast(model.keySavedTitle(result, provider), model.keyToastBody(result), result.ok ? "success" : "warning");
-        await readerFor(project).refresh();
+    function approveDocument(project, doc, noun) {
+        if (!doc || !Array.isArray(doc.approve)) return undefined;
+        return inChat(`Approve the ${noun}`);
     }
 
     async function chooseEvaluator(project) {
@@ -243,7 +153,7 @@ module.exports = plugin.defineWindow((ctx) => {
         } else if (picked === "openrouter") {
             const added = await record(project, ["jev", "add", "--preset", "openrouter-decision", "--model", "perplexity/pplx-decider-v1.3:free", "--no-key-env"], "OpenRouter's decision model added");
             if (!added.ok) return;
-            return setKey(project, "openrouter-decision");
+            return keyScreen("openrouter-decision");
         } else {
             const used = await record(project, ["jev", "use", name], `Jev now uses ${name}`);
             if (!used.ok) return;
@@ -279,11 +189,11 @@ module.exports = plugin.defineWindow((ctx) => {
         for (const entry of model.statusEntries(status)) {
             const act = model.statusAction(entry.action && entry.action.command);
             const pressed = () => {
-                if (act.kind === "key") return setKey(project, act.provider);
+                if (act.kind === "key") return keyScreen(act.provider);
                 if (act.kind === "check") return run(project, ["jev", "check"]).then((r) => { const result = r.ok ? model.pickCheck(r.data) : undefined; toast(result ? `Check: ${model.checkWord(result)}` : "Check failed", result ? model.checkMessage(result) : r.error.message, result && result.ok ? "success" : "warning"); return readerFor(project).refresh(); });
                 if (act.kind === "setup") return chooseEvaluator(project);
                 if (act.kind === "searxng") return prepareSearch(project, act.command);
-                if (act.kind === "workspace") return decide(project, act.command, entry.action.label || "Fix it");
+                if (act.kind === "workspace") return inChat(entry.action.label || "Repair the workspace");
                 return undefined;
             };
             rows.push(ui.row({ gap: 8, align: "center", w: "full" }, [
@@ -334,7 +244,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 ui.text(d.noun, { size: 13, weight: "semibold" }),
                 muted(doc.stale ? "changed since approval" : String(doc.status || "").toLowerCase().replace(/_/g, " ")),
                 ...(doc.path ? [button("Open", ctxHandler(() => Workspace.OpenFile(Sessions.Routed() ? Sessions.Routed().id : "", doc.path)))] : []),
-                ...(!approved && Array.isArray(doc.approve) ? [button("Approve…", ctxHandler(() => approveDocument(project, doc, d.noun)), { variant: "primary" })] : []),
+                ...(!approved && Array.isArray(doc.approve) ? [button("Approve", ctxHandler(() => approveDocument(project, doc, d.noun)), { variant: "primary" })] : []),
             ]));
         }
         const runs = state.runs || [];
@@ -381,7 +291,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 nodes.push(ui.row({ gap: 8, align: "center", w: "full" }, [
                     ui.text(p.name, { size: 13, weight: p.active ? "semibold" : "regular" }),
                     muted([p.active ? "in use" : "", p.key_label || ""].filter(Boolean).join(" · ")),
-                    button("Set key…", ctxHandler(() => setKey(project, p.name))),
+                    button("Set key", ctxHandler(() => keyScreen(p.name))),
                 ]));
             }
             nodes.push(ui.row({ gap: 6 }, [button("Choose evaluator…", ctxHandler(() => chooseEvaluator(project)), { variant: "primary" })]));
@@ -409,15 +319,8 @@ module.exports = plugin.defineWindow((ctx) => {
         const controls = Array.isArray(view.controls) ? view.controls : [];
         const buttons = [];
         const after = () => openResearch(project, session);
-        if (view.state === "PAUSED" || view.state === "OPEN") buttons.push(button("Continue", ctxHandler(() => decide(project, ["research", "continue", session], "Continue research", { answer: "y" }).then(after)), { variant: "primary" }));
-        if (view.state !== "CLOSED") buttons.push(button("Raise budget…", ctxHandler(async () => {
-            const typed = await ask({ title: `Raise ${session}'s token limit`,
-                body: "It keeps the budget it was created with (dridh.yaml only sets limits for new sessions). A whole number above the current one: it can never be lowered.",
-                placeholder: "8000000", confirmLabel: "Continue" });
-            const value = String(typed || "").replace(/[^0-9]/g, "");
-            if (!value) return;
-            await decide(project, ["research", "budget", session, "--max-total-tokens", value], "Raise the budget", { answer: "y" }).then(after);
-        })));
+        if (view.state === "PAUSED" || view.state === "OPEN") buttons.push(button("Continue", ctxHandler(() => inChat(`Continue ${session}`).then(after)), { variant: "primary" }));
+        if (view.state !== "CLOSED") buttons.push(button("Raise budget", ctxHandler(() => inChat(`Raise ${session}'s budget`))));
         if (view.state !== "CLOSED") buttons.push(button("Close…", ctxHandler(async () => {
             if (!(await Dialog.ConfirmAsync({ title: `Close ${session}?`, body: "It becomes read-only and cannot be resumed. Its evidence, findings and any dossier are kept.", confirmLabel: "Close it", destructive: true }))) return;
             const closed = await record(project, ["research", "close", session, "--yes"], `${session} closed`);
@@ -441,9 +344,9 @@ module.exports = plugin.defineWindow((ctx) => {
             muted([view.session_id, view.stage].filter(Boolean).join(" · ")),
         ]));
         const after = () => openResearch(project, view.session_id);
-        // an action Dridh offers (verb, args, typed): a decision runs with the typed confirmation, anything else is recorded
-        const offered = (action, primary) => button(String(action.label || action.verb), ctxHandler(() => (action.typed
-            ? decide(project, action.args, String(action.label || action.verb).replace(/…$/, "")) : record(project, action.args)).then(after)),
+        // an action Dridh offers (verb, args, typed): a decision waits in the chat, anything else is recorded from here
+        const offered = (action, primary) => button(String(action.label || action.verb).replace(/…$/, ""), ctxHandler(() => (action.typed
+            ? inChat(String(action.label || action.verb).replace(/…$/, "")) : record(project, action.args)).then(after)),
             Object.assign({ disabled: Boolean(action.disabled) }, primary ? { variant: "primary" } : {}));
         for (const need of view.needs_you || []) {
             nodes.push(ui.text(`⚠ ${model.needLine(need)}`, { size: 12 }));
@@ -539,24 +442,23 @@ module.exports = plugin.defineWindow((ctx) => {
         if (!settings) return ui.col({ w: "full", pad: 16, gap: 8 }, [ui.text("Settings", { size: 16, weight: "semibold" }), muted("Reading the settings…")]);
         if (settings.error) return ui.col({ w: "full", pad: 16, gap: 8 }, [ui.text("Settings", { size: 16, weight: "semibold" }), muted(`Dridh could not read the settings: ${settings.error}`)]);
         const nodes = [ui.text("Settings", { size: 16, weight: "semibold" }),
-            muted("Read-only here: each value, where it comes from and what it allows.")];
+            muted("Read-only here: what each setting does, its value and where it is set. To change one: /dridh-actions in the chat.")];
         let group = "";
         for (const value of settings.values || []) {
-            const top = String(value.key).split(".")[0];
+            const top = String(value.area || String(value.key).split(".")[0]);
             if (top !== group) { group = top; nodes.push(ui.divider()); nodes.push(heading(top)); }
-            const range = [value.minimum !== undefined ? `>= ${value.minimum}` : "", value.maximum !== undefined ? `<= ${value.maximum}` : "",
-                value.enum ? `one of ${value.enum.join(", ")}` : ""].filter(Boolean).join(" ");
             nodes.push(ui.row({ gap: 8, align: "center", w: "full" }, [
-                ui.text(String(value.key).slice(top.length + 1), { size: 12 }),
+                ui.text(String(value.name || value.key), { size: 12 }),
                 muted(model.settingValue(value.value)),
-                ui.text(value.source, { size: 11, color: value.source === "project" ? "status-success" : value.source === "user" ? "status-warning" : "text-weak" }),
-                muted(range),
+                ui.text(value.source === "project" ? "this project" : value.source === "user" ? "all your projects" : "default",
+                    { size: 11, color: value.source === "project" ? "status-success" : value.source === "user" ? "status-warning" : "text-weak" }),
             ]));
+            if (value.purpose) nodes.push(muted(String(value.purpose), { w: "full" }));
         }
         nodes.push(ui.divider());
         nodes.push(muted(`Project file: ${settings.project_file} · user file: ${settings.user_file}`));
-        nodes.push(button("Edit…", ctxHandler(() => Toast.Show({ title: "Edit the settings",
-            description: `Open ${settings.project_file} in your editor: Dridh validates it when you save and keeps the previous file as .bak.` }))));
+        nodes.push(button("Change a setting", ctxHandler(() => Toast.Show({ title: "Change a setting",
+            description: "In the chat: /dridh-actions, then Change a setting. The value is checked by the same rules as the file, and the previous file is kept as .bak." }))));
         return ui.col({ w: "full", pad: 16, gap: 8 }, nodes);
     }
 
@@ -588,31 +490,11 @@ module.exports = plugin.defineWindow((ctx) => {
             if (reply.ok) { const out = model.updateOutcome(reply.data); toast(out.title, out.text, out.variant); }
             else refuse("Update", reply.error);
         } });
-    ctx.AddCommand({ id: "research-budget", title: "Dridh: Research budget…", description: "Raise a session's limits (a person's decision)",
-        keywords: "dridh research budget limit",
-        run: withProject(async (project) => {
-            const reply = await run(project, ["ui", "state"]);
-            const sessions = reply.ok ? ((reply.data.research || {}).sessions || []) : [];
-            const target = sessions.find((s) => s.state === "PAUSED") || sessions[0];
-            if (!target) return toast("No research session", "Start research first.", "default");
-            const typed = await ask({ title: `Raise ${target.session_id}'s token limit`,
-                body: "It keeps the budget it was created with (dridh.yaml only sets limits for new sessions). A whole number above the current one.",
-                placeholder: "8000000", confirmLabel: "Continue" });
-            const value = String(typed || "").replace(/[^0-9]/g, "");
-            if (!value) return;
-            await decide(project, ["research", "budget", target.session_id, "--max-total-tokens", value], "Raise the budget", { answer: "y" });
-        }) });
+    ctx.AddCommand({ id: "research-budget", title: "Dridh: Research budget", description: "Raise a session's limits (a person's decision, in the chat)",
+        keywords: "dridh research budget limit", run: withProject(() => inChat("Raise a research budget")) });
     ctx.AddCommand({ id: "settings", title: "Dridh: Settings", description: "Every setting in force, read-only",
         keywords: "dridh config settings", run: () => Layout.TogglePanel("settings") });
     ctx.AddCommand({ id: "evaluator", title: "Dridh: Choose the Jev evaluator", description: "Pick which provider Jev uses", keywords: "dridh jev evaluator provider", run: withProject(chooseEvaluator) });
-    ctx.AddCommand({
-        id: "key", title: "Dridh: Set the Jev key", description: "Save a provider key (never shown)", keywords: "dridh jev key",
-        run: withProject(async (project) => {
-            const reply = await run(project, ["ui", "jev"]);
-            const names = reply.ok ? (reply.data.providers || []).map((p) => p.name) : [];
-            if (!names.length) return toast("No provider yet", "Choose an evaluator first.");
-            const name = names.length === 1 ? names[0] : await Dialog.SelectAsync({ title: "Set the Jev key", options: names.map((n) => ({ value: n, label: n })) });
-            return name ? setKey(project, name) : undefined;
-        }),
-    });
+    ctx.AddCommand({ id: "key", title: "Dridh: Set the Jev key", description: "On OpenCode's own key screen (never typed here)", keywords: "dridh jev key",
+        run: () => keyScreen("the evaluator") });
 });

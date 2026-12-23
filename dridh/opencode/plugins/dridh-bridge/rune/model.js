@@ -231,4 +231,10 @@ function searchOutcome(data) {
     return { title: "Search is not available here", text: detail || "Web search is off.", variant: "default" };
 }
 
-module.exports = { keyToastBody, cleanDetail, serviceName, keySavedTitle, groupNumber, settingValue, needLine, updateOutcome, pickCheck, lastMessageLine, searchOutcome, toastVariant, TOAST_VARIANTS, WATCHED, compositeStamp, tickStrategy, chooseExit, firstErrorLine, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };
+
+// Where a person answers what waits, the same as the terminal panel says it (src/in-opencode.ts; a test keeps them equal):
+// a decision is a form in the chat, and a key is set on OpenCode's own key screen. The panel never asks for either itself.
+const IN_CHAT = "This is a form in your chat. A decision that waits appears by itself (/dridh-decisions lists them); /dridh-actions offers what you can do now.";
+const KEY_SCREEN = "Connect the key on OpenCode's own key screen: Integrations, then \"Dridh: Jev evaluator\" (Jev API key). Dridh saves it for you and checks it. A key is never typed in the chat.";
+
+module.exports = { IN_CHAT, KEY_SCREEN, keyToastBody, cleanDetail, serviceName, keySavedTitle, groupNumber, settingValue, needLine, updateOutcome, pickCheck, lastMessageLine, searchOutcome, toastVariant, TOAST_VARIANTS, WATCHED, compositeStamp, tickStrategy, chooseExit, firstErrorLine, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };

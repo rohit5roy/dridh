@@ -36,7 +36,7 @@ const STEPS = {
   "5b-change-my-name": [{ name: "name-changed", wait: "Deciding as R. Roy." }],
   "8-actions-menu": [{ name: "actions-menu", wait: "Choose one; its own card follows" }],
   "8a-setting-form": [{ name: "action-setting", wait: "Change a setting" }],
-  "8b-setting-values-asked": [{ name: "action-setting-values", wait: "Which setting?" }],
+  "8b-setting-values-asked": [{ name: "action-setting-values", wait: "Token limit for a new session" }],
   "8c-setting-changed": [{ name: "action-done", wait: "done." }],
 }
 

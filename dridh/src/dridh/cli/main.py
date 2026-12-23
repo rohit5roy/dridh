@@ -3072,7 +3072,13 @@ def config_show(project: str = PROJECT_OPTION) -> None:
             return "user"
         return "default"
 
-    values = [{"key": key, "value": value, "source": source_of(key, value), **limits.get(key, {})}
+    from dridh.config.setting_help import help_for
+
+    def said(key: str) -> dict[str, str]:  # what the setting is for, in words (the panels show it instead of the key)
+        explained = help_for(key)
+        return {"area": explained.area, "name": explained.name, "purpose": explained.purpose} if explained else {}
+
+    values = [{"key": key, "value": value, "source": source_of(key, value), **limits.get(key, {}), **said(key)}
               for key, value in sorted(_dotted(config.model_dump(mode="json")).items())]
     _emit({"project_file": str(path), "project_file_exists": path.is_file(),
            "user_file": str(user_path), "user_file_exists": user_path.is_file(),
@@ -3134,6 +3140,26 @@ def config_edit(user: bool = typer.Option(False, "--user", help="Edit your own s
     _emit({"ok": True, "file": str(path), "backup": str(backup), "validated": True})
 
 
+def _settings_schema() -> dict[str, dict[str, Any]]:
+    """Each project setting's own JSON-schema entry, by its dotted key (nested sections followed through $ref)."""
+    from dridh.config.dridh_yaml import DridhConfig
+
+    schema = DridhConfig.model_json_schema()
+    definitions = schema.get("$defs", {})
+    found: dict[str, dict[str, Any]] = {}
+
+    def walk(node: dict[str, Any], prefix: str) -> None:
+        for name, spec in (node.get("properties") or {}).items():
+            ref = spec.get("$ref") or ((spec.get("allOf") or [{}])[0]).get("$ref")
+            if ref:
+                walk(definitions[ref.split("/")[-1]], f"{prefix}{name}.")
+            else:
+                found[f"{prefix}{name}"] = spec
+
+    walk(schema, "")
+    return found
+
+
 # Settings a person changes in the chat (\"Change a setting\"): never a key or a credential, which have their own screen.
 SECRET_SETTING_PARTS = ("key", "keys", "api_key", "token", "secret", "password", "credential", "credentials", "credentials_env")
 
@@ -3142,6 +3168,7 @@ SECRET_SETTING_PARTS = ("key", "keys", "api_key", "token", "secret", "password",
 def config_set(key: str = typer.Argument(..., help="A dotted setting, for example research.budget.max_total_tokens."),
                value: str = typer.Argument(..., help="Its new value (a number, true/false, a word or a list as YAML)."),
                user: bool = typer.Option(False, "--user", help="Change your own settings file instead of the project's."),
+               scope: str = typer.Option("project", "--scope", help="project (this project) or user (all your projects)."),
                project: str = PROJECT_OPTION) -> None:
     """Change one setting, validated by the same schema as the file. The previous file is kept as .bak, the new one written
     at once (never half). A key or a credential is never a setting here: those are set on OpenCode's own key screen."""
@@ -3153,6 +3180,9 @@ def config_set(key: str = typer.Argument(..., help="A dotted setting, for exampl
     from dridh.config.dridh_yaml import CONFIG_FILENAME, DridhConfig, UserConfig, load_config, user_config_path
 
     refuse_agent_session()
+    if scope not in ("project", "user"):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "The scope is project or user.", details=(scope,))
+    user = user or scope == "user"
     parts = [part for part in key.strip().split(".") if part]
     if not parts or any(part.lower() in SECRET_SETTING_PARTS or part.lower().endswith(("_key", "_token", "_secret")) for part in parts):
         raise DridhError(ErrorCode.VALIDATION_FAILED, f"{key} cannot be changed here.",
@@ -3169,6 +3199,10 @@ def config_set(key: str = typer.Argument(..., help="A dotted setting, for exampl
         parsed = yaml.safe_load(value)
     except yaml.YAMLError:
         parsed = value
+    spec = _settings_schema().get(key) or {}
+    kinds = {item.get("type") for item in spec.get("anyOf", [])} | {spec.get("type")}
+    if "array" in kinds and isinstance(parsed, str):  # "a, b" from a form: a list of its words
+        parsed = [word.strip() for word in parsed.split(",") if word.strip()]
     before = known.get(key)
     node = current
     for part in parts[:-1]:
@@ -3195,8 +3229,11 @@ def config_set(key: str = typer.Argument(..., help="A dotted setting, for exampl
     if user:
         os.chmod(temporary, 0o600)
     os.replace(temporary, path)
-    _emit({"ok": True, "key": key, "from": before, "to": parsed, "file": str(path), "backup": str(backup) if backup.is_file() else None,
-           "scope": "user" if user else "project"})
+    from dridh.config.setting_help import help_for
+
+    explained = help_for(key)
+    _emit({"ok": True, "key": key, "name": explained.name if explained else key, "from": before, "to": parsed, "file": str(path),
+           "backup": str(backup) if backup.is_file() else None, "scope": "user" if user else "project"})
 
 
 quality_app = typer.Typer(

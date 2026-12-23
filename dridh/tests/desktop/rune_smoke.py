@@ -5,8 +5,9 @@ The same path a person takes: `dridh install` writes the plugin into a throwaway
 runner credential reaches the app; the only thing sent to a model is the single word "hello", to open a session, and
 nothing from Dridh); the app starts on a virtual screen (Xvfb, Vulkan software rendering); it asks once whether to enable the "Dridh" package plugin and the test presses Enable; a session opens; the
 side panel's launcher lists Dridh; and the Dridh panel is read back with OCR: the status row, the next step, the evaluator.
-The evaluator dialog and the key dialog are opened and closed (a key is never typed). Exit code 0 only when every check
-passed.
+The evaluator dialog is opened and closed. The panel asks for no decision and no key itself: Set key points to OpenCode's
+own key screen, and Approve says the approval waits in the chat (a form, one click), with nothing recorded from the panel;
+once the approval is recorded as the chat records it, the panel shows it. Exit code 0 only when every check passed.
 
 Usage: rune_smoke.py --app DIR --dridh PATH --out DIR [--record]
   --app    the extracted AppImage (the folder holding usr/bin/opencode)
@@ -133,8 +134,12 @@ def main() -> int:
         return " ".join(read.split())
 
     def word_at(word: str, left_of: int = WIDTH) -> tuple[int, int]:
-        """Where a word is on screen (the lowest match), read back with OCR on the enlarged screen; the screen is read
-        twice, as it is and inverted, because dark text on a light button only reads inverted."""
+        """Where a word is on screen (the lowest match)."""
+        return max(words_at(word, left_of), key=lambda point: point[1])
+
+    def words_at(word: str, left_of: int = WIDTH) -> list[tuple[int, int]]:
+        """Every place a word is on screen, read back with OCR on the enlarged screen; the screen is read twice, as it is
+        and inverted, because dark text on a light button only reads inverted."""
         found = []
         for invert in ([], ["-negate"]):
             shot = out / ".ocr.png"
@@ -152,7 +157,17 @@ def main() -> int:
                         found.append(point)
         if not found:
             raise Failed(f"{word!r} is not on screen")
-        return max(found, key=lambda point: point[1])
+        return found
+
+    def notice(phrases: tuple[str, ...], seconds: float = 10) -> str:
+        """A toast's words (bottom right, light text on dark): read whole and cropped-inverted until one phrase shows."""
+        deadline, seen = time.time() + seconds, ""
+        while time.time() < deadline:
+            seen = f"{text()} {dialog_text('560x260+840+620')}"
+            if any(p.lower() in seen.lower() for p in phrases):
+                return seen
+            time.sleep(1)
+        return seen
 
     def wait_for(phrases: tuple[str, ...], seconds: float) -> str:
         deadline, seen = time.time() + seconds, ""
@@ -300,11 +315,12 @@ def main() -> int:
         )
         run(["xdotool", "key", "Escape"], env=env)
         time.sleep(1)
-        click(word_at("Set"), 3)
-        keydialog = dialog_text("480x340+460+300")
-        step("07-key-dialog", "key for" in keydialog.lower(), "Set key opens a password-style prompt; nothing is typed")
-        run(["xdotool", "key", "Escape"], env=env)
-        time.sleep(1)
+        click(word_at("Set"), 1)
+        said = notice(("Integrations", "key screen"))
+        step("07-key-on-opencodes-screen", ("integrations" in said.lower() or "key screen" in said.lower())
+             and "key for" not in dialog_text("480x340+460+300").lower(),
+             "Set key opens no prompt: it points to OpenCode's own key screen (Integrations, then Dridh: Jev evaluator)")
+        time.sleep(6)  # the toast goes
         # The panel redraws after the dialog closes: waited for, not assumed, and read with the robust OCR helper
         # (normal and inverted, sparse mode) rather than one page-layout pass that misses the small button text.
         back = False
@@ -332,57 +348,43 @@ def main() -> int:
         ticked = design()["review"]
         step("09-checklist-complete", ticked["ticked"] == ticked["total"] == 10, f"{ticked['ticked']} of {ticked['total']} ticked")
 
-        def start_approval(label: str) -> None:
-            time.sleep(4)  # the panel redraws after the ticks
-            for _ in range(3):  # a toast or a slow redraw can swallow a click; OCR of a dark dialog misses now and then
-                row = word_at("technical", left_of=700)  # not the one in a toast
-                click((row[0] + 160, row[1]), 3)  # the light Approve… button on the design's row: OCR cannot read it
-                if "approve" in dialog_text("480x340+460+300").lower():
-                    break
-            else:
-                raise Failed(f"{label}: the approve dialog did not open")
-            run(["xdotool", "key", "ctrl+a"], env=env)
-            run(["xdotool", "type", "--delay", "30", REVIEWER], env=env)
-            time.sleep(1)
-            run(["xdotool", "key", "Return"], env=env)
-            time.sleep(6)
+        # The panel's Approve: no dialog and no typed answer. The approval waits in the chat (a form, one click), so the panel
+        # says so and records nothing itself.
+        time.sleep(4)  # the panel redraws after the ticks
+        said = ""
+        for _ in range(3):  # a toast or a slow redraw can swallow a click
+            row = word_at("technical", left_of=700)
+            click((row[0] + 160, row[1]), 1)  # the Approve button on the design's row: OCR cannot read the light button
+            said = notice(("your chat", "form in"))
+            if "chat" in said.lower():
+                break
+        step("10-approval-in-the-chat", "chat" in said.lower() and "approve the technical" not in dialog_text("480x420+460+250").lower(),
+             "Approve opens no dialog: it says the approval waits in the chat")
+        step("11-nothing-recorded-from-the-panel", design()["status"] != "APPROVED" and design()["review"].get("approved_by") is None,
+             "pressing Approve in the panel recorded nothing")
 
-        # 1) cancelled at the confirmation: nothing is recorded
-        start_approval("10-approve-cancel")
-        asked = dialog_text("480x420+460+250")
-        step(
-            "10-confirmation-asked",
-            any(w in asked.lower() for w in ("proceed?", "approve the technical", "sha-256")),
-            "Dridh's one question is shown, with its readable summary",
-        )
-        run(["xdotool", "key", "Escape"], env=env)
-        time.sleep(5)
-        step("11-cancel-records-nothing", design()["status"] != "APPROVED" and design()["review"].get("approved_by") is None, "cancelling the confirmation approved nothing")
+        # The approval as the chat's form records it: the same command, with its one confirmation answered (tests/e2e covers
+        # the form itself against a real OpenCode server). The panel then shows the design approved.
+        sys.path.insert(0, str(repo / "tests" / "e2e"))
+        from pty_confirm import run_with_typed_confirmation
 
-        # 2) a wrong phrase is refused by Dridh
-        start_approval("12-approve-wrong")
-        run(["xdotool", "type", "--delay", "30", "approve it"], env=env)
-        run(["xdotool", "key", "Return"], env=env)
-        time.sleep(6)
-        said = text()
-        step(
-            "12-wrong-phrase-refused",
-            design()["status"] != "APPROVED" and '{"ok"' not in said,
-            "a wrong phrase approved nothing, and the refusal is shown as a message, not as raw JSON",
-        )
-
-        # 3) the exact phrase approves, under the reviewer's name
-        start_approval("13-approve")
-        run(["xdotool", "type", "--delay", "30", "y"], env=env)  # one [y/N]: y is Yes
-        time.sleep(1)
-        run(["xdotool", "key", "Return"], env=env)
-        time.sleep(8)
+        approve = [str(dridh), *design()["approve"], "--reviewer", REVIEWER, "--project", str(project)]
+        recorded = run_with_typed_confirmation(approve, timeout=120, env=env)
         done = design()
-        step(
-            "13-approved",
-            done["status"] == "APPROVED" and done["review"].get("approved_by") == REVIEWER,
-            f"status {done['status']}, approved by {done['review'].get('approved_by')}",
-        )
+        step("12-approved-as-the-chat-records-it", recorded.exit_code == 0 and done["status"] == "APPROVED" and done["review"].get("approved_by") == REVIEWER,
+             f"status {done['status']}, approved by {done['review'].get('approved_by')}")
+        # "approved" on the technical design's own row (the use cases above it are approved already)
+        on_row = False
+        for _ in range(30):
+            try:
+                row_y = word_at("technical", left_of=700)[1]
+                on_row = any(abs(y - row_y) <= 10 for _, y in words_at("approved", left_of=700))
+            except Failed:
+                on_row = False
+            if on_row:
+                break
+            time.sleep(1)
+        step("13-panel-shows-approved", on_row, "the panel redraws with the technical design approved, on its own row")
         code = 0
     except Failed as failure:
         print(f"FAILED: {failure}", file=sys.stderr)

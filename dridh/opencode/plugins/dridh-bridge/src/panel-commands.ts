@@ -20,7 +20,7 @@ export const PANEL_COMMANDS: readonly PanelCommand[] = [
   { terminal: "dridh-evaluator", rune: "Dridh: Choose the Jev evaluator" },
   { terminal: "dridh-jev-key", rune: "Dridh: Set the Jev key" },
   { terminal: "dridh-config", rune: "Dridh: Settings" },
-  { terminal: "dridh-research-budget", rune: "Dridh: Research budget…" },
+  { terminal: "dridh-research-budget", rune: "Dridh: Research budget" },
   { terminal: "dridh-update", rune: "Dridh: Update" },
   { rune: "Dridh: Open research", reason: "the terminal panel opens Research with the e key in the panel (and /dridh-research-this starts one)" },
   { terminal: "dridh-research-this", reason: "the desktop app starts research from the Research tab's \"Start research\" button" },

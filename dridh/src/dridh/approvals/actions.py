@@ -32,7 +32,10 @@ class Spec:
 
 
 def _input(key: str, kind: str, title: str, **extra: Any) -> dict[str, Any]:
-    """One field of a follow-up form (the chat asks it on a page of its own after the choice)."""
+    """One field of a follow-up form (the chat asks it on a page of its own after the choice). The apps show a field's
+    explanation in place of its title, so an explanation always starts with the title: the page still says what it asks."""
+    if extra.get("description") and not str(extra["description"]).startswith(title):
+        extra["description"] = f"{title.rstrip('?:.')}: {extra['description']}"
     return {"key": key, "type": kind, "title": title, "required": True, **extra}
 
 
@@ -314,24 +317,77 @@ def _update_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
                      answers=(*answers, Answer(NOT_NOW, "Not now")), extra={"argv": argv, "long": ["update", "update-anyway", "rollback"]})]
 
 
+def shown_value(value: Any) -> str:
+    """A setting's value as a person reads it: On/Off, "not set", a list as words."""
+    if value is True:
+        return "On"
+    if value is False:
+        return "Off"
+    if value is None or value == "":
+        return "not set"
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value) or "none"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _setting_field(key: str, now: Any, spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """The one field a setting needs, in its own kind: On/Off, its choices, a number with its range, or words."""
+    from dridh.config.setting_help import HELP
+
+    explained = HELP[key]
+    said = f"{explained.name}: {explained.purpose} Now: {shown_value(now)}."
+    kinds = {item.get("type") for item in spec.get("anyOf", [])} | {spec.get("type")}
+    if "boolean" in kinds:
+        field = _input("value", "multiselect", explained.name, minItems=1, maxItems=1,
+                       options=[{"value": "true", "label": "On"}, {"value": "false", "label": "Off"}])
+    elif spec.get("enum"):
+        field = _input("value", "multiselect", explained.name, minItems=1, maxItems=1,
+                       options=[{"value": str(choice), "label": str(choice)} for choice in spec["enum"]])
+    elif kinds & {"integer", "number"} and "array" not in kinds:
+        bounds = {name: spec[name] for name in ("minimum", "maximum") if name in spec}
+        if "exclusiveMinimum" in spec and "minimum" not in bounds:
+            bounds["minimum"] = spec["exclusiveMinimum"]
+        field = _input("value", "integer" if "integer" in kinds else "number", explained.name, **bounds)
+        low, high = spec.get("minimum"), spec.get("maximum")
+        allowed = (f"Allowed: {shown_value(low)} to {shown_value(high)}." if low is not None and high is not None
+                   else f"At least {shown_value(low)}." if low is not None
+                   else f"More than {shown_value(spec['exclusiveMinimum'])}, up to {shown_value(high)}." if "exclusiveMinimum" in spec and high is not None
+                   else "")
+        if allowed and not (high is not None and shown_value(high) in explained.purpose):  # the explanation gives it already
+            said += f" {allowed}"
+    elif "array" in kinds:
+        field = _input("value", "string", explained.name)
+        said += " Separate several with commas."
+    else:
+        field = _input("value", "string", explained.name)
+        if "null" in kinds:
+            said += " Type null to clear it."
+    field["description"] = said
+    scope = _input("scope", "multiselect", "For which projects?", minItems=1, maxItems=1,
+                   options=[{"value": "project", "label": "This project only"}, {"value": "user", "label": "All my projects"}])
+    return [field, scope]
+
+
 def _settings_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
-    from dridh.cli.main import SECRET_SETTING_PARTS, _dotted
+    """Change one setting: chosen by what it is for (never its key), then asked for in its own kind of field, with what it
+    does and its value now. Only the settings in config/setting_help.py are offered: never a key or the workspace itself."""
+    from dridh.cli.main import _dotted, _settings_schema
     from dridh.config.dridh_yaml import CONFIG_FILENAME, load_config
+    from dridh.config.setting_help import HELP
 
     values = _dotted(load_config(info.root / CONFIG_FILENAME).model_dump(mode="json"))
-    keys = sorted(key for key in values if not key.startswith("workspace.")
-                  and not any(part.lower() in SECRET_SETTING_PARTS or part.lower().endswith(("_key", "_token", "_secret")) for part in key.split(".")))
-    options = [{"value": key, "label": f"{key} (now {str(values[key])[:40]})"} for key in keys]
-    fields = [_input("key", "multiselect", "Which setting?", minItems=1, maxItems=1, options=options),
-              _input("value", "string", "Its new value (a number, true or false, a word, or a list such as [a, b])")]
+    specs = _settings_schema()
+    keys = [key for key in HELP if key in specs]
+    answers = [Answer(key, f"{HELP[key].area} · {HELP[key].name} (now {shown_value(values.get(key))[:30]})") for key in keys]
     return [Decision("settings.edit", "settings", "Change a setting",
-                     detail="**Change a setting**\n\nThe new value is checked against the same rules as the settings file; the previous file "
-                            "is kept as .bak. Keys are never a setting: they are set on OpenCode's own key screen.",
-                     answers=(Answer("project", "Change it for this project"), Answer("user", "Change it for all my projects"),
-                              Answer(NOT_NOW, "Not now")),
-                     extra={"argv": {"project": ["config", "set", "{key}", "--", "{value}"],
-                                     "user": ["config", "set", "{key}", "--user", "--", "{value}"]},
-                            "inputs": {"project": fields, "user": fields}})]
+                     detail="**Change a setting**\n\nChoose what to change. Its own question follows, saying what it does and its value now. "
+                            "The new value is checked by the same rules as the settings file, and the previous file is kept as .bak. "
+                            "Keys are never a setting: they are set on OpenCode's own key screen.",
+                     answers=(*answers, Answer(NOT_NOW, "Not now")),
+                     extra={"argv": {key: ["config", "set", key, "--scope", "{scope}", "--", "{value}"] for key in keys},
+                            "inputs": {key: _setting_field(key, values.get(key), specs[key]) for key in keys}})]
 
 
 # --------------------------------------------------------------------------------------------- the evaluator (Jev)
@@ -345,20 +401,25 @@ def _jev_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
     answers, argv, inputs = [Answer("add", "Add or replace an evaluator")], {}, {}
     argv["add"] = ["jev", "add", "--preset", "{preset}", "--model", "{model}", "--base-url", "{base_url?}", "--kind", "{kind}"]
     inputs["add"] = [_input("preset", "multiselect", "Where does its advice come from?", minItems=1, maxItems=1, options=presets),
-                     _input("model", "string", "The model's name"),
-                     {**_input("base_url", "string", "Its address (needed for a custom one; optional for the others)"), "required": False},
-                     _input("kind", "multiselect", "What kind of model is it?", minItems=1, maxItems=1, options=[
+                     _input("model", "string", "The model's name",
+                            description="As the service lists it, for example jev-1.13-free for OpenCode's free model."),
+                     {**_input("base_url", "string", "The service's web address (optional)",
+                               description="Needed for a custom service, for example http://localhost:4000 for a LiteLLM proxy. "
+                                           "Leave it empty for the others."), "required": False},
+                     _input("kind", "multiselect", "What kind of model is it?", minItems=1, maxItems=1,
+                            description="A decision model gives typed answers with how sure it is; a chat model's answers are "
+                                        "advice only. Not sure: let Dridh test it.", options=[
                          {"value": "auto", "label": "Test which it is"}, {"value": "decision", "label": "Decision model (typed answers)"},
                          {"value": "chat", "label": "Chat model (advice only)"}])]
     if len(named) > 1:
         answers.append(Answer("use", "Use another evaluator first"))
         argv["use"] = ["jev", "use", "{provider}"]
-        inputs["use"] = [_input("provider", "multiselect", "Which one?", minItems=1, maxItems=1,
+        inputs["use"] = [_input("provider", "multiselect", "Which evaluator should Jev use?", minItems=1, maxItems=1,
                                 options=[{"value": name, "label": name} for name in named])]
     if named:
         answers.append(Answer("remove", "Remove an evaluator"))
         argv["remove"] = ["jev", "remove", "{provider}"]
-        inputs["remove"] = [_input("provider", "multiselect", "Which one?", minItems=1, maxItems=1,
+        inputs["remove"] = [_input("provider", "multiselect", "Which evaluator should be removed?", minItems=1, maxItems=1,
                                    options=[{"value": name, "label": name} for name in named])]
     active = f"Now: {now.get('active')} ({now.get('model')})." if now.get("active") else "No evaluator is set up yet."
     return [Decision("jev.setup", "jev", "The evaluator (Jev)",
@@ -385,10 +446,13 @@ def _ledger_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
     found = []
     for ledger_id in action.get("ledger_ids") or []:
         cells = rows.get(ledger_id) or []
-        what = " · ".join(cell for cell in cells[1:7] if cell)[:600]
+        # each line item under the name a person reads it by (the ledger's own columns, said plainly)
+        named = ("Use case flow", "What happened", "Story", "What was approved", "What was built instead", "Why")
+        what = "\n".join(f"- **{label}:** {cell[:240]}" for label, cell in zip(named, cells[1:7], strict=False) if cell and cell not in ("-", "—"))
         found.append(Decision("ledger.decision", ledger_id, f"Deviation {ledger_id}",
-                              detail=f"**Deviation {ledger_id}**\n\n{what or 'From the approved use cases.'}\n\nApproving accepts it for this "
-                                     "feature (with your name in the ledger); rejecting sends it back to be built.",
+                              detail=f"**Deviation {ledger_id}**: built differently from the approved use cases, or not built.\n\n"
+                                     f"{what or 'From the approved use cases.'}\n\nApproving accepts it for this feature (with your name in "
+                                     "the ledger); rejecting sends it back to be built.",
                               answers=(Answer("approve", "Approve it"), Answer("reject", "Reject it"), Answer(NOT_NOW, "Not now")),
                               extra={"argv": {"approve": ["ledger", "approve", ledger_id, "--reviewer", "{reviewer}"],
                                               "reject": ["ledger", "reject", ledger_id, "--reviewer", "{reviewer}", "--reason", "{reason}"]},
@@ -408,8 +472,10 @@ def _automation_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
         for row in connection.execute("SELECT id, kind, report_digest, created_at FROM automation_qualification WHERE workspace_id=? "
                                       "AND status='PASSED_PENDING_SIGNOFF' ORDER BY created_at", (info.workspace_id,)):
             found.append(Decision("automation.signoff", row["id"], "A qualification report passed",
-                                  detail=f"**Sign off the {row['kind'].lower()} qualification**\n\nReport {row['id'][:8]} passed every check "
-                                         f"(SHA-256 {row['report_digest'][:12]}). Signing it off lets post-approval automation act on approved work.",
+                                  detail=f"**Sign off the qualification**\n\nThe qualification is the pilot that tries Dridh's automation with your "
+                                         f"own models on sample projects. Report {row['id'][:8]} passed every check (SHA-256 "
+                                         f"{row['report_digest'][:12]}). Signing it off lets post-approval automation move approved work forward "
+                                         "by itself; merging and completing stay yours.",
                                   answers=(Answer("signoff", "Sign it off"), Answer(NOT_NOW, "Not now")),
                                   extra={"argv": {"signoff": ["automation", "signoff", row["id"], "--reviewer", "{reviewer}"]}}))
         seen = set()

@@ -113,8 +113,9 @@ modified, and the terminal UI is unchanged: the server, terminal and desktop par
 `rune/` is the same panel for OpenCode 2.6 and later, whose desktop app is native: a plugin folder (`plugin.toml`, with
 `init.js` and its modules in plain CommonJS JavaScript, no build step) that draws the panel with the app's own UI nodes
 and runs `dridh ... --json` through the app's Process service (the one capability it asks for, shown in the app's
-"Enable plugin" prompt). `model.js` and `reader.js` are its pure logic (tested with node's test runner); `helper.js` is
-the pty helper that relays Dridh's one question, so the person's answer reaches the CLI unchanged. The installer ships
+"Enable plugin" prompt). `model.js` and `reader.js` are its pure logic (tested with node's test runner). The panel asks
+for no decision and no key itself: a decision is a form in the chat (one click, recorded by the server plugin), and a key
+is connected on OpenCode's own key screen; the panel shows what waits and says where. The installer ships
 the TUI and native parts and points `./gui-experimental` at `./rune/plugin.toml` (OpenCode 2.6 or later, the only
 supported versions). It also writes `rune/dridh-bin.json` with the `dridh` command's absolute path, because the app's
 scripts cannot read the extensionless `dridh-bin` file.

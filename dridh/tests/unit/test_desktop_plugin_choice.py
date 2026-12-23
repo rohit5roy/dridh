@@ -49,6 +49,6 @@ def test_the_packaged_export_and_files_are_the_native_ones(tmp_path) -> None:
         pytest.skip("Category B (local-only): needs the built assets (uv run python scripts/build_assets.py)")
     files = installer._plugin_files(source)
     assert json.loads(files["package.json"])["exports"]["./gui-experimental"] == "./rune/plugin.toml"
-    assert {"rune/plugin.toml", "rune/init.js", "rune/helper.js"} <= set(files)
+    assert {"rune/plugin.toml", "rune/init.js", "rune/model.js"} <= set(files)
     assert "rune/dridh-bin.json" not in files  # written per machine by the installer
     assert not any(name.startswith("gui/") for name in files)

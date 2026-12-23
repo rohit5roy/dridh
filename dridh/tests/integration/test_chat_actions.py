@@ -257,31 +257,51 @@ def test_optional_and_list_values_fill_the_command_exactly() -> None:
 
 # ------------------------------------------------------------------------------------------ search, updates, settings (batch 3)
 
-def test_a_setting_is_changed_from_a_form_checked_by_the_schema_and_never_a_key(delivery_review) -> None:
+def test_a_setting_is_chosen_by_what_it_is_for_and_asked_in_its_own_kind_of_field(delivery_review) -> None:
     info = delivery_review
     offer = _decision(info, "settings.edit", offers=True)
-    keys = [option["value"] for option in offer["inputs"]["project"][0]["options"]]
-    assert "research.budget.max_total_tokens" in keys
-    assert not any(part in key for key in keys for part in ("jev.keys", "api_key", "workspace."))
-    queued = ok(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "project", "reviewer": "Rohit Roy",
-                            "values": {"key": ["research.budget.max_total_tokens"], "value": "9000000"}}, form_id="frm_setting"))
+    labels = {a["value"]: a["label"] for a in offer["answers"]}
+    # chosen by its purpose, with its value now: never a key, a secret or the workspace's identity
+    assert labels["research.budget.max_total_tokens"].startswith("Research · Token limit for a new session (now ")
+    assert not any(value.startswith(("workspace.", "jev.")) or value.endswith(("_key", "_token", "_secret")) for value in labels)
+    assert all(not label.split(" (now")[0].count(".") for label in labels.values()), "a label shows a dotted key"
+    # its own field: a number with its range, On/Off, or its choices; each says what it does and its value now
+    number = {f["key"]: f for f in offer["inputs"]["research.budget.max_total_tokens"]}
+    assert number["value"]["type"] == "integer" and number["value"]["minimum"] == 1000
+    assert "pauses and asks you" in number["value"]["description"] and "Now: 4000000." in number["value"]["description"]
+    assert [o["label"] for o in number["scope"]["options"]] == ["This project only", "All my projects"]
+    switch = {f["key"]: f for f in offer["inputs"]["delivery.enabled"]}["value"]
+    assert [o["label"] for o in switch["options"]] == ["On", "Off"] and "Now: Off." in switch["description"]
+    choice = {f["key"]: f for f in offer["inputs"]["delivery.merge_method"]}["value"]
+    assert [o["value"] for o in choice["options"]] == ["merge", "squash", "rebase"]
+
+    queued = ok(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "research.budget.max_total_tokens", "reviewer": "Rohit Roy",
+                            "values": {"value": "9000000", "scope": ["project"]}}, form_id="frm_setting"))
     result = jobs.run(info, queued["job"])
-    assert result and result["ok"] and result["data"]["to"] == 9000000, result
-    # a value the schema refuses changes nothing; the card says why
-    queued = ok(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "project", "reviewer": "Rohit Roy",
-                            "values": {"key": ["research.budget.max_total_tokens"], "value": "lots"}}, form_id="frm_setting_bad"))
-    result = jobs.run(info, queued["job"])
-    assert result and not result["ok"] and "not a valid" in result["error"]["message"]
+    assert result and result["ok"] and result["data"]["to"] == 9000000 and result["data"]["name"] == "Token limit for a new session", result
+    queued = ok(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "delivery.enabled", "reviewer": "Rohit Roy",
+                            "values": {"value": ["true"], "scope": ["project"]}}, form_id="frm_switch"))
+    assert jobs.run(info, queued["job"])["data"]["to"] is True
+    queued = ok(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "delivery.required_checks", "reviewer": "Rohit Roy",
+                            "values": {"value": "test, lint", "scope": ["project"]}}, form_id="frm_list"))
+    assert jobs.run(info, queued["job"])["data"]["to"] == ["test", "lint"]  # words separated by commas become a list
+    # a number below the setting's own range is refused before anything runs
+    refused(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "research.budget.max_total_tokens", "reviewer": "Rohit Roy",
+                        "values": {"value": "5", "scope": ["project"]}}, form_id="frm_low"), "at least")
     from dridh.config.dridh_yaml import load_config
 
     assert load_config(info.root / "dridh.yaml").research.budget.max_total_tokens == 9000000
 
 
-def test_settings_values_may_be_negative_after_the_separator_and_the_user_scope_is_a_flag() -> None:
-    now = {"argv": {"user": ["config", "set", "{key}", "--user", "--", "{value}"]},
-           "inputs": {"user": [{"key": "key", "type": "multiselect", "options": [{"value": "a.b"}]}, {"key": "value", "type": "string"}]}}
-    argv, _, _ = actions.command_for(now, "user", {"key": ["a.b"], "value": "-1"}, "R")
-    assert argv == ["config", "set", "a.b", "--user", "--", "-1"]
+def test_every_setting_is_explained_or_says_why_it_is_not_offered() -> None:
+    from dridh.cli.main import _settings_schema
+    from dridh.config.setting_help import HELP, NOT_OFFERED
+
+    keys = set(_settings_schema())
+    assert set(HELP) | set(NOT_OFFERED) == keys and not set(HELP) & set(NOT_OFFERED)
+    for key, explained in HELP.items():
+        assert explained.area and explained.name and explained.purpose.endswith("."), key
+        assert "." not in explained.name and "_" not in explained.name, f"{key}: its name is a key, not words"
 
 
 def test_search_and_updates_are_offered_with_the_commands_they_run(delivery_review) -> None:
