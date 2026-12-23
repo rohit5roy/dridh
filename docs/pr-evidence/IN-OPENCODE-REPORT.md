@@ -51,11 +51,12 @@ Everything except the first install. Three ways in, the same in every OpenCode a
 
 ## How it was checked
 
-- Python suite: 2376 passed locally after the fixes; CI's Python job passed on 36ec550.
-- Plugin tests: 157 passed.
-- Chat journey: run here against a real OpenCode 2.6.4 server. All steps passed, including the new `/dridh-actions` steps, with phone screenshots (light and dark).
-- Docker full-system E2E: passes; every step, including the in-panel resume.
-- **All CI checks pass on 8edd450**: lint, docs, security, Python, plugin, wheel, Docker E2E, desktop E2E, and the chat journey with phone screenshots.
+All against OpenCode 2.6.7, the newest release (`@opencode/cli` and `@opencode/plugin` 2.6.7):
+
+- Python suite: 2394 passed, 0 failed.
+- Plugin tests: 157 passed, built against `@opencode/plugin` 2.6.7.
+- Chat journey against a real OpenCode 2.6.7 server, here and in CI: 57 of 57 steps passed, including `/dridh-actions`, with phone screenshots (light and dark).
+- CI on 1daac38: every check passes, including the Docker full-system E2E (`opencode v2.6.7`) and the desktop app E2E (newest release).
 
 ## Where it stands
 
