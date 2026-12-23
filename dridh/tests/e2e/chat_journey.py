@@ -515,7 +515,7 @@ def main() -> int:
         fields = server.form(approve_chat, approval["id"])["fields"]
         step("4a0-no-approve-before-the-report", [o["value"] for o in fields[0]["options"]]
              == ["write-report", "next-section", "show-sources", "request-changes", "reject", "show-all", "change-name"]
-             and "Readable report: being written" in fields[0]["description"],
+             and "Readable report: not ready yet" in fields[0]["description"],
              "Dridh started the Report Writer; the form offers 'Write the readable report', not Approve", approve_chat)
         # the Report Writer runs (a session of its own); when its report exists the form is replaced by one with Approve
         ready = wait_until(lambda: waiting(approve_sid, not_ids=(approval["id"],)), PROMPT_TIMEOUT)
@@ -688,10 +688,10 @@ def main() -> int:
              "the document, its path, revision and checklist; Approve only when every item is ticked", doc_chat)
         server.reply(doc_chat, doc_decision["id"], {"answer": "tick-checklist"})
         ticks = followup(doc_chat, doc_subject, "ticks")
-        tick_options = [o["value"] for o in ticks["fields"][0]["options"]] if ticks else []
-        step("5h2-checklist-on-one-page", len(tick_options) >= 3 and ticks["fields"][0]["type"] == "multiselect",
-             f"{len(tick_options)} open items, ticked on one page", doc_chat)
-        server.reply(doc_chat, ticks["id"], {"ticked": tick_options})
+        tick_pages = {field["key"]: [o["value"] for o in field["options"]] for field in ticks["fields"]} if ticks else {}
+        step("5h2-checklist-in-one-form", sum(map(len, tick_pages.values())) >= 3 and all(f["type"] == "multiselect" for f in ticks["fields"]),
+             f"{sum(map(len, tick_pages.values()))} open items in one form, {[len(v) for v in tick_pages.values()]} to a page", doc_chat)
+        server.reply(doc_chat, ticks["id"], tick_pages)
         approvable = wait_until(lambda: [f for f in waiting(doc_subject, not_ids=(doc_decision["id"],))
                                          if "approve" in [o["value"] for o in server.form(f[0], f[1]["id"])["fields"][0]["options"]]], 60)
         ticked_now = database(project).execute("SELECT sum(checked), count(*) FROM review_checklist_item").fetchone()
@@ -746,12 +746,20 @@ def main() -> int:
         setting = wait_until(lambda: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "settings.edit"
                                       and "followup" not in f["metadata"]], 60)
         first = server.form(actions_chat, setting[0]["id"])["fields"][0] if setting else {}
-        said, choices = first.get("description", ""), [o["label"] for o in first.get("options", [])]
-        budget = next((o["value"] for o in first.get("options", []) if o["value"] == "research.budget.max_total_tokens"), None)
+        said, areas = first.get("description", ""), [o["label"] for o in first.get("options", [])]
+        budget, choices, part = None, [], next((o["value"] for o in first.get("options", []) if o["label"].startswith("Research (")), None)
+        while part and not budget:  # the settings are chosen by area, and a long area in parts: no list is longer than the screen
+            before = {f["id"] for f in server.forms(actions_chat)} | {setting[0]["id"]}
+            server.reply(actions_chat, setting[0]["id"], {"answer": part})
+            setting = wait_until(lambda seen=before: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "settings.edit" and f["id"] not in seen], 60)
+            options = server.form(actions_chat, setting[0]["id"])["fields"][0]["options"] if setting else []
+            choices += [o["label"] for o in options]
+            budget = next((o["value"] for o in options if o["value"] == "research.budget.max_total_tokens"), None)
+            part = next((o["value"] for o in options if o["label"].startswith("More choices")), None)
         step("8a-setting-form", bool(setting) and "never a setting" in said and budget is not None
-             and any(label.startswith("Research · Token limit for a new session (now ") for label in choices)
+             and any(label.startswith("Token limit for a new session (now ") for label in choices)
              and not any(label.split(" (now")[0].count(".") for label in choices),
-             f"each setting is chosen by what it is for, with its value now ({len(choices)} choices, no dotted key)", actions_chat)
+             f"each setting is chosen by what it is for, with its value now (areas {areas}; no dotted key)", actions_chat)
         server.reply(actions_chat, setting[0]["id"], {"answer": budget})
         asked = followup(actions_chat, "settings", "input")
         fields = {field["key"]: field for field in (asked or {}).get("fields", [])}

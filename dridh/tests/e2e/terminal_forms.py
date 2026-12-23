@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -124,6 +125,66 @@ def main() -> int:
 
         tmux("send-keys", "-t", "forms", "Enter")
         step("8-one-key-starts-it", journey.wait_until(lambda: state() == "OPEN", 30), "Enter on Start research started it")
+
+        def last_choice() -> str:
+            """The last choice of the open form, by the server: when it is on screen with the footer, so are all before it."""
+            waiting = server.forms(chat)
+            options = server.form(chat, waiting[0]["id"])["fields"][0].get("options") if waiting else None
+            return f"{len(options)}. {options[-1]['label']}" if options else ""
+
+        def fits(timeout: float = 30) -> bool:
+            return journey.wait_until(lambda: (last := last_choice()) and last in screen() and "esc dismiss" in screen(), timeout)
+
+        def command(name: str, *texts: str) -> bool:
+            tmux("send-keys", "-t", "forms", "-l", name)
+            journey.wait_until(lambda: name in screen(), 10)
+            time.sleep(1)
+            tmux("send-keys", "-t", "forms", "Enter")
+            if shown(*texts, timeout=6):
+                return True
+            tmux("send-keys", "-t", "forms", "Enter")
+            return shown(*texts)
+
+        # The longest lists: the menu, 64 settings, a dossier with a note, and a design's checklist.
+        command("/dridh-actions", "What would you like to do?")
+        step("9-menu-fits", fits(), f"the menu, to its last choice ({last_choice()})")
+        menu = server.form(chat, server.forms(chat)[0]["id"])["fields"][0]["options"]
+        server.reply(chat, server.forms(chat)[0]["id"], {"answer": next(o["value"] for o in menu if o["label"] == "Change a setting")})
+        shown("Research (")
+        step("10-settings-by-area", fits(), f"the settings' areas, to the last choice ({last_choice()})")
+        areas = server.form(chat, server.forms(chat)[0]["id"])["fields"][0]["options"]
+        server.reply(chat, server.forms(chat)[0]["id"], {"answer": next(o["value"] for o in areas if o["label"].startswith("Research ("))})
+        shown("Back to the areas")
+        step("11-one-area-fits", fits(), f"one area's settings, to the last choice ({last_choice()})")
+        tmux("send-keys", "-t", "forms", "Escape")
+        journey.wait_until(lambda: not server.forms(chat), 15)
+
+        journey.seed_dossier(project, "Does enqueue() keep jobs in memory?")  # its Report Writer has nothing to write: the card says so
+        server.call("POST", f"/api/session/{chat}/prompt", {"text": 'ROUTE:{"calls": [], "reply": "again"}'})
+        shown("was not finished", timeout=60)
+        step("12-dossier-fits", fits() and "was not finished" in screen(), f"the dossier's card with a note, to its last choice ({last_choice()})")
+        tmux("send-keys", "-t", "forms", "Escape")
+        journey.wait_until(lambda: not server.forms(chat), 15)
+
+        from planner_test_helpers import seed_approved_baseline
+
+        seed_approved_baseline(project, feature="order-intake", design_approved=False)
+        server.call("POST", f"/api/session/{chat}/prompt", {"text": 'ROUTE:{"calls": [], "reply": "again"}'})
+        shown("Tick the checklist", timeout=60)
+        tmux("send-keys", "-t", "forms", "1")
+        journey.wait_until(lambda: any(f["metadata"].get("followup") == "ticks" for f in server.forms(chat)), 20)
+        pages = server.form(chat, server.forms(chat)[0]["id"])["fields"]
+        whole = True
+        for page in pages:
+            whole = whole and shown(f"{len(page['options'])}. [ ]", "esc dismiss", timeout=15)
+            tmux("send-keys", "-t", "forms", "Enter")  # tick the first of the page
+            shown("1. [✓]", timeout=5)
+            tmux("send-keys", "-t", "forms", "Tab")
+        step("13-checklist-fits", whole, f"{sum(len(p['options']) for p in pages)} items on {len(pages)} pages, each to its last item")
+        shown("enter submit", timeout=10)
+        tmux("send-keys", "-t", "forms", "Enter")
+        ticked = journey.wait_until(lambda: journey.database(project).execute("SELECT sum(checked) FROM review_checklist_item").fetchone()[0] == len(pages), 40)
+        step("14-ticks-recorded", ticked, "one item ticked on every page, all recorded")
     finally:
         tmux("kill-server")
         for process in running:

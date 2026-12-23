@@ -229,7 +229,7 @@ test("a long text never pushes the choices off the screen: it is cut above them,
   const long = { ...decision, detail: `**Heading**\n\n${lines.join("\n")}` }
   const [answer] = forms.formFields(long, "Rohit Roy")
   serverAccepts([answer])
-  assert.ok(forms.rowsOf(answer.description) <= forms.MAX_LINES + 4, `${forms.rowsOf(answer.description)} rows`)
+  assert.ok(forms.rowsOf(answer.description) + answer.options.length <= forms.FORM_ROWS, `${forms.rowsOf(answer.description)} rows`)
   assert.ok(answer.options.some((option) => option.value === "show-all"))
   assert.equal(forms.followupFor(long, "show-all"), "show")
   const pages = forms.pagesOf(forms.plain(long.detail))
@@ -255,4 +255,46 @@ test("a decision's follow-up form is never taken for the decision's own form", (
   assert.equal(forms.findForm([{ id: "frm_2", metadata }], { ...decision }).id, "frm_2")
   const document = { ...decision, revision: "abc-def" }  // a document's revision is no number
   assert.equal(forms.findForm([{ id: "frm_3", metadata: forms.formMetadata(document) }], document).id, "frm_3")
+})
+
+test("a form with many answers and a note still fits: the text gives way, not the choices", () => {
+  const many = { ...decision, detail: Array.from({ length: 30 }, (_, i) => `- finding ${i}`).join("\n"),
+    answers: Array.from({ length: 6 }, (_, i) => ({ value: `a${i}`, label: `Answer ${i}` })) }
+  for (const note of ["", "The readable report was not finished. You can have it written again."]) {
+    const [answer] = forms.formFields(many, "Rohit Roy", note)
+    assert.equal(answer.options.length, 8)  // the six, "Show all of it" and "Change my name"
+    assert.ok(forms.rowsOf(answer.description) + answer.options.length <= forms.FORM_ROWS)
+  }
+})
+
+test("a long list of choices is chosen by area, then in parts, and every choice can be reached", () => {
+  const all = [...["Research", "Reports", "Search"].flatMap((area) => Array.from({ length: 14 }, (_, i) => ({ value: `${area}.${i}`, label: `${area} · Setting ${i}` }))),
+    { value: "not-now", label: "Not now" }]
+  const first = forms.choicesFor(all, forms.CHOICE_ROWS)
+  assert.deepEqual(first.map((choice) => choice.label), ["Research (14)", "Reports (14)", "Search (14)", "Not now"])
+  const reached = new Set()
+  const seen = new Set()
+  const walk = (choices) => {
+    assert.ok(choices.length <= forms.CHOICE_ROWS)
+    for (const choice of choices) {
+      const view = forms.viewOf(choice.value)
+      if (!view) reached.add(choice.value)
+      else if (!seen.has(choice.value)) { seen.add(choice.value); walk(forms.choicesFor(all, forms.CHOICE_ROWS, view)) }
+    }
+  }
+  walk(first)
+  assert.equal(reached.size, all.length)
+  assert.equal(forms.viewOf("approve"), null)
+})
+
+test("a long checklist is split into parts that fit, and their answers are put together again", () => {
+  const checklist = Array.from({ length: 10 }, (_, i) => `Item ${i}: data ownership, persistence, keys, indexes and retention are addressed or not applicable.`)
+  const document = { kind: "document.design", subject: "d-1", title: "T", question: "Q", answers: [], checklist, revision: "rev-1" }
+  const fields = forms.followupFields("ticks", document, "tick-checklist")
+  serverAccepts(fields)
+  assert.deepEqual(fields.map((field) => field.key), ["ticked", "ticked-2"])
+  assert.deepEqual(fields.flatMap((field) => field.options.map((option) => option.value)), checklist)
+  const detail = { id: "frm_t", metadata: forms.followupMetadata(document, "ticks", "tick-checklist"),
+    state: { status: "answered", answer: { ticked: checklist.slice(0, 2), "ticked-2": checklist.slice(8) } } }
+  assert.deepEqual(forms.decisionFrom(detail, "R").ticked, [...checklist.slice(0, 2), ...checklist.slice(8)])
 })

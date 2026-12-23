@@ -36,7 +36,7 @@ import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
 import { PROTECTED_REASON, protects } from "./agent-guard.js"
 import { fit } from "./cards.js"
-import { CHANGE_NAME, TICK, answerFrom, choiceField, findForm, pagesOf, plain, withoutAnswers, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision } from "./decision-forms.js"
+import { CHANGE_NAME, TICK, answerFrom, choiceField, choicesFor, viewOf, LIST_ROWS, findForm, pagesOf, plain, withoutAnswers, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision, type View } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { panelOpencode } from "./executable.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
@@ -805,9 +805,9 @@ export default Plugin.define({
     }
 
     /** One decision's form, posted now (an action chosen from /dridh-actions: it is not posted by itself). */
-    async function postOneDecision(decision: PendingDecision, sessionID: string, reviewer: string): Promise<void> {
+    async function postOneDecision(decision: PendingDecision, sessionID: string, reviewer: string, view?: View): Promise<void> {
       if (!forms) return
-      const fields = formFields(asPosted(decision), givenName || reviewer, notes.get(decision.subject) ?? "")
+      const fields = formFields(asPosted(decision), givenName || reviewer, notes.get(decision.subject) ?? "", view)
       const made = await forms.create({ sessionID, title: decision.title, fields, metadata: formMetadata(decision) } as never)
         .catch((error) => { console.warn(`dridh: could not post the action (${(error as Error).message})`); return undefined })
       const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
@@ -827,12 +827,18 @@ export default Plugin.define({
         await postCard(sessionID, "Nothing to do right now", "No action is available now. Decisions that wait for you come by themselves; /dridh-decisions lists them.", "card.actions")
         return
       }
-      const options = offers.map((decision, index) => ({ value: String(index), label: decision.title.slice(0, 80) }))
+      await postMenu(offers, sessionID, String(reply?.reviewer ?? ""))
+    }
+
+    async function postMenu(offers: PendingDecision[], sessionID: string, reviewer: string, view?: View): Promise<void> {
+      if (!forms) return
+      const options = choicesFor([...offers.map((decision, index) => ({ value: String(index), label: decision.title.slice(0, 80) })),
+        { value: "none", label: "Nothing now" }], LIST_ROWS, view)
       const made = await forms.create({ sessionID, title: "What would you like to do?", fields: [choiceField("What would you like to do?",
-        "Choose one; its own card follows, and nothing is done until you answer it.", [...options, { value: "none", label: "Nothing now" }])], metadata: { kind: "menu.actions" } } as never)
+        "Choose one; its own card follows, and nothing is done until you answer it.", options)], metadata: { kind: "menu.actions" } } as never)
         .catch(() => undefined)
       const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
-      if (madeID) formDecisions.set(madeID, { decision: offers[0], sessionID, reviewer: String(reply?.reviewer ?? ""), menu: offers })
+      if (madeID) formDecisions.set(madeID, { decision: offers[0], sessionID, reviewer, menu: offers })
     }
 
     // An action runs once, in the background (a run or a delivery takes minutes): a card says it started, the result comes as
@@ -893,12 +899,16 @@ export default Plugin.define({
         }
         if (known.menu) {  // the /dridh-actions menu: post the chosen action's own form
           const chosen = answerFrom({ answer: (detail as { state?: { answer?: Record<string, unknown> } }).state?.answer })
+          const part = viewOf(chosen)
+          if (part) { await postMenu(known.menu, sessionID, known.reviewer, part); return }
           const offer = chosen && chosen !== "none" ? known.menu[Number(chosen)] : undefined
           if (offer) await postOneDecision(offer, sessionID, known.reviewer)
           return
         }
         if (known.card) { postedForms.delete(formKey(known.decision)); scheduleDecisionForms(sessionID); return }  // the card was read: the decision again
         if (!isCurrent(detail.metadata, known.decision)) { postedForms.delete(formKey(known.decision)); return }  // an older card: Dridh would refuse it too
+        const part = known.followup ? null : viewOf(answerFrom({ answer: (detail as { state?: { answer?: Record<string, unknown> } }).state?.answer }))
+        if (part) { await postOneDecision(known.decision, sessionID, known.reviewer, part); return }  // another part of a long list: nothing is decided
         const next = settledAnswer(detail, known.decision)
         if (!next) { postedForms.delete(formKey(known.decision)); return }
         if (next.step === "followup" && next.kind === "show") {

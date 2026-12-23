@@ -608,7 +608,7 @@ def test_approve_is_offered_only_once_the_readable_report_exists(project, monkey
     waiting = _dossier_decision(project, monkeypatch, report=False)
     values = [a["value"] for a in waiting["answers"]]
     assert "approve" not in values and values[0] == "write-report" and waiting["report"]["exists"] is False
-    assert "Readable report: being written" in waiting["detail"]
+    assert "Readable report: not ready yet" in waiting["detail"]
     refused = form(project, _dossier_payload(waiting, "approve"), form_id="frm_early")
     assert not refused["ok"]                                                  # not offered, and not accepted if sent anyway
     assert not form(project, _dossier_payload(waiting, "write-report"), form_id="frm_wr")["ok"]

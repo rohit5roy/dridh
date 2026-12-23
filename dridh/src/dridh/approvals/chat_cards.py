@@ -148,7 +148,7 @@ def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None,
     if report_written is not None:  # right after the answer: the app cuts a long form, and this decides whether Approve is there
         written = session.get("report") or {}
         lines.append(f"Readable report: written (revision {written.get('revision')})" if report_written
-                     else "Readable report: being written. Approve appears when it is ready.")
+                     else "Readable report: not ready yet. Approve appears when it is ready.")
     findings = sorted((f for f in body.get("findings") or [] if not f.get("withdrawn")),
                       key=lambda f: (_RANK.get(str(f.get("classification")), 9), str(f.get("finding_id"))))
     if findings:

@@ -6,7 +6,7 @@
 //   form, choosing it with Enter or a click answers the form. A multiselect capped at one only toggles, and leaves the
 //   person looking for a Submit tab; it is kept for questions that really take several answers;
 // * a form does not scroll in the terminal: what does not fit pushes the choices off the screen. So text is kept to
-//   MAX_LINES, and the rest is read page by page;
+//   what the choices leave of FORM_ROWS, and the rest is read page by page;
 // * the revision and hash ride in the form's metadata, so an outdated reply can be refused;
 // * the Coordinator is woken only when the answer moves work on, with the same object ID.
 
@@ -44,10 +44,14 @@ export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes"]
 export const CHANGE_NAME = "change-name"
 export const TICK = "tick-checklist"
 
-/** How many rows of text stand above a decision's choices, and above a card's two: what leaves them on screen in a terminal
- *  of 80 by 24. A choice that is not seen can still be chosen by its number, so none may be pushed off. */
-export const MAX_LINES = 11
+/** The rows a form has for its text and its choices together, in a terminal of 80 by 24 (the rest is its title, blank lines
+ *  and the tab line). Neither the text nor the choices scroll there, and a choice that is not seen can still be chosen by its
+ *  number, so none may be pushed off: the text gets what the choices leave, and a long list of choices is shown in parts. */
+export const FORM_ROWS = 16
 export const PAGE_LINES = 12
+/** The rows of choices shown at once: a decision's (its text needs room too), and a list's own (a menu, a checklist). */
+export const CHOICE_ROWS = 9
+export const LIST_ROWS = 13
 const LINE_CHARS = 68
 
 /** The rows a text takes when it is wrapped. */
@@ -91,6 +95,72 @@ export function choiceField(title: string, description: string | undefined, opti
   return { key: "answer", type: "string", title, ...(description ? { description } : {}), required: true, options: [...options] }
 }
 
+export interface Choice { readonly value: string; readonly label: string }
+/** Which part of a long list of choices is shown: an area ("Research" of "Research · Token limit"), and from which one. */
+export interface View { readonly area: string; readonly from: number }
+const viewValue = (view: View): string => `view:${view.from}:${view.area}`
+
+/** The part a choice asks for ("More choices", an area), or null when the choice is an answer. */
+export function viewOf(answer: string | null): View | null {
+  const found = /^view:(\d+):(.*)$/s.exec(answer ?? "")
+  return found ? { from: Number(found[1]), area: found[2] } : null
+}
+
+const choiceRows = (choices: readonly Choice[]): number => choices.reduce((rows, choice) => rows + rowsOf(choice.label), 0)
+const areaOf = (choice: Choice): string => choice.label.includes(" · ") ? choice.label.split(" · ")[0] : ""
+
+/** The choices that fit on the screen. A short list is shown as it is. A long one whose labels name their area ("Research ·
+ *  Token limit") is chosen by area first; any other is shown in parts, with "More choices" as the last one. */
+export function choicesFor(all: readonly Choice[], rows: number, view: View = { area: "", from: 0 }): Choice[] {
+  if (choiceRows(all) <= rows) return [...all]
+  let list = [...all]
+  const back: Choice[] = []
+  const areas = [...new Set(all.map(areaOf).filter(Boolean))]
+  if (view.area) {
+    list = all.filter((choice) => areaOf(choice) === view.area).map((choice) => ({ ...choice, label: choice.label.slice(view.area.length + 3) }))
+    back.push({ value: viewValue({ area: "", from: 0 }), label: "Back to the areas" })
+  } else if (areas.length > 1) {
+    list = [...areas.map((area) => ({ value: viewValue({ area, from: 0 }), label: `${area} (${all.filter((choice) => areaOf(choice) === area).length})` })),
+      ...all.filter((choice) => !areaOf(choice))]
+  }
+  if (choiceRows([...list, ...back]) <= rows) return [...list, ...back]
+  const shown: Choice[] = []
+  for (const choice of list.slice(view.from)) {
+    if (shown.length && choiceRows([...shown, choice, ...back]) > rows - 1) break
+    shown.push(choice)
+  }
+  const end = view.from + shown.length
+  const more = end < list.length ? { value: viewValue({ area: view.area, from: end }), label: `More choices (${view.from + 1} to ${end} of ${list.length} shown)` }
+    : { value: viewValue({ area: view.area, from: 0 }), label: "The first choices again" }
+  return [...shown, more, ...back]
+}
+
+/** A list to tick, as one field, or as several (each a tab or page of its own) when it is longer than the screen. The parts'
+ *  keys are the field's own and "-2", "-3"; `joined` puts their answers together again. */
+export function tickFields(field: Record<string, unknown>): Record<string, unknown>[] {
+  const options = (field.options ?? []) as Choice[]
+  if (field.type !== "multiselect" || choiceRows(options) <= LIST_ROWS) return [{ ...field }]
+  const parts: Choice[][] = [[]]
+  for (const option of options) {
+    const last = parts[parts.length - 1]
+    if (last.length && choiceRows([...last, option]) > LIST_ROWS) parts.push([option])
+    else last.push(option)
+  }
+  // no part can be required: a person may have ticked only on another one. Dridh refuses an empty answer.
+  return parts.map((part, index) => ({ key: index ? `${field.key}-${index + 1}` : field.key, type: "multiselect",
+    title: `${field.title} (${index + 1} of ${parts.length})`, options: part }))
+}
+
+/** The answers of a form whose list was split by `tickFields`, under the field's own key. */
+export function joined(answer: Record<string, unknown>): Record<string, unknown> {
+  const whole: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(answer)) {
+    const base = key.replace(/-\d+$/, "")
+    whole[Array.isArray(value) ? base : key] = Array.isArray(value) ? [...((whole[base] as unknown[] | undefined) ?? []), ...value] : value
+  }
+  return whole
+}
+
 /** Who is deciding, said where the person reads the question. */
 export function decidingAs(reviewer: string): string {
   return `Deciding as ${reviewer}.`
@@ -103,10 +173,16 @@ export function decidingAs(reviewer: string): string {
  *  - the name is known: the choice alone, with the question and "Deciding as <name>." as its text, and "Change my name" as
  *    one more choice. A decision is the choice and Send;
  *  - the name is not known: the choice and the name, on a page of its own, asked this once. */
-export function formFields(decision: PendingDecision, reviewer = "", note = ""): Record<string, unknown>[] {
-  const options = decision.answers.map((answer) => ({ value: answer.value, label: answer.label }))
-  const detail = decision.detail ? pagesOf(plain(decision.detail), MAX_LINES) : []
-  if (detail.length > 1 && !decision.answers.some((answer) => answer.value === "show-plan")) options.push({ value: "show-all", label: "Show all of it" })
+export function formFields(decision: PendingDecision, reviewer = "", note = "", view?: View): Record<string, unknown>[] {
+  const options = choicesFor(decision.answers.map((answer) => ({ value: answer.value, label: answer.label })), CHOICE_ROWS, view)
+  const taken = choiceRows(options) + (reviewer ? 3 : 0) + (note ? rowsOf(note) + 1 : 0)  // "Change my name", and who is deciding
+  const whole = plain(decision.detail ?? "")
+  let detail = whole ? pagesOf(whole, FORM_ROWS - taken) : []
+  if (detail.length > 1) {  // the "…" takes a row, and so does the choice that shows the rest
+    const offered = decision.answers.some((answer) => answer.value === "show-plan")
+    detail = pagesOf(whole, Math.max(3, FORM_ROWS - taken - (offered ? 1 : 2)))
+    if (!offered) options.push({ value: "show-all", label: "Show all of it" })
+  }
   if (reviewer) options.push({ value: CHANGE_NAME, label: "Change my name" })
   const asked = /[.?!]$/.test(decision.question) ? decision.question : `${decision.question}.`
   // the app shows a field's description in place of its title: so it is the whole text, as paragraphs. A note (an answer that
@@ -133,7 +209,7 @@ export function followupFor(decision: PendingDecision, answer: string): Followup
 
 /** The follow-up form's one field. */
 export function followupFields(kind: Followup, decision: PendingDecision, answer: string): Record<string, unknown>[] {
-  if (kind === "input") return (decision.inputs?.[answer] ?? []).map((field) => ({ ...field }))
+  if (kind === "input") return (decision.inputs?.[answer] ?? []).flatMap((field) => tickFields(field))
   if (kind === "reason") {
     const ask = answer === "reject" ? "Why are you rejecting it?" : "What should change?"
     return [{ key: "reason", type: "string", title: `${ask} (a reason is needed)`, required: true }]
@@ -145,9 +221,9 @@ export function followupFields(kind: Followup, decision: PendingDecision, answer
         ? `New ${label} limit (now ${say(current)}; must be higher, e.g. ${say(suggested)})`
         : `New ${label} limit`, minimum: decimal ? current + 0.01 : current + 1, ...(suggested ? { default: suggested } : {}), required: true }]
   }
-  if (kind === "ticks") {  // one page: the open items, as a multiselect
-    return [{ key: "ticked", type: "multiselect", title: "Tick what you have read and checked", required: true, minItems: 1,
-      maxItems: (decision.checklist ?? []).length || 1, options: (decision.checklist ?? []).map((item) => ({ value: item, label: item })) }]
+  if (kind === "ticks") {  // the open items, to tick: on one page when they fit
+    return tickFields({ key: "ticked", type: "multiselect", title: "Tick what you have read and checked", required: true, minItems: 1,
+      maxItems: (decision.checklist ?? []).length || 1, options: (decision.checklist ?? []).map((item) => ({ value: item, label: item })) })
   }
   return [{ key: "name", type: "string", title: "Your name", required: true }]
 }
@@ -241,7 +317,7 @@ export function decisionFrom(detail: { id?: string; metadata?: Record<string, un
                                sha256?: string; answer: string; reviewer: string; reason?: string; limit?: number; ticked?: string[];
                                values?: Record<string, unknown> } | null {
   if (!detail || !detail.metadata || detail.state?.status !== "answered" || !detail.id) return null
-  const answered = detail.state.answer
+  const answered = detail.state.answer && joined(detail.state.answer)
   const metadata = detail.metadata
   const followup = typeof metadata.followup === "string" ? metadata.followup : ""
   const chosen = followup ? String(metadata.answer ?? "") : answerFrom({ answer: answered })
