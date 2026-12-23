@@ -302,12 +302,28 @@ export default Plugin.define({
     void researchStamp
     // A form a server plugin posts comes with an event that names no location, and OpenCode's terminal drops such an event: the
     // form would show only after the session is opened again. So the terminal is asked to read that session's forms.
-    onCleanup(ctx.data.on("form.created", (event) => {
-      if ((event as { location?: unknown }).location) return
-      const { sessionID } = event.data.form
+    // An open form takes the keyboard, and Enter chooses its first answer: one that came up in the middle of a word or a command
+    // would be answered by it. So a form is shown once the person has not typed for FORM_QUIET_MS; one that follows their own
+    // answer (the next page, a reason) comes at once.
+    const FORM_QUIET_MS = 2000
+    let lastKey = 0
+    const formWaits = new Map<string, ReturnType<typeof setTimeout>>()
+    const typed = (): void => { lastKey = Date.now() }
+    ctx.renderer.keyInput.on("keypress", typed)  // not useKeyboard: this runs while the plugin starts, outside any view
+    onCleanup(() => ctx.renderer.keyInput.off("keypress", typed))
+    const showForms = (sessionID: string): void => {
+      clearTimeout(formWaits.get(sessionID))
+      formWaits.delete(sessionID)
+      const left = lastKey + FORM_QUIET_MS - Date.now()
+      if (left > 0) { formWaits.set(sessionID, setTimeout(() => showForms(sessionID), left)); return }
       ctx.data.session.form.invalidate(sessionID)
       void ctx.data.session.form.sync(sessionID).catch(() => undefined)
+    }
+    onCleanup(ctx.data.on("form.created", (event) => {
+      if (!(event as { location?: unknown }).location) showForms(event.data.form.sessionID)
     }))
+    onCleanup(ctx.data.on("form.replied", () => { lastKey = 0 }))
+    onCleanup(() => { for (const timer of formWaits.values()) clearTimeout(timer) })
     // What waits for the person, a progress note and a ready dossier are announced once each, in either panel's words.
     const announced = new Map<string, string>()
     createEffect(on(() => state()?.research?.sessions, (sessions?: Json[]) => {

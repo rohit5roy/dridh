@@ -298,6 +298,15 @@ export function findForm(forms: readonly { id?: string; metadata?: Record<string
   return found ? { id: String(found.id), metadata: found.metadata ?? {} } : null
 }
 
+/** The open forms whose decision no longer waits: it was made somewhere else. Cards, menus and actions the person chose are
+ *  not decisions that wait, and stay. With `exact`, a form for an older revision or hash counts as settled too. */
+export function settledForms(open: ReadonlyMap<string, { decision: PendingDecision; card?: boolean; menu?: unknown }>,
+                             waiting: readonly PendingDecision[], exact = false): string[] {
+  const name = (decision: PendingDecision): string => exact ? formKey(decision) : `${decision.kind}|${decision.subject}`
+  const still = new Set(waiting.map(name))
+  return [...open].filter(([, entry]) => !entry.card && !entry.menu && !entry.decision.offer && !still.has(name(entry.decision))).map(([id]) => id)
+}
+
 /** Whether a reply is for the revision on screen: the form's metadata must still match the decision's. */
 export function isCurrent(replyMetadata: Record<string, unknown> | undefined, decision: PendingDecision): boolean {
   const metadata = formMetadata(decision)

@@ -346,8 +346,21 @@ class Smoke:
         raise StepFailed(f"{name}: {needle!r} did not appear within {timeout:.0f} s\nLast screen:\n{text[-1500:]}{suffix}")
 
 
+def close_forms() -> None:
+    """A decision that waits shows as a form over the message box and has the keyboard: a person presses Esc to go on, and it
+    still waits. Each one waiting is closed; a closed one does not come back by itself."""
+    for _ in range(8):
+        if "esc dismiss" not in screen():
+            return
+        tmux("send-keys", "-t", SESSION, "Escape")
+        time.sleep(2.5)  # the next one, when several wait
+    raise StepFailed(f"a form does not close with Esc; screen ends {screen()[-600:]!r}")
+
+
 def keys(*sequence: str) -> None:
     for key in sequence:
+        if key.startswith("/"):  # a command is typed in the message box
+            close_forms()
         tmux("send-keys", "-t", SESSION, key)
         time.sleep(0.4)
 
@@ -1070,6 +1083,11 @@ def research_tab() -> None:
     def dridh_open() -> bool:
         text = screen()
         return PANEL_HEADER.search(text) is not None or ("Dridh" in text and "esc back" in text)
+    if not until(dridh_open, 15) and "esc dismiss" in screen():  # a form came up while the command was typed
+        close_forms()
+        keys("C-u", "/dridh")  # the message box kept what was typed before
+        time.sleep(1)
+        keys("Enter")
     if not until(dridh_open, 30):
         raise StepFailed(f"research tab: the Dridh panel did not open; screen ends {screen()[-600:]!r}")
     for _ in range(3):
@@ -1222,6 +1240,8 @@ def _live_stop(smoke: Smoke, database: Path, project: Path, dridh: Path) -> None
                                                                 "prompt": f"Investigate research session {live}. ROUTE:{json.dumps(researcher)}"}}],
                    "reply": f"{live} is with the Researcher."}
     keys("Escape")
+    close_forms()
+
     def agent() -> str:  # the agent line under the message box: "<agent> · <model>"
         lines = [line for line in screen().splitlines() if "· Scripted" in line]
         return lines[-1] if lines else ""

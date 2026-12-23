@@ -298,3 +298,13 @@ test("a long checklist is split into parts that fit, and their answers are put t
     state: { status: "answered", answer: { ticked: checklist.slice(0, 2), "ticked-2": checklist.slice(8) } } }
   assert.deepEqual(forms.decisionFrom(detail, "R").ticked, [...checklist.slice(0, 2), ...checklist.slice(8)])
 })
+
+test("a decision made somewhere else takes its form out of the chat, and nothing else", () => {
+  const other = { ...decision, subject: "RS-9" }
+  const newer = { ...decision, revision: Number(decision.revision ?? 1) + 1 }
+  const open = new Map([["made", { decision }], ["reason", { decision, followup: true }], ["waits", { decision: other }], ["card", { decision, card: true }],
+    ["menu", { decision, menu: [] }], ["action", { decision: { ...decision, offer: true } }]])
+  assert.deepEqual(forms.settledForms(open, [other]), ["made", "reason"])
+  assert.deepEqual(forms.settledForms(open, [other, newer]), [])                    // an outdated answer is still told apart
+  assert.deepEqual(forms.settledForms(open, [other, newer], true), ["made", "reason"])  // until the new revision's form replaces it
+})

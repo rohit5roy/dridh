@@ -82,7 +82,7 @@ def main() -> int:
         path = next(config.glob("opencode.json*"))
         path.write_text(json.dumps({**json.loads(path.read_text()), "model": "dridhtest/scripted", "providers": {"dridhtest": {
             "name": "Scripted model", "package": "@opencode/ai/providers/openai-compatible",
-            "settings": {"baseURL": f"http://127.0.0.1:{stub_port}/v1", "apiKey": "placeholder-not-a-credential"},
+            "settings": {"baseURL": f"http://127.0.0.1:{stub_port}/v1", "apiKey": "e2e-placeholder-not-a-credential"},
             "models": {"scripted": {"name": "Scripted"}}}}}))
         running.append(subprocess.Popen([sys.executable, str(journey.STUB), str(stub_port), str(work / "stub.jsonl"), str(control)],  # noqa: S603
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
@@ -144,6 +144,33 @@ def main() -> int:
                 return True
             tmux("send-keys", "-t", "forms", "Enter")
             return shown(*texts)
+
+        # A form that is posted while the person types waits until they stop: their Enter must never answer it.
+        journey.seed_plan_for(project, "Which job queue libraries retry a failed job?")
+        server.call("POST", f"/api/session/{chat}/prompt", {"text": 'ROUTE:{"calls": [], "reply": "again"}'})
+        interrupted, posted_at = False, 0.0
+        for _ in range(160):  # until well after the form was posted
+            tmux("send-keys", "-t", "forms", "-l", "a")
+            time.sleep(0.25)
+            interrupted = interrupted or "Start research with this plan" in screen()
+            if not posted_at and server.forms(chat):
+                posted_at = time.monotonic()
+            if posted_at and time.monotonic() - posted_at > 5:
+                break
+        step("8b-not-while-typing", posted_at and not interrupted, "a form posted while the person types does not come up")
+        step("8c-after-typing", shown("Start research with this plan", timeout=15), "it comes up once they stop")
+        tmux("send-keys", "-t", "forms", "Escape")
+        journey.wait_until(lambda: not server.forms(chat), 15)
+        tmux("send-keys", "-t", "forms", "C-u")
+        time.sleep(1)
+
+        # Agreed somewhere else (the command line) while its form is open here: the form goes, and the keyboard is the person's again.
+        second = journey.seed_plan_for(project, "Which job queue libraries run on a small AWS budget?")
+        server.call("POST", f"/api/session/{chat}/prompt", {"text": 'ROUTE:{"calls": [], "reply": "again"}'})
+        appeared = shown("Start research with this plan", timeout=60)
+        agreed = journey.run([str(dridh), "research", "agree", second, "--by", "Ada", "--project", str(project)], env=env)
+        gone = journey.wait_until(lambda: not server.forms(chat) and "Start research with this plan" not in screen(), 20)
+        step("8a-decided-elsewhere", appeared and agreed.returncode == 0 and gone, "a plan agreed on the command line takes its form away")
 
         # The longest lists: the menu, 64 settings, a dossier with a note, and a design's checklist.
         command("/dridh-actions", "What would you like to do?")

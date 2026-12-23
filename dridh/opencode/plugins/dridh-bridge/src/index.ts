@@ -25,7 +25,7 @@ import { spawn } from "node:child_process"
 import { appendFileSync, watch } from "node:fs"
 
 const JEV_INTEGRATION = "dridh-jev"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
@@ -34,9 +34,9 @@ import { MIN_SUPPORTED_OPENCODE, ResearchEvents, subscriptionLoop, supported } f
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
-import { PROTECTED_REASON, protects } from "./agent-guard.js"
+import { PROTECTED_REASON, protectedPaths, protects } from "./agent-guard.js"
 import { fit } from "./cards.js"
-import { CHANGE_NAME, TICK, answerFrom, choiceField, choicesFor, viewOf, LIST_ROWS, findForm, pagesOf, plain, withoutAnswers, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision, type View } from "./decision-forms.js"
+import { CHANGE_NAME, TICK, answerFrom, choiceField, choicesFor, viewOf, LIST_ROWS, findForm, settledForms, pagesOf, plain, withoutAnswers, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision, type View } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { panelOpencode } from "./executable.js"
 import { BridgeClient, BridgeError, CODE_REACHER_OPERATIONS, COORDINATOR_OPERATIONS, DESIGNER_OPERATIONS, IDEATOR_OPERATIONS, JEV_OPERATIONS, PLANNER_OPERATIONS, RUNTIME_OPERATIONS, WORKSPACE_OPERATIONS } from "./bridge-client.js"
@@ -774,6 +774,7 @@ export default Plugin.define({
         if (reply?.decisions) {  // decided elsewhere (the terminal, the desktop app): its notice goes too
           const waitingKeys = new Set(reply.decisions.map((decision) => formKey(decision)))
           for (const key of [...noticeIds.keys()]) if (!waitingKeys.has(key)) await clearNotice(key)
+          await withdrawForms(settledForms(formDecisions, reply.decisions, true))  // an older revision's form goes too: its new one follows
         }
         for (const decision of reply?.decisions ?? []) {
             const key = formKey(decision)
@@ -803,6 +804,35 @@ export default Plugin.define({
             }
         }
     }
+
+    async function withdrawForms(formIDs: readonly string[]): Promise<void> {
+      for (const formID of formIDs) {
+        const entry = formDecisions.get(formID)
+        if (!entry) continue
+        formDecisions.delete(formID)  // first: its cancelled event is then Dridh's own, not the person closing it
+        postedForms.delete(formKey(entry.decision))
+        await forms?.cancel({ sessionID: entry.sessionID, formID } as never).catch(() => undefined)
+      }
+    }
+
+    // A decision made somewhere else (the command line, a panel) must take its form out of the chat: an open form has the
+    // terminal's keyboard. Dridh's records are read only when their files changed, and only while a form is open.
+    const stateFiles = ["", "-wal"].map((suffix) => protectedPaths(workspaceRoot(ctx), homedir())[1] + suffix)
+    let stateSeen = ""
+    const settledTimer = setInterval(() => {
+      if (![...formDecisions.values()].some((entry) => !entry.card && !entry.menu && !entry.decision.offer)) return
+      void (async () => {
+        const now = (await Promise.all(stateFiles.map((file) => stat(file).then((s) => `${s.mtimeMs}:${s.size}`, () => "-")))).join("|")
+        if (now === stateSeen) return
+        stateSeen = now
+        posting = posting.then(async () => {
+          const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+            .catch(() => undefined) as { decisions?: PendingDecision[] } | undefined
+          if (reply?.decisions) await withdrawForms(settledForms(formDecisions, reply.decisions))
+        }).catch(() => undefined)
+      })()
+    }, 3000)
+    settledTimer.unref?.()
 
     /** One decision's form, posted now (an action chosen from /dridh-actions: it is not posted by itself). */
     async function postOneDecision(decision: PendingDecision, sessionID: string, reviewer: string, view?: View): Promise<void> {
