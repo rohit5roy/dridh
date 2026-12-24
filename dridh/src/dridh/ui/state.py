@@ -100,6 +100,7 @@ def _stage_documents(info: WorkspaceInfo, feature: dict[str, Any]) -> dict[str, 
             "review": _review(info, (planner.get("review") or {}).get("review_id")),
             "concerns": [*(planner.get("indexer") or {}).get("blockers", []), *(planner.get("testing") or {}).get("blockers", [])],
             "jev": planner.get("jev_checkpoint"), "approve": ["planner", "approve", planner["session_id"]],
+            "story_titles": [str(item.get("title") or "") for item in (planner.get("indexer") or {}).get("stories") or []],
             "stories": generated.get("story_count"), "test_phases": generated.get("test_phase_count"),
         }
     return stages

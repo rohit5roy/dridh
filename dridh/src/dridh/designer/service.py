@@ -1086,7 +1086,11 @@ class DesignerService:
             else:
                 body = "\n\n".join(blocks.get(key, DEFAULT_SECTIONS.get(key, "OPEN — requires owner confirmation.")) for key in keys) if keys else "OPEN — requires owner confirmation."
                 lines.extend([body, ""])
-        document, _ = sanitize_tdd("\n".join(lines).rstrip() + "\n")
+        text = "\n".join(lines).rstrip() + "\n"
+        for key, number in decision_ids.items():  # a reader knows DD-1, not the working name the generator gave it
+            if re.fullmatch(r"[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+", key) and not re.fullmatch(r"DD-\d+", key):
+                text = re.sub(rf"(?<![\w-]){re.escape(key)}(?![\w-])", number, text)
+        document, _ = sanitize_tdd(text)
         return document
 
     def generate(self, session_id: str, *, model: str | None = None) -> dict[str, Any]:
@@ -1247,11 +1251,17 @@ class DesignerService:
                 handoff = self._worker(
                     "dridh/workers/designer-handoff",
                     "Review this TDD and its traceability against the checklist. Return JSON only with summary(string), concerns(string array), open_blockers(string array) and conflicts(string array). "
-                    "conflicts: every place where the design contradicts an approved rule, an answer in the inquiry or itself, or leaves OPEN something an "
-                    "answer settled. Each is one plain sentence with both sides and where they are; empty when there is none. "
-                    "Do not approve. Deterministic validation and human review are authoritative.\nCHECKLIST:\n"
+                    "conflicts: every place where the PROGRAM would behave differently from an approved use case, an approved rule or an answer in the "
+                    "inquiry, where two parts of the design describe different behaviour or data, or where something an answer settled is left OPEN. Each is "
+                    "one plain sentence a person without technical knowledge can follow, the most serious first. Where only the document disagrees with itself "
+                    "(tables, lists of IDs, sections marked N/A) and the program would be the same, say it in concerns instead, never leave it out. "
+                    "Empty when there is none. "
+                    "Do not approve. Deterministic validation and human review are authoritative. "
+                    "Dridh has already checked and passed the format, the identifiers, the references and the validator: raise nothing about them. A concern is "
+                    "something the person should know about what the document says.\nCHECKLIST:\n"
                     + json.dumps([*CHECKED_BY_DRIDH, *REVIEW_CHECKLIST])
                     + "\nAPPROVED RULES:\n" + json.dumps(rules, ensure_ascii=False)
+                    + "\nAPPROVED USE CASES:\n" + json.dumps([{"id": item.flow_id, "what": f"{item.action_text}: {item.result_text}"} for item in source["model"].flows], ensure_ascii=False)
                     + "\nTDD:\n" + document
                     + "\nINQUIRY:\n" + json.dumps(payload, ensure_ascii=False),
                     model=model,

@@ -258,6 +258,9 @@ class Smoke:
     def save(self, name: str, saw: str | None = None) -> None:
         """Save the screen as it is; with ``saw`` (what the caller checked it shows), the step is recorded too."""
         text, ansi = screen(), screen(ansi=True)
+        if self.require_side_by_side and "esc dismiss" in text and "Start this TUI screenshot session." not in text:
+            close_forms()  # a decision that waits came up over the conversation: a person closes it to look at the panel
+            text, ansi = screen(), screen(ansi=True)
         if self.require_side_by_side:
             self._require_side_by_side(name, text)
         self._write(name, text, ansi)

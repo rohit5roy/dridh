@@ -698,7 +698,9 @@ class IdeatorService:
                 "dridh/workers/ideator-handoff",
                 "Review this generated Use Case document against the supplied checklist. Return JSON only with "
                 "keys summary (string) and concerns (array of strings). Do not approve the document. "
-                "Do not claim validation that you did not perform.\nCHECKLIST:\n"
+                "Do not claim validation that you did not perform. "
+                    "Dridh has already checked and passed the format, the identifiers, the references and the validator: raise nothing about them. A concern is "
+                    "something the person should know about what the document says.\nCHECKLIST:\n"
                 + json.dumps([*CHECKED_BY_DRIDH, *CHECKLIST])
                 + "\nDISCOVERY:\n"
                 + json.dumps(

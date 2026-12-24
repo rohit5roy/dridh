@@ -67,3 +67,19 @@ def test_opencode_go_has_its_own_address_and_key() -> None:
     assert preset["path"] == "/zen/go/v1/systemone" and preset["key_env"] == "OPENCODE_API_KEY"
     assert providers.preset_of("anything", "https://opencode.ai", path=preset["path"]) == "opencode-go"
     assert providers.preset_of("anything", "https://opencode.ai", path="/inference/systemone/v1/systemone") == "opencode"
+
+
+def test_a_document_that_waits_is_said_whatever_stage_the_feature_is_in(workspace) -> None:
+    waiting = {"label": "Use Cases", "status": "IN_REVIEW", "review": {"status": "OPEN"}}
+    line = now(workspace.root, {"documents": {"use_cases": waiting}, "human_action": None})
+    assert line == {"kind": "needs_you", "text": "Use Cases: they wait for your decision", "since": None}
+    assert now(workspace.root, {"documents": {"use_cases": {**waiting, "status": "APPROVED"}}})["kind"] == "idle"
+
+
+def test_a_card_says_what_the_document_contains_before_anybodys_remarks(tmp_path) -> None:
+    from dridh.approvals.documents import card
+
+    (tmp_path / "a.md").write_text("### UC-01: Lend a tool\n")
+    text = card("use_cases", {"label": "Use Cases", "document": "a.md", "review": {"ticked": 0, "total": 3}, "concerns": ["A remark."]},
+                SimpleNamespace(project_root=tmp_path))
+    assert text.index("Lend a tool") < text.index("A remark.")

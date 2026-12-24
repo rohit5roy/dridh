@@ -71,6 +71,10 @@ def now(root: Path, state: dict[str, Any]) -> dict[str, Any]:
             return {"kind": "needs_you", "text": f"{session['session_id']}: {waits}", "since": None}
         if report.get("being_written"):
             return {"kind": "working", "text": f"{session['session_id']}: writing the report", "since": report.get("writing_since")}
+    for document in (state.get("documents") or {}).values():  # its form waits as soon as it is written, whatever stage the feature shows
+        if (document.get("review") or {}).get("status") == "OPEN" and document.get("status") != "APPROVED":
+            label = str(document.get("label") or "document")
+            return {"kind": "needs_you", "text": f"{label}: {'they wait' if label.endswith('s') else 'it waits'} for your decision", "since": None}
     action = state.get("human_action") or {}
     run = next((item for item in reversed(state.get("runs") or []) if item["status"] == "RUNNING"), None)
     if run is not None and action.get("kind") in (None, "wait"):

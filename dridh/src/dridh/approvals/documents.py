@@ -45,8 +45,12 @@ def _contents(info: Any, key: str, stage: dict[str, Any]) -> str:
         titles = pattern.findall((Path(info.project_root) / stage["document"]).read_text(encoding="utf-8"))
     except OSError:
         return ""
-    shown = [f"- {' '.join(title.split())[:100]}" for title in titles[:12]]
-    return f"{label}:\n" + "\n".join(shown) + (f"\n- and {len(titles) - 12} more" if len(titles) > 12 else "") if shown else ""
+    shown = [" ".join(title.split())[:80] for title in titles[:8]]  # in one paragraph: a form has room for a few lines only
+    return f"{label}: " + " · ".join(shown) + (f" · and {len(titles) - 8} more" if len(titles) > 8 else "") if shown else ""
+
+
+def _short(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
 
 
 def card(key: str, stage: dict[str, Any], info: Any = None, feature: str = "") -> str:
@@ -59,16 +63,19 @@ def card(key: str, stage: dict[str, Any], info: Any = None, feature: str = "") -
         lines.append(f"{total - ticked} question{'' if total - ticked == 1 else 's'} left for you. Ticking {'it' if total - ticked == 1 else 'all of them'} approves it.")
     for item in (stage.get("removed") or [])[:6]:
         lines.append(f"**Removed since the last version:** {str(item)[:200]}")
-    for conflict in (stage.get("conflicts") or [])[:4]:
-        lines.append(f"**Check this:** {str(conflict)[:260]}")
+    conflicts = [" ".join(str(item).split()) for item in stage.get("conflicts") or []]
+    if conflicts:  # one line, so that a small form still shows it: the rest is under "Show all of it"
+        lines.append(f"**Check this:** {_short(conflicts[0], 170)}" + (f" (and {len(conflicts) - 1} more)" if len(conflicts) > 1 else ""))
+    contents = _contents(info, key, stage)
+    if contents:
+        lines.append(contents)
     concerns = [str(c) for c in stage.get("concerns") or []]
     if concerns:
         lines.append("Concerns raised:\n" + "\n".join(f"- {c[:140]}" for c in concerns[:3]) + (f"\n- and {len(concerns) - 3} more" if len(concerns) > 3 else ""))
     if stage.get("stories"):
-        lines.append(f"The plan has {stage['stories']} stories and {stage.get('test_phases', 0)} test phases.")
-    contents = _contents(info, key, stage)
-    if contents:
-        lines.append(contents)
+        lines.append(f"The plan has {stage['stories']} stories and {stage.get('test_phases', 0)} test phases: " + _short(" · ".join(stage.get("story_titles") or []), 420))
+    if conflicts and (len(conflicts) > 1 or len(conflicts[0]) > 170):
+        lines.append("Contradictions to check:\n" + "\n".join(f"- {item[:400]}" for item in conflicts[:8]))
     jev = stage.get("jev")
     if isinstance(jev, dict) and jev.get("summary"):
         lines.append(f"Jev's check (advice only): {str(jev['summary'])[:160]}")

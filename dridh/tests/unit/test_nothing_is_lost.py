@@ -181,6 +181,8 @@ def test_contradictions_found_by_the_second_check_are_shown_first_on_the_card(tm
     assert service._load(session_id)["handoff"]["conflicts"] == [said]
     text = card("design", {"label": "Technical design", "review": {"ticked": 0, "total": 3}, "conflicts": [said], "concerns": ["Later."]})
     assert text.index(said) < text.index("Later.")
+    many = card("design", {"label": "Technical design", "review": {"ticked": 0, "total": 3}, "conflicts": [said, "A second one."]})
+    assert "(and 1 more)" in many and "- A second one." in many
 
 
 # ---------------------------------------------------------------- numbers of use cases
