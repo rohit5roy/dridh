@@ -55,7 +55,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, colorScheme: scheme, hasTouch: true, isMobile: true })
     const page = await context.newPage()
     await page.goto(`${base}/?auth_token=${token}`, { waitUntil: "load", timeout: 90000 })
-    await page.waitForFunction(() => ["Choose project", "New session", "Send"].some((text) => document.body.innerText.includes(text)), null, { timeout: 90000 }).catch(() => undefined)
+    // The start page, or OpenCode's question about the plugin in front of it (it hides the page's own text). Neither: say what was
+    // there and fail, never wait in silence.
+    await page.waitForFunction(() => ["Choose project", "New session", "Send", "Enable plugin"].some((text) => document.body.innerText.includes(text)), null, { timeout: 60000 })
+      .catch(async () => { throw new Error(`${scheme}: OpenCode's start page did not open; the page says ${JSON.stringify((await page.evaluate(() => document.body.innerText)).slice(0, 300))}`) })
     await sleep(8000) // the app loads its list of sessions in the background; a session opened before that stays on its skeleton
     await page.goto(`${base}/${Buffer.from(project).toString("base64url")}/session/${session}`, { waitUntil: "load", timeout: 90000 })
     const has = (text) => page.waitForFunction((t) => document.body.innerText.toLowerCase().includes(t.toLowerCase()), text, { timeout: 90000 }).then(() => true, () => false)
@@ -106,4 +109,4 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   }))
   await browser.close()
   process.exit(failed ? 1 : 0)
-})()
+})().catch((error) => { console.error(String(error.message || error)); process.exit(1) })

@@ -23,11 +23,12 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tui_smoke_contract import FULL_REQUIRED_SCREENSHOTS, validate_tui_evidence  # noqa: E402
+from tui_smoke_contract import FULL_REQUIRED_SCREENSHOTS, LIFECYCLE_REQUIRED_SCREENSHOTS, RESEARCH_REQUIRED_SCREENSHOTS, validate_tui_evidence  # noqa: E402
 
 WORK = Path("/work")
 HOME = WORK / "home"
@@ -537,30 +538,39 @@ def tui_smoke_step(multi: dict[str, Any] | None = None) -> None:
         record("E2E-47", "Packaged Dridh drives the real OpenCode TUI and captures populated lifecycle views", False,
                f"could not prepare review fixture: {type(exc).__name__}: {exc}")
         return
-    completed = subprocess.run(
-        [str(Path(DRIDH).with_name("python")), "/opt/e2e/tui_smoke.py", "--opencode", OPENCODE,
-         "--dridh", DRIDH, "--out", str(output), "--feature-project", str(project),
-         *(["--multi-project", str(multi["project"]), "--merge-phrase", multi["phrase"]] if multi else []),
-         # the screen as it changes, for the website's animations (E2E_TUI_RECORD; off in CI)
-         *(["--record", str(EVIDENCE / "tui-recording.jsonl")] if os.environ.get("E2E_TUI_RECORD") else [])],
-        env=base_env(), capture_output=True, text=True, timeout=900, check=False,
-    )
-    (EVIDENCE / "tui-smoke.log").write_text(completed.stdout + completed.stderr, encoding="utf-8")
-    steps_path = output / "steps.json"
-    try:
-        manifest = json.loads(steps_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        manifest = {}
-    evidence = validate_tui_evidence(output, manifest, exit_code=completed.returncode,
-                                     required_screenshots=FULL_REQUIRED_SCREENSHOTS)
-    passed = evidence["passed"]
-    record(
-        "E2E-47",
-        "Packaged Dridh drives the real OpenCode TUI and captures populated lifecycle views",
-        passed,
-        {"review_fixture": review, "exit_code": completed.returncode, **evidence,
-         "log_tail": (completed.stdout + completed.stderr)[-800:]},
-    )
+    # Two OpenCodes side by side, each with its own home folder, terminal and projects: the lifecycle, and research. Each part
+    # must bring all of its own screenshots, and the two contracts add up to the whole one.
+    parts = {
+        "lifecycle": (output, LIFECYCLE_REQUIRED_SCREENSHOTS, ["--feature-project", str(project),
+                      *(["--multi-project", str(multi["project"]), "--merge-phrase", multi["phrase"]] if multi else [])]),
+        "research": (EVIDENCE / "tui-screens-research", RESEARCH_REQUIRED_SCREENSHOTS, ["--feature-project", str(PROJECTS / "orders-research")]),
+    }
+
+    if os.environ.get("E2E_TUI_RECORD"):  # the screen as it changes, for the website's animations (off in CI): one recording of it all
+        parts = {"all": (output, FULL_REQUIRED_SCREENSHOTS, [*parts["lifecycle"][2], "--record", str(EVIDENCE / "tui-recording.jsonl")])}
+
+    def run_part(name: str) -> subprocess.CompletedProcess:
+        out, _, extra = parts[name]
+        return subprocess.run(
+            [str(Path(DRIDH).with_name("python")), "/opt/e2e/tui_smoke.py", "--opencode", OPENCODE, "--dridh", DRIDH, "--out", str(out),
+             "--part", name, *extra],
+            env=base_env(TUI_SMOKE_SESSION=f"dridh-tui-{name}"), capture_output=True, text=True, timeout=900, check=False)
+
+    with ThreadPoolExecutor(max_workers=len(parts)) as pool:
+        finished = dict(zip(parts, pool.map(run_part, parts), strict=True))
+    detail: dict[str, Any] = {"review_fixture": review}
+    for name, completed in finished.items():
+        out, required, _ = parts[name]
+        log = completed.stdout + completed.stderr
+        (EVIDENCE / ("tui-smoke.log" if name != "research" else f"tui-smoke-{name}.log")).write_text(log, encoding="utf-8")
+        try:
+            manifest = json.loads((out / "steps.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = {}
+        detail[name] = {"exit_code": completed.returncode, "log_tail": log[-800:],
+                        **validate_tui_evidence(out, manifest, exit_code=completed.returncode, required_screenshots=required)}
+    record("E2E-47", "Packaged Dridh drives the real OpenCode TUI and captures populated lifecycle views",
+           all(detail[name]["passed"] for name in parts), detail)
 
 
 def prepare_tui_review(project: Path) -> dict[str, Any]:

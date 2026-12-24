@@ -119,7 +119,7 @@ def run_e2e(evidence_root: Path, run_id: str) -> int:
             started = _run(
                 [
                     "docker", "run", "--name", container, "--label", label,
-                    "--network", "none", "--memory", "4g", "--pids-limit", "1024",
+                    "--network", "none", "--memory", "6g", "--pids-limit", "1024",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
                     "--env", f"E2E_RUN_ID={run_id}",
                     *(["--env", "E2E_TUI_RECORD=1"] if os.environ.get("E2E_TUI_RECORD") else []),

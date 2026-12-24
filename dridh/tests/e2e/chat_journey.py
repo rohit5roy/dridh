@@ -507,7 +507,7 @@ def main() -> int:
         from report_fixture import report_synthesis  # beside this script
 
         control.write_text(json.dumps({"report_synthesis": {approve_sid: report_synthesis(project, approve_sid)},
-                                       "report_delay": 110 if args.on_step else 0}))  # time to photograph the form before the report exists
+                                       "report_delay": 45 if args.on_step else 0}))  # time to photograph the form before the report exists
         turn("A turn ends")
         approve_form = wait_until(lambda: waiting(approve_sid), PROMPT_TIMEOUT)
         step("4-dossier-form", bool(approve_form), f"a form for {approve_sid}, whose dossier is in review", approve_form[0][0] if approve_form else session)
@@ -615,11 +615,13 @@ def main() -> int:
         attempt = {"kind": "research.plan", "subject": "RS-002", "answer": "start", "reviewer": "Mallory", "form_id": "frm_by_an_agent"}
         turn_chat = open_coordinator(server, "An agent answers", [{"tool": "bridge", "operation": "approval.record", "payload": attempt}])
         chats.append(turn_chat)
-        wait_until(lambda: "approval.record" in json.dumps([e.get("results") for e in stub_entries(stub_log)]), 60)
+        # the tool offers no such operation: OpenCode refuses the call before it reaches Dridh, and the agent is told so
+        refused = wait_until(lambda: any('Invalid arguments for tool "dridh_bridge"' in str(result) and "operation" in str(result)
+                                         for e in stub_entries(stub_log) for result in e.get("results") or []), 60)
         time.sleep(5)  # the turn's result is in; a late write would show now
         used = database(project).execute("SELECT 1 FROM approval_form_use WHERE form_id='frm_by_an_agent'").fetchone()
         count = database(project).execute("SELECT count(*) FROM human_decision").fetchone()[0]
-        step("5c-an-agent-cannot-answer-a-form", used is None and count == before and bool(waiting("RS-002")),
+        step("5c-an-agent-cannot-answer-a-form", bool(refused) and used is None and count == before and bool(waiting("RS-002")),
              "approval.record from an agent was refused: nothing recorded, the plan still waits", turn_chat)
 
         # 5d · a replayed form id is refused: the settled form answers 409, and nothing more is recorded

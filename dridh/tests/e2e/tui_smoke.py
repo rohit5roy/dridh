@@ -46,11 +46,13 @@ from pathlib import Path
 from tui_smoke_contract import (
     FIRST_RUN_REQUIRED_SCREENSHOTS,
     FULL_REQUIRED_SCREENSHOTS,
+    LIFECYCLE_REQUIRED_SCREENSHOTS,
     MULTI_ONLY_REQUIRED_SCREENSHOTS,
+    RESEARCH_REQUIRED_SCREENSHOTS,
 )
 
 WIDTH, HEIGHT = 320, 87
-SESSION = "dridh-tui-smoke"
+SESSION = os.environ.get("TUI_SMOKE_SESSION", "dridh-tui-smoke")  # a name of its own for each part that runs at the same time
 OPENCODE_SESSION = "ses_0123456789abcdef0123456789"
 OTHER_FILES = 1500
 # The panel's tab row; Research has its own tab beside Overview (RESEARCH.md §8.4, revision 33).
@@ -388,6 +390,8 @@ def main() -> int:
     parser.add_argument("--multi-project", help="a delivered feature across two repositories (tests/e2e/multi_repo_fixture.py): merged from the panel")
     parser.add_argument("--merge-phrase", help="the confirmation `dridh deliver merge` asks for in --multi-project")
     parser.add_argument("--multi-only", action="store_true", help="only the --multi-project journey, from OpenCode's home screen (no model)")
+    parser.add_argument("--part", choices=("all", "lifecycle", "research"), default="all",
+                        help="lifecycle: everything but research; research: only that, in projects of its own (made in --feature-project's place)")
     parser.add_argument("--record", help="also record the screen as it changes to this file (JSON lines), for the website")
     args = parser.parse_args()
 
@@ -463,7 +467,8 @@ def main() -> int:
         tmux("new-session", "-d", "-s", SESSION, "-x", str(WIDTH), "-y", str(HEIGHT),
              f"{env} {opencode} --standalone {route} 2>{Path(tmp) / 'opencode.err'}")
         required = (FIRST_RUN_REQUIRED_SCREENSHOTS if args.first_run_only else MULTI_ONLY_REQUIRED_SCREENSHOTS if args.multi_only
-                    else FULL_REQUIRED_SCREENSHOTS)
+                    else {"all": FULL_REQUIRED_SCREENSHOTS, "lifecycle": LIFECYCLE_REQUIRED_SCREENSHOTS,
+                          "research": RESEARCH_REQUIRED_SCREENSHOTS}[args.part])
         smoke = Smoke(out, require_side_by_side=not light, required_screenshots=required)
         if args.record:
             smoke.recorder = Recorder(Path(args.record).resolve()).begin()
@@ -472,6 +477,7 @@ def main() -> int:
             if args.multi_only:
                 smoke.wait("0-home", "dridh ·", timeout=120, capture=False)
                 capture_multi_repository_merge(smoke, Path(args.multi_project).resolve(), args.merge_phrase or "", dridh)
+                capture_research(smoke, research_project(args.multi_project), dridh)
                 return 0
             if args.first_run_only:
                 smoke.wait("1-first-run", "dridh · not set up · type /dridh", timeout=120)
@@ -514,6 +520,9 @@ def main() -> int:
             smoke.wait("0-session-model", "Scripted", timeout=120, capture=False)
             keys("Start this TUI screenshot session.", "Enter")
             smoke.wait("0-session-active", "NO_SCRIPT_FOR_ROLE", timeout=120, capture=False)
+            if args.part == "research":
+                capture_research(smoke, Path(args.feature_project).resolve(), dridh)
+                return 0
 
             keys("/dridh")
             time.sleep(1)
@@ -614,6 +623,8 @@ def main() -> int:
                 capture_feature_views(smoke, Path(args.feature_project).resolve())
             if args.multi_project:
                 capture_multi_repository_merge(smoke, Path(args.multi_project).resolve(), args.merge_phrase or "", dridh)
+                if args.part == "all":
+                    capture_research(smoke, research_project(args.multi_project), dridh)
         except StepFailed as failure:
             print(f"FAIL {failure}", file=sys.stderr)
             err = Path(tmp) / "opencode.err"
@@ -631,6 +642,11 @@ def main() -> int:
 
     print(f"all {len(smoke.steps)} steps passed; screens in {out}")
     return 0
+
+
+def research_project(project: str) -> Path:
+    path = Path(project).resolve()
+    return path.parent / f"{path.name}-research"
 
 
 def capture_feature_views(smoke: Smoke, project: Path) -> None:
@@ -750,8 +766,6 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
     for needle in ("recent decisions", "🤖 Dridh", "● Dridh pilot corpus", "Plan ready for execution"):  # Dridh's checks, and a person by name
         if needle not in shown:
             raise StepFailed(f"22-automation-auto-release: {needle!r} is not shown")
-    capture_research(smoke, project.parent / f"{project.name}-research", dridh)
-
 
 SEED_RUN = """
 import sys

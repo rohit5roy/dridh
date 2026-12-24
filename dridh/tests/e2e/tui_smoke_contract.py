@@ -71,6 +71,11 @@ FULL_REQUIRED_SCREENSHOTS = (
     "41-engineering-accepted",
 )
 
+# The whole journey in two parts that can run side by side (tui_smoke.py --part); together they are the full contract.
+RESEARCH_REQUIRED_SCREENSHOTS = tuple(
+    name for name in FULL_REQUIRED_SCREENSHOTS if name.startswith(tuple(f"{number}" for number in range(23, 40))))
+LIFECYCLE_REQUIRED_SCREENSHOTS = tuple(name for name in FULL_REQUIRED_SCREENSHOTS if name not in RESEARCH_REQUIRED_SCREENSHOTS)
+
 MULTI_ONLY_REQUIRED_SCREENSHOTS = (
     "17-repositories-and-pull-requests",
     "18-merge-in-the-chat",

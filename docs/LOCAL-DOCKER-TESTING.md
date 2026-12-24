@@ -145,10 +145,11 @@ and the discovery record — never specific result contents.
 |---|---|---|
 | docs, security (scan/shellcheck/actionlint/version) | `ci-checks` | Same scripts and pinned tools, in the test container |
 | build (ruff, plugin build, assets, wheel) | `lint`, `plugin`, `wheel` | Same commands; plugin uses the locked SDK locally instead of newest |
-| python-tests | `py` (default args = CI's `-m "not live and not docker"`) | Writes JUnit to `.local-evidence/` and applies CI's own pass rule (`summarize_results.py`): a mandatory skip fails |
+| python-tests (4 parts, `.github/scripts/test_shard.py`) | `py` (default args = CI's `-m "not live and not docker"`) | The whole suite in one go. Writes JUnit to `.local-evidence/` and applies CI's own pass rule (`summarize_results.py`): a mandatory skip fails |
 | plugin-tests | `plugin` | Full `node --test`, as CI |
 | packaging | `wheel` | Clean venv outside the checkout, bridge ping, init smoke |
-| docker-e2e (+ TUI) | `e2e` | Same `run_docker_e2e.py`, in the `runner` service |
+| docker-e2e (+ TUI) | `e2e` | Same `run_docker_e2e.py`, in the `runner` service. The terminal journey runs as two parts side by side (`tui_smoke.py --part`) |
+| chat-journey, chat-feature | none | `dridh/tests/e2e/chat_journey.py`, `terminal_forms.py` and `whole_feature.py`, each with `--opencode`, `--dridh` and `--out` |
 | desktop-e2e | `desktop` | Same smoke, same OS packages; the desktop app for your machine's architecture (native) |
 | live-models / live evals | `live` + `searxng-*` | Explicit, credentialed, never automatic |
 
