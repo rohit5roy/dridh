@@ -225,7 +225,9 @@ def _human_action(feature: dict[str, Any], stages: dict[str, Any], runs: list[di
                     "run_id": active["id"], "lot": waiting["ordinal"]}
         return {"kind": "wait", "text": "Execution is running."}
     if stage == "DELIVERY_REVIEW":
-        return {"kind": "complete", "text": "Complete the feature."}
+        program = _program(info, feature) if info is not None else None
+        there = not program or not program["passed"] or program["handed_over"]
+        return {"kind": "complete", "text": "Complete the feature." if there else "It is built and tested. Put the program in your folder."}
     return None
 
 

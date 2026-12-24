@@ -270,7 +270,11 @@ def test_the_chat_says_where_the_program_is_and_offers_to_put_it_in_the_folder(c
     assert "It is not in your folder yet" in offered[1].detail
     spec = next(item for item in SPECS if item.kind == "feature.complete")  # one at a time: completing waits until the program is there
     assert [d.kind for d in spec.waiting(info, state)] == ["feature.handover"] and [d.kind for d in spec.offers(info, state)] == ["feature.complete"]
+    from dridh.ui.state import _human_action
+
+    assert "in your folder" in _human_action(state["feature"], {}, [], info)["text"]  # the panels name the same step as the form
     Combiner(controller).hand_over(run["id"], reviewer="Asha")
+    assert _human_action(state["feature"], {}, [], info)["text"] == "Complete the feature."
     after = _delivery_review(info, state)
     assert [item.kind for item in after] == ["feature.complete"] and "in your folder, on the branch main" in after[0].detail
     again = _run_waiting(info, {"feature": {**feature, "stage": "EXECUTION"}, "human_action": {"kind": "advance"}})

@@ -201,6 +201,7 @@ def opened_in_the_chat(smoke, step: str) -> None:
         raise StepFailed(f"{step}: the panel did not say that the form is in the chat; screen ends {screen()[-400:]!r}")
     until(lambda: "esc dismiss" in screen(), 15)
     smoke.save_plain(step)
+    smoke.steps.append({"step": step, "saw": "the form is in the chat"})
 
 
 def screen(ansi: bool = False) -> str:
