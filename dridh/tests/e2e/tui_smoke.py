@@ -33,13 +33,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -402,7 +403,7 @@ def main() -> int:
         print("tmux is required", file=sys.stderr)
         return 2
 
-    with tempfile.TemporaryDirectory(prefix="dridh-tui-smoke-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="dridh-tui-smoke-", ignore_cleanup_errors=True) as tmp:
         home, project, other = Path(tmp) / "home", Path(tmp) / "project", Path(tmp) / "other"
         home.mkdir()
         project.mkdir()
@@ -635,6 +636,7 @@ def main() -> int:
             if smoke.recorder:
                 smoke.recorder.end()
             subprocess.run(["tmux", "kill-session", "-t", SESSION], capture_output=True, check=False)  # noqa: S603, S607
+            wait_for_exit(tmp)
             (out / "steps.json").write_text(json.dumps({
                 "required_screenshots": list(smoke.required_screenshots),
                 "steps": smoke.steps,
@@ -642,6 +644,25 @@ def main() -> int:
 
     print(f"all {len(smoke.steps)} steps passed; screens in {out}")
     return 0
+
+
+def wait_for_exit(folder: str, seconds: float = 15) -> None:
+    """Wait until every process whose home is in this folder has ended, then end what is left. OpenCode and its server still write
+    there for a moment after their terminal is closed; deleting the folder under them failed a run in which every step had passed."""
+    def running() -> list[int]:
+        found = []
+        for entry in Path("/proc").glob("[0-9]*/environ"):  # nothing on a machine without /proc
+            try:
+                if f"HOME={folder}/".encode() in entry.read_bytes():
+                    found.append(int(entry.parent.name))
+            except OSError:
+                continue  # it ended meanwhile, or belongs to someone else
+        return found
+
+    if not until(lambda: not running(), seconds):
+        for pid in running():
+            with suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
 
 
 def research_project(project: str) -> Path:
@@ -1322,6 +1343,20 @@ def _live_stop(smoke: Smoke, database: Path, project: Path, dridh: Path) -> None
 REVIEWER = "Dridh E2E Reviewer"
 
 
+def command(text: str, landmark: str) -> None:
+    """Type a command and run it until its screen is there. A form that comes up in between has the keyboard, so the command never
+    ran: it is closed with Esc, as a person does, and the command is typed again. The caller waits for the landmark as before."""
+    for _ in range(3):
+        keys(text)
+        time.sleep(1)
+        if "esc dismiss" not in screen():
+            keys("Enter")
+            if until(lambda: landmark in screen(), 25) or "esc dismiss" not in screen():
+                return
+        close_forms()
+        keys("C-u")  # the message box may have kept part of it
+
+
 def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None:
     """Decisions from the reader (RESEARCH.md §9): a approve, c request changes, x reject, each with the typed
     confirmation on the terminal; a wrong confirmation records nothing. A twin dossier approved directly on the command
@@ -1335,9 +1370,7 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
 
     def decide(session: str, key: str, step: str, *, reason: str = "", wrong: bool = False) -> None:
         keys("Escape")
-        keys(f"/dridh-research-read {session}")
-        time.sleep(1)
-        keys("Enter")
+        command(f"/dridh-research-read {session}", f"Research {session} · dossier revision 1")
         smoke.wait(f"{step}-reader", f"Research {session} · dossier revision 1", forbid=raw_json, capture=False)
         reader_rendered(f"{step}-reader")
         smoke.save_plain(f"{step}-reader")  # the dossier with its decision keys
@@ -1383,9 +1416,7 @@ def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
     open_panel(project)
     research_tab()  # the panel takes keys only once it is open, as for the decisions
     keys("Escape")
-    keys(f"/dridh-research-read {session}")
-    time.sleep(1)
-    keys("Enter")
+    command(f"/dridh-research-read {session}", f"Research {session} · report, from dossier revision 1")
     smoke.wait("38-research-report-in-reader", f"Research {session} · report, from dossier revision 1", timeout=90, forbid=raw_json)
     seen = ""
     for _ in range(30):

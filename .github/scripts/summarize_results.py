@@ -7,7 +7,7 @@ Subcommands:
 
 Prints a Markdown summary to stdout. With --json, also writes a machine-readable
 summary. Exits 1 when a failure, an error or a cancellation is present, when a
-mandatory (Category A) test is skipped, when a Node test is skipped, or when a Node
+mandatory (Category A) test is skipped (not when someone else's service refused, category O), when a Node test is skipped, or when a Node
 log has no counters.
 """
 from __future__ import annotations
@@ -25,6 +25,8 @@ def category_of(reason: str) -> str:
         return "B"
     if reason.startswith("Local-only"):
         return "L"
+    if reason.startswith("Outside service:"):
+        return "O"
     return "A"
 
 
@@ -73,7 +75,7 @@ def markdown_junit(summary: dict) -> str:
         lines += [
             "",
             "Skipped tests (reported, never counted as passed). A: mandatory, so a skip fails the job; "
-            "B: live model tests; L: local-only checks on a developer machine.",
+            "B: live model tests; L: local-only checks on a developer machine; O: a service of someone else refused (search engines).",
             "",
             "| Category | Test | Reason |",
             "|---|---|---|",
@@ -106,6 +108,9 @@ def main() -> int:
     if args.command == "junit":
         summary = summarise_junit(args.files)
         print(markdown_junit(summary))
+        for item in summary["skipped_tests"]:
+            if item["category"] == "O":  # shown on the run's page, so that it is seen without failing the run
+                print(f"::warning title=Not tested: an outside service refused::{item['test']}: {item['reason']}", file=sys.stderr)
         mandatory_skips = [item["test"] for item in summary["skipped_tests"] if item["category"] == "A"]
         if mandatory_skips:
             print(f"Mandatory (Category A) tests skipped: {', '.join(mandatory_skips)}", file=sys.stderr)

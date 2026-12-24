@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -53,3 +54,32 @@ def test_the_terminal_journeys_parts_are_the_whole_contract() -> None:
     lifecycle, research = contract.LIFECYCLE_REQUIRED_SCREENSHOTS, contract.RESEARCH_REQUIRED_SCREENSHOTS
     assert sorted((*lifecycle, *research)) == sorted(contract.FULL_REQUIRED_SCREENSHOTS)
     assert "8-error-message" in lifecycle and "39-jev-decision-path" in research
+
+
+@pytest.mark.parametrize(("reason", "code"), [("Outside service: no search engine answered from this network", 0), ("Docker is not available", 1),
+                                              ("no search engine answered", 1), ("Local-only (developer machine)", 0)])
+def test_only_a_named_outside_service_may_skip_a_mandatory_test(tmp_path: Path, reason: str, code: int) -> None:
+    found = tmp_path / "junit.xml"
+    found.write_text(f'<testsuite><testcase classname="a" name="ok"/><testcase classname="a" name="b"><skipped message="{reason}"/></testcase></testsuite>')
+    done = subprocess.run([sys.executable, str(ROOT / ".github" / "scripts" / "summarize_results.py"), "junit", str(found)], capture_output=True, text=True, check=False)
+    assert done.returncode == code, done.stderr
+    assert reason in done.stdout  # always reported
+    assert ("::warning" in done.stderr) == reason.startswith("Outside service:")
+
+
+def test_the_terminal_journey_waits_for_opencode_to_end_before_it_deletes_its_folder(tmp_path: Path) -> None:
+    sys.path.insert(0, str(ROOT / "dridh" / "tests" / "e2e"))
+    import tui_smoke
+
+    if not Path("/proc/self/environ").exists():
+        pytest.skip("Local-only: this system has no /proc")
+    program = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
+    left = subprocess.Popen([sys.executable, "-c", program], env={"HOME": f"{tmp_path}/home"})
+    other = subprocess.Popen([sys.executable, "-c", program], env={"HOME": f"{tmp_path}-other/home"})
+    try:
+        tui_smoke.wait_for_exit(str(tmp_path), seconds=1)
+        assert left.wait(timeout=5) != 0 and other.poll() is None  # only its own processes are ended
+    finally:
+        for process in (left, other):
+            process.kill()
+            process.wait()
