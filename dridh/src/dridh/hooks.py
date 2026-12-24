@@ -248,6 +248,15 @@ def _idle(value: object) -> dict[str, Any] | None:
     return {"state": value["state"]}
 
 
+def _turn(value: object) -> dict[str, Any]:
+    """OpenCode's record of the conversation's latest execution: when it began and ended, and how. Times and one word only."""
+    given = value if isinstance(value, dict) else {}
+    out: dict[str, Any] = {key: given[key] for key in ("busy", "idle") if isinstance(given.get(key), int) and not isinstance(given.get(key), bool)}
+    if given.get("outcome") in ("succeeded", "failed", "interrupted"):
+        out["outcome"] = given["outcome"]
+    return out
+
+
 def _research_model(request: Any, payload: dict[str, Any], session_id: str | None) -> dict[str, Any]:
     """The Researcher's model is checked before each model call; the plugin blocks the call unless ``allowed``."""
     from dridh.research import disclosure
@@ -306,7 +315,7 @@ def _research_hook(request: Any, payload: dict[str, Any], session_id: str | None
             busy = payload.get("busy")
             return {"recorded": True, **executions.reconcile(
                 connection, opencode_session_id=session_id, idle=_idle(payload.get("idle")),
-                busy=busy if isinstance(busy, int) and not isinstance(busy, bool) else None)}
+                busy=busy if isinstance(busy, int) and not isinstance(busy, bool) else None, turn=_turn(payload.get("turn")))}
         event = _name(payload.get("type"), "type")
         if event == "tool.abort":  # the abort signal of a dridh_research call: its operation was rolled back
             research_session = _name(payload.get("research_session"), "research_session")
@@ -328,4 +337,5 @@ def _research_hook(request: Any, payload: dict[str, Any], session_id: str | None
         return {"recorded": True, **executions.on_event(
             connection, opencode_session_id=session_id, type_=event, seq=seq, event_id=_name(payload.get("event_id"), "event_id"),
             continuous_from=continuous, source=source, data=safe,
-            totals=_step_figures(payload["totals"]) if isinstance(payload.get("totals"), dict) else None)}
+            totals=_step_figures(payload["totals"]) if isinstance(payload.get("totals"), dict) else None,
+            turn=_turn(payload.get("turn")))}

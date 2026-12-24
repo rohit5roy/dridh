@@ -97,6 +97,10 @@
 > **Principle:** only a terminal event that can be unambiguously paired with its execution establishes that execution's
 > outcome. Timestamps, session summaries and uncorrelated tool calls are not substitutes.
 
+OpenCode's event stream is volatile: a subscriber that falls behind is cut off, and events until it is back are missed. So the same
+pairing can also be proven by OpenCode's own record: when `time.busy` (the start of the latest execution) is the same after the end
+as it was at the start, no other execution came between them, and the recorded `outcome` is that execution's.
+
 Dridh structures how agents build software. Research extends that to how a developer investigates a question before
 deciding what to build: Dridh captures the evidence, a Researcher agent analyses it, Dridh checks the result
 mechanically, and a person decides.

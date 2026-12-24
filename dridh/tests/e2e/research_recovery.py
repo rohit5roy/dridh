@@ -210,6 +210,11 @@ def main() -> int:
         shown = journey.run([str(dridh), "ui", "research-view", "RS-001", "--project", str(project)], env=env).stdout
         step("3d-a-cost-of-nothing-is-explained", "reports none (a subscription or a free model)" in shown, "the cost limit is not shown as if it protected anything")
 
+        kept = [json.loads(r[0]).get("busy") for r in database(project).execute(
+            "SELECT detail_json FROM research_signal WHERE type='session.execution.started' AND seq IS NOT NULL ORDER BY id DESC LIMIT 1")]
+        step("3e-the-turn-is-known-by-its-start", kept == [info(server, researcher)["time"]["busy"]],
+             "OpenCode names the same start after the turn as when it began: an end can be paired although events were missed")
+
         # 4 · interrupted research goes on from /dridh-actions
         with journey_store(project) as connection:
             from dridh.research import sessions

@@ -2,10 +2,11 @@
 // (fake-approvals.mjs). Each test is something that went wrong in a real run.
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { changeState, readState } from "./fake-state.mjs"
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)))
 process.env.DRIDH_NO_AUTO_UPDATE = "1"
@@ -55,8 +56,8 @@ async function opencode(state, { sessions = [], worker = false } = {}) {
     form.state = { status: "answered", answer: values }
     say({ type: "form.replied", data: { sessionID: form.sessionID, id: form.id } })
   }
-  const read = () => JSON.parse(readFileSync(file, "utf8"))
-  return { folder, open, made, woken, answer, read, stop, commands, write: (more) => writeFileSync(file, JSON.stringify({ ...read(), ...more })),
+  const read = () => readState(file)
+  return { folder, open, made, woken, answer, read, stop, commands, write: (more) => changeState(file, (state) => { Object.assign(state, more) }),
     form: (match, what) => until(() => open().find(match), what) }
 }
 const chat = [{ id: "ses_c", agent: COORDINATOR }]

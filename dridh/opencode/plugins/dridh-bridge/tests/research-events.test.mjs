@@ -3,7 +3,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-const { ResearchEvents, backoff, supported, usageTotals } = await import(new URL("../dist/research-events.js", import.meta.url))
+const { ResearchEvents, backoff, subscriptionLoop, supported, turnOf, usageTotals } = await import(new URL("../dist/research-events.js", import.meta.url))
 
 const ev = (session, seq, type = "session.step.started", data = {}) =>
   ({ id: `evt_${session}_${seq}`, type, durable: { aggregateID: session, seq, version: 1 }, data: { sessionID: session, ...data } })
@@ -104,8 +104,7 @@ test("a Researcher model call Dridh cannot confirm is stopped with words the per
   assert.equal(modelRefusal("opencode/m", "Research RS-001 would now be sent to opencode/m"), "Research RS-001 would now be sent to opencode/m")
 })
 
-test("the subscription loop reconciles at the start and after every re-subscription, with growing delays", async () => {
-  const { subscriptionLoop } = await import(new URL("../dist/research-events.js", import.meta.url))
+test("the subscription loop reconciles at the start and after every re-subscription, at once when the stream had worked", async () => {
   const research = new ResearchEvents()
   research.bind("ses_r")
   const log = []
@@ -134,10 +133,10 @@ test("the subscription loop reconciles at the start and after every re-subscript
       if (forward) forwarded.push([forward.type, forward.seq, forward.continuousFrom])
       if (gap) log.push(`gap ${gap}`)
     },
-    delay: async (ms) => { log.push(`wait ${ms}`) },
+    delay: async (ms) => { log.push(`wait ${ms}`) }, later: () => {},
   })
-  assert.deepEqual(log, ["reconcile ses_r", "subscribe 1", "wait 1000", "reconcile ses_r", "subscribe 2",
-    "gap ses_r", "wait 2000", "reconcile ses_r", "subscribe 3"])
+  assert.deepEqual(log, ["reconcile ses_r", "subscribe 1", "wait 50", "reconcile ses_r", "subscribe 2",
+    "gap ses_r", "wait 50", "reconcile ses_r", "subscribe 3"])
   assert.deepEqual(forwarded, [["session.execution.started", 1, 1], ["session.execution.succeeded", 5, 5]])
 })
 
@@ -176,4 +175,37 @@ test("the conversation's total is passed on as numbers only, and not at all when
   const tokens = { input: 10, output: 2, reasoning: 0, cache: { read: 5, write: 1 } }
   assert.deepEqual(usageTotals({ id: "A", title: "private", cost: 0, tokens }), { tokens, cost: 0 })
   for (const nothing of [undefined, {}, { cost: 1 }, { tokens }]) assert.equal(usageTotals(nothing), undefined)
+})
+
+test("a stream that cannot be opened is tried with growing delays, and one that worked resets them", async () => {
+  const waits = []
+  const controller = new AbortController()
+  let streams = 0
+  async function* stream() {
+    streams += 1
+    if (streams === 4) yield ev("ses_r", 1)  // this one works, then ends
+    if (streams === 6) controller.abort()
+    throw new Error("cut")
+  }
+  await subscriptionLoop({ subscribe: stream, research: new ResearchEvents(), signal: controller.signal, reconcile: () => {}, onEvent: () => {},
+    delay: async (ms) => { waits.push(ms) }, later: () => {} })
+  assert.deepEqual(waits, [1000, 2000, 4000, 50, 1000])  // it worked the fourth time: at once, then from the start again
+})
+
+test("after a cut the end of a turn is looked up once more, in case it fell in between", async () => {
+  const research = new ResearchEvents()
+  research.bind("ses_r")
+  const checked = []
+  let then
+  const controller = new AbortController()
+  let streams = 0
+  await subscriptionLoop({ research, signal: controller.signal, reconcile: (session) => checked.push(session), onEvent: () => {},
+    subscribe: async function* () { streams += 1; if (streams === 1) { yield ev("ses_r", 1); return } then(); controller.abort() },
+    delay: async () => {}, later: (check) => { then = check } })
+  assert.equal(checked.length, 3)  // at the start, before subscribing again, and after it
+})
+
+test("OpenCode's record of a turn is passed on as times and one word", () => {
+  assert.deepEqual(turnOf({ time: { created: 1, busy: 5, idle: 9 }, outcome: "succeeded", title: "private" }), { busy: 5, idle: 9, outcome: "succeeded" })
+  for (const nothing of [undefined, {}, { time: {} }]) assert.deepEqual(turnOf(nothing), {})
 })
