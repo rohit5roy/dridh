@@ -110,6 +110,14 @@ export function usageTotals(info: unknown): Record<string, unknown> | undefined 
   return pick("session.step.ended", { tokens: found.tokens, cost: found.cost })
 }
 
+/** OpenCode's record of the conversation's latest execution: its start, the last end, and how that ended. */
+export function turnOf(info: unknown): { busy?: number; idle?: number; outcome?: string } {
+  const found = info as { time?: { busy?: unknown; idle?: unknown }; outcome?: unknown } | undefined
+  const { busy, idle } = found?.time ?? {}
+  return { ...(typeof busy === "number" ? { busy } : {}), ...(typeof idle === "number" ? { idle } : {}),
+    ...(typeof found?.outcome === "string" ? { outcome: found.outcome } : {}) }
+}
+
 function pick(type: string, data: Record<string, unknown>): Record<string, unknown> {
   if (type === "session.step.ended") { // only the figures: never the model's text, files or snapshot
     const tokens = (data.tokens && typeof data.tokens === "object" ? data.tokens : {}) as Record<string, unknown>
@@ -152,17 +160,24 @@ export async function subscriptionLoop(options: {
   onEvent: (event: unknown) => void
   signal: AbortSignal
   delay?: (ms: number) => Promise<void>
+  later?: (check: () => void) => void
 }): Promise<void> {
   const wait = options.delay ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
-  for (let attempt = 0; !options.signal.aborted; attempt++) {
-    if (attempt > 0) {
+  const later = options.later ?? ((run: () => void) => { setTimeout(run, 2000).unref() })
+  const check = () => { for (const sessionID of options.research.bound) options.reconcile(sessionID) }
+  // OpenCode cuts a subscriber off that falls behind in a busy moment, and what happens until it is back is missed: a
+  // stream that worked is taken up again at once. The growing delay is for one that cannot be opened.
+  for (let failures = 0, first = true; !options.signal.aborted; first = false) {
+    if (!first) {
       options.research.resubscribed()
-      await wait(backoff(attempt - 1))
+      await wait(failures === 0 ? 50 : backoff(failures - 1))
       if (options.signal.aborted) break
+      later(() => { if (!options.signal.aborted) check() })  // an end that fell in between is read, not awaited
     }
-    for (const sessionID of options.research.bound) options.reconcile(sessionID)
+    check()
+    failures += 1
     try {
-      for await (const event of options.subscribe()) options.onEvent(event)
+      for await (const event of options.subscribe()) { failures = 0; options.onEvent(event) }
     } catch {
       // the stream failed: re-subscribe
     }

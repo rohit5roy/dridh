@@ -1097,3 +1097,50 @@ def test_a_model_without_a_price_says_the_cost_limit_cannot_stop_it(project) -> 
     _step(project, 6)  # a step with a price: the limit measures again
     with tx(project) as connection:
         assert "unpriced" not in sessions.status(connection, "RS-001")["budget"]["model_cost_usd"]
+
+
+# ----------------------------------------------------------- a turn cut off from Dridh's view still ends as it ended
+
+
+def _turn_event(info, type_: str, seq: int, busy: int | None, *, continuous_from: int = 0, data: dict | None = None) -> dict:
+    with tx(info) as connection:
+        return executions.on_event(connection, opencode_session_id=OC, type_=type_, seq=seq, event_id=f"evt_{seq}", continuous_from=continuous_from,
+                                   data=data or {}, turn={} if busy is None else {"busy": busy})
+
+
+def test_a_turn_that_ends_after_a_cut_is_paired_by_opencodes_own_record(project) -> None:
+    start(project)
+    operation(project, V(1))
+    _turn_event(project, "session.execution.started", 10, 500)
+    ended = _turn_event(project, "session.execution.succeeded", 40, 500, continuous_from=30)  # 11 to 29 were missed
+    assert ended["conclusion"] == "paired: succeeded" and state(project) == ("OPEN", None)
+
+
+@pytest.mark.parametrize("busy", [None, 700])
+def test_an_end_that_may_belong_to_another_turn_is_still_not_taken(project, busy: int | None) -> None:
+    start(project)
+    operation(project, V(1))
+    _turn_event(project, "session.execution.started", 10, 500)
+    ended = _turn_event(project, "session.execution.succeeded", 40, busy, continuous_from=30)
+    assert "not paired" in ended["conclusion"] and state(project) == ("PAUSED", "outcome_unknown")
+
+
+@pytest.mark.parametrize(("outcome", "expected"), [("succeeded", ("OPEN", None)), ("failed", ("PAUSED", "failed")), ("interrupted", ("PAUSED", "interrupted"))])
+def test_an_end_that_was_missed_altogether_is_read_from_opencode(project, outcome: str, expected: tuple) -> None:
+    start(project)
+    operation(project, V(1))
+    _turn_event(project, "session.execution.started", 10, 500)
+    with tx(project) as connection:
+        read = executions.reconcile(connection, opencode_session_id=OC, idle={"state": "value", "value": 900},
+                                    turn={"busy": 500, "idle": 900, "outcome": outcome})
+    assert read["conclusion"] == f"settled: {outcome}" and state(project) == expected
+
+
+def test_the_outcome_of_the_turn_before_is_never_taken_for_the_running_one(project) -> None:
+    start(project)
+    operation(project, V(400))
+    _turn_event(project, "session.execution.started", 10, 500)
+    with tx(project) as connection:  # still running: idle and outcome are the last turn's
+        read = executions.reconcile(connection, opencode_session_id=OC, idle={"state": "value", "value": 400},
+                                    turn={"busy": 500, "idle": 400, "outcome": "succeeded"})
+    assert read["conclusion"] == "still running" and state(project) == ("OPEN", None)

@@ -11,6 +11,10 @@ outcome. Timestamps, session summaries and uncorrelated tool calls are not subst
   its sequence number is after the start; the event history between them is continuous (the plugin reports
   ``continuous_from``: the lowest sequence number since which its cursor for that session saw every durable event,
   live or replayed); no other ``started`` and no earlier terminal in between; the execution not already paired.
+  OpenCode's event stream is volatile (a busy moment cuts a subscriber off), so there is a second proof of the same
+  thing: OpenCode's own ``time.busy``, the start of the conversation's latest execution. Read after the start and again
+  after the end, the same value means that no other execution came between them. With it, OpenCode's recorded ``outcome``
+  also settles an execution whose terminal event itself was missed.
 * **Pairing an operation** compares the ``time.idle`` observation (``value``, ``unset`` or ``unavailable``) with the one
   recorded at the execution's first operation: equal values or both unset mean the same execution; anything else
   settles the recorded execution (paired terminal, else ``unknown``) and, unless that was a paired success, refuses the
@@ -90,14 +94,18 @@ def _between(connection: sqlite3.Connection, opencode_session_id: str, low: int,
 
 def on_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_: str, seq: int, event_id: str,
              continuous_from: int | None, source: str = "live", data: dict[str, Any] | None = None,
-             totals: dict[str, Any] | None = None) -> dict[str, Any]:
+             totals: dict[str, Any] | None = None, turn: dict[str, Any] | None = None) -> dict[str, Any]:
     """Apply one execution event forwarded by the plugin. Call inside a write transaction. ``totals`` is the
     conversation's whole usage as OpenCode keeps it, read after the event: it settles what missed events held."""
+    turn = turn or {}
+    if type_ == STARTED and turn.get("busy") is not None:
+        data = {**(data or {}), "busy": turn["busy"]}  # kept with the start: which execution this one is
     session_id = bound_session(connection, opencode_session_id)
     fresh = session_id is not None and not _seen(connection, opencode_session_id, seq)
     lost = fresh and _lost_since_last(connection, opencode_session_id, continuous_from)
     result = _apply_event(connection, opencode_session_id=opencode_session_id, type_=type_, seq=seq, event_id=event_id,
-                          continuous_from=continuous_from, source=source, data=data, totals=None if lost else totals)
+                          continuous_from=continuous_from, source=source, data=data, totals=None if lost else totals,
+                          turn=turn)
     if session_id is not None and fresh:
         _settle_usage(connection, session_id, opencode_session_id, totals, lost=lost)
     return result
@@ -181,7 +189,7 @@ def _open_gaps(connection: sqlite3.Connection, session_id: str) -> bool:
 
 def _apply_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_: str, seq: int, event_id: str,
                  continuous_from: int | None, source: str, data: dict[str, Any] | None,
-                 totals: dict[str, Any] | None) -> dict[str, Any]:
+                 totals: dict[str, Any] | None, turn: dict[str, Any]) -> dict[str, Any]:
     data = data or {}
     session_id = bound_session(connection, opencode_session_id)
     if session_id is None:
@@ -232,7 +240,7 @@ def _apply_event(connection: sqlite3.Connection, *, opencode_session_id: str, ty
     execution = candidates[0]
     if execution["paired_seq"] is not None:
         return done("ignored: that execution is already paired")
-    continuous = continuous_from is not None and continuous_from <= execution["started_seq"]
+    continuous = (continuous_from is not None and continuous_from <= execution["started_seq"]) or _same_turn(connection, execution, turn)
     interleaved = [r for r in _between(connection, opencode_session_id, execution["started_seq"], seq)
                    if r["type"] == STARTED or r["type"] in TERMINALS]
     if not continuous or interleaved:
@@ -250,6 +258,16 @@ def _apply_event(connection: sqlite3.Connection, *, opencode_session_id: str, ty
         refined = sessions.refine(connection, session_id, execution["id"], reason, ACTOR, detail)
         return done(f"refined: {outcome}" + ("" if refined else " (history only; the session has moved on)"))
     return done("ignored: that execution already has an outcome")
+
+
+def _same_turn(connection: sqlite3.Connection, execution: sqlite3.Row, turn: dict[str, Any]) -> bool:
+    """Whether the conversation's latest execution, by OpenCode's own record, still is this one."""
+    if turn.get("busy") is None or execution["started_seq"] is None:
+        return False
+    kept = [json.loads(r[0] or "{}").get("busy") for r in connection.execute(
+        "SELECT detail_json FROM research_signal WHERE opencode_session_id=? AND type=? AND seq=?",
+        (execution["opencode_session_id"], STARTED, execution["started_seq"]))]
+    return turn["busy"] in [busy for busy in kept if busy is not None]
 
 
 def step_usage(data: dict[str, Any]) -> tuple[tuple[float, bool] | None, float | None, float | None]:
@@ -374,9 +392,10 @@ def on_operation(connection: sqlite3.Connection, *, session_id: str, opencode_se
 
 
 def reconcile(connection: sqlite3.Connection, *, opencode_session_id: str, idle: dict[str, Any] | None,
-              busy: int | None = None, now: datetime | None = None, turn_limit_minutes: int | None = None) -> dict[str, Any]:
+              busy: int | None = None, now: datetime | None = None, turn_limit_minutes: int | None = None,
+              turn: dict[str, Any] | None = None) -> dict[str, Any]:
     """After plugin setup, a re-subscription or a gap, once any replay has been applied: decide what an activity read
-    can prove. Only ``idle`` unchanged keeps the execution running (within the turn time limit); everything else that is
+    can prove. OpenCode's recorded outcome counts when it belongs to this execution. Only ``idle`` unchanged keeps the execution running (within the turn time limit); everything else that is
     not a paired terminal event settles it as ``unknown``."""
     session_id = bound_session(connection, opencode_session_id)
     if session_id is None:
@@ -386,6 +405,13 @@ def reconcile(connection: sqlite3.Connection, *, opencode_session_id: str, idle:
         _log(connection, session_id=session_id, opencode_session_id=opencode_session_id, type_="reconcile", source="read",
              conclusion="nothing to reconcile")
         return {"conclusion": "nothing to reconcile"}
+    turn = turn or {}
+    if turn.get("outcome") in TERMINALS.values() and turn.get("idle") is not None and _same_turn(connection, execution, turn) \
+            and turn["idle"] >= turn["busy"]:
+        _settle(connection, execution, turn["outcome"], source="read", detail=None if turn["outcome"] == "succeeded" else "its end was read from OpenCode")
+        _log(connection, session_id=session_id, opencode_session_id=opencode_session_id, type_="reconcile", source="read",
+             conclusion=f"settled {turn['outcome']}: OpenCode's record of this execution", detail=turn)
+        return {"conclusion": f"settled: {turn['outcome']}"}
     observation = idle or {"state": "unavailable"}
     same = _same(execution["idle_first_state"], execution["idle_first_value"], observation.get("state", "unavailable"),
                  observation.get("value"))

@@ -30,7 +30,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { RELOAD_NEEDED, codeChanged, registryFor, reloadScope, type Registry } from "./reload-scope.js"
-import { MIN_SUPPORTED_OPENCODE, ResearchEvents, subscriptionLoop, supported, usageTotals } from "./research-events.js"
+import { MIN_SUPPORTED_OPENCODE, ResearchEvents, subscriptionLoop, supported, turnOf, usageTotals } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
@@ -488,11 +488,12 @@ export default Plugin.define({
         // missed, Dridh counts what it held from that total instead of stopping the research.
         const after = forwarding.get(forward.sessionID) ?? Promise.resolve()
         const sent = after.then(async () => {
-          const totals = usageTotals(await readSession(forward.sessionID).catch(() => undefined))
+          const info = await readSession(forward.sessionID).catch(() => undefined)
+          const totals = usageTotals(info)
           await client.call("hook.research_event", {
             agent: "dridh/researcher", session_id: forward.sessionID, type: forward.type, seq: forward.seq,
             event_id: forward.eventID, continuous_from: Number.isFinite(forward.continuousFrom) ? forward.continuousFrom : null,
-            source: "live", data: forward.data, ...(totals ? { totals } : {}),
+            source: "live", data: forward.data, ...(totals ? { totals } : {}), turn: turnOf(info),
           }, { caller: hookCaller("dridh/researcher", forward.sessionID), timeoutMs: 10_000 })
         }).catch(() => undefined)
         forwarding.set(forward.sessionID, sent)
@@ -512,7 +513,7 @@ export default Plugin.define({
       const busy = (read.info as { time?: { busy?: unknown } } | undefined)?.time?.busy
       await client.call("hook.research_reconcile", {
         agent: "dridh/researcher", session_id: sessionID, idle: research.classify(sessionID, read),
-        busy: typeof busy === "number" ? busy : null,
+        busy: typeof busy === "number" ? busy : null, turn: turnOf(read.info),
       }, { caller: hookCaller("dridh/researcher", sessionID), timeoutMs: 10_000 })
     })())
     const callerModels = new Map<string, string>() // OpenCode session -> the model its Dridh agent last called
