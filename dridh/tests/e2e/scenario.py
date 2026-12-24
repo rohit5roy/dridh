@@ -34,6 +34,9 @@ WORK = Path("/work")
 HOME = WORK / "home"
 CONFIG = WORK / "config"
 PROJECTS = WORK / "projects"
+# Away from the others: OpenCode completes the path typed after /cd, and with both in one folder "/cd .../orders" went to
+# ".../orders-research-decisions", which the research part had just made.
+RESEARCH_PROJECTS = WORK / "research"
 EVIDENCE = Path(os.environ.get("E2E_EVIDENCE_DIR", str(WORK / "evidence")))
 CONTROL = WORK / "stub-control.json"
 STUB_LOG = EVIDENCE / "stub-requests.jsonl"
@@ -543,7 +546,7 @@ def tui_smoke_step(multi: dict[str, Any] | None = None) -> None:
     parts = {
         "lifecycle": (output, LIFECYCLE_REQUIRED_SCREENSHOTS, ["--feature-project", str(project),
                       *(["--multi-project", str(multi["project"]), "--merge-phrase", multi["phrase"]] if multi else [])]),
-        "research": (EVIDENCE / "tui-screens-research", RESEARCH_REQUIRED_SCREENSHOTS, ["--feature-project", str(PROJECTS / "orders-research")]),
+        "research": (EVIDENCE / "tui-screens-research", RESEARCH_REQUIRED_SCREENSHOTS, ["--feature-project", str(RESEARCH_PROJECTS / "orders-research")]),
     }
 
     if os.environ.get("E2E_TUI_RECORD"):  # the screen as it changes, for the website's animations (off in CI): one recording of it all
