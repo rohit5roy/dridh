@@ -294,10 +294,17 @@ def _question(key: str, spec: dict[str, Any]):
 # ---------------------------------------------------------------------------------------------------- reading answers
 
 
+NOT_SURE_BELOW = 0.5  # an answer the evaluator itself gives less than an even chance is no answer
+
+
 def _item(key: str, target: str, spec: dict[str, Any], answer: dict[str, Any], provider: str, model: str) -> dict[str, Any]:
     choice = str(answer.get("choice"))
     _, severity, concern, suggestion = spec["choices"][choice]
     confidence = answer.get("confidence")
+    if isinstance(confidence, int | float) and confidence < NOT_SURE_BELOW:  # neither "fine" nor a finding: the person looks
+        choice, severity = "not_sure", "suggestion"
+        concern = f"Jev is not sure: {spec['text'].split('? ')[0].rstrip('?')}?"
+        suggestion = "Check this one yourself."
     return {"key": key, "target": target, "dimension": spec["dimension"], "outcome": choice, "severity": severity,
             "confidence": round(float(confidence), 2) if isinstance(confidence, int | float) else None,
             "explanation": concern, "suggestion": suggestion, "provider": provider, "model": model}

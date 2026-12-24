@@ -573,3 +573,20 @@ def test_a_reuse_assessment_is_checked_against_the_code_index(tmp_path) -> None:
     with pytest.raises(DridhError) as exc_info:
         service._validate_indexer({"stories": [{**_story("api"), "reuse": create}]}, baseline)
     assert "create decision needs a reason" in exc_info.value.message
+
+
+def test_a_plan_sent_back_is_revised_in_its_own_session_and_stories_keep_their_numbers(tmp_path) -> None:
+    service, runner = _clarify_fixture(tmp_path)
+    session_id = service.start("designer-0123456789ab")["session_id"]
+    payload = service._load(session_id)
+    payload.update(status="GENERATED", generated={"central_plan": "x"}, identifiers={"story_ids": {"api": "ST-1.1"}, "test_phase_ids": {}},
+                   review={"review_id": "r", "revision_id": "v"})
+    service._save(payload)
+    service.request_changes(session_id, reviewer="Asha", reason="Show me a first screen before the reports.")
+    after = service._load(session_id)
+    assert after["status"] == "INQUIRY" and after["review"] is None and after["previous_identifiers"]["story_ids"] == {"api": "ST-1.1"}
+    try:
+        service.generate(session_id)
+    except Exception:  # noqa: BLE001 - later planning steps are not set up in this fixture
+        pass
+    assert "first screen before the reports" in runner.prompts[-1] and "PREVIOUS PLAN" in runner.prompts[-1]

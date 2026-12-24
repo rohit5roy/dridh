@@ -18,6 +18,7 @@ REVIEW_STATEMENTS = (
 """CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_event BEGIN SELECT RAISE(ABORT,'audit events are append-only'); END""",
 """CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_event BEGIN SELECT RAISE(ABORT,'audit events are append-only'); END"""
 )
+DRIDH_CHECKS="system:dridh-checks"
 def _audit(conn, workspace, actor, action, kind, entity, payload):
     body=canonical_json(payload);stamp=utc_now();row=conn.execute("SELECT hash FROM audit_event ORDER BY seq DESC LIMIT 1").fetchone();prev=row["hash"] if row else "0"*64
     digest=hashlib.sha256("\\n".join((prev,workspace,actor,action,kind,entity,body,stamp)).encode()).hexdigest()
@@ -34,6 +35,10 @@ class ReviewRepository:
         row=self.connection.execute("SELECT * FROM review WHERE id=? AND workspace_id=?",(rid,self.workspace_id)).fetchone()
         if not row: raise DridhError(ErrorCode.VALIDATION_FAILED,f"Unknown review {rid}")
         out=dict(row);out["checklist"]=[dict(x) for x in self.connection.execute("SELECT item,checked,checked_by,checked_at FROM review_checklist_item WHERE review_id=? ORDER BY item",(rid,))];out["comments"]=[dict(x) for x in self.connection.execute("SELECT actor,comment,created_at FROM review_comment WHERE review_id=? ORDER BY created_at",(rid,))];out["approvals"]=[dict(x) for x in self.connection.execute("SELECT decision,reviewer,reason,revision_id,created_at FROM human_approval WHERE review_id=?",(rid,))];return out
+    def open_checklist(self,rid,*,checked_by_dridh,for_person):
+        """What Dridh's own checks already established is ticked by it; the person gets the few questions only they can answer."""
+        for item in checked_by_dridh: self.set_checklist(rid,item,True,actor=DRIDH_CHECKS)
+        for item in for_person: self.set_checklist(rid,item,False,actor="coordinator:review")
     def set_checklist(self,rid,item,checked,*,actor):
         self._tx()
         if not item.strip(): raise DridhError(ErrorCode.VALIDATION_FAILED,"Checklist item cannot be empty.")
@@ -48,7 +53,7 @@ class ReviewRepository:
         if not reviewer.strip(): raise DridhError(ErrorCode.VALIDATION_FAILED,"Reviewer is required.")
         row=self.connection.execute("SELECT revision_id,status,document_id FROM review WHERE id=? AND workspace_id=?",(rid,self.workspace_id)).fetchone()
         if not row: raise DridhError(ErrorCode.VALIDATION_FAILED,f"Unknown review {rid}")
-        if row["revision_id"]!=revision_id: raise DridhError(ErrorCode.WORKFLOW_CONFLICT,"Revision mismatch; approval refused.")
+        if row["revision_id"]!=revision_id: raise DridhError(ErrorCode.CONFIGURATION_CONFLICT,"Revision mismatch; approval refused.")
         if row["status"] not in ("OPEN","IN_REVIEW"): raise DridhError(ErrorCode.INVALID_TRANSITION,"Review already decided.")
         if decision=="APPROVED":
             open_items=[r["item"] for r in self.connection.execute("SELECT item FROM review_checklist_item WHERE review_id=? AND checked=0 ORDER BY item",(rid,))]

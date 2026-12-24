@@ -658,7 +658,7 @@ def test_approve_is_offered_only_once_the_readable_report_exists(project, monkey
     assert not form(project, _dossier_payload(waiting, "write-report"), form_id="frm_wr")["ok"]
     # the Coordinator reads the status before it starts a Report Writer: no report yet, none for this revision
     status = ok(call(project, "research.status", {"session_id": waiting["subject"]}, agent="dridh/coordinator"))
-    assert status["report"] == {"exists": False, "dossier_revision": 1, "revision": None, "path": None}
+    assert status["report"] == {"exists": False, "being_written": False, "writing_since": None, "dossier_revision": 1, "revision": None, "path": None}
     # the report is written (the Report Writer's own call): the same decision now offers Approve, and it records
     from dridh.research import report as reports
     from tests.e2e.report_fixture import report_synthesis
@@ -673,7 +673,7 @@ def test_approve_is_offered_only_once_the_readable_report_exists(project, monkey
     assert ok(form(project, _dossier_payload(now, "approve"), form_id="frm_ok"))["recorded"] is True
 
 
-def test_a_report_may_be_written_for_an_approved_dossier_and_the_context_is_paged(project, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_context_is_paged_and_the_report_a_person_approved_is_locked(project, monkeypatch: pytest.MonkeyPatch) -> None:
     waiting = _dossier_decision(project, monkeypatch, report=False)
     sid = waiting["subject"]
     context = ok(call(project, "research.report.context", {"session_id": sid}, agent="dridh/reporter"))
@@ -683,7 +683,7 @@ def test_a_report_may_be_written_for_an_approved_dossier_and_the_context_is_page
     assert page["page"] == 1 and page["pages"] == context["pages"] and page["content"]
     refused = call(project, "research.report.context", {"session_id": sid, "page": 99}, agent="dridh/reporter")
     assert not refused["ok"] and "no page 99" in refused["error"]["message"] and "1 to" in refused["error"]["recovery"]
-    # approve (a report first), then write another for the approved dossier
+    # approve (a report first): the report the person read is the one that stays
     from dridh.research import report as reports
     from tests.e2e.report_fixture import report_synthesis
 
@@ -694,10 +694,11 @@ def test_a_report_may_be_written_for_an_approved_dossier_and_the_context_is_page
     ok(form(project, _dossier_payload(now, "approve"), form_id="frm_appr"))
     with StateStore(project.state_db, project.workspace_id) as store:
         assert sessions.get(store.read(), sid)["state"] == "APPROVED"
-    again = ok(call(project, "research.report.context", {"session_id": sid}, agent="dridh/reporter"))
-    assert again["dossier_state"]["session"] == "APPROVED" and again["dossier_state"]["report"]
-    written = call(project, "research.report.write", {"session_id": sid, "synthesis": report_synthesis(project.project_root, sid)}, agent="dridh/reporter")
-    assert written["ok"], written
+    before = ok(call(project, "research.status", {"session_id": sid}, agent="dridh/coordinator"))["report"]
+    for operation, payload in (("research.report.context", {}), ("research.report.write", {"synthesis": report_synthesis(project.project_root, sid)})):
+        refused = call(project, operation, {"session_id": sid, **payload}, agent="dridh/reporter")
+        assert not refused["ok"] and "approved this report" in refused["error"]["message"]
+    assert ok(call(project, "research.status", {"session_id": sid}, agent="dridh/coordinator"))["report"] == before
 
 
 def test_a_refusal_for_a_session_that_is_not_in_review_names_the_next_step(project) -> None:
@@ -722,19 +723,16 @@ def test_a_document_in_review_is_one_decision_with_its_checklist_and_approve_onl
     ok(call(info, "approval.secret", {"secret": SECRET}))
     waiting = _document(info)
     assert [a["value"] for a in waiting["answers"]] == ["tick-checklist", "request-changes", "reject", "comment"]   # no Approve yet
-    assert "Checklist: 0 of" in waiting["detail"] and "002-TECHNICAL-DESIGN.md" in waiting["detail"] and waiting["checklist"]
+    assert "3 questions left for you" in waiting["detail"] and "002-TECHNICAL-DESIGN.md" in waiting["detail"] and waiting["checklist"]
     items = list(waiting["checklist"])
     base = {"kind": waiting["kind"], "subject": waiting["subject"], "revision": waiting["revision"], "sha256": waiting["sha256"], "reviewer": "Rohit Roy"}
     refused = form(info, {**base, "answer": "approve"}, form_id="frm_doc_early")
     assert not refused["ok"]                                                    # not offered, and refused if sent anyway
     ok(form(info, {**base, "answer": "tick-checklist", "ticked": items[:2]}, form_id="frm_doc_t1"))
     part = _document(info)
-    assert "Checklist: 2 of" in part["detail"] and [a["value"] for a in part["answers"]][0] == "tick-checklist"
-    ok(form(info, {**base, "answer": "tick-checklist", "ticked": part["checklist"]}, form_id="frm_doc_t2"))
-    done = _document(info)
-    assert [a["value"] for a in done["answers"]] == ["approve", "request-changes", "reject", "comment"] and not done["checklist"]
-    approved = ok(form(info, {**base, "answer": "approve"}, form_id="frm_doc_ok"))
-    assert approved["recorded"] is True
+    assert "1 question left for you" in part["detail"] and [a["value"] for a in part["answers"]][0] == "tick-checklist"
+    approved = ok(form(info, {**base, "answer": "tick-checklist", "ticked": part["checklist"]}, form_id="frm_doc_t2"))
+    assert approved["recorded"] is True and approved["approved"] is True        # the last question ticked approves it, as the form says
     with StateStore(info.state_db, info.workspace_id) as store:
         row = store.read().execute("SELECT decision, actor_name, source, content_sha256 FROM human_decision ORDER BY rowid DESC LIMIT 1").fetchone()
     assert (row["decision"], row["actor_name"], row["source"]) == ("APPROVED", "Rohit Roy", "CHAT") and row["content_sha256"]
@@ -751,6 +749,11 @@ def test_a_document_can_be_rejected_with_a_reason_and_only_with_one(tmp_path) ->
     with StateStore(info.state_db, info.workspace_id) as store:
         row = store.read().execute("SELECT decision, reason FROM human_decision ORDER BY rowid DESC LIMIT 1").fetchone()
     assert row["decision"] == "REJECTED" and row["reason"].startswith("Changes requested: Name the retention")
+    from dridh.designer.service import DesignerService
+
+    after = DesignerService(info).status(waiting["subject"])  # the same session is open again and carries the person's words
+    assert after["status"] == "INQUIRY" and after["changes_requested"][0]["wanted"] == "Name the retention rule."
+    assert not after["topics_missing"]
 
 
 KEYWORD = "sk-" + __import__("secrets").token_hex(12)  # made for each run, against no service

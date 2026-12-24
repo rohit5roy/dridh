@@ -13,7 +13,7 @@ from typing import Any, Protocol
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.config.dridh_yaml import ExecutionConfig
-from dridh.executor.flow_coverage import check_report, prove, unproven_claims
+from dridh.executor.flow_coverage import check_report, prove, unproven_claims, unused_examples
 from dridh.executor.policy import WireMockException, detect_test_command, run_test_command, scan_new_mocks, skipped_tests, test_quality_warnings, wiremock_added_files
 from dridh.integrations.opencode import AgentErrorCode, AgentRunError
 from dridh.orchestration.output import extract_json_object
@@ -95,7 +95,8 @@ def flow_rules(flows: list[dict[str, Any]]) -> str:
     """The story's approved flows and how to report and test them (empty for a story that owns no flow)."""
     if not flows:
         return ""
-    listed = "\n".join(f"- {f['id']} ({f['type'].lower()}): {f['text']}" for f in flows)
+    listed = "\n".join(f"- {f['id']} ({f['type'].lower()}): {f['text']}" + (f"\n  Worked example, approved: {f['example']}" if f.get("example") else "")
+                       for f in flows)
     example = flows[0]["id"]
     tag = example.lower().replace("-", "_").replace(".", "_")
     return (
@@ -103,6 +104,8 @@ def flow_rules(flows: list[dict[str, Any]]) -> str:
         "Every flow you implement needs at least one test whose name contains its ID, for example "
         f"test_{tag}_<what_it_checks>, @DisplayName(\"{example} ...\") or it(\"[{example}] ...\"). Dridh runs the tests and "
         "checks that each named test passed; a flow you report IMPLEMENTED without such a passing test fails the story.\n"
+        + ("The test of a flow with a worked example uses exactly the values of that example and expects exactly its result.\n"
+           if any(f.get("example") for f in flows) else "") +
         "Report every flow in \"flows\": IMPLEMENTED (built as written), CHANGED (built differently: say how in \"note\") or "
         "NOT_DONE (not built: say why in \"note\"). CHANGED and NOT_DONE become ledger entries a human must approve.\n"
     )
@@ -353,7 +356,11 @@ class StoryRunner:
         from dridh.ledger.flows import flows_for_story
 
         with self._store() as store:
-            return flows_for_story(store.read(), self.workspace.workspace_id, story_id)
+            flows = flows_for_story(store.read(), self.workspace.workspace_id, story_id)
+        from dridh.designer.service import worked_examples
+
+        examples = worked_examples(self.workspace) if flows else {}
+        return [{**flow, "example": examples[flow["id"]]} if flow["id"] in examples else flow for flow in flows]
 
     def _draft_deviations(self, story_id: str, flow_report: dict[str, dict[str, str]], evidence: dict[str, Any]) -> list[str]:
         """Write the flows reported CHANGED or NOT_DONE to the ledger as drafts awaiting a human decision. A failure is
@@ -509,6 +516,8 @@ class StoryRunner:
             unproven = unproven_claims(evidence.get("flow_report") or {}, proof)
             if unproven:
                 return unproven, None
+            built = [f for f in story["flows"] if ((evidence.get("flow_report") or {}).get(f["id"]) or {}).get("status") == "IMPLEMENTED"]
+            evidence.setdefault("warnings", []).extend(await asyncio.to_thread(unused_examples, built, path))
         risk = await asyncio.to_thread(self._classify_risk, path, run_id)
         evidence["risk"] = risk.to_dict()
         if risk.outcome == "BLOCKED":  # e.g. a secret committed: the agent repairs it like any failing check

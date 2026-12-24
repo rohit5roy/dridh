@@ -244,7 +244,7 @@ function emptyFollowup(kind: Followup, decision: PendingDecision, answer: string
         : `New ${label} limit`, minimum: decimal ? current + 0.01 : current + 1, ...(suggested ? { default: suggested } : {}), required: true }]
   }
   if (kind === "ticks") {  // the open items, to tick: on one page when they fit
-    return tickFields({ key: "ticked", type: "multiselect", title: "Tick what you have read and checked", required: true, minItems: 1,
+    return tickFields({ key: "ticked", type: "multiselect", title: "Tick what is true for you. All of them ticked approves it", required: true, minItems: 1,
       maxItems: (decision.checklist ?? []).length || 1, options: (decision.checklist ?? []).map((item) => ({ value: item, label: item })) })
   }
   return [{ key: "name", type: "string", title: "Your name", required: true }]

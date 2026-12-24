@@ -242,7 +242,7 @@ def test_list_models_and_probe_against_a_server(chat: Chat, workspace, monkeypat
     spec = jev_providers.ProviderSpec("router", "openai_compatible", chat.url, "vendor/alpha", "OPENROUTER_API_KEY")
     listing = jev_providers.list_models(spec)
     assert [m["id"] for m in listing["models"]] == ["vendor/alpha", "vendor/zeta"]
-    assert listing["models"][1] == {"id": "vendor/zeta", "context": 8000, "prompt_price": "0.000001"}
+    assert listing["models"][1] == {"id": "vendor/zeta", "context": 8000, "prompt_price": "0.000001", "free": False}
     assert chat.requests[0] == {"path": "/models", "auth": "Bearer synthetic-jev-provider-key-4d2b81"}
     chat.mode = "ok"
     # the sample answers are not for the sample questions, so the test reports a malformed reply rather than success
@@ -260,7 +260,7 @@ def test_probe_says_when_the_key_is_missing_without_calling_out(workspace, monke
 def test_systemone_offers_only_its_known_model() -> None:
     spec = jev_providers.ProviderSpec("opencode", "systemone", "https://opencode.ai", "jev-1.13-free", "OPENCODE_PROVIDER_CREDENTIAL")
     listing = jev_providers.list_models(spec)
-    assert listing["listed"] is False and listing["models"] == [{"id": "jev-1.13-free"}]
+    assert listing["listed"] is False and listing["models"] == [{"id": "jev-1.13-free", "free": True}]
 
 
 # --- what an evaluation records ---------------------------------------------------------------------------------------

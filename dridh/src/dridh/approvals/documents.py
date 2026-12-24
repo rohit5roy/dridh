@@ -1,7 +1,7 @@
 """Document approvals as chat decisions: the use cases, the technical design and the plan.
 
 Each document in review is one decision: a card (the document, its path and revision, the checklist, the concerns), the choices
-Approve, Request changes and Reject, and "Tick the checklist" while any item is still open (Approve is offered only when
+Approve, Request changes and Reject, and "Check it and approve" while any item is still open (Approve is offered only when
 every item is ticked, as the review itself requires). Ticking is a follow-up form: one page with the open items as a
 multiselect. The recording goes through the same services and review repository as the command line.
 """
@@ -15,7 +15,7 @@ from typing import Any
 from dridh.approvals.decisions import Answer, Decision
 from dridh.common.errors import DridhError, ErrorCode
 
-TICK = Answer("tick-checklist", "Tick the checklist")
+TICK = Answer("tick-checklist", "Check it and approve")  # the questions only a person can answer; all ticked approves it
 APPROVE, CHANGES, REJECT = Answer("approve", "Approve it"), Answer("request-changes", "Request changes"), Answer("reject", "Reject it")
 COMMENT = Answer("comment", "Add a comment")  # kept on the review; it decides nothing, and the card is posted again
 # each stage: its service, and the feature column that binds its session
@@ -56,7 +56,9 @@ def card(key: str, stage: dict[str, Any], info: Any = None, feature: str = "") -
     ticked, total = review.get("ticked", 0), review.get("total", 0)
     lines = [f"**{stage.get('label') or STAGES[key][3].capitalize()}" + (f" of {feature}" if feature else "") + "**"]
     if ticked != total:
-        lines.append(f"Checklist: {ticked} of {total} ticked. Approve appears when every item is ticked.")
+        lines.append(f"{total - ticked} question{'' if total - ticked == 1 else 's'} left for you. Ticking {'it' if total - ticked == 1 else 'all of them'} approves it.")
+    for item in (stage.get("removed") or [])[:6]:
+        lines.append(f"**Removed since the last version:** {str(item)[:200]}")
     for conflict in (stage.get("conflicts") or [])[:4]:
         lines.append(f"**Check this:** {str(conflict)[:260]}")
     concerns = [str(c) for c in stage.get("concerns") or []]
@@ -71,7 +73,7 @@ def card(key: str, stage: dict[str, Any], info: Any = None, feature: str = "") -
     if isinstance(jev, dict) and jev.get("summary"):
         lines.append(f"Jev's check (advice only): {str(jev['summary'])[:160]}")
     if ticked == total:
-        lines.append(f"Checklist: {ticked} of {total} ticked")
+        lines.append("You ticked every question.")
     lines.append(f"Document: {stage.get('document') or 'not written yet'}\n"
                  f"Revision: {str(review.get('revision_id') or '')[:12]}" + (f"  \nSHA-256: {str(stage['sha256'])[:12]}…" if stage.get("sha256") else ""))
     return "\n\n".join(lines)
@@ -113,7 +115,10 @@ def apply(info: Any, kind: str, session_id: str, answer: str, reviewer: str, now
             repository = ReviewRepository(connection, info.workspace_id)
             for item in ticked:
                 repository.set_checklist(review_id, item, True, actor=actor)
-        return {"ticked": ticked, "still_open": sorted(open_items - set(ticked))}
+        still_open = sorted(open_items - set(ticked))
+        if still_open:
+            return {"ticked": ticked, "still_open": still_open}
+        answer = APPROVE.value  # everything is checked: the form said that this approves it
     if answer == COMMENT.value:
         text = str((fields.get("values") or {}).get("comment") or "").strip()
         if not text:
@@ -127,7 +132,7 @@ def apply(info: Any, kind: str, session_id: str, answer: str, reviewer: str, now
         approved = service.approve(session_id, reviewer=reviewer, confirmation=challenge["confirmation"])
         from dridh.cli.main import _advance_after_approval
 
-        return _advance_after_approval(str(info.project_root), STAGES[key][2], session_id, reviewer, dict(approved))
+        return {**_advance_after_approval(str(info.project_root), STAGES[key][2], session_id, reviewer, dict(approved)), "approved": True}
     reason = str(fields.get("reason") or "").strip()
     if not reason:
         raise DridhError(ErrorCode.VALIDATION_FAILED, "A reason is needed to reject it or ask for changes.")
@@ -136,4 +141,6 @@ def apply(info: Any, kind: str, session_id: str, answer: str, reviewer: str, now
         approval = ReviewRepository(connection, info.workspace_id).decide(
             review_id, decision="REJECTED", reviewer=reviewer, actor=actor, revision_id=row["revision_id"],
             reason=("Changes requested: " if answer == CHANGES.value else "") + reason)
+    if answer == CHANGES.value:
+        _service(info, key).request_changes(session_id, reviewer=reviewer, reason=reason)
     return {"decision": "REJECTED", "approval_id": approval}

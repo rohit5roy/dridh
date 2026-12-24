@@ -166,7 +166,7 @@ def test_generation_rejects_incomplete_discovery_and_bad_actor_references(tmp_pa
         service.generate(session_id, proposal=load_proposal("invalid-branch-origin.json"), run_workers=False)
 
 
-def test_existing_document_ids_are_reserved_before_regeneration(tmp_path: Path) -> None:
+def test_a_new_version_keeps_the_numbers_of_what_it_continues(tmp_path: Path) -> None:
     project, info = workspace(tmp_path)
     service = service_for(info)
     session_id = service.start("Build order intake")["session_id"]
@@ -187,8 +187,8 @@ def test_existing_document_ids_are_reserved_before_regeneration(tmp_path: Path) 
     second = service.generate(session_id, proposal=load_proposal(), run_workers=False)
     second_document = (project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md").read_text(encoding="utf-8")
     assert second["status"] == "IN_REVIEW"
-    assert "ACT-02" in second_document and "UC-02" in second_document
-    assert "SF-02.1" in second_document and "EF-02.1" in second_document
+    table = lambda text: text[text.index("## Actors Registry"):text.index("## Assumptions and Constraints")]  # noqa: E731
+    assert table(second_document) == table(first_document)
 
 
 def test_inquiry_regression_fixture_has_a_versioned_question_contract() -> None:

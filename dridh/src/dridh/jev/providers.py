@@ -77,6 +77,10 @@ PRESETS: dict[str, dict[str, Any]] = {
                 "about": "Your own gateway in front of many providers. Dridh tries the SystemOne decision path first."},
     "ollama": {"label": "Ollama or another local server", "kind": "openai_compatible", "base_url": "http://localhost:11434/v1",
                "model": None, "key_env": None, "about": "Runs on this machine; nothing leaves it."},
+    # OpenCode Go (the paid plan) serves its decision models under its own path, with OpenCode's API key.
+    "opencode-go": {"label": "OpenCode Go decision models", "kind": "systemone", "base_url": DEFAULT_BASE_URL, "path": "/zen/go/v1/systemone",
+                    "model": "jev-1.16", "key_env": "OPENCODE_API_KEY",
+                    "about": "Typed answers with real probabilities, from your OpenCode Go plan (paid; its key is needed)."},
     "custom": {"label": "Another address (decision or chat model)", "kind": "auto", "base_url": "", "model": None,
                "key_env": None,
                "about": "Any decision-model server, or any server that speaks the chat-completions API. Dridh tests which it is."},
@@ -87,6 +91,7 @@ PRESETS: dict[str, dict[str, Any]] = {
 # and refuses a key that is wrong). "required": no call without a key; "optional": a key may be given, none is fine.
 KEY_POLICY: dict[str, dict[str, Any]] = {
     "opencode": {"default": "required", "optional_suffixes": ("-free",)},
+    "opencode-go": {"default": "required", "optional_suffixes": ()},
     "openrouter": {"default": "required", "optional_suffixes": ()},
     "openrouter-decision": {"default": "required", "optional_suffixes": ()},
     "litellm": {"default": "optional", "optional_suffixes": ()},
@@ -105,7 +110,7 @@ def preset_of(name: str, base_url: str | None, builtin: bool = False, path: str 
         return "opencode"
     host = (urlsplit(base_url or "").hostname or "").lower()
     if any(host == known or host.endswith(f".{known}") for known in OPENCODE_HOSTS):
-        return "opencode"
+        return "opencode-go" if "/zen/go/" in (path or "") else "opencode"
     if host == "openrouter.ai":
         return "openrouter-decision" if "decisions" in (path or "") or name == "openrouter-decision" else "openrouter"
     return name if name in KEY_POLICY else "custom"
@@ -453,8 +458,11 @@ def list_models(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None)
 
     if spec.kind == "systemone" and (urlsplit(spec.base_url or "").hostname or "") == "openrouter.ai":
         return _openrouter_decision_models(spec, opener)
+    if spec.kind == "systemone" and "/zen/go/" in (spec.path or ""):
+        return {"listed": False, "models": [{"id": PRESETS["opencode-go"]["model"], "free": False}],
+                "note": "OpenCode Go does not publish a list of its decision models; type another name if your plan has one."}
     if spec.kind == "systemone":
-        return {"listed": False, "models": [{"id": DEFAULT_MODEL}], "note": "SystemOne does not publish a model list; type a model name if you have another."}
+        return {"listed": False, "models": [{"id": DEFAULT_MODEL, "free": True}], "note": "SystemOne does not publish a model list; type a model name if you have another."}
     if not spec.base_url:
         raise DridhError(ErrorCode.CONFIGURATION_ERROR, "Give the provider's address first.")
     document = _get_json(f"{spec.base_url}/models", spec.api_key(), opener)
@@ -466,7 +474,7 @@ def list_models(spec: ProviderSpec, *, opener: Callable[..., Any] | None = None)
                 entry["context"] = item["context_length"]
             pricing = item.get("pricing")
             if isinstance(pricing, dict) and isinstance(pricing.get("prompt"), str):
-                entry["prompt_price"] = pricing["prompt"]
+                entry["prompt_price"], entry["free"] = pricing["prompt"], pricing["prompt"] == "0"
             models.append(entry)
     models.sort(key=lambda entry: entry["id"])
     return {"listed": True, "models": models, "count": len(models)}

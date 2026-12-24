@@ -169,12 +169,25 @@ def card(info: WorkspaceInfo, which: str, subject: str = "", index: int = 0) -> 
     lines = [f"- {item['session_id']}: {str(item.get('state') or '').lower().replace('_', ' ')}"
              + (f", dossier {str(item['dossier'].get('status') or '').lower().replace('_', ' ')}" if item.get("dossier") else "")
              for item in sessions]
+    doing = state.get("now") or {}
     nxt = (f"Next: answer {waiting[0]['subject']}'s form ({waiting[0]['title'].lower()})." if waiting
            else "Next: nothing needs you.")
+    if doing.get("kind") == "working":
+        since = f", for {_minutes(doing['since'])}" if doing.get("since") else ""
+        lines_now = f"Now: {doing['text']}{since}\n\n"
+    else:
+        lines_now = ""
     return {"title": "Dridh status",
-            "text": f"Research sessions: {len(sessions)}\n\n" + "\n".join(lines or ["- none yet"])
+            "text": lines_now + f"Research sessions: {len(sessions)}\n\n" + "\n".join(lines or ["- none yet"])
             + f"\n\nWaiting for you: {len(waiting)}\n\n{nxt}",
             "count": len(waiting)}
+
+
+def _minutes(since: str) -> str:
+    from dridh.ui.activity import _age
+
+    minutes = _age(since) // 60
+    return "less than a minute" if minutes < 1 else f"{minutes} minute{'' if minutes == 1 else 's'}"
 
 
 def _list_card(info: WorkspaceInfo, which: str, waiting: list[dict[str, Any]]) -> dict[str, Any]:
@@ -312,6 +325,15 @@ def _bound(decision: Decision, agent: str | None) -> dict[str, Any]:
             "inputs": decision.extra.get("inputs"), "offer": bool(decision.extra.get("offer")),
             "about": decision.extra.get("about"),  # what it is about, in the person's words (a document's session id says nothing)
             "asked_by": agent}
+
+
+def report_writer_ended(info: WorkspaceInfo, session_id: str, writer: str) -> None:
+    """The plugin saw a Report Writer's turn end: it no longer keeps another one from starting."""
+    from dridh.research import report
+    from dridh.state.store import StateStore
+
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        report.release(connection, session_id, writer)
 
 
 def pending(info: WorkspaceInfo, agent: str | None = None, *, offers: bool = False) -> dict[str, Any]:
@@ -488,7 +510,7 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
             remembered_service.remember(reviewer)
         except Exception:  # noqa: BLE001
             pass
-        return {"recorded": answer not in ("tick-checklist", "comment"), "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **result}
+        return {"recorded": answer not in ("tick-checklist", "comment") or bool(result.get("approved")), "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **result}
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
         if connection.execute("SELECT 1 FROM approval_form_use WHERE form_id=?", (form_id,)).fetchone():
             raise _error("This form was already answered (a replayed form).", form_id, code=ErrorCode.INVALID_TRANSITION,

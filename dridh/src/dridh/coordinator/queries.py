@@ -122,6 +122,6 @@ def review_checklist(info: WorkspaceInfo, review_id: str) -> dict[str, Any]:
     return {
         "review_id": review_id, "status": review["status"], "revision_id": review["revision_id"],
         "items": items, "outstanding": outstanding, "complete": not outstanding and bool(items),
-        "human_action": ("A human ticks the remaining items on the review's form in the chat (Tick the checklist), then approves it there.")
+        "human_action": ("A human ticks the remaining items on the review's form in the chat (Check it and approve), then approves it there.")
                          if outstanding or not items else "A human can now approve it on the review's form in the chat.",
     }

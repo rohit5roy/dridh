@@ -324,6 +324,9 @@ def _dispatch(request: BridgeRequest) -> BridgeSuccess:
         else:
             from dridh.approvals import jobs as action_jobs
 
+            ended = request.payload.get("writer_ended")
+            if request.operation == approvals.PENDING and agent is None and isinstance(ended, dict):
+                approvals.report_writer_ended(info, str(ended.get("session_id") or ""), str(ended.get("writer") or ""))
             data = (approvals.pending(info, agent, offers=request.payload.get("offers") is True) if request.operation == approvals.PENDING
                     else action_jobs.status(info, str(request.payload.get("job") or "")) if request.operation == approvals.JOB
                     else approvals.card(info, str(request.payload.get("which") or "status"), str(request.payload.get("subject") or ""), int(request.payload.get("index") or 0)) if request.operation == approvals.CARD

@@ -36,6 +36,7 @@ import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
 import { PROTECTED_REASON, protectedPaths, protects } from "./agent-guard.js"
 import { fit } from "./cards.js"
+import { askedChat } from "./now.js"
 import { CHANGE_NAME, TICK, answerFrom, choiceField, choicesFor, viewOf, LIST_ROWS, findForm, settledForms, pagesOf, plain, withoutAnswers, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision, type View } from "./decision-forms.js"
 import { startLiveWriter } from "./mcp-live.js"
 import { panelOpencode } from "./executable.js"
@@ -262,7 +263,8 @@ export default Plugin.define({
           try {
             const data = await client.call(operation, args.payload ?? {}, {
               signal: context.signal,
-              timeoutMs: args.timeout_ms === undefined ? (isWorkflow ? workflowTimeoutMs : undefined) : Math.min(Math.max(args.timeout_ms, 1), MAX_TIMEOUT_MS),
+              timeoutMs: args.timeout_ms === undefined ? (isWorkflow ? workflowTimeoutMs : undefined)
+                : Math.min(Math.max(args.timeout_ms, isWorkflow ? workflowTimeoutMs : 1), MAX_TIMEOUT_MS),  // writing a design takes as long as it takes: an agent may allow more, never less
               caller: {
                 source: "plugin",
                 agent: context.agent,
@@ -727,7 +729,7 @@ export default Plugin.define({
       if (!writer) return
       reportWriters.delete(writerID)
       const key = formKey(writer.decision)
-      const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+      const reply = await client.call("approval.pending", { writer_ended: { session_id: writer.decision.subject, writer: writerID } }, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
         .catch(() => undefined) as { decisions?: PendingDecision[] } | undefined
       const now = reply?.decisions?.find((item) => formKey(item) === key)
       if (!now || now.report?.exists) return  // decided, or written: the watch replaces the card
@@ -1054,11 +1056,13 @@ export default Plugin.define({
           const why = ran.ok === false ? `\n\n${String(ran.error?.message ?? "It did not finish.")}${ran.error?.recovery ? `\n\n${ran.error.recovery}` : ""}` : ""
           await postCard(sessionID, ran.ok === false ? "Not done" : "Done", `${known.decision.title}: ${ran.ok === false ? "it did not finish." : "done."}${why}`, "card.job")
         }
-        if (fields.answer === CHANGE_NAME || fields.answer === TICK || fields.answer === "comment") { scheduleDecisionForms(sessionID); return }  // no decision: the card, again, as it stands now  // the name is kept: the same decision, again, with it
+        // every question ticked approves the document, as its form says; some of them ticked keeps it waiting
+        const decided = fields.answer === TICK && (recorded as { approved?: boolean }).approved ? "approve" : fields.answer
+        if (decided === CHANGE_NAME || decided === TICK || fields.answer === "comment") { scheduleDecisionForms(sessionID); return }  // no decision: the card, again, as it stands now  // the name is kept: the same decision, again, with it
         await clearNotice(formKey(known.decision))
-        const wake = wakeText(known.decision, fields.answer, fields.reason)
+        const wake = wakeText(known.decision, decided, fields.reason)
         // As Dridh's own message (synthetic), never as the person's - and only when work goes on.
-        if (wake) await ctx.session.synthetic({ sessionID, text: wake, description: wakeNotice(known.decision, fields.answer) ?? undefined }).catch(() => undefined)
+        if (wake) await ctx.session.synthetic({ sessionID, text: wake, description: wakeNotice(known.decision, decided) ?? undefined }).catch(() => undefined)
     }
 
     // /dridh-status and /dridh-decisions: a read-only card in the chat where the person typed them (a form whose only
@@ -1220,6 +1224,21 @@ export default Plugin.define({
     // change must not reconnect them mid-session). Runtime state (the database and its WAL, the stamp, logs) is never
     // watched. The plugin's own code cannot reload; when it was replaced on disk, a marker tells the panels to say
     // "/reload (or restart OpenCode)", and nothing claims it was reloaded.
+    // A panel's button for a decision (Approve, Continue, ...) opens its form in the chat the person is looking at: the panel
+    // names the chat in a small file, and this shows what waits there, or what can be done now when nothing waits.
+    let lastAsked = Date.now() / 1000
+    const askTimer = worker ? undefined : setInterval(() => {
+      void readFile(join(workspaceRoot(ctx), ".opencode", "dridh", "state", "ask-forms.json"), "utf8").then(async (text) => {
+        const asked = askedChat(text, lastAsked)
+        if (!asked) return
+        lastAsked = asked.stamp
+        const here = await Promise.resolve((ctx.session as unknown as { get?: (input: unknown) => Promise<unknown> }).get?.({ sessionID: asked.session })).catch(() => undefined)
+        if (!here) return  // another OpenCode's chat: that one answers
+        const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 }).catch(() => undefined) as { decisions?: unknown[] } | undefined
+        if (reply?.decisions?.length) await showCard(asked.session, "decisions"); else await showActions(asked.session)
+      }).catch(() => undefined)
+    }, 1000)
+    askTimer?.unref?.()
     const opencodeConfig = process.env.OPENCODE_CONFIG_DIR
       || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode")
     const scope = reloadScope(opencodeConfig)
@@ -1256,7 +1275,7 @@ export default Plugin.define({
         for (const file of ["dist/index.js", "tui/index.tsx"]) {
           try { current[file] = createHash("sha256").update(await readFile(join(installed, file))).digest("hex") } catch { /* not installed */ }
         }
-        if (codeChanged(manifest?.files ?? null, current)) {
+        if (!worker && codeChanged(manifest?.files ?? null, current)) {
           // Where the panels read it: the project workspace's state folder (the terminal and desktop panel both do).
           await mkdir(join(workspaceRoot(ctx), ".opencode", "dridh", "state"), { recursive: true }).catch(() => undefined)
           await writeFile(join(workspaceRoot(ctx), ".opencode", "dridh", RELOAD_NEEDED), new Date().toISOString() + "\n").catch(() => undefined)
@@ -1267,6 +1286,7 @@ export default Plugin.define({
     return async () => {
       for (const watcher of watchers) watcher.close()
       clearTimeout(reloadTimer)
+      clearInterval(askTimer)
       events.abort()
       // Let pending audit records finish (bounded), so a short `opencode run` does not drop its last events.
       await Promise.race([Promise.allSettled([...inFlight]), new Promise((resolve) => setTimeout(resolve, 3_000))])

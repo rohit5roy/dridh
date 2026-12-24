@@ -212,7 +212,7 @@ def test_leaving_execution_needs_every_flow_proven_or_explained_with_an_approved
     connection.commit()
     connection.close()
     action = workspace_state(info, "f")["human_action"]
-    assert action["kind"] == "deviations" and "dridh ledger approve LDG-01 --reviewer <name>" in action["text"]
+    assert action["kind"] == "deviations" and action["ledger_ids"] == ["LDG-01"] and "form is in the chat" in action["text"]
 
     from dridh.cli import main as cli
 
@@ -272,3 +272,18 @@ def test_check_delivery_and_the_ledger_commands_find_the_workspace_ledger(env):
     # The feature was created with a documents folder, so its ledger is that folder's 007-LEDGER.md.
     assert os.path.relpath(ledger_file(info), info.project_root) == ledger_path(info)
     assert ledger_path(info).startswith("docs/dridh/") and ledger_path(info).endswith("/007-LEDGER.md")
+
+
+def test_a_worked_example_no_test_uses_is_named_for_the_reviewer(tmp_path) -> None:
+    from dridh.executor.flow_coverage import unused_examples
+    from dridh.executor.story_runner import flow_rules
+
+    flow = {"id": "BR-01.1", "type": "BUSINESS_RULE", "text": "Order: limit it → at most 50 items", "example": "1,200 items -> refused; 50 -> accepted"}
+    (tmp_path / "tests").mkdir()
+    test = tmp_path / "tests" / "test_limit.py"
+    test.write_text("def test_br_01_1_limit():\n    assert accept(50)\n")
+    assert unused_examples([flow], tmp_path) == ["BR-01.1: no test uses the worked example of this approved rule (missing: 1200)."]
+    test.write_text("def test_br_01_1_limit():\n    assert accept(50) and not accept(1_200)\n")
+    assert unused_examples([flow], tmp_path) == []
+    prompt = flow_rules([flow])
+    assert "Worked example, approved: 1,200 items" in prompt and "exactly the values of that example" in prompt

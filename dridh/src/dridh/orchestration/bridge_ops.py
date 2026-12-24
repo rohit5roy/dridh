@@ -82,6 +82,7 @@ def dispatch_orchestration(request: BridgeRequest) -> dict[str, Any]:
                 answer=payload["answer"],
                 source=str(payload.get("source", "user")),
                 unresolved=payload.get("unresolved", False),
+                replace=payload.get("replace", False),
                 actor_refs=actor_refs,
                 flow_refs=flow_refs,
             )
@@ -133,6 +134,7 @@ def dispatch_orchestration(request: BridgeRequest) -> dict[str, Any]:
                 source=str(payload.get("source", "user")),
                 impact=payload.get("impact"),
                 unresolved=payload.get("unresolved", False),
+                replace=payload.get("replace", False),
                 **refs,
             )
         if operation in {"designer.status", "designer.parity"}:

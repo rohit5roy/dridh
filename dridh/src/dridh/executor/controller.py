@@ -136,7 +136,7 @@ class ExecutionController:
         self._require_git_identity()
         if self.first_commit_missing():
             raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "This repository has no commit yet, and every story is built on one.",
-                             recovery="Start the run from its form in the chat, which makes the first commit, or run `dridh execute start` with --first-commit.")
+                             recovery="Start the run from its form in the chat: it makes the first commit with your approved documents.")
         feature, session_id = self._context(feature_ref)
         gate = self.planner.gate(session_id)
         if not gate.get("unlocked"):

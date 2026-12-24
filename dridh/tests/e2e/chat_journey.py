@@ -684,22 +684,26 @@ def main() -> int:
         doc_fields = server.form(doc_chat, doc_decision["id"])["fields"]
         doc_text = doc_fields[0].get("description", "")
         step("5h-document-card", [o["value"] for o in doc_fields[0]["options"]][:3] == ["tick-checklist", "request-changes", "reject"]
-             and "002-TECHNICAL-DESIGN.md" in doc_text and "Checklist: 0 of" in doc_text and "Approve appears when every item is ticked" in doc_text,
-             "the document, its path, revision and checklist; Approve only when every item is ticked", doc_chat)
+             and "002-TECHNICAL-DESIGN.md" in doc_text and "3 questions left for you" in doc_text and "Ticking all of them approves it" in doc_text,
+             "what the document decides, its path and revision, and the three questions only a person can answer", doc_chat)
         server.reply(doc_chat, doc_decision["id"], {"answer": "tick-checklist"})
         ticks = followup(doc_chat, doc_subject, "ticks")
         tick_pages = {field["key"]: [o["value"] for o in field["options"]] for field in ticks["fields"]} if ticks else {}
         step("5h2-checklist-in-one-form", sum(map(len, tick_pages.values())) >= 3 and all(f["type"] == "multiselect" for f in ticks["fields"]),
              f"{sum(map(len, tick_pages.values()))} open items in one form, {[len(v) for v in tick_pages.values()]} to a page", doc_chat)
-        server.reply(doc_chat, ticks["id"], tick_pages)
+        # two of the three ticked: it is not approved, and the card comes back with the one that is left
+        first_key = next(iter(tick_pages))
+        server.reply(doc_chat, ticks["id"], {first_key: tick_pages[first_key][:2]})
         approvable = wait_until(lambda: [f for f in waiting(doc_subject, not_ids=(doc_decision["id"],))
-                                         if "approve" in [o["value"] for o in server.form(f[0], f[1]["id"])["fields"][0]["options"]]], 60)
+                                         if "1 question left for you" in server.form(f[0], f[1]["id"])["fields"][0].get("description", "")], 60)
         ticked_now = database(project).execute("SELECT sum(checked), count(*) FROM review_checklist_item").fetchone()
-        step("5h3-approve-after-ticking", bool(approvable),
-             "every item ticked: the card now offers Approve" if approvable else
+        step("5h3-not-approved-by-part", bool(approvable),
+             "two of three questions ticked: it still waits, with the last one" if approvable else
              f"checklist {tuple(ticked_now)}; forms {[(c[-4:], f['metadata'].get('subject'), f['metadata'].get('followup'), f['fields'][0].get('description', '')[:200]) for c in chats for f in [server.form(c, g['id']) for g in server.forms(c)]]}",
              approvable[0][0] if approvable else doc_chat)
-        server.reply(approvable[0][0], approvable[1 - 1][1]["id"], {"answer": "approve"})
+        server.reply(approvable[0][0], approvable[0][1]["id"], {"answer": "tick-checklist"})
+        last = followup(approvable[0][0], doc_subject, "ticks")
+        server.reply(approvable[0][0], last["id"], {field["key"]: [o["value"] for o in field["options"]] for field in last["fields"]})
         decided = wait_until(lambda: database(project).execute(
             "SELECT actor_name, source, content_sha256 FROM human_decision WHERE decision_type='HUMAN_APPROVAL' AND subject_kind='TECHNICAL_DESIGN'").fetchone(), 90)
         step("5h4-document-approved", bool(decided) and decided[1] == "CHAT" and bool(decided[2]),

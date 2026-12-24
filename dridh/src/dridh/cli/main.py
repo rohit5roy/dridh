@@ -14,6 +14,7 @@ import json
 import platform
 import re
 import sys
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -2912,6 +2913,20 @@ def ui_state(feature: str | None = typer.Option(None, "--feature"),
             raise
         document = workspace_problem_view(_project(project), exc)
     typer.echo(dump(document))
+
+
+@ui_app.command("ask")
+def ui_ask(session: str = typer.Option(..., "--session", help="The chat the person is looking at."), project: str = PROJECT_OPTION) -> None:
+    """A panel's button for a decision: Dridh's form opens in that chat. It decides nothing itself."""
+    info = _workspace(project)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "That is not a chat.")
+    target = info.root / "state" / "ask-forms.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"session": session, "at": time.time()}), encoding="utf-8")
+    temporary.replace(target)
+    _emit({"asked": True})
 
 
 @ui_app.command("document")
