@@ -258,9 +258,6 @@ class Smoke:
     def save(self, name: str, saw: str | None = None) -> None:
         """Save the screen as it is; with ``saw`` (what the caller checked it shows), the step is recorded too."""
         text, ansi = screen(), screen(ansi=True)
-        if self.require_side_by_side and "esc dismiss" in text and "Start this TUI screenshot session." not in text:
-            close_forms()  # a decision that waits came up over the conversation: a person closes it to look at the panel
-            text, ansi = screen(), screen(ansi=True)
         if self.require_side_by_side:
             self._require_side_by_side(name, text)
         self._write(name, text, ansi)
@@ -273,7 +270,7 @@ class Smoke:
         if not PANEL_HEADER.search(text):
             excerpt = " / ".join(line.strip() for line in text.splitlines() if line.strip())[:500]
             raise StepFailed(f"{name}: refusing a screenshot without OpenCode on the left and the Dridh panel on the right; screen: {excerpt}")
-        if "Start this TUI screenshot session." not in text:
+        if "Start this TUI screenshot session." not in text and "esc dismiss" not in text:  # the chat, or a form that came up in it
             raise StepFailed(f"{name}: refusing a screenshot without the OpenCode conversation visible beside Dridh")
 
     def _write(self, name: str, text: str, ansi: str) -> None:

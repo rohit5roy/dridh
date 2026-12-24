@@ -754,7 +754,8 @@ class PlannerService:
         """Build a prompt with instructions first and the canonical JSON input last."""
         parts = [
             "You are the Central Plan Indexer. Return JSON only. Decompose the approved TDD into independently executable, "
-            "small stories. Preserve all approved Use Cases and their flows; every supplied flow must be covered. Components must match "
+            "small stories. Preserve all approved Use Cases and their flows; every supplied flow must be covered. When several stories each build a part of one flow "
+            "(one the calculation, another the screen that uses it), name the flow in every one of them, so that the last one is asked for the whole. Components must match "
             "the supplied canonical CMP IDs and flow-to-component matrix. Do not invent codebase facts. For each story return: key "
             "(unique lowercase slug), component_id, title, description, use_case_ids, flow_ids, todos (ordered strings), acceptance_criteria "
             "(ordered strings), definition_of_done (ordered strings), dependencies (other story keys), dependency_rationale (object keyed "

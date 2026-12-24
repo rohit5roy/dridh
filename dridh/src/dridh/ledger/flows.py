@@ -108,13 +108,14 @@ def superseded_entries(connection: sqlite3.Connection, workspace_id: str) -> set
     return found
 
 
-def still_open_elsewhere(connection: sqlite3.Connection, workspace_id: str, story_id: str, flow: str) -> bool:
+def still_open_elsewhere(connection: sqlite3.Connection, workspace_id: str, story_id: str, flow: str, *, changed: bool = False) -> bool:
     """Whether another story that owns ``flow`` is not finished yet or already proves it: then this story's NOT_DONE for
-    the flow is not a deviation (yet), and no ledger draft is written for it."""
+    the flow is not a deviation (yet), and no ledger draft is written for it. With ``changed`` (this story built it differently)
+    only an unfinished owner counts: one that proved its own part says nothing about what is different here."""
     others = [story for story in flow_owners(connection, workspace_id).get(flow, []) if story != story_id]
     if not others:
         return False
     statuses = {r[0]: r[1] for r in connection.execute("SELECT story_id, status FROM story WHERE workspace_id=?", (workspace_id,))}
     if any(statuses.get(story) != "COMPLETED" for story in others):
         return True
-    return bool(proving_stories(flow, others, statuses, delivered_flows(connection, workspace_id)))
+    return not changed and bool(proving_stories(flow, others, statuses, delivered_flows(connection, workspace_id)))

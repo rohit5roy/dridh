@@ -212,7 +212,7 @@ def main() -> int:
 
         # ---- the stories together, and in the folder
         form = decide("feature.handover", "put", timeout=180)
-        step("13-tested-together", "All stories work together" in form["fields"][0].get("description", ""), form["fields"][0].get("description", "")[:120])
+        step("13-tested-together", "all stories work together" in form["fields"][0].get("description", ""), form["fields"][0].get("description", "")[:120])
         here = journey.wait_until(lambda: (project / "src" / "limit.py").is_file(), 60)
         shared = (project / "tests" / "shared.py").read_text() if here else ""
         step("14-in-the-folder", here and "CUSTOMER" in shared and "NOBODY" in shared, "the program, with both stories' lines in the file they shared")

@@ -158,6 +158,7 @@ def _lot_evidence(info: Any, run_id: str, ordinal: int) -> str:
         said = story.get("said") or str(story.get("status") or "").lower()
         warned = len(story.get("warnings") or [])
         lines.append(f"- {name}: {said}, {len(story.get('changed_files') or [])} files" + (f", {warned} to look at" if warned else ""))
+        lines += [f"  Look at: {' '.join(str(item).split())[:260]}" for item in (story.get("warnings") or [])[:3]]
         if story.get("summary"):
             lines.append(f"  {' '.join(str(story['summary']).split())[:200]}")
     return "\n".join(lines)
@@ -205,7 +206,9 @@ def _delivery_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
     return found
 
 
-def _complete_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
+def _delivery_review(info: Any, state: dict[str, Any]) -> list[Decision]:
+    """What is left in delivery review, in order: the program in the person's folder first, then completing the feature. The first
+    one waits; completing without taking the program is in /dridh-actions."""
     feature = _feature(state)
     if not feature or feature.get("stage") != "DELIVERY_REVIEW":
         return []
@@ -220,8 +223,8 @@ def _complete_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
         where = "The program is in your folder, on the branch " + ", ".join(sorted({item["branch"] for item in program["handed_over"]["repositories"]})) + "."
     elif program and program["passed"]:
         where = f"The program is on the branch {record['branch']}. It is not in your folder yet."
-        found.append(Decision("feature.handover", feature["slug"], f"{feature['name']} is built: put it in your folder?",
-                              detail=f"All stories work together ({tests or 'every test passes'}).\n\nThis merges them into the branch you have checked out. Your own "
+        found.append(Decision("feature.handover", feature["slug"], f"Put {feature['name']} in your folder",
+                              detail=f"It is built, and all stories work together ({tests or 'every test passes'}).\n\nThis merges them into the branch you have checked out. Your own "
                                      "uncommitted changes are never overwritten, and nothing is pushed.",
                               answers=(Answer("put", "Put the program in my folder"), Answer("not-now", "Not now")),
                               extra={"argv": {"put": ["execute", "hand-over", program["run_id"], "--reviewer", "{reviewer}"]}}))
@@ -488,6 +491,11 @@ def _jev_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
 
 # --------------------------------------------------------------------------------------------- deviations, automation, exceptions
 
+def _cut(text: str, limit: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+
+
 def _ledger_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
     action = state.get("human_action") or {}
     if action.get("kind") != "deviations":
@@ -507,7 +515,7 @@ def _ledger_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
         # each line item under the name a person reads it by (the ledger's own columns, said plainly)
         named = ("Use case flow", "What happened", "Story", "What was approved", "What was built instead", "Why")
         columns = list(zip(named, cells[1:7], strict=False))
-        what = "\n".join(f"- **{label}:** {cell[:240]}" for label, cell in [*columns[3:5], *columns[:3], *columns[5:]] if cell and cell not in ("-", "—"))
+        what = "\n".join(f"- **{label}:** {_cut(cell, 130 if label == 'What was approved' else 300)}" for label, cell in [*columns[3:5], *columns[:3], *columns[5:]] if cell and cell not in ("-", "—"))
         found.append(Decision("ledger.decision", ledger_id, f"Deviation {ledger_id}",
                               detail=f"{what or 'From the approved use cases.'}\n\nApproving accepts it for this feature (with your name in "
                                      "the ledger); rejecting sends it back to be built.",
@@ -646,7 +654,7 @@ SPECS: tuple[Spec, ...] = (
     Spec("execute.lot", waiting=_lot_waiting),
     Spec("execute.discard", offers=_discard_offers),
     Spec("deliver", offers=_delivery_offers),
-    Spec("feature.complete", waiting=_complete_waiting),
+    Spec("feature.complete", waiting=lambda info, state: _delivery_review(info, state)[:1], offers=lambda info, state: _delivery_review(info, state)[1:]),
     Spec("research.control", offers=_research_offers),
     Spec("research.prune", offers=_prune_offers),
     Spec("research.owner", offers=_owner_offers),

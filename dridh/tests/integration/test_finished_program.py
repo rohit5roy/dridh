@@ -259,17 +259,19 @@ def test_the_newest_completed_run_is_the_one_shown(committed) -> None:
 
 
 def test_the_chat_says_where_the_program_is_and_offers_to_put_it_in_the_folder(committed) -> None:
-    from dridh.approvals.actions import _complete_waiting, _run_waiting
+    from dridh.approvals.actions import SPECS, _delivery_review, _run_waiting
 
     info, feature = committed
     controller, run = _finished(info, feature)
     state = {"feature": {**feature, "stage": "DELIVERY_REVIEW"}}
-    offered = _complete_waiting(info, state)
+    offered = _delivery_review(info, state)
     assert [item.kind for item in offered] == ["feature.handover", "feature.complete"]
     assert "tests" in offered[0].detail or "passed" in offered[0].detail
     assert "It is not in your folder yet" in offered[1].detail
+    spec = next(item for item in SPECS if item.kind == "feature.complete")  # one at a time: completing waits until the program is there
+    assert [d.kind for d in spec.waiting(info, state)] == ["feature.handover"] and [d.kind for d in spec.offers(info, state)] == ["feature.complete"]
     Combiner(controller).hand_over(run["id"], reviewer="Asha")
-    after = _complete_waiting(info, state)
+    after = _delivery_review(info, state)
     assert [item.kind for item in after] == ["feature.complete"] and "in your folder, on the branch main" in after[0].detail
     again = _run_waiting(info, {"feature": {**feature, "stage": "EXECUTION"}, "human_action": {"kind": "advance"}})
     assert again == []  # a finished run is never offered again

@@ -379,8 +379,11 @@ class StoryRunner:
             with self._store() as store:
                 connection = store.read()
                 deferred = [d["flow"] for d in drafts
-                            if still_open_elsewhere(connection, self.workspace.workspace_id, story_id, d["flow"])]
+                            if still_open_elsewhere(connection, self.workspace.workspace_id, story_id, d["flow"], changed=d["status"] != "NOT_DONE")]
             if deferred:
+                evidence.setdefault("warnings", []).extend(  # not a decision yet, and never silent
+                    f"{flow} is built only in part here, or differently: {str((flow_report.get(flow) or {}).get('note') or 'no note')[:300]}"
+                    for flow in deferred if (flow_report.get(flow) or {}).get("status") == "CHANGED")
                 evidence.setdefault("deferred_to_other_stories", deferred)
                 drafts = [d for d in drafts if d["flow"] not in deferred]
         if not drafts:
