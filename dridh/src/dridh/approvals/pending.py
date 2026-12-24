@@ -112,8 +112,8 @@ SHOW_PLAN = Answer("show-plan", "Show the full plan")
 COMPARISON = (Answer("confirm", "Compare them this way"), Answer("request-changes", "Change how they are compared"))
 SHOW_SECTION, SHOW_SOURCES = Answer("next-section", "Show next section"), Answer("show-sources", "Show sources")
 # Answers that show something and decide nothing: the plugin answers them with a card, and approval.record refuses them.
-SHOW_REPORT = Answer("write-report", "Write the readable report")
-SHOWS = frozenset({"show-plan", "next-section", "show-sources", "write-report"})
+SHOW_REPORT, READ_REPORT = Answer("write-report", "Write the readable report"), Answer("read-report", "Read the report")
+SHOWS = frozenset({"show-plan", "next-section", "show-sources", "write-report", "read-report"})
 
 
 def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED, recovery: str | None = None) -> DridhError:
@@ -160,7 +160,7 @@ def card(info: WorkspaceInfo, which: str, subject: str = "", index: int = 0) -> 
                 "count": len(waiting)}
     if which in ("research", "docs"):
         return _list_card(info, which, waiting)
-    if which in ("plan", "dossier-section", "dossier-sources"):
+    if which in ("plan", "dossier-section", "dossier-sources", "report-text"):
         return _detail_card(info, which, subject, index)
     if which != "status":
         raise _error("Unknown card.", which, recovery="Ask for the status or the decisions.")
@@ -202,7 +202,9 @@ def _list_card(info: WorkspaceInfo, which: str, waiting: list[dict[str, Any]]) -
         for item in rows:
             wait = next((d for d in waiting if d["subject"] == item["session_id"]), None)
             lines.append(f"- {item['session_id']}: {str(item.get('state') or '').lower().replace('_', ' ')}"
-                         + (f", {item['overview']}" if item.get("overview") else "") + (f". Waiting for you: {wait['title'].lower()}" if wait else ""))
+                         + (f", {item['overview']}" if item.get("overview") else "")
+                         + (f". Report: {item['report']['path']}" if (item.get("report") or {}).get("path") else "")
+                         + (f". Waiting for you: {wait['title'].lower()}" if wait else ""))
         return {"title": f"Research ({len(rows)})", "text": "\n".join(lines) if lines else "No research sessions yet."}
     docs = state.get("documents") or {}
     lines = []
@@ -231,6 +233,17 @@ def _detail_card(info: WorkspaceInfo, which: str, subject: str, index: int) -> d
     revision = (session.get("dossier") or {}).get("revision")
     if not revision:
         raise _error("There is no dossier in review for this session.", subject)
+    if which == "report-text":
+        from dridh.research import report
+
+        path = str((session.get("report") or {}).get("path") or "")
+        try:
+            text = report.for_readers((info.project_root / path).read_text(encoding="utf-8")) if path else ""
+        except OSError as exc:
+            raise _error("The report's file could not be read.", path) from exc
+        if not text:
+            raise _error("The report is not written yet.", subject)
+        return {"title": f"The report for {subject}", "text": chat_cards.report_text(text)}
     with StateStore(info.state_db, info.workspace_id) as store:
         body = dossier.dossier_json(store.read(), subject, int(revision))
     return chat_cards.sources_card(body) if which == "dossier-sources" else chat_cards.section_card(body, index)
@@ -323,6 +336,7 @@ def _bound(decision: Decision, agent: str | None) -> dict[str, Any]:
             # needs (a follow-up form), and whether it is offered on request (/dridh-actions) rather than waiting
             "argv": decision.extra.get("argv"), "then": decision.extra.get("then"), "long": decision.extra.get("long"),
             "inputs": decision.extra.get("inputs"), "offer": bool(decision.extra.get("offer")),
+            "suggested_reason": decision.extra.get("suggested_reason"),  # what to ask for, filled in for the person to send or change
             "about": decision.extra.get("about"),  # what it is about, in the person's words (a document's session id says nothing)
             "asked_by": agent}
 
@@ -359,11 +373,15 @@ def pending(info: WorkspaceInfo, agent: str | None = None, *, offers: bool = Fal
             dossier = session["dossier"]
             written = bool((session.get("report") or {}).get("exists"))
             # the readable report comes before the decision: Approve is offered once it exists
+            body = _dossier_body(info, session)
+            # a source that changed blocks approval (dossier.refuse_stale_approval): say so and do not offer what would be refused
+            blocked, ask = chat_cards.stale_text(dossier, body)
             decisions.append(Decision("research.dossier", session["session_id"], "The research dossier is waiting for your decision",
-                                      detail=chat_cards.dossier_summary(session, _dossier_body(info, session), written),
+                                      detail="\n\n".join(part for part in (blocked, chat_cards.dossier_summary(session, body, written, bool(blocked))) if part),
                                       revision=dossier.get("revision"), sha256=dossier.get("markdown_sha256"),
-                                      answers=((DOSSIER[0],) if written else (SHOW_REPORT,)) + (SHOW_SECTION, SHOW_SOURCES, *DOSSIER[1:]),
-                                      extra={"continues": f"Carry on after {session['session_id']}'s decision.", "report": session.get("report")}))
+                                      answers=(((READ_REPORT,) if written else (SHOW_REPORT,)) + ((DOSSIER[0],) if written and not blocked else ())
+                                               + (SHOW_SECTION, SHOW_SOURCES, *DOSSIER[1:])),
+                                      extra={"suggested_reason": ask, "continues": f"Carry on after {session['session_id']}'s decision.", "report": session.get("report")}))
         if session.get("state") == "PAUSED" and session.get("pause_reason") == "budget":
             limit = _paused_limit(session)
             decisions.append(Decision("research.budget", session["session_id"],

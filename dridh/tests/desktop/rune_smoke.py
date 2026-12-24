@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,10 @@ SEND = (1117, 486)
 SIDE_PANEL = (1306, 118)
 PLUS = (566, 118)
 LAUNCHER_DRIDH = (606, 152)
+PLUS_WITH_TAB = (664, 118)  # beside the Dridh panel's own tab
+LAUNCHER_RESEARCH = (740, 152)
+OPEN_SESSION = (573, 252)
+OPEN_REPORT = (594, 271)
 
 
 class Failed(Exception):
@@ -158,6 +163,17 @@ def main() -> int:
         if not found:
             raise Failed(f"{word!r} is not on screen")
         return found
+
+    def row_text(word: str) -> str:
+        """The words of one row of the panel, also the dim grey ones: OCR of the whole screen drops those when the chat beside the
+        panel shows something bright (a form, a notice)."""
+        y = word_at(word, left_of=700)[1]
+        shot = out / ".ocr.png"
+        run(["import", "-window", "root", "-crop", f"460x26+540+{y - 13}", "+repage", str(shot)], env=env)
+        run(["convert", str(shot), "-colorspace", "Gray", "-resize", "400%", "-level", "10%,40%", "-negate", "-bordercolor", "white", "-border", "20", str(shot)], env=env)
+        read = run(["tesseract", str(shot), "-", "--psm", "7"], env=env).stdout
+        shot.unlink(missing_ok=True)
+        return " ".join(read.split())
 
     def notice(phrases: tuple[str, ...], seconds: float = 10) -> str:
         """A toast's words (bottom right, light text on dark): read whole and cropped-inverted until one phrase shows."""
@@ -377,14 +393,52 @@ def main() -> int:
         on_row = False
         for _ in range(30):
             try:
-                row_y = word_at("technical", left_of=700)[1]
-                on_row = any(abs(y - row_y) <= 10 for _, y in words_at("approved", left_of=700))
+                on_row = "approved" in row_text("technical")
             except Failed:
                 on_row = False
             if on_row:
                 break
             time.sleep(1)
         step("13-panel-shows-approved", on_row, "the panel redraws with the technical design approved, on its own row")
+
+        # Seeded only now: the steps above read a panel and a chat in which nothing waits but the design.
+        researched = run([python, str(repo / "tests" / "e2e" / "research_fixture.py"), "report", str(project)], env=env, timeout=120)
+        if researched.returncode != 0:
+            raise Failed(f"seeding the research failed: {researched.stderr[-600:]}")
+        # as long as a real one: a page of fourteen sub-questions does not fit the panel
+        with sqlite3.connect(project / ".opencode" / "dridh" / "state" / "dridh.sqlite") as state_db:
+            found = state_db.execute("SELECT * FROM research_plan ORDER BY rowid DESC LIMIT 1")
+            plan = dict(zip([column[0] for column in found.description], found.fetchone(), strict=True))
+            longer = json.loads(plan["plan_json"])
+            longer["questions"] += [f"Sub-question {n}: what does each part of the refund flow do when a call is repeated, and which records show that it "
+                                    "happened, how often, for which orders and at what cost to the shop and its customers?" for n in range(3, 15)]
+            plan.update(plan_json=json.dumps(longer), revision=plan["revision"] + 1)  # a plan is never changed: the next revision
+            state_db.execute(f"INSERT INTO research_plan({', '.join(plan)}) VALUES({', '.join('?' * len(plan))})", tuple(plan.values()))  # noqa: S608
+        time.sleep(8)  # the panel reads the new state
+
+        # The Research tab: a session's page is longer than the panel, so it scrolls; and its report opens from there.
+        def scroll(clicks: int) -> None:
+            run(["xdotool", "mousemove", "930", "500", "click", "--repeat", str(abs(clicks)), "--delay", "60", "5" if clicks > 0 else "4"], env=env)
+            time.sleep(2)
+
+        def panel_words() -> str:
+            return dialog_text("790x680+540+150")
+
+        click(PLUS_WITH_TAB, 1)
+        step("14a-launcher", "Research" in text(), "the + menu lists the Research panel")
+        click(LAUNCHER_RESEARCH, 6)
+        listed = panel_words()
+        step("14-research-tab", "RS-001" in listed and "Open report" in listed, f"the Research tab lists the session, with its report (read: {listed[:120]!r})")
+        click(OPEN_SESSION, 6)
+        top = panel_words()
+        step("15-research-page", "guard against a repeated call" in top and "Raise budget" not in top, f"the session's page is longer than the panel (read: {top[:120]!r})")
+        scroll(60)
+        bottom = panel_words()
+        step("16-research-page-scrolls", "Raise budget" in bottom and "guard against a repeated call" not in bottom, "its end is reached by scrolling")
+        scroll(-60)
+        click(OPEN_REPORT, 8)
+        opened = panel_words()
+        step("17-report-opens", "Refunds can repeat" in opened and "# Refunds" not in opened, f"Open report draws the readable report in the tab (read: {opened[:120]!r})")
         code = 0
     except Failed as failure:
         print(f"FAILED: {failure}", file=sys.stderr)

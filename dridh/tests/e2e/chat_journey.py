@@ -528,9 +528,9 @@ def main() -> int:
         approve_chat, approval = ready[0]
         fields = server.form(approve_chat, approval["id"])["fields"]
         step("4a-decision-form-is-the-choice-alone", [f["key"] for f in fields] == ["answer"]
-             and [o["value"] for o in fields[0]["options"]] == ["next-section", "approve", "show-sources", "request-changes", "reject", "show-all", "change-name"]
+             and [o["value"] for o in fields[0]["options"]] == ["read-report", "approve", "next-section", "show-sources", "request-changes", "reject", "show-all", "change-name"]
              and "Answer:" in fields[0]["description"] and "Readable report: written" in fields[0]["description"],
-             "the answer; Show next section first, so a stray Enter approves nothing; then Approve, Show sources, Request changes, Reject, Show all of it, Change my name", approve_chat)
+             "the answer; Read the report first, so a stray Enter approves nothing; then Approve, Show next section, Show sources, Request changes, Reject, Show all of it, Change my name", approve_chat)
 
         def reopen(kind: str, label: str, answer: str) -> dict:
             """Answer with a show: a card appears, then the same decision is posted again (a new form of the same revision)."""
@@ -549,6 +549,8 @@ def main() -> int:
             approve_chat, approval = fresh_decision[0]  # the form may be posted to another chat of the project
             return card_form
 
+        read = reopen("card.report-text", "4b1-report-card", "read-report")
+        step("4b2-report-text", f"The report for {approve_sid} (1 of" in read["fields"][0]["description"], "the readable report, page by page, in the chat", approve_chat)
         section = reopen("card.dossier-section", "4c-next-section-card", "next-section")
         step("4c2-section-text", "(1 of" in section["fields"][0]["description"] and "The question" in section["fields"][0]["description"],
              "the first section, with its place in the dossier", approve_chat)

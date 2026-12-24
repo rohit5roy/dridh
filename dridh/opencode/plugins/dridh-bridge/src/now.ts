@@ -23,11 +23,11 @@ export function untestedChoices(why: string): { title: string; value: string; de
 }
 
 /** What a panel asked the chat to show (state/ask-forms.json, written by `dridh ui ask`), or undefined when it is not a fresh request. */
-export function askedChat(text: string, last: number, at: number = Date.now()): { session: string; stamp: number } | undefined {
+export function askedChat(text: string, last: number, at: number = Date.now()): { session: string; stamp: number; only?: string } | undefined {
   try {
-    const asked = JSON.parse(text) as { session?: unknown; at?: unknown }
+    const asked = JSON.parse(text) as { session?: unknown; at?: unknown; only?: unknown }
     const stamp = Number(asked.at)
     if (typeof asked.session !== "string" || !Number.isFinite(stamp) || stamp <= last || at / 1000 - stamp > 60) return undefined
-    return { session: asked.session, stamp }
+    return { session: asked.session, stamp, ...(typeof asked.only === "string" && asked.only ? { only: asked.only } : {}) }
   } catch { return undefined }
 }

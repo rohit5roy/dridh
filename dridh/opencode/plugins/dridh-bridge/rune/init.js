@@ -106,10 +106,10 @@ module.exports = plugin.defineWindow((ctx) => {
 
     /** A decision waits in the chat as a form (one click, the same on the desktop, the web and the phone): the panel
      *  says so, and records nothing itself. */
-    async function inChat(title) {
+    async function inChat(title, only) {
         // the chat the person is looking at shows the form itself; without one open, say where it is
         const chat = Sessions.Routed();
-        const asked = chat && chat.id && chat.directory ? await run(chat.directory, ["ui", "ask", "--session", String(chat.id)]) : undefined;
+        const asked = chat && chat.id && chat.directory ? await run(chat.directory, ["ui", "ask", "--session", String(chat.id), ...(only ? ["--only", only] : [])]) : undefined;
         const said = asked && asked.ok ? model.OPENED : model.IN_CHAT;
         toast(title, said, "default");
         return { ok: false, routed: true, error: { message: said } };
@@ -185,9 +185,17 @@ module.exports = plugin.defineWindow((ctx) => {
     // ---- views -------------------------------------------------------------------------------------------------
 
     const muted = (text, props) => ui.text(text, Object.assign({ size: 12, color: "text-weak" }, props || {}));
-    const para = (text) => muted(text, { w: "full" });  // a line of its own: as wide as the panel, so a long one wraps
+    // As wide as the panel and no wider: a long line wraps instead of running out of it.
+    const WRAP = { w: "full", minW: 0, wrap: true };
+    const para = (text) => muted(text, WRAP);
+    const line = (text, props) => ui.text(text, Object.assign({}, WRAP, props || {}));
+    /** A panel's whole page: it fills the panel and scrolls when it is longer. */
+    const page = (key, nodes, gap) => ui.col({ key: `dridh-${key}`, w: "full", grow: 1, minH: 0, scrollY: true, pad: 16, gap: gap || 8 }, nodes);
     const heading = (text) => ui.text(text, { size: 12, weight: "semibold", color: "text-weak" });
     const button = (text, onPress, props) => ui.button(Object.assign({ text, size: "small", variant: "ghost", onPress }, props || {}));
+
+    /** A file of the project, in OpenCode's own viewer beside the chat. */
+    const openFile = (path) => Workspace.OpenFile(Sessions.Routed() ? Sessions.Routed().id : "", path);
 
     function statusRows(project, status) {
         const rows = [];
@@ -207,8 +215,8 @@ module.exports = plugin.defineWindow((ctx) => {
                 muted(entry.word),
                 ...(entry.action && act.kind !== "none" ? [button(entry.action.label || "Fix", ctxHandler(pressed))] : []),
             ]));
-            if (entry.reason) rows.push(muted(entry.reason, { w: "full" }));
-            for (const line of entry.details) rows.push(muted(`   ${line}`, { w: "full" }));
+            if (entry.reason) rows.push(para(entry.reason));
+            for (const detail of entry.details) rows.push(para(`   ${detail}`));
         }
         return rows;
     }
@@ -229,16 +237,16 @@ module.exports = plugin.defineWindow((ctx) => {
         const nodes = [];
         const feature = state.feature;
         nodes.push(ui.text("Dridh", { size: 12, weight: "semibold", color: "text-weak" }));
-        nodes.push(ui.text(feature ? feature.name : "No feature yet", { size: 16, weight: "semibold", w: "full" }));
+        nodes.push(line(feature ? feature.name : "No feature yet", { size: 16, weight: "semibold" }));
         if (panelWork) nodes.push(para(panelWork));
         if (feature) nodes.push(para(feature.stage_label));
         const doing = model.nowLine(state.now);
-        if (doing) nodes.push(ui.text(doing, { size: 13, w: "full", color: state.now.kind === "needs_you" ? "status-warning" : undefined }));
+        if (doing) nodes.push(line(doing, { size: 13, color: state.now.kind === "needs_you" ? "status-warning" : undefined }));
         if (state.status) { nodes.push(ui.divider()); nodes.push(heading("Status")); nodes.push(...statusRows(project, state.status)); }
         if (state.human_action && state.human_action.text !== (state.now || {}).text) {
             nodes.push(ui.divider());
             nodes.push(heading("Next step"));
-            nodes.push(ui.text(state.human_action.text, { size: 13, w: "full" }));
+            nodes.push(line(state.human_action.text, { size: 13 }));
         }
         const docs = DOCUMENTS.filter((d) => state.documents && state.documents[d.key]);
         nodes.push(ui.divider());
@@ -250,7 +258,7 @@ module.exports = plugin.defineWindow((ctx) => {
             nodes.push(ui.row({ gap: 8, align: "center", w: "full" }, [
                 ui.text(d.noun, { size: 13, weight: "semibold" }),
                 muted(doc.stale ? "changed since approval" : String(doc.status || "").toLowerCase().replace(/_/g, " ")),
-                ...(doc.path ? [button("Open", ctxHandler(() => Workspace.OpenFile(Sessions.Routed() ? Sessions.Routed().id : "", doc.path)))] : []),
+                ...(doc.path ? [button("Open", ctxHandler(() => openFile(doc.path)))] : []),
                 ...(!approved && Array.isArray(doc.approve) ? [button("Approve", ctxHandler(() => approveDocument(project, doc, d.noun)), { variant: "primary" })] : []),
             ]));
         }
@@ -267,7 +275,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     ui.text(`Run ${id}`, { size: 13, weight: "semibold" }),
                     ui.pill({ text: lastRun.badge || lastRun.status, tone: TONE[lastRun.status] }),
                 ]));
-                if (lastRun.explanation) nodes.push(ui.text(lastRun.explanation, { size: 12 }));
+                if (lastRun.explanation) nodes.push(line(lastRun.explanation, { size: 12 }));
                 if (lastRun.next) nodes.push(para(lastRun.next));
                 const buttons = [];
                 if (has(lastRun, "pause")) buttons.push(button("Pause", ctxHandler(() => record(project, ["execute", "pause", lastRun.id], `Run ${id} paused`))));
@@ -303,7 +311,7 @@ module.exports = plugin.defineWindow((ctx) => {
             }
             nodes.push(ui.row({ gap: 6 }, [button("Choose evaluator…", ctxHandler(() => chooseEvaluator(project)), { variant: "primary" })]));
         }
-        return ui.col({ w: "full", pad: 16, gap: 10 }, nodes);
+        return page("overview", nodes, 10);
     }
 
     // ---- research: the list, and each session's detail page (the same payload as the terminal panel) -----------
@@ -311,6 +319,26 @@ module.exports = plugin.defineWindow((ctx) => {
         APPROVED: "status-success", REJECTED: "status-danger", CLOSED: "status-muted" };
     let openedResearch = null;  // the session whose detail page is shown (null: the list)
     let researchView = null;    // its `dridh ui research-view` payload, or { error }
+
+    let report = null;          // the readable report shown in the tab: { session, title, text } or { session, error }
+
+    /** The readable report, drawn as a page of the Research tab (the same text as the terminal panel's reader). */
+    async function openReport(project, session, path) {
+        report = { session, path };
+        changed.Fire();
+        const reply = await run(project, ["ui", "research-dossier", session]);
+        const text = reply.ok ? String((reply.data || {}).report_reader || "") : "";
+        report = { session, path, text, error: reply.ok ? (text ? undefined : (reply.data || {}).report_note || "it is not written yet.") : reply.error.message };
+        changed.Fire();
+    }
+
+    function reportPage(project) {
+        const nodes = [ui.row({ gap: 6 }, [button("← Back", ctxHandler(() => { report = null; changed.Fire(); })),
+            ...(report.path ? [button("Open the file", ctxHandler(() => openFile(report.path)))] : [])])];
+        if (report.text) nodes.push(ui.markdown({ source: report.text, w: "full" }));
+        else nodes.push(para(report.error ? `${report.session}: ${report.error}` : `Opening the report of ${report.session}…`));
+        return page(`report-${report.session}`, nodes, 12);
+    }
 
     async function openResearch(project, session) {
         openedResearch = session;
@@ -338,25 +366,28 @@ module.exports = plugin.defineWindow((ctx) => {
 
     function researchDetail(project) {
         const view = researchView;
-        const nodes = [button("← All research", ctxHandler(() => { openedResearch = null; changed.Fire(); }))];
+        const nodes = [ui.row({ gap: 6 }, [button("← All research", ctxHandler(() => { openedResearch = null; changed.Fire(); }))])];
         if (!view) return ui.col({ w: "full", pad: 16, gap: 8 }, [...nodes, muted(`Opening ${openedResearch}…`)]);
         if (view.error) {
             return ui.col({ w: "full", pad: 16, gap: 8 }, [...nodes,
                 muted(`Dridh could not read ${openedResearch}: ${view.error}`),
                 button("Try again", ctxHandler(() => openResearch(project, openedResearch)))]);
         }
-        nodes.push(ui.text(view.title || view.question || view.session_id, { size: 16, weight: "semibold" }));
+        nodes.push(line(view.title || view.question || view.session_id, { size: 16, weight: "semibold" }));
         nodes.push(ui.row({ gap: 8, align: "center", w: "full" }, [
             ui.pill({ text: view.shown_as || view.state, tone: RESEARCH_TONE[view.state] || "status-warning" }),
             muted([view.session_id, view.stage].filter(Boolean).join(" · ")),
         ]));
+        const files = [view.report ? button("Open report", ctxHandler(() => openReport(project, view.session_id, view.report.path)), { variant: "primary" }) : undefined,
+            view.dossier && view.dossier.path ? button("Open dossier (every source)", ctxHandler(() => openFile(view.dossier.path))) : undefined].filter(Boolean);
+        if (files.length) nodes.push(ui.row({ gap: 6 }, files));
         const after = () => openResearch(project, view.session_id);
         // an action Dridh offers (verb, args, typed): a decision waits in the chat, anything else is recorded from here
         const offered = (action, primary) => button(String(action.label || action.verb).replace(/…$/, ""), ctxHandler(() => (action.typed
             ? inChat(String(action.label || action.verb).replace(/…$/, "")) : record(project, action.args)).then(after)),
             Object.assign({ disabled: Boolean(action.disabled) }, primary ? { variant: "primary" } : {}));
         for (const need of view.needs_you || []) {
-            nodes.push(ui.text(`⚠ ${model.needLine(need)}`, { size: 12 }));
+            nodes.push(line(`⚠ ${model.needLine(need)}`, { size: 12 }));
             // Continue (below) is the way back for a paused session: it resumes it within its budget and hands it back, so the
             // plain Resume is not offered beside it
             const row = [need.action, ...(need.also || [])].filter((a) => a && a.verb !== "resume").map((a, n) => offered(a, n === 0));
@@ -367,7 +398,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (brief) {  // the whole brief, always: it is what the person is agreeing (before anything is gathered)
             nodes.push(ui.divider());
             nodes.push(heading(`Brief, revision ${brief.revision}${view.state === "BRIEFING" ? " (waiting for you)" : ""}`));
-            if (brief.restated) nodes.push(ui.text(brief.restated, { size: 13 }));
+            if (brief.restated) nodes.push(line(brief.restated, { size: 13 }));
             for (const q of brief.questions || []) nodes.push(para(`- ${q.text}`));
             for (const s of brief.sources || []) nodes.push(para(`- source ${s.kind}${s.name ? ` (${s.name})` : ""}: ${s.why || ""}`));
             if ((brief.deliverables || []).length) nodes.push(para(`- produces: ${brief.deliverables.join("; ")}`));
@@ -377,7 +408,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if ((view.progress || []).length) {
             nodes.push(ui.divider());
             nodes.push(heading("Sub-questions"));
-            for (const q of view.progress) nodes.push(ui.text(`${q.symbol || "·"} ${q.text}`, { size: 12 }), muted(`    ${q.state}${q.findings ? ` · ${q.findings} finding(s)` : ""}`));
+            for (const q of view.progress) nodes.push(line(`${q.symbol || "·"} ${q.text}`, { size: 12 }), muted(`    ${q.state}${q.findings ? ` · ${q.findings} finding(s)` : ""}`));
         }
         if ((view.budget || []).length) {
             nodes.push(ui.divider());
@@ -395,10 +426,11 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         nodes.push(ui.divider());
         nodes.push(...researchControls(project, view));
-        return ui.col({ w: "full", pad: 16, gap: 8 }, nodes);
+        return page("research-session", nodes);
     }
 
     function researchList(project, snap) {
+        if (report) return reportPage(project);
         if (openedResearch) return researchDetail(project);
         const research = (snap.state && snap.state.research) || {};
         const sessions = research.sessions || [];
@@ -412,24 +444,25 @@ module.exports = plugin.defineWindow((ctx) => {
         for (const r of sessions) {
             nodes.push(ui.col({ gap: 2, w: "full" }, [
                 ui.row({ gap: 8, align: "center", w: "full" }, [
-                    ui.text(r.title || r.session_id, { size: 13, weight: "semibold" }),
+                    ui.text(r.title || r.session_id, { size: 13, weight: "semibold", wrap: true, minW: 0, shrink: true }),
                     ui.pill({ text: r.badge || r.shown_as || r.state, tone: RESEARCH_TONE[r.state] || "status-warning" }),
                 ]),
                 muted([r.session_id, r.state, r.shown_as].filter(Boolean).join(" · ")),
-                ...(r.next ? [muted(r.next)] : []),
-                ...(r.continue_requested ? [muted("The person asked to continue: the Coordinator hands it back.")] : []),
-                ui.row({ gap: 6 }, [button("Open", ctxHandler(() => openResearch(project, r.session_id)))]),
+                ...(r.next ? [para(r.next)] : []),
+                ...(r.continue_requested ? [para("The person asked to continue: the Coordinator hands it back.")] : []),
+                ui.row({ gap: 6 }, [button("Open", ctxHandler(() => openResearch(project, r.session_id))),
+                    ...((r.report || {}).path ? [button("Open report", ctxHandler(() => openReport(project, r.session_id, r.report.path)))] : [])]),
             ]));
         }
         if (research.closed) {
             nodes.push(ui.divider());
             nodes.push(heading("Closed"));
             const closed = research.closed;
-            nodes.push(ui.text(closed.title || closed.session_id, { size: 13, weight: "semibold" }));
+            nodes.push(line(closed.title || closed.session_id, { size: 13, weight: "semibold" }));
             nodes.push(para([closed.session_id, closed.state, closed.shown_as].filter(Boolean).join(" · ")));
             nodes.push(ui.row({ gap: 6 }, [button("Open", ctxHandler(() => openResearch(project, closed.session_id)))]));
         }
-        return ui.col({ w: "full", pad: 16, gap: 10 }, nodes);
+        return page("research", nodes, 10);
     }
 
     // ---- settings (read-only) -------------------------------------------------------------------------------------
@@ -449,7 +482,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (!settings) return ui.col({ w: "full", pad: 16, gap: 8 }, [ui.text("Settings", { size: 16, weight: "semibold" }), muted("Reading the settings…")]);
         if (settings.error) return ui.col({ w: "full", pad: 16, gap: 8 }, [ui.text("Settings", { size: 16, weight: "semibold" }), muted(`Dridh could not read the settings: ${settings.error}`)]);
         const nodes = [ui.text("Settings", { size: 16, weight: "semibold" }),
-            muted("Read-only here: what each setting does, its value and where it is set. To change one: /dridh-actions in the chat.")];
+            para("Read-only here: what each setting does, its value and where it is set. To change one: /dridh-actions in the chat.")];
         let group = "";
         for (const value of settings.values || []) {
             const top = String(value.area || String(value.key).split(".")[0]);
@@ -460,13 +493,13 @@ module.exports = plugin.defineWindow((ctx) => {
                 ui.text(value.source === "project" ? "this project" : value.source === "user" ? "all your projects" : "default",
                     { size: 11, color: value.source === "project" ? "status-success" : value.source === "user" ? "status-warning" : "text-weak" }),
             ]));
-            if (value.purpose) nodes.push(muted(String(value.purpose), { w: "full" }));
+            if (value.purpose) nodes.push(para(String(value.purpose)));
         }
         nodes.push(ui.divider());
         nodes.push(para(`Project file: ${settings.project_file} · user file: ${settings.user_file}`));
         nodes.push(button("Change a setting", ctxHandler(() => Toast.Show({ title: "Change a setting",
             description: "In the chat: /dridh-actions, then Change a setting. The value is checked by the same rules as the file, and the previous file is kept as .bak." }))));
-        return ui.col({ w: "full", pad: 16, gap: 8 }, nodes);
+        return page("settings", nodes);
     }
 
     function panel(build) {

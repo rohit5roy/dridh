@@ -235,8 +235,9 @@ function searchOutcome(data) {
 
 // Where a person answers what waits, the same as the terminal panel says it (src/in-opencode.ts; a test keeps them equal):
 // a decision is a form in the chat, and a key is set on OpenCode's own key screen. The panel never asks for either itself.
-const IN_CHAT = "This is a form in your chat. A decision that waits appears by itself (/dridh-decisions lists them); /dridh-actions offers what you can do now.";
-const KEY_SCREEN = "Connect the key on OpenCode's own key screen: Integrations, then \"Dridh: Jev evaluator\" (Jev API key). Dridh saves it for you and checks it. A key is never typed in the chat.";
+const IN_CHAT = "This is a form in your chat, and no chat is open. Open one and choose this again, or type /dridh-actions there.";
+// The desktop's key screen is in its settings; a panel cannot open it, so it says where it is.
+const KEY_SCREEN = "Connect the key on OpenCode's own key screen: Settings, Integrations, then \"Dridh: Jev evaluator\". Dridh saves and checks it; it is never typed in the chat.";
 
 const OPENED = "The form is open in your chat.";
 

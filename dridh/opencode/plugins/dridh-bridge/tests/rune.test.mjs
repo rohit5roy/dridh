@@ -192,5 +192,15 @@ test("the desktop panel asks for no decision and no key itself: it says where, a
   assert.match(source, /button\("Set key", ctxHandler\(\(\) => keyScreen\(p\.name\)\)\)/)
   const { inOpenCodeRoute } = await import("../dist/in-opencode.js")
   assert.equal(model.IN_CHAT, inOpenCodeRoute(["designer", "approve"]))  // the same words in both panels
-  assert.equal(model.KEY_SCREEN, inOpenCodeRoute(["jev", "key"]))
+  for (const said of [model.KEY_SCREEN, inOpenCodeRoute(["jev", "key"])]) assert.match(said, /key screen[\s\S]*never typed in the chat/)
+})
+
+test("every page of the desktop panels scrolls and wraps, and the research page opens the report", async () => {
+  const { readFileSync } = await import("node:fs")
+  const source = readFileSync(new URL("../rune/init.js", import.meta.url), "utf8")
+  assert.match(source, /const page = .*grow: 1, minH: 0, scrollY: true/)
+  for (const key of ["overview", "research", "research-session", "settings"]) assert.match(source, new RegExp(`return page\\("${key}"`))
+  assert.match(source, /const WRAP = \{ w: "full", minW: 0, wrap: true \}/)
+  assert.match(source, /button\("Open report", ctxHandler\(\(\) => openReport\(project, view\.session_id, view\.report\.path\)\)/)
+  assert.match(source, /ui\.markdown\(\{ source: report\.text/)  // drawn as a page, not as Markdown code
 })

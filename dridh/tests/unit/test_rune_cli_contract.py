@@ -51,3 +51,18 @@ def test_a_research_pages_next_action_is_an_object_the_panel_can_press(tmp_path:
     assert view["next_action"]["args"][:2] == ["research", "resume"]
     for need in view["needs_you"]:
         assert isinstance(need["title"], str) and isinstance(need["action"]["args"], list)
+
+
+def test_the_research_page_finds_the_report_and_its_readable_text(tmp_path: Path) -> None:
+    """Open report draws `report_reader` of `ui research-dossier`; the button is there when `ui research-view` names a report."""
+    root = tmp_path / "orders"
+    root.mkdir()
+    seeded = subprocess.run([sys.executable, str(PLUGIN.parents[2] / "tests" / "e2e" / "research_fixture.py"), "report", str(root)],
+                            capture_output=True, text=True, timeout=120, env=ENV, check=False)
+    assert seeded.returncode == 0, seeded.stderr[-500:]
+    view = json.loads(cli("ui", "research-view", "RS-001", "--json", "--project", str(root)).stdout)
+    assert (root / view["report"]["path"]).is_file() and (root / view["dossier"]["path"]).is_file()
+    read = json.loads(cli("ui", "research-dossier", "RS-001", "--json", "--project", str(root)).stdout)
+    assert read["report_reader"].startswith("# ") and "[^" not in read["report_reader"] and "report_note" in read
+    source = (PLUGIN / "rune" / "init.js").read_text(encoding="utf-8")
+    assert '["ui", "research-dossier", session]' in source and ".report_reader" in source and ".report_note" in source

@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { readFileSync } from "node:fs"
 
-const { inOpenCodeRoute } = await import(new URL("../dist/in-opencode.js", import.meta.url))
+const { actionFor, inOpenCodeRoute, isKey } = await import(new URL("../dist/in-opencode.js", import.meta.url))
 
 test("decisions that are forms in the chat, and the evaluator's key, have a route inside OpenCode", () => {
   for (const args of [["research", "approve", "RS-001", "--reviewer", "R"], ["research", "reject", "RS-001"], ["research", "request-changes", "RS-001"],
@@ -28,8 +28,24 @@ test("an action with no route inside OpenCode yet is not claimed to have one", (
 
 test("the terminal panel asks for the in-OpenCode route before it ever suspends OpenCode", () => {
   const source = readFileSync(new URL("../tui/index.tsx", import.meta.url), "utf8")
-  const guard = source.indexOf("inOpenCodeInstead(args)")
+  const guard = source.indexOf("if (inChat(title, args)) return null")
   const suspend = source.indexOf("await ctx.renderer.suspend()")
   assert.ok(guard > 0 && suspend > guard, "the route is checked first")
   assert.equal([...source.matchAll(/ctx\.renderer\.suspend\(\)/g)].length, 1, "one place suspends OpenCode, behind that check")
+})
+
+test("a command with a form of its own names it, and the key goes to OpenCode's key screen", () => {
+  assert.equal(actionFor(["update"]), "update.run")
+  assert.equal(actionFor(["config", "edit"]), "settings.edit")
+  assert.equal(actionFor(["research", "approve", "RS-001"]), undefined)  // a decision that waits: the chat shows those
+  assert.ok(isKey(["jev", "key", "opencode"]) && !isKey(["jev", "check"]))
+  const source = readFileSync(new URL("../tui/index.tsx", import.meta.url), "utf8")
+  assert.match(source, /if \(isKey\(args\)\) \{[^}]*keymap\.dispatch\("provider\.connect"\)/s)
+})
+
+test("the terminal panel imports each name once: a second one stops OpenCode from loading it at all", () => {
+  const source = readFileSync(new URL("../tui/index.tsx", import.meta.url), "utf8")
+  const names = [...source.matchAll(/^import (?:type )?\{([^}]*)\} from/gm)].flatMap((found) => found[1].split(","))
+    .map((name) => name.trim().split(/\s+as\s+/).pop()).filter(Boolean)
+  assert.deepEqual(names.filter((name, index) => names.indexOf(name) !== index), [])
 })

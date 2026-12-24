@@ -38,7 +38,7 @@ Take one screenshot per step (the CI screenshots are named `phone-<step>-<light|
    that is not higher is refused.
 5. **The dossier.** Dridh starts the Report Writer itself when the dossier enters review. Until the report exists the form
    says so and offers "Write the readable report" instead of Approve; when it exists the form is replaced by one with Approve.
-   The form leads with the answer, then the top findings with their source IDs, then the counts. "Show next section" and "Show sources" open a card each (read it, press
+   The form leads with the answer, then the top findings with their source IDs, then the counts. "Read the report", "Show next section" and "Show sources" open a card each (read it, press
    Send, and the decision comes back). Approve is one choice and Send.
 6. **Reject.** Choose Reject (or Request changes), press Send, and a second form asks "Why are you rejecting it? (a reason is
    needed)"; it cannot be sent empty.

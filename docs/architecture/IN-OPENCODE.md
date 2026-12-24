@@ -51,7 +51,7 @@ approves. A panel's button for one of these actions opens its form in the chat y
 panel and `/dridh-status` show one line that Dridh writes once (`now` in `dridh ui state`): what waits for you, or the work under
 way with its step and the time passed.
 
-The evaluator's key is set on OpenCode's own key screen (Integrations, then "Dridh: Jev evaluator"). OpenCode stores it; Dridh
+The evaluator's key is set on OpenCode's own key screen: `/dridh-jev-key` opens it in the terminal (type `dridh`, then choose "Dridh: Jev evaluator"), and on the desktop it is under Settings, Integrations. OpenCode stores it; Dridh
 saves a copy for the person only, checks it, and posts a card without the key. Disconnecting it on that screen deletes
 Dridh's copy too; a key the person saved themselves is never removed for them. A key is never typed in the chat.
 

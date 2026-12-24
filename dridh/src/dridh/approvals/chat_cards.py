@@ -8,6 +8,7 @@ decision carries a short readable summary of what is being decided, and a longer
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 HARD_BREAK = "  \n"  # a line break inside a paragraph (a single newline is joined by the app)
@@ -139,7 +140,26 @@ def _cut(text: str, limit: int) -> str:
     return (whole if len(whole) > limit * 0.6 else kept).rstrip(" ,;:(-") + "…"
 
 
-def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None, report_written: bool | None = None) -> str:
+def stale_text(dossier: dict[str, Any], body: dict[str, Any]) -> tuple[str, str]:
+    """(why this version cannot be approved and what to choose, the change to ask for), or two empty texts when it can be.
+    The sources are named as the person knows them, from the dossier's own evidence."""
+    reasons = [str(reason) for reason in dossier.get("stale_reasons") or []]
+    if not dossier.get("stale"):
+        return "", ""
+    names = {}
+    for item in body.get("evidence") or []:
+        source = item.get("source") or {}
+        names[str(item.get("evidence_id"))] = str(source.get("title") or source.get("url") or source.get("path") or item.get("evidence_id"))
+    ids = list(dict.fromkeys(reason.split("@")[0].split(" ")[0] for reason in reasons))
+    what = "; ".join(_cut(names.get(one, one), 60) for one in ids[:2]) + (f"; and {len(ids) - 2} more" if len(ids) > 2 else "")
+    count = "One source has" if len(ids) == 1 else f"{len(ids)} sources have" if ids else "A source has"
+    return (f"**This version can't be approved:** {count} changed since it was read{f' ({what})' if what else ''}. "
+            "Choose Request changes: a new version that you can approve follows.",
+            f"Read the changed {'source' if len(ids) == 1 else 'sources'} again and update the findings{f': {what}' if what else ''}.")
+
+
+def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None, report_written: bool | None = None,
+                    blocked: bool = False) -> str:
     """What the dossier in review says, in the order a decision needs it: the answer, the top findings with the sources they
     cite, then the counts (how they were checked, validation, progress), from Dridh's own records."""
     counts = session.get("counts") or {}
@@ -154,7 +174,7 @@ def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None,
     if report_written is not None:  # right after the answer: the app cuts a long form, and this decides whether Approve is there
         written = session.get("report") or {}
         lines.append(f"Readable report: written (revision {written.get('revision')})" if report_written
-                     else "Readable report: not ready yet. Approve appears when it is ready.")
+                     else "Readable report: not ready yet." + ("" if blocked else " Approve appears when it is ready."))
     findings = sorted((f for f in body.get("findings") or [] if not f.get("withdrawn")),
                       key=lambda f: (_RANK.get(str(f.get("classification")), 9), str(f.get("finding_id"))))
     if findings:
@@ -192,6 +212,15 @@ def section_card(body: dict[str, Any], index: int) -> dict[str, Any]:
     text = "\n".join(f"- {item}" for item in value) if isinstance(value, list) else str(value)
     title = SECTION_TITLES.get(name, name.replace("_", " ").capitalize())
     return {"title": f"{title} ({index + 1} of {len(sections)})", "text": text, "more": index + 1 < len(sections), "index": index}
+
+
+def report_text(markdown: str) -> str:
+    """The report as plain text for a form's pages: the terminal shows Markdown's marks as they are written."""
+    lines = []
+    for line in markdown.splitlines():
+        line = re.sub(r"^#{1,6} +", "", re.sub(r"^> ?", "", line))
+        lines.append(re.sub(r"(?<![\w*])\*(?!\*)([^*\n]+)\*(?![\w*])", r"\1", line))
+    return "\n".join(lines)
 
 
 def sources_card(body: dict[str, Any]) -> dict[str, Any]:

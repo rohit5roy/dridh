@@ -196,7 +196,7 @@ def _budget(status: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> dict[str, Any]:
-    from dridh.research import evidence, findings, search, sessions
+    from dridh.research import evidence, findings, report, search, sessions
 
     status = sessions.status(connection, session_id, workspace)
     plan = sessions.current_plan(connection, session_id) or {}
@@ -263,6 +263,8 @@ def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
         "sources": _latest_sources(records), "searches": searches,
         "budget": _budget(status), "activity": activity, "files": _files(workspace, status),
         "controls": status.get("controls") or [], "disclosure": status.get("disclosure"), "dossier": status.get("dossier"),
+        # the readable report to open: the one for the current dossier, else the last one written
+        "report": report.latest(connection, session_id, (status.get("dossier") or {}).get("revision")) or report.latest(connection, session_id),
         "review": status.get("review"), "counts": status.get("counts"), "stamp": stamp(connection),
     }
 
