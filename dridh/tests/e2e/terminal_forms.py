@@ -220,6 +220,37 @@ def main() -> int:
         by_person = "SELECT count(*) FROM review_checklist_item WHERE checked=1 AND checked_by LIKE 'human:%'"
         ticked = journey.wait_until(lambda: journey.database(project).execute(by_person).fetchone()[0] == len(pages), 40)
         step("14-ticks-recorded", ticked, "one item ticked on every page, all recorded")
+
+        # The home screen, before any chat: what a person sees first. A command that needs OpenCode's key screen or a form opens
+        # it (it used to say where to look, and named a menu the terminal does not have).
+        def command(words: str) -> None:
+            tmux("send-keys", "-t", "forms", "-l", words)
+            shown(words, timeout=10)
+            time.sleep(1)  # the list of commands follows the words typed
+            tmux("send-keys", "-t", "forms", "Enter")
+
+        tmux("kill-session", "-t", "forms")
+        tmux("new-session", "-d", "-s", "forms", "-x", "120", "-y", "40", f"cd {project} && {opencode} --server http://127.0.0.1:{port}")
+        shown("Ask anything", "dridh \u00b7", timeout=60)  # Dridh's own line: its commands are there
+        if shown("What's new in", timeout=5):  # OpenCode's own window at its first start
+            tmux("send-keys", "-t", "forms", "Escape")
+            journey.wait_until(lambda: "What's new in" not in screen(), 10)
+        before = {item["id"] for item in server.call("GET", "/api/session")[1]["data"]}
+        command("/dridh-jev-key")
+        shown("Connect an integration", timeout=15)
+        tmux("send-keys", "-t", "forms", "-l", "dridh")  # what the notice says to type: the list is long
+        found = shown("Dridh: Jev evaluator", timeout=15)
+        tmux("send-keys", "-t", "forms", "Enter")
+        opened = found and shown("Jev API key", timeout=15)
+        step("15-key-screen-opens", opened, "/dridh-jev-key opens OpenCode's key screen, with Dridh's evaluator in it")
+        tmux("send-keys", "-t", "forms", "Escape")
+        time.sleep(1)
+        command("/dridh-update")
+        if not shown("Update Dridh now", timeout=5):  # the first Enter only completed the command's name
+            tmux("send-keys", "-t", "forms", "Enter")
+        opened = shown("Update Dridh now", "Not now", timeout=30)
+        after = {item["id"] for item in server.call("GET", "/api/session")[1]["data"]}
+        step("16-update-form-opens", opened and len(after - before) == 1, "/dridh-update opens its form, in a new chat when none is open")
     finally:
         tmux("kill-server")
         for process in running:

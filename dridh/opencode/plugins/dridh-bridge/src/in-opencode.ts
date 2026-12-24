@@ -6,11 +6,26 @@
 const FORMS = /^(research (agree|change|approve|reject|request-changes|budget|continue|confirm|cancel|stop|resume|close|prune|owner|accept)|ideator approve|designer approve|planner (approve|review)|reviews (approve|reject|checklist|comment)|execute (start|combine|hand-over|review|discard|pause|resume|stop)|deliver (run|merge)|feature complete|searxng (install|start|stop)|update(?: (?:off|on|rollback))?(?! \S)|config (edit|set)|jev (setup|add|use|remove)|ledger (approve|reject)|automation (signoff|dependency|pause|resume|stop)|quality accept|workspace (recreate|relocate)|recovery migration|repo (add|clone))\b/
 const KEY = /^jev key\b/
 
+/** Said once OpenCode's list of services is open. A key is never typed in the chat. */
+export const KEY_SCREEN = "On this key screen, type dridh, choose \"Dridh: Jev evaluator\" and paste the key. Dridh saves and checks it; it is never typed in the chat."
+/** Said when no chat could be opened for the form. */
+export const IN_CHAT = "This is a form in your chat, and no chat is open. Open one and choose this again, or type /dridh-actions there."
+
+/** The action whose own form a command opens. The others are decisions that wait: the chat shows those. */
+export function actionFor(args: readonly string[]): string | undefined {
+  const words = args.filter((word) => !word.startsWith("--")).join(" ")
+  return /^update\b/.test(words) ? "update.run" : /^config edit\b/.test(words) ? "settings.edit" : /^searxng\b/.test(words) ? "search.setup" : undefined
+}
+
+export function isKey(args: readonly string[]): boolean {
+  return KEY.test(args.join(" "))
+}
+
 export function inOpenCodeRoute(args: readonly string[]): string | undefined {
   const words = args.filter((word) => !word.startsWith("--")).join(" ")
   if (KEY.test(words)) {
-    return "Connect the key on OpenCode's own key screen: Integrations, then \"Dridh: Jev evaluator\" (Jev API key). Dridh saves it for you and checks it. A key is never typed in the chat."
+    return KEY_SCREEN
   }
-  if (FORMS.test(words)) return "This is a form in your chat. A decision that waits appears by itself (/dridh-decisions lists them); /dridh-actions offers what you can do now."
+  if (FORMS.test(words)) return IN_CHAT
   return undefined
 }

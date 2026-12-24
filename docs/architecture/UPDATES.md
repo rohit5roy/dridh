@@ -138,4 +138,4 @@ configuration is sent.
 
 ## Updating from inside OpenCode
 
-The terminal panel has `/dridh-update` (Update Dridh in the command palette): it hands the terminal to `dridh update`, which checks for a newer release, installs it when it is safe for your projects, and can be rolled back with `dridh update rollback`. Changes to Dridh's own files under `.opencode/dridh` are reloaded by the plugin (agents, commands, skills, tools, MCP servers), so they take effect without a restart; the plugin's own code and the terminal UI still need `/reload` or a restart, and the panel never claims otherwise.
+`/dridh-update` works in every OpenCode app (Update Dridh in the terminal's command palette): it opens a form in the chat to update now, turn automatic updates off or on, or go back to the previous version. On the terminal's home screen it opens a chat for it. Changes to Dridh's own files under `.opencode/dridh` are reloaded by the plugin (agents, commands, skills, tools, MCP servers), so they take effect without a restart; the plugin's own code and the terminal UI still need `/reload` or a restart, and the panel never claims otherwise.

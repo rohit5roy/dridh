@@ -26,6 +26,7 @@ export interface PendingDecision {
   readonly continues?: string    // what the Coordinator should do after an affirmative answer
   readonly fields?: readonly string[]  // extra inputs this decision asks for (research.budget: "limit")
   readonly report?: { readonly exists: boolean; readonly revision?: number | null }  // a dossier decision: is its readable report written?
+  readonly suggested_reason?: string | null  // what to ask for, filled in when they request changes
   readonly checklist?: readonly string[]  // a document in review: the checklist items still open
   readonly detail?: string       // what is being decided, written by Dridh from its records (paragraphs and bullets)
   readonly limit?: { readonly name?: string; readonly label?: string; readonly current: number; readonly suggested: number; readonly decimal?: boolean }  // research.budget: which limit, where it is, and a next one
@@ -36,7 +37,7 @@ export interface PendingDecision {
 }
 
 /** Answers that show something and decide nothing: the plugin answers them with a card, then posts the decision again. */
-export const SHOW_ANSWERS: readonly string[] = ["show-plan", "next-section", "show-sources", "write-report", "show-all"]
+export const SHOW_ANSWERS: readonly string[] = ["show-plan", "read-report", "next-section", "show-sources", "write-report", "show-all"]
 
 /** The answers that need a reason: Python refuses an empty one for these, and the form shows the field only for them. */
 export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes"]
@@ -234,7 +235,8 @@ function emptyFollowup(kind: Followup, decision: PendingDecision, answer: string
   if (kind === "input") return (decision.inputs?.[answer] ?? []).flatMap((field) => tickFields(field))
   if (kind === "reason") {
     const ask = answer === "reject" ? "Why are you rejecting it?" : "What should change?"
-    return [{ key: "reason", type: "string", title: `${ask} (a reason is needed)`, required: true }]
+    return [{ key: "reason", type: "string", title: `${ask} (a reason is needed)`, required: true,
+      ...(answer === "request-changes" && decision.suggested_reason ? { default: decision.suggested_reason } : {}) }]
   }
   if (kind === "limit") {
     const { label = "token", current = 0, suggested = 0, decimal = false } = decision.limit ?? {}
@@ -300,7 +302,9 @@ export function refusalNotice(reason: string): string {
   if (/changed since/i.test(text)) return "Your answer wasn't recorded: it changed."
   if (/already answered|replayed/i.test(text)) return "Your answer wasn't recorded: it was already answered."
   if (/no longer waiting/i.test(text)) return "Your answer wasn't recorded: it was already decided."
-  return `Your answer wasn't recorded: ${text}`.slice(0, 160)
+  if (/evidence is stale/i.test(text)) return "Your answer wasn't recorded: a source has changed."  // the card below says which, and what to do
+  const said = `Your answer wasn't recorded: ${text}`
+  return said.length <= 240 ? said : `${said.slice(0, 240).replace(/\s+\S*$/, "")}\u2026`  // never cut inside a word
 }
 
 /** Which session a decision form goes to: the one where the work started (a Coordinator turn's own session), or,

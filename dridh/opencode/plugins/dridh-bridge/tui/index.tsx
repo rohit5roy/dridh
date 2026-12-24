@@ -24,7 +24,7 @@ import { createStateReader } from "../dist/state-reader.js"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, groupSummary, shownFindings } from "../dist/engineering-view.js"
 import { terminalArgs } from "../dist/terminal-commands.js"
-import { inOpenCodeRoute } from "../dist/in-opencode.js"
+import { actionFor, inOpenCodeRoute, isKey } from "../dist/in-opencode.js"
 import { inboxText, offerFor } from "../dist/research-offer.js"
 import { findForm } from "../dist/decision-forms.js"
 import { nowLine, priceLabel, untestedChoices } from "../dist/now.js"
@@ -610,16 +610,34 @@ export default Plugin.define({
     /** The in-OpenCode route for a command, or undefined when it has none yet (see src/in-opencode.ts). */
     const inOpenCodeInstead = inOpenCodeRoute
 
-    /** Before asking anything (a name, a reason, a number): when the action is a form in the chat, or the key's own screen,
-     *  say so at once and stop. Nothing is asked twice, and nothing waits behind a dialog the chat makes unnecessary. */
+    /** The chat the person is looking at, or a new one when none is open (the home screen): a form lives in a chat. */
+    async function chatForForm(title: string): Promise<string | undefined> {
+      const at = ctx.ui.router.current() as { type?: string; sessionID?: string }
+      if (at.type === "session" && at.sessionID) return at.sessionID
+      const made = await (ctx.client as any).session.create({ title: `Dridh: ${title}`, location: { directory: root() } })
+      const sessionID = String(made?.id ?? made?.data?.id ?? "")
+      if (!sessionID) return undefined
+      ctx.ui.router.navigate({ type: "session", sessionID })
+      return sessionID
+    }
+
+    /** Before asking anything (a name, a reason, a number): when the action is a form in the chat, or the key's own screen, open
+     *  that and stop. Nothing is asked twice, and nothing waits behind a dialog the chat makes unnecessary. */
     function inChat(title: string, args: string[]): boolean {
       const route = inOpenCodeInstead(args)
       if (!route) return false
-      const at = ctx.ui.router.current() as { type?: string; sessionID?: string }
-      const say = (message: string) => ctx.ui.toast.show({ title, message, variant: "info" })
-      // in a chat, its form opens there; on the home screen, say where it is
-      if (at.type === "session" && at.sessionID) void dridhJson(["ui", "ask", "--session", at.sessionID], root()).then(() => say("The form is open in your chat."), () => say(route))
-      else say(route)
+      const say = (message: string, variant: "info" | "warning" = "info") => ctx.ui.toast.show({ title, message, variant, duration: 10000 })
+      if (isKey(args)) {  // OpenCode's own list of services, with Dridh's evaluator in it
+        ctx.keymap.dispatch("provider.connect")
+        say(route)
+        return true
+      }
+      const only = actionFor(args)
+      void chatForForm(title).then(async (sessionID) => {
+        if (!sessionID) return say(route, "warning")
+        await dridhJson(["ui", "ask", "--session", sessionID, ...(only ? ["--only", only] : [])], root())
+        say("The form opens in this chat.")
+      }).catch(() => say(route, "warning"))
       return true
     }
 
@@ -629,11 +647,7 @@ export default Plugin.define({
       // What a person can do inside OpenCode never leaves it: no shell. The decisions below are forms in the chat (the same on the
       // desktop, the web and the phone), and the key has OpenCode's own key screen. The rest of this function stays only for the
       // actions that have no form yet: src/approvals/registry.py lists them as `pending`, and a test keeps the two in step.
-      const inOpenCode = inOpenCodeInstead(args)
-      if (inOpenCode) {
-        ctx.ui.toast.show({ title, message: inOpenCode, variant: "info" })
-        return null
-      }
+      if (inChat(title, args)) return null
       await keySettled()
       const go = await dialogs.confirm({
         title,
@@ -810,21 +824,11 @@ export default Plugin.define({
 
     /** Set a provider's key (the first provider when there is one, else the built-in SystemOne): typed into Dridh's own hidden prompt
      *  on the real terminal, then checked. The same path as the evaluator dialog's "Set key…". */
-    async function setJevKey() {
+    /** OpenCode's own key screen, at once. Dridh takes the key from there, saves it and checks it (src/index.ts, syncJevKey); it
+     *  holds one key, for the provider Jev asks first. */
+    function setJevKey(): void {
       quiet()
-      const view = await dridhJson(["ui", "jev"], root()).catch((e) => { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }); return undefined })
-      if (!view) return
-      const names: string[] = (view.providers ?? []).filter((p: Json) => p.base_url).map((p: Json) => p.name)
-      const name = names.length <= 1 ? (names[0] ?? "opencode") : await dialogs.select<string>({ title: "Set the key for which provider?", options: names.map((n) => ({ title: n, value: n })) })
-      if (!name) return
-      const code = await onTerminal(`Key for ${name}`, ["Dridh asks for the key without showing it and saves it in your own settings file", "(~/.config/dridh/dridh.yaml, readable only by you), for every project on this computer."], ["jev", "key", name])
-      if (code !== 0) return
-      ctx.ui.toast.show({ title: "Dridh", message: `Key saved in your Dridh settings for ${name}.`, variant: "success" })
-      try {
-        const result = await busyWith("testing Jev", () => dridhJson(["jev", "check", "--provider", name], root()))
-        for (const r of result.results ?? []) ctx.ui.toast.show({ title: `${r.name} · ${r.model}`, message: `${r.key_hint ?? "no key"} · check: ${r.ok ? "passed" : r.status === "KEY_REFUSED" ? "refused" : "failed"}${r.ok ? "" : `. ${r.detail}`}`, variant: r.ok ? "success" : "warning" })
-      } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
-      void refresh()
+      inChat("Key for Jev", ["jev", "key"])
     }
 
     /** Choose where Jev's advice comes from: a provider, a model, a test, and whether it goes first. Saves only after a test the person has seen. */
@@ -2792,7 +2796,7 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-feature" }, run: () => void startFeature() },
         { id: "dridh.jev", title: "Dridh: choose the Jev evaluator", description: "Which provider and model give Jev's advice: pick, test, save",
           group: "Dridh", palette: true, slash: { name: "dridh-evaluator" }, run: () => void chooseEvaluator() },
-        { id: "dridh.jev.key", title: "Dridh: set the Jev key", description: "Save a provider's key in your own settings (hidden prompt), then check it",
+        { id: "dridh.jev.key", title: "Dridh: set the Jev key", description: "Paste the evaluator's key on OpenCode's key screen; Dridh saves and checks it",
           group: "Dridh", palette: true, slash: { name: "dridh-jev-key" }, run: () => void setJevKey() },
         { id: "dridh.repo.clone", title: "Dridh: clone a missing repository", description: "Into a folder you confirm",
           group: "Dridh", palette: true, slash: { name: "dridh-repo-clone" }, run: () => void cloneRepository() },
@@ -2806,7 +2810,7 @@ export default Plugin.define({
           group: "Dridh", palette: true, slash: { name: "dridh-research-resume", arguments: true }, run: (raw?: string) => void researchControl("resume", raw) },
         { id: "dridh.research.close", title: "Dridh: close research", description: "End a research session for good (asks first)",
           group: "Dridh", palette: true, slash: { name: "dridh-research-close", arguments: true }, run: (raw?: string) => void researchControl("close", raw) },
-        { id: "dridh.update", title: "Dridh: update Dridh", description: "Check for and install a newer release (rollback with dridh update rollback)",
+        { id: "dridh.update", title: "Dridh: update Dridh", description: "Update now, turn automatic updates on or off, or go back a version (a form in the chat)",
           group: "Dridh", palette: true, slash: { name: "dridh-update" }, run: () => void onTerminal("Update Dridh", ["It checks for a newer release and installs it if it is safe for your projects.", "You can roll back with dridh update rollback."], ["update"]) },
         { id: "dridh.research.continue", title: "Dridh: continue a research session", description: "Resume it within budget and hand it back to the Researcher (the same session, never a new one)",
           group: "Dridh", palette: true, slash: { name: "dridh-research-continue" }, run: (raw?: string) => void researchContinue(raw) },
@@ -2830,7 +2834,6 @@ export default Plugin.define({
     } }
 
     return () => {
-      clearInterval(timer)
       if (spinTimer) clearInterval(spinTimer)
       for (const stop of stopListening) stop()
     }

@@ -2917,15 +2917,19 @@ def ui_state(feature: str | None = typer.Option(None, "--feature"),
 
 
 @ui_app.command("ask")
-def ui_ask(session: str = typer.Option(..., "--session", help="The chat the person is looking at."), project: str = PROJECT_OPTION) -> None:
+def ui_ask(session: str = typer.Option(..., "--session", help="The chat the person is looking at."),
+           only: str = typer.Option("", "--only", help="The one action whose form to open (update.run); without it, what waits."),
+           project: str = PROJECT_OPTION) -> None:
     """A panel's button for a decision: Dridh's form opens in that chat. It decides nothing itself."""
     info = _workspace(project)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session):
         raise DridhError(ErrorCode.VALIDATION_FAILED, "That is not a chat.")
+    if only and not re.fullmatch(r"[a-z_.]{1,60}", only):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "That is not an action.")
     target = info.root / "state" / "ask-forms.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"session": session, "at": time.time()}), encoding="utf-8")
+    temporary.write_text(json.dumps({"session": session, "at": time.time(), **({"only": only} if only else {})}), encoding="utf-8")
     temporary.replace(target)
     _emit({"asked": True})
 

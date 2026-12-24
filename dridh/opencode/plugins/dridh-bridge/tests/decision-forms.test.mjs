@@ -319,3 +319,16 @@ test("Enter on a decision never approves, starts or merges: the first choice com
   assert.equal(first(["approve", "reject"], { detail: "A long text.\n".repeat(60) }), "show-all")
   assert.equal(first(["tick-checklist", "request-changes"]), "tick-checklist")
 })
+
+test("a refusal is never cut inside a word, and a changed source is said in plain words", () => {
+  assert.equal(forms.refusalNotice("Approval is blocked while cited evidence is stale. Request changes so the Researcher re-captures it."),
+    "Your answer wasn't recorded: a source has changed.")
+  const long = forms.refusalNotice("something went wrong here ".repeat(30))
+  assert.ok(long.length <= 241 && /(something|went|wrong|here)\u2026$/.test(long), long)
+})
+
+test("requesting changes suggests what to ask for when Dridh knows it; rejecting does not", () => {
+  const blocked = { ...dossier, suggested_reason: "Read the changed source again." }
+  assert.equal(forms.followupFields("reason", blocked, "request-changes")[0].default, "Read the changed source again.")
+  assert.equal(forms.followupFields("reason", blocked, "reject")[0].default, undefined)
+})

@@ -327,7 +327,7 @@ def _dossier_payload(waiting: dict, answer: str, **more) -> dict:
 
 def test_a_dossier_offers_approve_request_changes_and_reject(project, monkeypatch: pytest.MonkeyPatch) -> None:
     waiting = _dossier_decision(project, monkeypatch)
-    assert [item["value"] for item in waiting["answers"]] == ["approve", "next-section", "show-sources", "request-changes", "reject"]
+    assert [item["value"] for item in waiting["answers"]] == ["read-report", "approve", "next-section", "show-sources", "request-changes", "reject"]
     assert waiting["fields"] == []  # a reason is part of every dossier form, not an extra input of this kind
 
 
@@ -500,6 +500,36 @@ def test_the_dossier_form_summarises_and_opens_sections_and_sources(project, mon
                                   "sha256": waiting["sha256"], "answer": answer, "reviewer": "Rohit Roy"}, form_id=f"frm_{answer}")["ok"]
 
 
+def test_a_changed_source_takes_approve_away_and_says_what_to_choose(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Found by a person: the form offered Approve, refused it, and cut the reason in the middle of a word."""
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    waiting = _dossier_decision(project, monkeypatch)
+    assert waiting["suggested_reason"] is None or waiting["suggested_reason"] == ""
+    (project.project_root / "app" / "orders.py").write_text("def lookup(order_id):\n    return None\n")
+    refused(form(project, _dossier_payload(waiting, "approve"), form_id="frm_changed"), "stale")  # an older form: checked again now
+    now = next(d for d in ok(call(project, "approval.pending"))["decisions"] if d["subject"] == waiting["subject"])
+    values = [answer["value"] for answer in now["answers"]]
+    assert "approve" not in values and "request-changes" in values and "read-report" in values
+    first = now["detail"].split("\n\n")[0]
+    assert first.startswith("**This version can't be approved:** One source has changed") and "orders.py" in first and "Request changes" in first
+    assert "orders.py" in now["suggested_reason"]
+    ok(form(project, _dossier_payload(now, "request-changes", reason=now["suggested_reason"]), form_id="frm_ask"))
+
+
+def test_the_report_is_read_from_the_form(project, monkeypatch: pytest.MonkeyPatch) -> None:
+    waiting = _dossier_decision(project, monkeypatch)
+    shown = ok(call(project, "approval.card", {"which": "report-text", "subject": waiting["subject"]}))
+    assert shown["title"] == f"The report for {waiting['subject']}" and len(shown["text"]) > 200
+    assert not any(line.startswith(("#", ">")) for line in shown["text"].splitlines())  # plain text: a form shows the marks
+    from dridh.research import view
+
+    with StateStore(project.state_db, project.workspace_id) as store:
+        built = view.build(store.read(), project, waiting["subject"])
+    assert (project.project_root / built["report"]["path"]).is_file()  # what the desktop's Open report opens
+    listed = ok(call(project, "approval.card", {"which": "research"}))
+    assert built["report"]["path"] in listed["text"]
+
+
 def test_a_new_limit_must_be_higher(project, monkeypatch: pytest.MonkeyPatch) -> None:
     ok(call(project, "approval.secret", {"secret": SECRET}))
     monkeypatch.setenv("DRIDH_RESEARCH_BRIEF", "auto")
@@ -666,7 +696,7 @@ def test_approve_is_offered_only_once_the_readable_report_exists(project, monkey
     with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
         reports.write(connection, project, waiting["subject"], report_synthesis(project.project_root, waiting["subject"]), "agent:dridh/reporter")
     now = next(d for d in ok(call(project, "approval.pending"))["decisions"] if d["subject"] == waiting["subject"] and d["kind"] == "research.dossier")
-    assert [a["value"] for a in now["answers"]][0] == "approve" and now["report"]["exists"] is True
+    assert [a["value"] for a in now["answers"]][:2] == ["read-report", "approve"] and now["report"]["exists"] is True
     status = ok(call(project, "research.status", {"session_id": waiting["subject"]}, agent="dridh/coordinator"))
     assert status["report"]["exists"] is True and status["report"]["path"].endswith(".md")
     assert "Readable report: written" in now["detail"]

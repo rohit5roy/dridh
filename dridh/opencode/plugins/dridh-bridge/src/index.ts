@@ -885,6 +885,14 @@ export default Plugin.define({
       await postMenu(offers, sessionID, String(reply?.reviewer ?? ""))
     }
 
+    /** One action's own form (Update Dridh), without the menu before it. */
+    async function showAction(sessionID: string, kind: string): Promise<void> {
+      const reply = await client.call("approval.pending", { offers: true }, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+        .catch(() => undefined) as { decisions?: PendingDecision[]; reviewer?: string } | undefined
+      const offer = (reply?.decisions ?? []).find((decision) => decision.offer && decision.kind === kind)
+      if (offer) await postOneDecision(offer, sessionID, String(reply?.reviewer ?? "")); else await showActions(sessionID)
+    }
+
     async function postMenu(offers: PendingDecision[], sessionID: string, reviewer: string, view?: View): Promise<void> {
       if (!forms) return
       const options = choicesFor([...offers.map((decision, index) => ({ value: String(index), label: decision.title.slice(0, 80) })),
@@ -1000,7 +1008,7 @@ export default Plugin.define({
             scheduleDecisionForms(sessionID)
             return
           }
-          const which = next.answer === "show-plan" ? "plan" : next.answer === "show-sources" ? "dossier-sources" : "dossier-section"
+          const which = next.answer === "show-plan" ? "plan" : next.answer === "show-sources" ? "dossier-sources" : next.answer === "read-report" ? "report-text" : "dossier-section"
           const indexKey = `${known.decision.subject}|${known.decision.revision ?? ""}`
           const shown = await client.call("approval.card", { which, subject: known.decision.subject, index: sectionIndex.get(indexKey) ?? 0 },
             { caller: { source: "plugin" } as never, timeoutMs: 30_000 }).catch(() => undefined) as { title?: string; text?: string; more?: boolean } | undefined
@@ -1130,6 +1138,7 @@ export default Plugin.define({
       editor.add({ name: "dridh-docs", description: "Your documents and which wait for you", execute: async (input) => showCard(String(input.sessionID), "docs") })
       editor.add({ name: "dridh-decisions", description: "What waits for your decision", execute: async (input) => showCard(String(input.sessionID), "decisions") })
       editor.add({ name: "dridh-actions", description: "What you can do now: start, pause or resume a run, deliver, merge, and more", execute: async (input) => showActions(String(input.sessionID)) })
+      editor.add({ name: "dridh-update", description: "Update Dridh, turn automatic updates on or off, or go back a version", execute: async (input) => showAction(String(input.sessionID), "update.run") })
     })))
 
     // Jev's key lives in OpenCode's own place for keys: Dridh registers an integration with a key sign-in method, so the
@@ -1234,6 +1243,7 @@ export default Plugin.define({
         lastAsked = asked.stamp
         const here = await Promise.resolve((ctx.session as unknown as { get?: (input: unknown) => Promise<unknown> }).get?.({ sessionID: asked.session })).catch(() => undefined)
         if (!here) return  // another OpenCode's chat: that one answers
+        if (asked.only) { await showAction(asked.session, asked.only); return }
         const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 }).catch(() => undefined) as { decisions?: unknown[] } | undefined
         if (reply?.decisions?.length) await showCard(asked.session, "decisions"); else await showActions(asked.session)
       }).catch(() => undefined)
