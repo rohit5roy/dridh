@@ -89,8 +89,99 @@ def _between(connection: sqlite3.Connection, opencode_session_id: str, low: int,
 
 
 def on_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_: str, seq: int, event_id: str,
-             continuous_from: int | None, source: str = "live", data: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Apply one execution event forwarded by the plugin. Call inside a write transaction."""
+             continuous_from: int | None, source: str = "live", data: dict[str, Any] | None = None,
+             totals: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Apply one execution event forwarded by the plugin. Call inside a write transaction. ``totals`` is the
+    conversation's whole usage as OpenCode keeps it, read after the event: it settles what missed events held."""
+    session_id = bound_session(connection, opencode_session_id)
+    fresh = session_id is not None and not _seen(connection, opencode_session_id, seq)
+    lost = fresh and _lost_since_last(connection, opencode_session_id, continuous_from)
+    result = _apply_event(connection, opencode_session_id=opencode_session_id, type_=type_, seq=seq, event_id=event_id,
+                          continuous_from=continuous_from, source=source, data=data, totals=None if lost else totals)
+    if session_id is not None and fresh:
+        _settle_usage(connection, session_id, opencode_session_id, totals, lost=lost)
+    return result
+
+
+GAP, SETTLED = "usage.gap", "usage.settled"  # signals: what became of a possible loss, per conversation
+
+
+def _settle_usage(connection: sqlite3.Connection, session_id: str, opencode_session_id: str, totals: dict[str, Any] | None,
+                  *, lost: bool) -> None:
+    """After a possible loss, count what was missed from OpenCode's own total of the conversation; only when there is no
+    usable total is the usage recorded as possibly incomplete."""
+    last = _last_settling(connection, opencode_session_id)
+    if not lost and last is None:
+        return
+    counted, whole = _counted(connection, opencode_session_id), _whole(totals)
+    # a total below what was reported is not the whole conversation: it proves nothing
+    if whole is None or whole[0] < counted[0] or whole[1] < counted[1] - 1e-6:
+        if lost:
+            sessions.record_usage_gap(connection, session_id)
+            _log(connection, session_id=session_id, opencode_session_id=opencode_session_id, type_=GAP, source="read",
+                 conclusion="a lost event may have been a model step")
+        return
+    missed = [max(0.0, w - c) for w, c in zip(whole, counted, strict=True)]
+    if last == SETTLED and not lost and missed[0] < 1 and missed[1] < 1e-6:
+        return
+    sessions.record_usage_settled(connection, session_id, tokens=missed[0], cost=missed[1], cache_read=missed[2])
+    _log_settled(connection, session_id, opencode_session_id, missed, "counted from the conversation's total")
+    if _open_gaps(connection, session_id):  # another conversation of this research still has one
+        sessions.record_usage_gap(connection, session_id)
+
+
+def _last_settling(connection: sqlite3.Connection, opencode_session_id: str) -> str | None:
+    row = connection.execute("SELECT type FROM research_signal WHERE opencode_session_id=? AND type IN (?, ?) ORDER BY id DESC LIMIT 1",
+                             (opencode_session_id, GAP, SETTLED)).fetchone()
+    return None if row is None else row["type"]
+
+
+def _log_settled(connection: sqlite3.Connection, session_id: str, opencode_session_id: str, figures: list[float], conclusion: str) -> None:
+    _log(connection, session_id=session_id, opencode_session_id=opencode_session_id, type_=SETTLED, source="read",
+         detail=dict(zip(("tokens", "cost", "cache_read"), figures, strict=True)), conclusion=conclusion)
+
+
+def _whole(totals: dict[str, Any] | None) -> list[float] | None:
+    """The conversation's total as (tokens, cost, cache reads), or None when it is not all there."""
+    tokens, cache_read, cost = step_usage(totals or {})
+    return None if tokens is None or not tokens[1] or cost is None else [tokens[0], cost, cache_read or 0.0]
+
+
+def _counted(connection: sqlite3.Connection, opencode_session_id: str) -> list[float]:
+    """What is accounted for in this conversation: every step seen once, and what was settled from an earlier total."""
+    steps: dict[int, dict[str, Any]] = {}
+    out = [0.0, 0.0, 0.0]
+    for row in connection.execute("SELECT seq, type, detail_json FROM research_signal WHERE opencode_session_id=? AND type IN (?, ?) ORDER BY id",
+                                  (opencode_session_id, STEP_ENDED, SETTLED)):
+        detail = json.loads(row["detail_json"] or "{}")
+        if row["type"] == SETTLED:
+            out = [a + float(detail.get(k) or 0) for a, k in zip(out, ("tokens", "cost", "cache_read"), strict=True)]
+        elif detail or row["seq"] not in steps:  # a step adopted at the binding is logged again, without its figures
+            steps[row["seq"]] = detail
+    for detail in steps.values():
+        tokens, cache_read, cost = step_usage(detail)
+        out = [out[0] + (tokens[0] if tokens else 0), out[1] + (cost or 0), out[2] + (cache_read or 0)]
+    return out
+
+
+def _twice(connection: sqlite3.Connection, opencode_session_id: str, totals: dict[str, Any] | None, step: list[float]) -> list[float]:
+    """How much of this step an earlier total held already (it was read after the step ended, before its event came)."""
+    whole = _whole(totals) if _last_settling(connection, opencode_session_id) == SETTLED else None
+    if whole is None:
+        return [0.0, 0.0, 0.0]
+    counted = _counted(connection, opencode_session_id)
+    return [min(s, max(0.0, c + s - w)) for s, c, w in zip(step, counted, whole, strict=True)]
+
+
+def _open_gaps(connection: sqlite3.Connection, session_id: str) -> bool:
+    return connection.execute("SELECT 1 FROM research_signal s WHERE session_id=? AND type=? AND id=(SELECT MAX(id) FROM "
+                              "research_signal t WHERE t.opencode_session_id=s.opencode_session_id AND t.type IN (?, ?))",
+                              (session_id, GAP, GAP, SETTLED)).fetchone() is not None
+
+
+def _apply_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_: str, seq: int, event_id: str,
+                 continuous_from: int | None, source: str, data: dict[str, Any] | None,
+                 totals: dict[str, Any] | None) -> dict[str, Any]:
     data = data or {}
     session_id = bound_session(connection, opencode_session_id)
     if session_id is None:
@@ -109,11 +200,13 @@ def on_event(connection: sqlite3.Connection, *, opencode_session_id: str, type_:
 
     if _seen(connection, opencode_session_id, seq):
         return {"applied": False, "conclusion": "ignored: already applied"}
-    if _lost_since_last(connection, opencode_session_id, continuous_from):
-        sessions.record_usage_gap(connection, session_id)  # a lost event may have been a model step
     if type_ == STEP_ENDED:
         tokens, cache_read, cost = step_usage(data)
-        sessions.record_step_usage(connection, session_id, tokens, cost, cache_read=cache_read)
+        twice = _twice(connection, opencode_session_id, totals, [tokens[0] if tokens else 0.0, cost or 0.0, cache_read or 0.0])
+        if any(twice):
+            _log_settled(connection, session_id, opencode_session_id, [-figure for figure in twice], "already in the conversation's total")
+        sessions.record_step_usage(connection, session_id, tokens and (tokens[0] - twice[0], tokens[1]), None if cost is None else cost - twice[1],
+                                   cache_read=None if cache_read is None else cache_read - twice[2])
         return done("usage recorded" if tokens is not None and tokens[1] and cost is not None else "usage recorded in part")
     if type_ == STARTED:
         previous = _active(connection, session_id, opencode_session_id)

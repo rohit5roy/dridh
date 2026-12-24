@@ -16,6 +16,7 @@ checked and composed by Dridh.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
 import sqlite3
@@ -551,9 +552,14 @@ def _check_prose(where: str, kind: str, text: str, dossier: dict[str, Any], stru
     cite (never an unconfirmed finding); an open point may cite anything known. Every number must match its record."""
     problems: list[str] = []
     findings = {f["finding_id"]: f for f in dossier["findings"]}
+    # An inference is worded as one where it is made: the first such sentence of a paragraph says so, and one sentence
+    # beside a table covers its rows. Repeating "likely" in every sentence and cell only hides what is really uncertain.
+    plain = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("|"))
+    covered = any(h in plain.lower() for h in HEDGES)
+    worded: set[int] = set()  # paragraphs where an inference is already worded as one
     if kind == FACT and text.strip() and not REF_TOKEN.search(text):
         problems.append(f"{where}: cite what it rests on, such as [F-001]; a statement without a source belongs in open_points")
-    for sentence in _sentences(text):
+    for number, sentence in ((n, s) for n, block in enumerate(re.split(r"\n\s*\n", text)) for s in _sentences(block)):
         refs = REF_TOKEN.findall(sentence)
         for ref in refs:
             if ref not in known:
@@ -564,10 +570,13 @@ def _check_prose(where: str, kind: str, text: str, dossier: dict[str, Any], stru
             if weak:
                 problems.append(f"{where}: {', '.join(weak)} is {findings[weak[0]]['classification'].lower()}: "
                                 "cite it only under open_points")
-        if kind == FACT and cited and all(f["classification"] == "INFERRED" for f in cited) and \
-                not any(h in sentence.lower() for h in HEDGES):
-            problems.append(f"{where}: \"{sentence[:80]}\" rests only on inferred findings: word it as a conclusion "
-                            "(this suggests, we conclude, likely)")
+        if kind == FACT and cited and all(f["classification"] == "INFERRED" for f in cited):
+            if any(h in sentence.lower() for h in HEDGES) or (covered and sentence.lstrip().startswith("|")):
+                worded.add(number)
+            elif number not in worded:
+                worded.add(number)
+                problems.append(f"{where}: \"{sentence[:80]}\" rests only on inferred findings: word it as a conclusion "
+                                "(this suggests, we conclude, likely); once per paragraph is enough, and one sentence beside a table")
         problems += _check_numbers(where, sentence, [r for r in refs if r in known], dossier, structure, supported)
     return problems
 
@@ -1037,6 +1046,51 @@ def _whole(value: Any) -> str:
     return re.sub(r"^(-?\d+)\.0+$", r"\1", text)
 
 
+def _figure(value: Any) -> str:
+    """A recorded number as a person reads it: 53.65853658 is 53.66, 9126.00 is 9,126, 0.0042137 is 0.00421."""
+    try:
+        number = Decimal(str(value))
+    except (ArithmeticError, ValueError):
+        return str(value)
+    if not number.is_finite():
+        return str(value)
+    places = 2 if abs(number) >= 1 or number == 0 else 2 - number.adjusted()  # below 1: three figures that say something
+    text = f"{round(number, places):,f}"
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+_NO_PLURAL = {"percent", "software", "people", "data", "staff", "each"}
+
+
+def _noun(unit: str, one: bool) -> str:
+    """A counted thing in the plural ("54 customers"); currencies, symbols and short units stay as they are."""
+    if one or not re.fullmatch(r"[a-z]{4,}", unit) or unit.endswith("s") or unit in _NO_PLURAL:
+        return unit
+    return "people" if unit == "person" else unit[:-1] + "ies" if re.search(r"[^aeiou]y$", unit) else unit + "s"
+
+
+def measure(value: Any, unit: Any) -> str:
+    """A recorded value with its unit, in words: "54 customers", "9,126 USD a month", "1.53" (a ratio has no unit), "12%"."""
+    shown = " to ".join(_figure(v) for v in value) if isinstance(value, list) else _figure(value)
+    unit = str(unit or "").strip()
+    if unit in ("", "1"):
+        return shown
+    if unit == "%":
+        return f"{shown}%"
+    top, _, per = unit.partition("/")
+    top = _noun(top.strip(), shown == "1")
+    if not per:
+        return f"{shown} {top}"
+    per = per.strip()
+    return f"{shown} {top} {'an' if per == 'hour' else 'a'} {per}" if re.fullmatch(r"[a-z]{3,}", per) else f"{shown} {top}/{per}"
+
+
+def _quote(text: str, limit: int = 180) -> str:
+    """A source's words for a note: the characters a web page wrote as codes, one line, never cut inside a word."""
+    text = " ".join(html.unescape(text).split())
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:(-") + " …"
+
+
 def _first(value: Any) -> float:
     """A calculation's value as one number: the low end of a range."""
     return float(value[0] if isinstance(value, list) else value)
@@ -1082,7 +1136,7 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
         lines += ["", "## Key numbers", "", "| | |", "|---|---|"]
         for number in synthesis["key_numbers"]:
             record = key_record(dossier, structure, number) or {"shown": number.get("value"), "unit": number.get("unit")}
-            shown = f"{_whole(record['shown'])} {record.get('unit') or ''}".strip()
+            shown = measure(record["shown"], record.get("unit"))
             lines.append(f"| {_cell(number.get('label'))} | {_cell(shown)} [^{number['ref']}] |")
     parts = synthesis.get("parts") or {}
     for pid, title, who in FORMATS.get(mode, []):
@@ -1139,7 +1193,7 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
     if rows:
         lines += ["", "| | Question | How well it is answered | Findings | What is missing |", "|---|---|---|---|---|"]
         for row in rows:
-            missing = "; ".join(x for x in (row.get("missing"), row.get("said_why"), row["why"]) if x)
+            missing = "; ".join(str(x).strip().rstrip(".;") for x in (row.get("missing"), row.get("said_why"), row["why"]) if x)
             lines.append(f"| **{row['id']}** | {_cell(row['text'])} | {coverage.WORDS[row['state']]} | "
                          f"{_cites(_cell('[' + ', '.join(row['findings']) + ']')) if row['findings'] else '–'} | {_cites(_cell(missing)) or '–'} |")
     tiers = structure.get("tiers") or {}
@@ -1157,8 +1211,10 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
             url = source.get("final_url") or source.get("url")
             label = f"[{title}]({url})" if url else f"`{title}`"
             private = " · **private: from your signed-in browser**" if source.get("private") else ""
-            grouped.setdefault(tiers.get(entry["evidence_id"]) or ("code" if entry["type"] == "CODE" else None), []).append(
-                f"- {entry['evidence_id']}: {label}{f' ({where})' if where else ''}{private}")
+            listed = grouped.setdefault(tiers.get(entry["evidence_id"]) or ("code" if entry["type"] == "CODE" else None), [])
+            line = f"- {entry['evidence_id']}: {label}{f' ({where})' if where else ''}{private}"
+            if line not in listed:  # a page read twice is one source
+                listed.append(line)
         for tier_name in ("owner", "standard", "third_party", "community", "code", "person", None):
             if grouped.get(tier_name):
                 lines += [f"**{TIER_NAMES[tier_name]}**", "", *grouped[tier_name], ""]
@@ -1175,17 +1231,17 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
                     source, text = excerpts.get(e["ref"].split("@")[0], (None, None))
                     if text:
                         title = ((source or {}).get("source") or {}).get("title") or ((source or {}).get("source") or {}).get("path") or ""
-                        quotes.append(f"“{' '.join(text.split())[:180]}”{f' ({title})' if title else ''}")
+                        quotes.append(f"“{_quote(text)}”{f' ({title})' if title else ''}")
                 lines.append(f"[^{ref}]: {ref}, {CLASS_WORDS.get(f['classification'], '')}: {f['claim']}"
                              + (f" {' '.join(quotes)}" if quotes else ""))
             elif ref in calculations:
                 c = calculations[ref]
-                lines.append(f"[^{ref}]: {ref}, calculated by Dridh: {c.get('metric')} = {c['output']['value']} {c['output']['unit']} "
+                lines.append(f"[^{ref}]: {ref}, calculated by Dridh: {c.get('metric')} = {measure(c['output']['value'], c['output']['unit'])} "
                              f"({c.get('formula')}){' · uses assumptions' if c.get('uses_assumption') else ''}")
             elif ref in estimates:
                 e = estimates[ref]
-                lines.append(f"[^{ref}]: {ref}, an estimate of {e['metric']} ({e['unit']}): " + ", ".join(
-                    f"{k} {e['scenarios'][k]['output']['value']}" for k in ("low", "mid", "high") if k in e["scenarios"]))
+                lines.append(f"[^{ref}]: {ref}, an estimate of {e['metric']}: " + ", ".join(
+                    f"{k} {measure(e['scenarios'][k]['output']['value'], e['unit'])}" for k in ("low", "mid", "high") if k in e["scenarios"]))
     return "\n".join(lines).rstrip() + "\n"
 
 

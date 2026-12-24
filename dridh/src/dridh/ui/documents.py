@@ -133,7 +133,9 @@ def _research_groups(connection: sqlite3.Connection, root: Path, documents: dict
         counts: dict[str, int] = {}
         for path in sorted(paths):
             claimed.add(path)
-            status = _status(connection, "", documents.get(path), root / path)
+            # Dridh keeps every dossier and report revision as written, beside the latest
+            kept = path[len(folder) + 1:].split("/")[0] in (dossiers.REVISIONS_FOLDER, "reports")
+            status = "recorded" if kept else _status(connection, "", documents.get(path), root / path)
             if status not in ("missing", "edited", "untracked") and latest and latest["path"] == path:
                 status = ("evidence_stale" if latest["stale"] else {"APPROVED": "approved", "REJECTED": "rejected",
                           "CHANGES_REQUESTED": "changes_requested"}.get(latest["status"], "in_review"))

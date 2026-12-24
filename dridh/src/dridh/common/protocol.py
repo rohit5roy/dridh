@@ -307,6 +307,13 @@ def _dispatch(request: BridgeRequest) -> BridgeSuccess:
             approvals.set_form_secret(str(request.payload.get("secret") or ""))
             return BridgeSuccess(request_id=request.request_id, data={"stored": True})
         if not workspace_exists(workspace_root):
+            # Updating Dridh is about the program, not the project: its form works in any folder.
+            from dridh.approvals import program_forms
+
+            if request.operation == approvals.PENDING and request.payload.get("offers") is True:
+                return BridgeSuccess(request_id=request.request_id, data=program_forms.pending())
+            if request.operation == approvals.RECORD and request.payload.get("kind") == program_forms.KIND:
+                return BridgeSuccess(request_id=request.request_id, data=program_forms.record(workspace_root, request.payload, request.caller))
             raise DridhError(ErrorCode.WORKSPACE_NOT_FOUND, "The project has no Dridh workspace.",
                              details=(str(workspace_root / ".opencode" / "dridh"),),
                              recovery="Run dridh init in the project root first.")

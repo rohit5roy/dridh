@@ -12,6 +12,7 @@ the model.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 from typing import Any
 
@@ -48,6 +49,19 @@ def _workspace(info: WorkspaceInfo, full: bool) -> dict[str, str]:
     return _check("workspace", "Workspace", OK, f"State database opens (schema {version[0] if version else '?'}).")
 
 
+def _a_model_answered() -> bool:
+    """Whether OpenCode's own records hold a model's reply (read-only; only that there is one, never what it says)."""
+    import sqlite3
+    from pathlib import Path
+
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "opencode" / "opencode.db"
+    try:
+        with contextlib.closing(sqlite3.connect(f"{data.as_uri()}?mode=ro", uri=True, timeout=1)) as connection:
+            return connection.execute("SELECT 1 FROM session_message WHERE type='assistant' LIMIT 1").fetchone() is not None
+    except (sqlite3.Error, ValueError):
+        return False
+
+
 def _models(info: WorkspaceInfo) -> dict[str, str]:
     from dridh.diagnostics import check_credentials
     from dridh.ui.state import _models_headline
@@ -57,6 +71,8 @@ def _models(info: WorkspaceInfo) -> dict[str, str]:
     if found.status == "PASS":
         return _check("models", "Agent models", OK, f"{headline or 'Models configured.'} Credentials found; the model itself is not called by this check.")
     configured = f"{headline.removeprefix('Models: ')}. " if headline else ""
+    if _a_model_answered():  # OpenCode has sign-ins that Dridh cannot see (Claude Agent, a provider's own plugin)
+        return _check("models", "Agent models", OK, f"{configured}A model has answered in OpenCode, so a sign-in works.")
     return _check("models", "Agent models", WARN, f"{configured}No provider credential or OpenCode login was found.",
                   found.remedy or "Log in to a model provider in OpenCode, or export its key before starting OpenCode.")
 

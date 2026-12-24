@@ -370,6 +370,8 @@ def decide(request: dict) -> dict:
 
 def _chunks(model: str, action: dict) -> list[dict]:
     base = {"id": "chatcmpl-e2e", "object": "chat.completion.chunk", "created": 0, "model": model}
+    given = _control().get("usage")  # [input, output] tokens of every step, for a scenario that counts them
+    used = {"usage": {"prompt_tokens": given[0], "completion_tokens": given[1], "total_tokens": sum(given)}} if given else {}
     if "tool_calls" in action:
         calls = [
             {
@@ -382,11 +384,11 @@ def _chunks(model: str, action: dict) -> list[dict]:
         ]
         return [
             dict(base, choices=[{"index": 0, "delta": {"role": "assistant", "tool_calls": calls}, "finish_reason": None}]),
-            dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]),
+            dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], **used),
         ]
     return [
         dict(base, choices=[{"index": 0, "delta": {"role": "assistant", "content": action["content"]}, "finish_reason": None}]),
-        dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}]),
+        dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}], **used),
     ]
 
 

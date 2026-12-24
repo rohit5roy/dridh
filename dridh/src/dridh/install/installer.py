@@ -233,6 +233,8 @@ def _plugin_files(source: Path) -> dict[str, bytes]:
         for path in sorted(folder.rglob("*")) if folder.is_dir() else ():
             if path.is_file():
                 files[path.relative_to(source).as_posix()] = path.read_bytes()
+    if RUNE_EXPORT[2:] in files:  # OpenCode names this version when it asks the person to trust the plugin
+        files[RUNE_EXPORT[2:]] = re.sub(rb'(?m)^version = "[^"]*"', f'version = "{dridh.__version__}"'.encode(), files[RUNE_EXPORT[2:]], count=1)
     return files
 
 

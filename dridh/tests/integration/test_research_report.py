@@ -118,7 +118,7 @@ def test_the_report_agent_sees_the_dossier_and_writes_a_report_dridh_composes(ge
                       agent="dridh/reporter"))
     text = (project.project_root / written["path"]).read_text()
     assert text.startswith("# Refunds lose a fixed fee\n")
-    assert "| Fee per refund | 2 USD/refund [^F-001] |" in text  # shown from the record, with its own unit
+    assert "| Fee per refund | 2 USD a refund [^F-001] |" in text  # shown from the record, with its own unit
     assert "## Architecture\n\n*Not available: Only one component was tagged.*" in text and "## Surprises" in text
     assert "## Step by step" not in text  # an optional view with no records stays out
     assert "| **Q1** | What is subtracted? | Answered | [^F-001][^F-002] | – |" in text
@@ -130,7 +130,7 @@ def test_the_report_agent_sees_the_dossier_and_writes_a_report_dridh_composes(ge
     rows = text.split("\n")
     assert not any(a.startswith("|") and b == "" and c.startswith("|") for a, b, c in zip(rows, rows[1:], rows[2:], strict=False))  # tables stay whole
     assert "[^F-001]" in text and "[^F-001]: F-001, the source says this: refund subtracts a fee of 2" in text
-    assert "[^EST-001]: EST-001, an estimate of Monthly fee cost (USD/month): low 2000, high 6000" in text  # in reading order
+    assert "[^EST-001]: EST-001, an estimate of Monthly fee cost: low 2,000 USD a month, high 6,000 USD a month" in text  # in reading order
     again = report.compose(*_inputs(project, session), synthesis(1), revision=1, dossier_revision=1, generated_at=_at(project, session))
     assert again == text  # deterministic
 
@@ -200,7 +200,7 @@ def test_a_deliverable_is_named_by_id_or_full_text_or_explained_in_an_open_point
     text = (project.project_root / written["path"]).read_text()
     assert "*Promised in the brief: the answer with the code*" in text
     assert "- Not produced: a monthly cost estimate. No monthly figure. The dossier records no refund volumes." in text
-    assert "| **Q2** | What does it cost per month? | Blocked | – | No refund volumes could be found.; no finding answers it |" in text
+    assert "| **Q2** | What does it cost per month? | Blocked | – | No refund volumes could be found; no finding answers it |" in text
 
 
 def test_only_the_report_writer_may_write_a_report(generated) -> None:
@@ -397,3 +397,61 @@ def test_an_approved_report_is_never_written_again(generated, monkeypatch: pytes
 def test_numbers_are_read_as_people_write_them(text: str, value: str, unit: str | None) -> None:
     found = report._written(text)
     assert len(found) == 1 and found[0]["value"] == __import__("decimal").Decimal(value) and found[0]["unit"] == unit
+
+
+@pytest.mark.parametrize(("value", "unit", "said"), [
+    ("54", "customer", "54 customers"), ("1", "customer", "1 customer"), ("9126.00", "USD/month", "9,126 USD a month"), ("1.53", "1", "1.53"),
+    ("53.65853658536585365853658537", "company", "53.66 companies"), ("4", "customer/month", "4 customers a month"), ("12.5", "%", "12.5%"),
+    ("0.0042137", "USD", "0.00421 USD"), (["2", "6000"], "USD", "2 to 6,000 USD"), ("3", "GB", "3 GB"), ("7", "", "7"), ("120", "ms", "120 ms")])
+def test_a_recorded_value_reads_like_a_sentence(value, unit: str, said: str) -> None:
+    assert report.measure(value, unit) == said
+
+
+def test_a_quote_is_readable_and_never_cut_inside_a_word() -> None:
+    assert report._quote("a $5&#x2F;month server isn&#x27;t free") == "a $5/month server isn't free"
+    cut = report._quote("word " * 60)
+    assert cut.endswith("word …") and len(cut) <= 183
+
+
+def test_an_inference_is_worded_once_not_in_every_sentence_and_cell(generated) -> None:
+    project, session, _ = generated
+    dossier, structure = _inputs(project, session)
+    dossier["_revision"] = 1
+
+    def problems(*paragraphs: str, body: str | None = None) -> list[str]:
+        given = synthesis(1)
+        given["parts"]["overview"]["paragraphs"] = list(paragraphs)
+        if body:
+            given["deliverables"][0]["body"] = body
+        return [p for p in report.check(dossier, structure, given) if "inferred" in p]
+
+    said = "We conclude the fee is a processing charge [F-002]."
+    bare = "The charge is fixed [F-002]."
+    assert problems(f"{said} {bare} {bare}") == []  # once per paragraph
+    assert len(problems(said, bare)) == 1  # another paragraph makes its own claim
+    table = "| Fee | Kind |\n|---|---|\n| Refund | Processing charge [F-002] |"
+    assert problems(said, body=f"This is likely the kind.\n\n{table}") == []  # one sentence beside the table covers its rows
+    assert len(problems(said, body=f"The kinds:\n\n{table}")) == 1
+
+
+def test_the_chat_reads_the_report_in_parts_without_tables_marks_or_the_appendix(generated) -> None:
+    from dridh.approvals import chat_cards
+
+    project, session, _ = generated
+    text = report.compose(*_inputs(project, session), synthesis(1), revision=1, dossier_revision=1, generated_at="2026-01-01T00:00:00+00:00")
+    parts = chat_cards.report_parts(text)
+    titles = [part["title"] for part in parts]
+    assert titles[:3] == ["The answer", "What to do", "Key numbers"] and not {"Sources", "What we were asked"} & set(titles)
+    whole = "\n".join(part["text"] for part in parts)
+    assert "[^" not in whole and "|" not in whole and "**" not in parts[2]["text"]
+    assert parts[2]["text"] == "- Fee per refund: 2 USD a refund"
+    assert len(whole) < len(text) / 2
+
+
+def test_every_dossier_revision_keeps_its_own_file(generated) -> None:
+    project, session, _ = generated
+    with StateStore(project.state_db, project.workspace_id) as store:
+        relative = store.read().execute("SELECT relative_path FROM research_dossier WHERE session_id=?", (session,)).fetchone()[0]
+    latest = project.project_root / relative
+    kept = latest.parent / "dossiers" / f"{latest.stem}-revision-1.md"
+    assert kept.read_bytes() == latest.read_bytes()

@@ -108,7 +108,11 @@ is true. That judgement is yours.
 ## Budgets and stopping
 
 Each session has limits in `dridh.yaml` (`research.budget`: tokens, cost, minutes, captures, captured size, operations).
-At a limit it pauses and says what is unanswered.
+At a limit it pauses and says which limit it was and what is unanswered; the form raises that limit and continues in one
+answer. Dridh counts tokens and cost from OpenCode's own reports. When a report is missed (OpenCode was restarted, for
+example), it counts what was missed from the conversation's total in OpenCode; only if there is no total either does it
+pause, and then it says that it lost count and that no limit was reached. A subscription or a free model reports no cost:
+the cost limit cannot stop such research, and Dridh says so beside it.
 
 | You | Command | Terminal panel | Desktop app |
 |---|---|---|---|
@@ -224,7 +228,7 @@ know it and it matters; the dossier lists the independence analysis that was use
 
 The dossier is the record; the report is what you read. Once the dossier is waiting for your decision, Dridh
 asks the **Report Writer** (`dridh/reporter`) to write `002-RESEARCH-REPORT.md` beside it. Each report revision is
-kept as written in `reports/002-RESEARCH-REPORT-revision-N.md` (the recorded file, bound to its hash); the file beside
+kept as written in `reports/002-RESEARCH-REPORT-revision-N.md` (the recorded file, bound to its hash), and each dossier revision in `dossiers/001-RESEARCH-DOSSIER-revision-N.md`; the file beside
 the dossier is a copy of the latest, and says on its first line when a newer dossier revision has made it out of date.
 Only one Report Writer works at a time (`research.status` says when one does), and a report you
 approved is never written again. The Report Writer has one

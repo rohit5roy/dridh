@@ -40,7 +40,7 @@ export interface PendingDecision {
 export const SHOW_ANSWERS: readonly string[] = ["show-plan", "read-report", "next-section", "show-sources", "write-report", "show-all"]
 
 /** The answers that need a reason: Python refuses an empty one for these, and the form shows the field only for them. */
-export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes"]
+export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes", "change"]
 
 /** The answer that is no decision: the person gives another name, and Dridh posts the same decision again with it. */
 export const CHANGE_NAME = "change-name"
@@ -243,7 +243,7 @@ function emptyFollowup(kind: Followup, decision: PendingDecision, answer: string
     const say = (value: number) => value.toLocaleString("en-US")
     return [{ key: "limit", type: decimal ? "number" : "integer", title: current
         ? `New ${label} limit (now ${say(current)}; must be higher, e.g. ${say(suggested)})`
-        : `New ${label} limit`, minimum: decimal ? current + 0.01 : current + 1, ...(suggested ? { default: suggested } : {}), required: true }]
+        : `New ${label} limit`, minimum: decimal ? current + 0.01 : current + 1, ...(current ? { maximum: current * 10 } : {}), required: true }]
   }
   if (kind === "ticks") {  // the open items, to tick: on one page when they fit
     return tickFields({ key: "ticked", type: "multiselect", title: "Tick what is true for you. All of them ticked approves it", required: true, minItems: 1,
@@ -282,7 +282,7 @@ export function answerFrom(reply: unknown): string | null {
  *  dossier" for RS-7 - continuing."), followed by what the Coordinator should do. */
 export function wakeText(decision: PendingDecision, chosen: string | null, reason = ""): string | null {
   // an answer that stops or changes nothing never wakes the Coordinator to "continue"
-  if (!chosen || !decision.continues || ["cancel", "not-now", "no", "comment"].includes(chosen)) return null
+  if (!chosen || !decision.continues || ["cancel", "not-now", "no", "comment", "stop", "close"].includes(chosen)) return null
   const label = decision.answers.find((answer) => answer.value === chosen)?.label ?? chosen
   // what they wrote goes with it: the agent must never ask the person to write it again
   const wrote = reason.trim() ? ` They wrote: "${reason.trim()}"` : ""

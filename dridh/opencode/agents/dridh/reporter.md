@@ -53,8 +53,10 @@ facts: everything you state comes from the dossier, and Dridh checks it before t
      say a question is answered less well than the records show, never better. Every question that is not answered
      needs a coverage entry or an open point naming it, and while one is not answered `answer.sure` is medium or low.
 3. Cite every factual sentence: `[F-001]`, `[F-001, F-003]`, `[CAL-002]`, `[EST-001]`. Let the words carry the
-   confidence: a verified finding is what the source says; a sentence resting only on inferred findings is a
-   conclusion ("this suggests", "we conclude", "likely"). Every number you write must be a number *recorded* for what
+   confidence: a verified finding is what the source says; what rests only on inferred findings is a conclusion ("this
+   suggests", "we conclude", "likely"), said once where the paragraph makes it, and once beside a table for its rows.
+   Never repeat it in every sentence, never put it in a table's cells, and never before a calculation's result: a
+   calculation is exact, and it is its assumptions that may be wrong. Every number you write must be a number *recorded* for what
    you cite (a finding's numbers, a calculation's result, an estimate's scenarios), in the same currency or % and the
    same period: "2000 USD a month [CAL-001]" only if CAL-001's result is 2000 USD/month. A calculation's inputs are not
    its result: cite the finding they came from. Every field is checked, actions and open points too. Labels (the title,

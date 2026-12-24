@@ -164,9 +164,12 @@ def _number(value: Any) -> str:
     return number(value)
 
 
+UNPRICED = "Cost: your model's provider reports none (a subscription or a free model)."
+
+
 def _budget(status: dict[str, Any]) -> list[dict[str, Any]]:
     labels = {"operations": "operations", "duration_minutes": "minutes", "captures": "captures", "total_tokens": "tokens",
-              "model_cost_usd": "USD"}
+              "model_cost_usd": "USD", "captured_bytes": "bytes captured"}
     out = []
     for name, value in (status.get("budget") or {}).items():
         limit = value.get("limit")
@@ -184,6 +187,10 @@ def _budget(status: dict[str, Any]) -> list[dict[str, Any]]:
                         "share": None if share is None else round(min(share, 1.0), 3), "tone": "attention",
                         "completeness": state, "text": f"{labels.get(name, name)}: at least {number(used)}"
                         f"{'' if limit is None else f' of {number(limit)}'} ({COMPLETENESS_TEXT[state]})"})
+            continue
+        if value.get("unpriced"):  # a subscription or a free model: the limit is set and measures nothing
+            out.append({"name": name, "label": labels.get(name, name), "used": None, "limit": limit, "share": None, "tone": "attention",
+                        "completeness": state, "text": UNPRICED + ("" if limit is None else f" The ${_number(limit)} limit cannot stop this research.")})
             continue
         cache = value.get("cache_reads")
         out.append({"name": name, "label": labels.get(name, name), "used": used, "limit": limit,

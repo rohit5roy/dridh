@@ -291,8 +291,8 @@ def check_credentials(env: Mapping[str, str]) -> Check:
     if present or stored:
         parts = ([f"environment: {', '.join(present)}"] if present else []) + (["OpenCode auth store present"] if stored else [])
         return Check("credentials", "Model provider credentials", PASS, "; ".join(parts) + " (values are never shown)")
-    return Check("credentials", "Model provider credentials", WARN, "no provider credential variable or OpenCode auth store was found.",
-                 "Run `opencode auth login`, or export your provider's key variable.")
+    return Check("credentials", "Model provider credentials", WARN, "no provider key was found in the environment or in OpenCode's auth store. Other sign-ins (such as Claude Agent) cannot be seen from here.",
+                 "If your chat in OpenCode answers, ignore this. Otherwise run `opencode auth login`, or export your provider's key variable.")
 
 
 def run_checks(

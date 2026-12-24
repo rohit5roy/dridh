@@ -239,3 +239,15 @@ def test_the_plan_names_where_the_model_comes_from(tmp_path: Path) -> None:
     assert "model     later    Dridh downloads it on first use" in _check(tmp_path, path, "--no-glow").stdout  # a checkout
     local = _archive(tmp_path / "offline", MODEL_LAYOUT) / "dridh-embedding-model.tar.gz"
     assert f"model     install  from {local} into " in _check(tmp_path, path, "--no-glow", "--model", str(local)).stdout
+
+
+def test_the_installer_brings_the_web_research_packages_at_the_projects_versions(tmp_path: Path) -> None:
+    import re
+    import tomllib
+
+    script = SCRIPT.read_text()
+    project = tomllib.loads((SCRIPT.parent / "dridh" / "pyproject.toml").read_text())
+    pinned = re.search(r"^RESEARCH_PACKAGES=\((.*?)\)", script, re.M).group(1)
+    assert re.findall(r'"([^"]+)"', pinned) == project["project"]["optional-dependencies"]["research-web"]
+    path = _bin(tmp_path, opencode="opencode v2.6.7", git="git version 2.43.0", curl="curl")
+    assert "research  install" in _check(tmp_path, path, "--no-glow", "--no-embeddings").stdout  # with or without embeddings

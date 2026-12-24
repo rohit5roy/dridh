@@ -272,13 +272,13 @@ def test_a_repeated_raise_budget_form_raises_nothing_twice(project) -> None:
     ok(call(project, "approval.secret", {"secret": SECRET}))
     waiting = _budget_form(project)
     payload = {"kind": waiting["kind"], "subject": waiting["subject"], "revision": waiting["revision"],
-               "sha256": waiting["sha256"], "answer": "raise", "limit": 8_000_000, "reviewer": "Rohit Roy"}
+               "sha256": waiting["sha256"], "answer": "raise", "limit": 8_000, "reviewer": "Rohit Roy"}
     first = ok(form(project, payload, form_id="frm_budget"))
     assert first["recorded"] is True
     refused(form(project, payload, form_id="frm_budget"), "already answered")
     with StateStore(project.state_db, project.workspace_id) as store:
         limit = json.loads(store.read().execute("SELECT budget_json FROM research_session").fetchone()[0])["max_total_tokens"]
-    assert limit == 8_000_000  # raised once
+    assert limit == 8_000  # raised once
 
 
 def test_raise_budget_needs_the_new_limit(project) -> None:
@@ -891,3 +891,105 @@ def test_asking_for_another_comparison_keeps_what_the_person_wrote_and_waits_for
         note = store.read().execute("SELECT note FROM research_brief_decision ORDER BY rowid DESC LIMIT 1").fetchone()[0]
     assert "Price matters most to me" in note
     assert _confirmation(project) is None
+
+
+# ------------------------------------------------------------------------------ research that stopped goes on
+
+def _open(project, sid: str = "RS-001"):
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        connection.execute("UPDATE research_session SET state='OPEN' WHERE id=?", (sid,))
+
+
+def _waiting(project, kind: str, **payload) -> dict | None:
+    return next((d for d in ok(call(project, "approval.pending", payload))["decisions"] if d["kind"] == kind), None)
+
+
+def test_a_limit_is_raised_with_one_choice_and_never_by_a_slip(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    waiting = _budget_form(project)
+    assert "stopped at a limit" in waiting["title"] and "Tokens: 2,000 of 1,000 (limit reached)" in waiting["detail"]
+    assert [(a["value"], a["label"]) for a in waiting["answers"]][:2] == [
+        ("raise-to", "Raise the token limit to 2,000 and continue"), ("raise", "Choose another limit")]
+    base = {"kind": "research.budget", "subject": "RS-001", "reviewer": "Rohit Roy"}
+    refused(form(project, {**base, "answer": "raise", "limit": 800_500}, form_id="frm_slip"), "more than 10 times")
+    refused(form(project, {**base, "answer": "continue"}, form_id="frm_over"), "not one this decision allows")  # it would only stop again
+
+
+def test_a_pause_that_is_no_limit_offers_to_go_on_not_to_raise_one(project) -> None:
+    from dridh.research import executions
+
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    _open(project)
+    step = {"tokens": {"input": 10, "output": 1, "reasoning": 0, "cache": {"read": 0, "write": 0}}, "cost": 0.1}
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        executions.bind(connection, "RS-001", "ses_r", "dridh/researcher")
+        for seq in (5, 9):
+            executions.on_event(connection, opencode_session_id="ses_r", type_="session.step.ended", seq=seq, event_id=f"e{seq}",
+                                continuous_from=seq, data=step)
+        assert sessions.check_before_model_call(connection, "RS-001", "opencode:model.request")
+    waiting = _waiting(project, "research.budget")
+    assert [a["value"] for a in waiting["answers"]] == ["continue", "no"] and "No limit was reached" in waiting["detail"]
+    ok(form(project, {"kind": "research.budget", "subject": "RS-001", "answer": "continue", "reviewer": "Rohit Roy"}, form_id="frm_go_on"))
+    with StateStore(project.state_db, project.workspace_id) as store:
+        assert sessions.get(store.read(), "RS-001")["state"] == "OPEN"
+        assert sessions.continue_requested(store.read(), "RS-001")
+
+
+@pytest.mark.parametrize("reason", ["interrupted", "failed", "stopped", "outcome_unknown"])
+def test_resuming_hands_the_session_back_to_the_researcher(project, reason: str) -> None:
+    _open(project)
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        sessions.pause(connection, "RS-001", reason, "agent")
+    offer = _waiting(project, "research.control", offers=True)
+    assert offer["argv"]["resume"] == ["research", "continue", "RS-001"]  # not only reopened
+    assert offer["continues"].startswith("Continue RS-001: hand the same session to the Researcher")
+
+
+def test_an_open_session_nobody_works_on_can_be_continued_from_the_actions(project) -> None:
+    _open(project)
+    offer = _waiting(project, "research.control", offers=True)
+    assert offer["answers"][0] == {"value": "resume", "label": "Continue it now"}
+
+
+def test_a_plan_to_change_carries_the_words_and_waits_for_the_new_plan(project) -> None:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    plan = _plan(project)
+    ok(form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"], "sha256": plan["sha256"],
+                      "answer": "change", "reason": "Leave out  paid ones.", "reviewer": "Rohit Roy"}, form_id="frm_change"))
+    assert _waiting(project, "research.plan") is None  # the old plan is not asked again
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        assert brief.current(connection, "RS-001")["decision"]["note"] == "Leave out paid ones."
+        brief.record(connection, project, "RS-001", {**BRIEF, "title": "Without paid ones"}, "agent:dridh/researcher")
+    assert _waiting(project, "research.plan")["revision"] == 2
+
+
+def test_dridh_is_updated_from_a_folder_that_is_no_dridh_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from dridh.approvals import jobs
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    ran = []
+    monkeypatch.setattr(jobs, "run_command", lambda info, argv: ran.append((info.project_root, argv)) or {"ok": True, "data": {}})
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    plain = SimpleNamespace(project_root=folder)
+    ok(call(plain, "approval.secret", {"secret": SECRET}))
+    listed = ok(call(plain, "approval.pending", {"offers": True}))["decisions"]
+    assert [d["kind"] for d in listed] == ["update.run"] and listed[0]["offer"] is True
+    answer = {"kind": "update.run", "subject": "dridh", "answer": "update", "reviewer": "Rohit Roy"}
+    refused(call(plain, "approval.record", {**answer, "form_id": "frm_none"}), "form handler")  # an agent cannot
+    assert ok(form(plain, answer, form_id="frm_update"))["result"]["ok"] is True
+    assert ran == [(folder, ["update"])] and not (folder / ".opencode").exists()
+    refused(form(plain, answer, form_id="frm_update"), "already answered")
+    assert len(ran) == 1
+    refused(call(plain, "approval.pending"), "WORKSPACE_NOT_FOUND")  # nothing waits in a folder that is no project
+
+
+def test_an_older_release_is_not_offered_as_an_update(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dridh import updates
+    from dridh.approvals import actions
+
+    for latest, said in (("0.20.0", False), ("0.21.0", True)):
+        monkeypatch.setattr(updates, "status", lambda latest=latest: {"version": "0.21.0rc1", "automatic": True, "latest": latest})
+        assert ("The last check found" in actions._update_offers(None, {})[0].detail) is said

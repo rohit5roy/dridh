@@ -327,4 +327,5 @@ def _research_hook(request: Any, payload: dict[str, Any], session_id: str | None
             _step_figures(data) if event == executions.STEP_ENDED else {})
         return {"recorded": True, **executions.on_event(
             connection, opencode_session_id=session_id, type_=event, seq=seq, event_id=_name(payload.get("event_id"), "event_id"),
-            continuous_from=continuous, source=source, data=safe)}
+            continuous_from=continuous, source=source, data=safe,
+            totals=_step_figures(payload["totals"]) if isinstance(payload.get("totals"), dict) else None)}

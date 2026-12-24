@@ -35,6 +35,7 @@ from dridh.workspace.layout import WorkspaceInfo
 STANDARDS_VERSION = "research-1.0"
 DOCUMENT_TYPE = "research_dossier"
 DOSSIER_NAME = "001-RESEARCH-DOSSIER"
+REVISIONS_FOLDER = "dossiers"  # every dossier revision, as written
 SCHEMA = "dridh.research.dossier/1"
 COMMON_SECTIONS = ("brief", "method", "analysis", "conclusions")
 MODE_SECTIONS = {  # what the Researcher writes; a comparison's scorecard and sensitivity are Dridh's (SCORED_SECTIONS)
@@ -604,6 +605,9 @@ def generate(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, sessio
     root = Path(workspace.project_root)
     _atomic_write(root / folder / f"{DOSSIER_NAME}.json", json.dumps(dossier, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
     _atomic_write(root / relative, markdown)
+    # the file above is the latest revision; each one is also kept as its own file, so an earlier one can still be opened
+    number = connection.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM research_dossier WHERE session_id=?", (session_id,)).fetchone()[0]
+    _atomic_write(root / folder / REVISIONS_FOLDER / f"{DOSSIER_NAME}-revision-{number}.md", markdown)
     revision_record, _ = DocumentRepository(connection, workspace.workspace_id).record_revision(
         relative_path=relative, document_type=DOCUMENT_TYPE, content=markdown, standards_version=STANDARDS_VERSION,
         source_path=relative)

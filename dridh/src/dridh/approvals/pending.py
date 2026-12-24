@@ -234,16 +234,16 @@ def _detail_card(info: WorkspaceInfo, which: str, subject: str, index: int) -> d
     if not revision:
         raise _error("There is no dossier in review for this session.", subject)
     if which == "report-text":
-        from dridh.research import report
-
         path = str((session.get("report") or {}).get("path") or "")
         try:
-            text = report.for_readers((info.project_root / path).read_text(encoding="utf-8")) if path else ""
+            text = (info.project_root / path).read_text(encoding="utf-8") if path else ""
         except OSError as exc:
             raise _error("The report's file could not be read.", path) from exc
         if not text:
             raise _error("The report is not written yet.", subject)
-        return {"title": f"The report for {subject}", "text": chat_cards.report_text(text)}
+        parts = chat_cards.report_parts(text)
+        return {"title": f"The report for {subject}", "parts": parts, "path": path,
+                "text": "\n\n".join(f"{part['title']}\n\n{part['text']}" for part in parts)}
     with StateStore(info.state_db, info.workspace_id) as store:
         body = dossier.dossier_json(store.read(), subject, int(revision))
     return chat_cards.sources_card(body) if which == "dossier-sources" else chat_cards.section_card(body, index)
@@ -255,6 +255,9 @@ _LIMIT_FIELDS = {"total_tokens": ("max_total_tokens", "token", False), "model_co
                  "captured_bytes": ("max_captured_bytes", "captured bytes", False), "operations": ("max_operations", "operation", False)}
 
 
+MOST_AT_ONCE = 10  # how many times higher a form may set a limit in one go
+
+
 def _paused_limit(session: dict[str, Any]) -> dict[str, Any]:
     """Which limit the session stopped at: its raise-able name, a word for it, where it is now, and a higher one to suggest."""
     shown = session.get("budget_shown") or {}
@@ -263,6 +266,11 @@ def _paused_limit(session: dict[str, Any]) -> dict[str, Any]:
     current = float(shown.get("limit") or (session.get("budget") or {}).get(name, {}).get("limit") or 0)
     suggested = round(current * 2, 2) if decimal else int(current * 2)
     return {"name": field, "label": word, "current": current if decimal else int(current), "suggested": suggested, "decimal": decimal}
+
+
+def _answered(brief: dict[str, Any]) -> bool:
+    decision = brief.get("decision") or {}
+    return bool(decision) and decision.get("revision") == brief.get("revision")
 
 
 def _dossier_body(info: WorkspaceInfo, session: dict[str, Any]) -> dict[str, Any]:
@@ -358,7 +366,8 @@ def pending(info: WorkspaceInfo, agent: str | None = None, *, offers: bool = Fal
     state = workspace_state(info)
     decisions: list[Decision] = []
     for session in (state.get("research") or {}).get("sessions") or []:
-        if session.get("state") == "BRIEFING" and session.get("brief"):
+        # a plan the person asked to change waits for the Researcher's next revision, not for them
+        if session.get("state") == "BRIEFING" and session.get("brief") and not _answered(session["brief"]):
             brief = session["brief"]
             summary, full = chat_cards.plan_texts(session, _comparison_text(info, session))
             decisions.append(Decision("research.plan", session["session_id"], "The research plan is waiting for you", detail=summary,
@@ -383,11 +392,19 @@ def pending(info: WorkspaceInfo, agent: str | None = None, *, offers: bool = Fal
                                                + (SHOW_SECTION, SHOW_SOURCES, *DOSSIER[1:])),
                                       extra={"suggested_reason": ask, "continues": f"Carry on after {session['session_id']}'s decision.", "report": session.get("report")}))
         if session.get("state") == "PAUSED" and session.get("pause_reason") == "budget":
+            shown = session.get("budget_shown") or {}
+            reached = shown.get("cause") == "limit reached"
             limit = _paused_limit(session)
-            decisions.append(Decision("research.budget", session["session_id"],
-                                      f"{session['session_id']} paused at a limit: raise it and continue, or leave it paused",
-                                      detail=chat_cards.paused_text(session),
-                                      answers=(Answer("raise", "Raise the limit and continue"), Answer("no", "Leave it paused")),
+            # a limit is raised only where a limit is what stopped it (or is near); a figure that could not be counted, or a
+            # limit raised since, only needs the person to go on
+            by = f"{limit['suggested']:,}"
+            answers = (*(() if reached else (Answer("continue", "Continue where it stopped"),)),
+                       *((Answer("raise-to", f"Raise the {limit['label']} limit to {by} and continue"), Answer("raise", "Choose another limit"))
+                         if shown and shown.get("cause") != "could not be counted" else ()),
+                       Answer("no", "Leave it paused"))
+            title = "stopped at a limit: raise it and continue, or leave it paused" if reached else "is paused: continue, or leave it paused"
+            decisions.append(Decision("research.budget", session["session_id"], f"{session['session_id']} {title}",
+                                      detail=chat_cards.paused_text(session), answers=answers,
                                       extra={"continues": f"Continue {session['session_id']}.", "fields": ["limit"], "limit": limit}))
     from dridh.approvals import documents as document_decisions
 
@@ -574,6 +591,11 @@ def _apply(connection: sqlite3.Connection, info: WorkspaceInfo, kind: str, subje
             agreed = brief.agree_with_equal_weights(connection, subject, actor=f"human:{reviewer}", source="CHAT",
                                                     expected_revision=int(now["revision"]))
             return {"agreed": True, "weights": "equal", "research": agreed}
+        wanted = " ".join(str((fields or {}).get("reason") or "").split())
+        if answer == "change" and wanted and wanted not in (brief.START, brief.CANCEL):  # what to change, in their words
+            changed = brief.decide(connection, subject, "CHANGES_ASKED", actor=f"human:{reviewer}", source="CHAT",
+                                   expected_revision=int(now["revision"]), note=wanted[:2000])
+            return {"changes_asked": True, "note": wanted[:2000], "research": changed}
         label = {"start": "Start research", "weights": "Change the brief", "change": "Change the brief", "cancel": "Cancel research"}[answer]
         recorded = brief.answer(connection, question["questions"], [[label]], actor=f"human:{reviewer}")
         return {"recorded_brief": recorded}
@@ -604,10 +626,12 @@ def _apply(connection: sqlite3.Connection, info: WorkspaceInfo, kind: str, subje
 
         if answer == "no":
             return {"left": "paused"}
+        if answer == "continue":
+            return {"research": sessions.continue_session(connection, subject, reviewer)}
         limit = (now.get("limit") or {}) if isinstance(now.get("limit"), dict) else {}
         name = str(limit.get("name") or "max_total_tokens")
         try:
-            given = float(str((fields or {}).get("limit") or ""))
+            given = float(limit.get("suggested") or 0) if answer == "raise-to" else float(str((fields or {}).get("limit") or ""))
         except ValueError:
             given = 0.0
         if given <= 0:
@@ -615,6 +639,11 @@ def _apply(connection: sqlite3.Connection, info: WorkspaceInfo, kind: str, subje
         if given <= float(limit.get("current") or 0):
             raise _error(f"The new {limit.get('label') or 'token'} limit must be higher than now ({limit.get('current')}).",
                          code=ErrorCode.VALIDATION_FAILED, recovery=f"Try {limit.get('suggested')}.")
+        # a limit only goes up, so a slip of the hand (a digit too many) could never be taken back
+        most = float(limit.get("current") or 0) * MOST_AT_ONCE
+        if most and given > most:
+            raise _error(f"{given:,.10g} is more than {MOST_AT_ONCE} times the limit now ({limit.get('current'):,}), and a limit cannot be lowered again. "
+                         "Nothing was changed.", code=ErrorCode.VALIDATION_FAILED, recovery=f"Give at most {most:,.10g}.")
         value: int | float = given if limit.get("decimal") else int(given)
         sessions.extend_budget(connection, subject, {name: value}, reviewer)
         return {"research": sessions.continue_session(connection, subject, reviewer)}
