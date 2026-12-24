@@ -1389,6 +1389,7 @@ def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
     keys("Escape")
     # The evaluator: a decision model's path is asked after its address (SystemOne's offered).
     keys("Escape")
+    close_forms()  # a decision that waits has the keyboard: the command would be typed into it
     tmux("send-keys", "-t", SESSION, "-l", "/dridh-evaluator")
     time.sleep(1)
     keys("Enter")

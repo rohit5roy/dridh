@@ -305,7 +305,19 @@ class DesignerService:
             raise DridhError(ErrorCode.STATE_CORRUPT, "Generated TDD review metadata is invalid.", details=(session_id,))
         if payload["status"] == "APPROVED" and not isinstance(payload.get("approval_id"), str):
             raise DridhError(ErrorCode.STATE_CORRUPT, "Approved TDD has no human approval record.", details=(session_id,))
+        if payload["status"] == "IN_REVIEW":
+            self._recorded_approval(payload)
         return payload
+
+    def _recorded_approval(self, payload: dict[str, Any]) -> None:
+        """The person's decision is the record in the database. Up to 0.20.0rc1 the check that follows writing could save an older
+        copy of the session over it, and the feature was stuck: a session whose exact revision is approved is approved."""
+        with StateStore(self.workspace.state_db, self.workspace.workspace_id) as store:
+            row = store.read().execute(
+                "SELECT id, reviewer, created_at FROM human_approval WHERE review_id=? AND revision_id=? AND decision='APPROVED'",
+                (payload["review_id"], payload["generated"]["revision_id"])).fetchone()
+        if row is not None:
+            payload.update(status="APPROVED", approval_id=row["id"], approved_by=row["reviewer"], approved_at=row["created_at"])
 
     def _render_notes(self, payload: dict[str, Any]) -> str:
         lines = [
@@ -1234,6 +1246,7 @@ class DesignerService:
                 payload["handoff"] = None
                 payload["status"] = "IN_REVIEW"
                 payload["generated_at"] = _now()
+                payload["checking"] = os.getpid()  # its form waits for what the check below finds, while this process lives
         try:
             _atomic_write(target, document)  # a crash mid-write leaves the previous document, never a half-written one
             self._save(payload)
@@ -1292,7 +1305,13 @@ class DesignerService:
                     f"every approved Use Case and flow traced: yes."),
                 metadata={"source_revision_sha": generated.get("sha256")})
         finally:
-            self._save(payload)  # whatever the advisory steps recorded, the document and its review stand
+            # Whatever the advisory steps recorded, the document and its review stand, and so does what the person decided
+            # meanwhile: only what the check found is added to the session as it is now.
+            current = self._load(session_id)
+            current.pop("checking", None)
+            if (current.get("generated") or {}).get("revision_id") == payload["generated"]["revision_id"]:
+                current.update({key: payload[key] for key in ("handoff", "jev_checkpoint", "repair_history") if key in payload})
+            self._save(current)
         return self.status(session_id)
 
     def _validate_source_current(self, payload: dict[str, Any]) -> dict[str, Any]:

@@ -91,7 +91,7 @@ def decisions(documents: dict[str, Any], info: Any = None, feature: str = "") ->
     found = []
     for key, stage in (documents or {}).items():
         review = stage.get("review") or {}
-        if key not in STAGES or review.get("status") != "OPEN" or stage.get("status") == "APPROVED":
+        if key not in STAGES or review.get("status") != "OPEN" or stage.get("status") == "APPROVED" or stage.get("checking"):
             continue
         items = [item["item"] for item in review.get("items") or [] if not item.get("checked")]
         label = STAGES[key][3]
