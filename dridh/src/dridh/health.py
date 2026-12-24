@@ -69,9 +69,9 @@ def _jev(info: WorkspaceInfo, live: bool) -> dict[str, str]:
     first = state["providers"][0]
     name = f"{first['name']} · {first['model']}"
     if not state["configured"]:
-        return _check("jev", "Jev evaluator", INFO, "Not set up: reviews use the fixed fallback, without Jev's advice.", "Choose an evaluator: /dridh-evaluator in the terminal panel, Evaluator (Jev) → Change… in the desktop app, or `dridh jev setup` (the free OpenCode SystemOne model needs no key).")
+        return _check("jev", "Jev evaluator", INFO, "Not set up: reviews use the fixed fallback, without Jev's advice.", "Choose an evaluator: /dridh-evaluator in the terminal panel, Evaluator (Jev) → Change… in the desktop app, or “The evaluator (Jev)” in /dridh-actions (the free OpenCode SystemOne model needs no key).")
     if first["key"] == "missing":
-        return _check("jev", "Jev evaluator", WARN, f"{name}: this model needs a key and none was found ({first['key_hint']}).", f"Save the key with `dridh jev key {first['name']}` or Set key… in the panel, or choose the free model, which needs none.")
+        return _check("jev", "Jev evaluator", WARN, f"{name}: this model needs a key and none was found ({first['key_hint']}).", "Save the key on OpenCode's key screen (Integrations, then “Dridh: Jev evaluator”) or Set key… in the panel, or choose the free model, which needs none.")
     if live:
         spec = providers.specs(info)[0]
         result = providers.probe(spec, timeout=LIVE_PROBE_SECONDS)
@@ -82,9 +82,9 @@ def _jev(info: WorkspaceInfo, live: bool) -> dict[str, str]:
             # Slow is not broken: the quick check waits only a few seconds; a review waits as long as configured.
             return _check("jev", "Jev evaluator", INFO, f"{name} did not answer within this quick check's {LIVE_PROBE_SECONDS:g} s; "
                           f"a review waits up to {waits:g} s.", "dridh jev check waits as long as a review does.")
-        return _check("jev", "Jev evaluator", WARN, f"{name} did not answer: {result['detail']}", "Choose another: /dridh-evaluator in the terminal panel, Evaluator (Jev) → Change… in the desktop app, or `dridh jev setup`. If the key was refused, save the right one with `dridh jev key NAME`. Reviews still work without Jev.")
+        return _check("jev", "Jev evaluator", WARN, f"{name} did not answer: {result['detail']}", "Choose another: /dridh-evaluator in the terminal panel, Evaluator (Jev) → Change… in the desktop app, or “The evaluator (Jev)” in /dridh-actions. If the key was refused, save the right one on OpenCode's key screen (Integrations, then “Dridh: Jev evaluator”). Reviews still work without Jev.")
     if state["needs_choice"]:
-        return _check("jev", "Jev evaluator", WARN, state["reason"] or f"{name} has not been answering.", "Choose another: /dridh-evaluator in the terminal panel, Evaluator (Jev) → Change… in the desktop app, or `dridh jev setup`.")
+        return _check("jev", "Jev evaluator", WARN, state["reason"] or f"{name} has not been answering.", "Choose another: /dridh-evaluator in the terminal panel, Evaluator (Jev) → Change… in the desktop app, or “The evaluator (Jev)” in /dridh-actions.")
     last = first.get("last")
     return _check("jev", "Jev evaluator", OK, f"{name}" + (" · answered last time." if last == "HEALTHY" else " · not used yet."))
 
@@ -98,7 +98,7 @@ def _research(info: WorkspaceInfo, live: bool) -> dict[str, str]:
     providers, why = sessions.search_providers(info)
     if not providers:  # information, not a fault: codebase research works; the fix says how to add web search
         return _check("research", "Research", INFO, f"Codebase research only: {why}.",
-                      "Start Docker, or run `dridh searxng install --native`; or add a provider under research.search in "
+                      "Start Docker, or choose “Prepare it without Docker” in /dridh-actions; or add a provider under research.search in "
                       "dridh.yaml (SearXNG, Brave, Tavily or Exa).")
     first = providers[0]
     managed = searxng_local.is_managed(first)
@@ -114,7 +114,7 @@ def _research(info: WorkspaceInfo, live: bool) -> dict[str, str]:
     if managed:
         state = searxng_local.status()
         when = "running" if state["running"] else "starts when a search needs it" if state["prepared"] else \
-            "the first web search fetches it; `dridh searxng install` prepares it now"
+            "the first web search fetches it; “Prepare it (with Docker)” in /dridh-actions prepares it now"
         return _check("research", "Research", OK, f"Codebase and web research via Dridh's own SearXNG ({state['how']}; {when}).")
     return _check("research", "Research", OK, f"Codebase and web research via {names}.")
 

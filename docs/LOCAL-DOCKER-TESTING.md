@@ -51,7 +51,6 @@ refresh the OpenCode CLI.
 ./scripts/test-local.sh py                             # whole mandatory suite, judged by CI's own pass rule
 ./scripts/test-local.sh wheel                          # clean-room wheel install + bridge smoke
 ./scripts/test-local.sh full                           # build + ci-checks + lint + mandatory pytest + plugin + wheel
-./scripts/test-local.sh compat 2.2.5                   # oldest supported OpenCode (also 2.2.6), like CI's opencode-compat
 ```
 
 Run only the relevant test while implementing a small change; run `full`
@@ -76,9 +75,8 @@ CI's `desktop-e2e` job drives the real OpenCode desktop app (the newest
 `linux-x86_64` AppImage) on a virtual screen with Xvfb, `xdotool` and
 tesseract OCR. From OpenCode 2.6 the app is native: `tests/desktop/rune_smoke.py`
 installs Dridh, presses Enable on the app's trust prompt, opens the Dridh panel
-and reads it back. The full review, approve and merge journey of the Electron
-plugin (OpenCode 2.2 to 2.5) is `desktop-e2e-electron`, pinned to 2.5.1.
-Locally:
+and reads it back. OpenCode 2.6 is the oldest supported release, so there is
+no older-desktop job. Locally:
 
 ```bash
 ./scripts/test-local.sh desktop
@@ -132,7 +130,7 @@ and the discovery record — never specific result contents.
 ## Inspecting evidence and cleaning up
 
 - pytest runs print to the terminal; pass `-rs` (already the default) to list
-  skip reasons. The full `py`, `compat` and `desktop` runs keep their JUnit,
+  skip reasons. The full `py` and `desktop` runs keep their JUnit,
   summaries, screenshots and `steps.json` in `.local-evidence/` (git-ignored;
   scanned for credential material like CI's evidence).
 - `./scripts/test-local.sh clean` removes disposable containers and keeps the
@@ -148,11 +146,10 @@ and the discovery record — never specific result contents.
 | docs, security (scan/shellcheck/actionlint/version) | `ci-checks` | Same scripts and pinned tools, in the test container |
 | build (ruff, plugin build, assets, wheel) | `lint`, `plugin`, `wheel` | Same commands; plugin uses the locked SDK locally instead of newest |
 | python-tests | `py` (default args = CI's `-m "not live and not docker"`) | Writes JUnit to `.local-evidence/` and applies CI's own pass rule (`summarize_results.py`): a mandatory skip fails |
-| plugin-tests | `plugin` | Full `node --test` + gui typecheck/test, as CI |
+| plugin-tests | `plugin` | Full `node --test`, as CI |
 | packaging | `wheel` | Clean venv outside the checkout, bridge ping, init smoke |
 | docker-e2e (+ TUI) | `e2e` | Same `run_docker_e2e.py`, in the `runner` service |
 | desktop-e2e | `desktop` | Same smoke, same OS packages; the desktop app for your machine's architecture (native) |
-| opencode-compat | `compat 2.2.5`, `compat 2.2.6` | Exact CLI version, the OpenCode tests and both terminal journeys |
 | live-models / live evals | `live` + `searxng-*` | Explicit, credentialed, never automatic |
 
 When a local test passes but CI fails (or the reverse), suspect the

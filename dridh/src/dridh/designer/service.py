@@ -23,15 +23,18 @@ from dridh.document_contracts.validator import (
     sanitize_tdd,
     validate_tdd,
 )
-from dridh.ideator.service import IdeatorService, _atomic_pair, _atomic_write
+from dridh.ideator.service import ANSWER_CHARS, IdeatorService, _atomic_pair, _atomic_write, added_answer
 from dridh.integrations.opencode import AgentRunError, OpenCodeRunner
 from dridh.orchestration.repair import call_with_repair
+from dridh.orchestration.steps import StepStore
+from dridh.research.handoff import research_references
 from dridh.risk.flags import RISK_FLAGS
 from dridh.state.design import DesignRepository, validated_tdd_model
 from dridh.state.documents import DocumentRepository, content_hash
 from dridh.state.reviews import ReviewRepository
 from dridh.state.store import StateStore
 from dridh.state.usecases import UseCaseRepository
+from dridh.ui.now import doing
 from dridh.workspace.documents_layout import UNASSIGNED, session_layout
 from dridh.workspace.layout import WorkspaceInfo
 
@@ -41,7 +44,12 @@ SESSION_ID = re.compile(r"^designer-[0-9a-f]{12}$")
 FEATURE_SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 TDD_VALIDATOR = "designer.tdd"
 TDD_VALIDATOR_VERSION = "1"
-REVIEW_CHECKLIST = (
+REVIEW_CHECKLIST = (  # what only a person can judge
+    "It does what the approved use cases say, with their rules and numbers.",
+    "I can live with the big decisions, and with the ones that are hard to undo.",
+    "The open questions and risks it lists are acceptable for now.",
+)
+CHECKED_BY_DRIDH = (  # what the validators below establish before a design is shown at all
     "Approved Use Case revision and SHA-256 match the current source.",
     "Every approved Use Case and flow is represented in Table 13.",
     "Every CMP-NN component is defined in this TDD and has an accountable boundary.",
@@ -50,8 +58,8 @@ REVIEW_CHECKLIST = (
     "API and event contracts are documented or explicitly marked not applicable with a reason.",
     "Data ownership, persistence, keys, indexes and retention are addressed or marked not applicable.",
     "Security, privacy, quality, migration, rollback, monitoring, failures and cost are addressed.",
+    "Every approved business rule and limit says how it is met, with a worked example.",
     "Deterministic TDD validation passes and the SQLite design projection is current.",
-    "Reviewers have checked the source revision, generated TDD and unresolved items.",
 )
 TOPICS: tuple[tuple[str, str, str], ...] = (
     ("existing_systems", "Existing systems and responsibilities", "List each relevant system/service, its current responsibility, owner and evidence."),
@@ -71,6 +79,8 @@ TOPICS: tuple[tuple[str, str, str], ...] = (
     ("one_way_doors", "One-way-door architecture decisions", "Which decisions are costly to reverse, what alternatives were evaluated and who must approve them?"),
     ("dependencies_reviewers", "Team dependencies and reviewers", "Which teams, reviewers and external commitments are required, and who is accountable?"),
 )
+
+RULE_TYPES = ("BUSINESS_RULE", "BOUNDARY")  # the approved flows that state a rule or a limit
 
 DEFAULT_SECTIONS = {
     "document_purpose": "This document specifies the technical design for the approved feature baseline and is intended for engineering, architecture, security, QA and operational review.",
@@ -214,6 +224,29 @@ _WORKER_LABELS = {
 }
 
 
+_NUMBERED = {"component": re.compile(r"(?m)^### (CMP-\d{2}): (.+)$"), "design_decision": re.compile(r"(?m)^#### (DD-\d+): (.+)$"),
+             "risk": re.compile(r"(?m)^### (R\d+): (.+)$")}
+
+
+def _numbers(document: str) -> dict[tuple[str, str], str]:
+    """The numbers an earlier version of a design gave its components, decisions and risks, by their names."""
+    return {(family, name.strip().casefold()): number for family, pattern in _NUMBERED.items() for number, name in pattern.findall(document)}
+
+
+def worked_examples(workspace: WorkspaceInfo) -> dict[str, str]:
+    """``flow_id -> worked example`` of the approved rules, from the approved designs."""
+    found: dict[str, str] = {}
+    service, root = DesignerService(workspace), workspace.root.resolve() / "artifacts" / "designer"
+    for folder in sorted(root.glob("designer-*")) if root.is_dir() else ():
+        try:
+            payload = service._load(folder.name)
+        except DridhError:
+            continue
+        if payload["status"] == "APPROVED":
+            found.update({row["flow_id"]: row["example"] for row in payload["generated"].get("business_rules") or []})
+    return found
+
+
 class DesignerService:
     def __init__(self, workspace: WorkspaceInfo, *, runner: Any | None = None) -> None:
         self.workspace = workspace
@@ -272,7 +305,19 @@ class DesignerService:
             raise DridhError(ErrorCode.STATE_CORRUPT, "Generated TDD review metadata is invalid.", details=(session_id,))
         if payload["status"] == "APPROVED" and not isinstance(payload.get("approval_id"), str):
             raise DridhError(ErrorCode.STATE_CORRUPT, "Approved TDD has no human approval record.", details=(session_id,))
+        if payload["status"] == "IN_REVIEW":
+            self._recorded_approval(payload)
         return payload
+
+    def _recorded_approval(self, payload: dict[str, Any]) -> None:
+        """The person's decision is the record in the database. Up to 0.20.0rc1 the check that follows writing could save an older
+        copy of the session over it, and the feature was stuck: a session whose exact revision is approved is approved."""
+        with StateStore(self.workspace.state_db, self.workspace.workspace_id) as store:
+            row = store.read().execute(
+                "SELECT id, reviewer, created_at FROM human_approval WHERE review_id=? AND revision_id=? AND decision='APPROVED'",
+                (payload["review_id"], payload["generated"]["revision_id"])).fetchone()
+        if row is not None:
+            payload.update(status="APPROVED", approval_id=row["id"], approved_by=row["reviewer"], approved_at=row["created_at"])
 
     def _render_notes(self, payload: dict[str, Any]) -> str:
         lines = [
@@ -348,25 +393,32 @@ class DesignerService:
             executable=os.environ.get("DRIDH_OPENCODE_BIN", "opencode"),
             workspace_root=self.project_root,
             config_dir=os.environ.get("OPENCODE_CONFIG_DIR"),
-            timeout=float(os.environ.get("DRIDH_DESIGNER_WORKER_TIMEOUT", "600")),
+            timeout=float(os.environ.get("DRIDH_DESIGNER_WORKER_TIMEOUT", "900")),
             env=env,
         )
         return self.runner
 
     def _worker(
         self, agent: str, prompt: str, *, model: str | None = None,
-        validate: Callable[[dict[str, Any]], Any] | None = None,
+        validate: Callable[[dict[str, Any]], Any] | None = None, steps: StepStore | None = None,
     ) -> Any:
-        """Run a worker until its reply passes ``validate`` (at most three repairs, plan rule 9)."""
+        """Run a worker until its reply passes ``validate`` (at most three repairs, plan rule 9). With ``steps``, a step that an
+        earlier try finished is not done again."""
+        kept = steps.get(agent, prompt) if steps else None
+        if kept is not None:
+            return kept
 
         def run(call_prompt: str, **kwargs: Any) -> Any:
             return self._runner().run_sync(
                 agent=agent, prompt=call_prompt, model=model, title=f"Dridh Technical Designer: {agent}", **kwargs,
             )
 
-        outcome = call_with_repair(run, prompt, label=_WORKER_LABELS.get(agent, agent), validate=validate)
+        with doing(self.workspace, agent):
+            outcome = call_with_repair(run, prompt, label=_WORKER_LABELS.get(agent, agent), validate=validate)
         if outcome.attempts:
             self._repair_log.append({"agent": agent, "recorded_at": _now(), "attempts": [a.to_dict() for a in outcome.attempts]})
+        if steps:
+            steps.put(agent, prompt, outcome.value)
         return outcome.value
 
     @staticmethod
@@ -386,6 +438,21 @@ class DesignerService:
                              details=("required keys: summary (string), concerns and open_blockers (string arrays)",))
         _strings(handoff.get("concerns", []), "handoff.concerns")
         _strings(handoff.get("open_blockers", []), "handoff.open_blockers")
+        _strings(handoff.get("conflicts", []), "handoff.conflicts")
+
+    def _open_session(self, ideator_session_id: str) -> dict[str, Any] | None:
+        """The design of these use cases that is still being worked on: it is continued, never started a second time."""
+        root = self.state_root / "artifacts" / "designer"
+        found = []
+        for folder in root.glob("designer-*") if root.is_dir() else ():
+            try:
+                payload = self._load(folder.name)
+                if payload["ideator_session_id"] == ideator_session_id and payload["status"] in ("INQUIRY", "IN_REVIEW"):
+                    self._validate_source_current(payload)
+                    found.append(payload)
+            except DridhError:
+                continue
+        return max(found, key=lambda item: str(item.get("created_at")), default=None)
 
     def start(
         self,
@@ -401,6 +468,7 @@ class DesignerService:
             raise DridhError(ErrorCode.VALIDATION_FAILED, "existing_context and code_reacher_evidence must be strings.")
         existing_context = str(redact(existing_context))[:12000]
         code_reacher_evidence = str(redact(code_reacher_evidence))[:20000]
+        supplied = {"existing_context": existing_context.strip(), "code_reacher_evidence": code_reacher_evidence.strip()}
         if not code_reacher_evidence.strip() and self.workspace.mode == "existing":
             # Evidence comes from Dridh's own index, not from an agent's paraphrase (found in a real-model run: the
             # Coordinator described the code in free text and the TDD had to mark every repository fact unverified).
@@ -411,6 +479,13 @@ class DesignerService:
         if not FEATURE_SLUG.fullmatch(slug):
             raise DridhError(ErrorCode.VALIDATION_FAILED, "feature must be a short lowercase slug or feature name containing letters, numbers and hyphens.")
         source = _approved_use_case(self.workspace, ideator_session_id)
+        existing = self._open_session(ideator_session_id)
+        if existing is not None:
+            if existing["status"] == "INQUIRY" and any(value and value != existing[key].strip() for key, value in supplied.items()):
+                existing.update({key: value for key, value in supplied.items() if value})  # what the caller found out since
+                self._save(existing)
+            return {**self.status(existing["session_id"]), "continued": True,
+                    "note": "This design is already being worked on; continue it with designer.answer and designer.generate."}
         objective = f"Produce a technical design for {feature} strictly aligned to approved Use Cases."
         session_id = f"designer-{uuid.uuid4().hex[:12]}"
         questions = [
@@ -497,11 +572,13 @@ class DesignerService:
         related_use_case_ids: list[str] | None = None,
         related_flow_ids: list[str] | None = None,
         related_component_ids: list[str] | None = None,
+        replace: bool = False,
     ) -> dict[str, Any]:
+        """Record an answer. A second answer on a topic is added to the first; ``replace`` is for a person who says it is wrong."""
         if topic not in {item[0] for item in TOPICS}:
             raise DridhError(ErrorCode.VALIDATION_FAILED, "Unknown Technical Designer topic.", details=tuple(item[0] for item in TOPICS))
-        if not isinstance(unresolved, bool) or not isinstance(answer, str) or len(answer) > 8000:
-            raise DridhError(ErrorCode.VALIDATION_FAILED, "answer must be a string of at most 8000 characters and unresolved must be boolean.")
+        if not isinstance(unresolved, bool) or not isinstance(replace, bool) or not isinstance(answer, str) or len(answer) > ANSWER_CHARS:
+            raise DridhError(ErrorCode.VALIDATION_FAILED, f"answer must be a string of at most {ANSWER_CHARS} characters; unresolved and replace must be boolean.")
         answer = str(redact(answer))
         if not answer.strip() and not unresolved:
             raise DridhError(ErrorCode.VALIDATION_FAILED, "An empty answer must be explicitly marked unresolved.")
@@ -511,14 +588,30 @@ class DesignerService:
         if payload["status"] == "APPROVED":
             raise DridhError(ErrorCode.INVALID_TRANSITION, "Approved Technical Designer inquiry is immutable; start a new session for a new baseline.")
         question = next(item for item in payload["questions"] if item["topic"] == topic)
-        question["answer"] = answer.strip()
+        question["answer"] = added_answer(question["answer"], answer.strip(), replace=replace, topic=topic)
         question["answered_at"] = _now()
         question["source"] = source
         question["impact"] = (impact or question["impact"])[:1000]
         question["unresolved"] = unresolved
-        question["related_use_case_ids"] = _strings(related_use_case_ids or [], "related_use_case_ids")
-        question["related_flow_ids"] = _strings(related_flow_ids or [], "related_flow_ids")
-        question["related_component_ids"] = _strings(related_component_ids or [], "related_component_ids")
+        for field, given in (("related_use_case_ids", related_use_case_ids), ("related_flow_ids", related_flow_ids),
+                             ("related_component_ids", related_component_ids)):
+            kept = [] if replace else question[field]
+            question[field] = list(dict.fromkeys([*kept, *_strings(given or [], field)]))
+        self._reopen(payload)
+        self._save(payload)
+        return self.status(session_id)
+
+    def request_changes(self, session_id: str, *, reviewer: str, reason: str) -> None:
+        """The person sent the design back: the same session is open again, and what they wrote goes into the next version."""
+        payload = self._load(session_id)
+        if payload["status"] != "IN_REVIEW":
+            return
+        payload.setdefault("changes_requested", []).append({"wanted": reason[:4000], "by": reviewer, "at": _now()})
+        self._reopen(payload)
+        self._save(payload)
+
+    @staticmethod
+    def _reopen(payload: dict[str, Any]) -> None:
         payload["status"] = "INQUIRY"
         payload["generated"] = None
         payload["handoff"] = None
@@ -526,8 +619,6 @@ class DesignerService:
         payload.pop("approval_id", None)
         payload.pop("approved_by", None)
         payload.pop("approved_at", None)
-        self._save(payload)
-        return self.status(session_id)
 
     def _missing_topics(self, payload: dict[str, Any]) -> list[str]:
         return [item["topic"] for item in payload["questions"] if not item.get("answered_at") or (not item.get("answer") and not item.get("unresolved"))]
@@ -555,6 +646,7 @@ class DesignerService:
             "feature": payload["feature"],
             "questions_recorded": sum(1 for item in payload["questions"] if item.get("answered_at")),
             "topics_missing": self._missing_topics(payload),
+            "changes_requested": payload.get("changes_requested", []),
             "unresolved_questions": [item["question_id"] for item in payload["questions"] if item.get("unresolved")],
             "parity": parity,
             "source": payload["source"],
@@ -660,6 +752,7 @@ class DesignerService:
                 item[field] = _required_text(item.get(field), f"risks[{index}].{field}")
             if "\n" in item["title"]:
                 raise DridhError(ErrorCode.WORKER_FAILED, "Risk titles must be single-line.", details=(str(index),))
+        rules = self._check_rules(generated.get("business_rules"), source["model"])
         usecase_model = source["model"]
         expected_ucs = {item.use_case_id for item in usecase_model.use_cases}
         expected_flows = {item.flow_id for item in usecase_model.flows}
@@ -716,7 +809,65 @@ class DesignerService:
             "traceability": normalised_trace,
             "sections": normalised_sections,
             "risk_controls": generated["risk_controls"],
+            "business_rules": rules,
         }
+
+    @staticmethod
+    def _check_rules(given: Any, use_cases: Any) -> list[dict[str, str]]:
+        """Every approved rule and limit says how the design meets it, with a worked example. An approved rule is settled: the
+        design may not leave it open."""
+        wanted = {item.flow_id: item for item in use_cases.flows if item.flow_type in RULE_TYPES}
+        if not wanted:
+            return []
+        if not isinstance(given, list) or any(not isinstance(item, dict) for item in given):
+            raise DridhError(ErrorCode.WORKER_FAILED, "business_rules must be an array with one item per approved business rule and limit.",
+                             details=("each: flow_id, how_met, example", "rules: " + ", ".join(sorted(wanted))))
+        rules: dict[str, dict[str, str]] = {}
+        for index, item in enumerate(given):
+            flow_id = str(item.get("flow_id") or "")
+            if flow_id not in wanted:
+                raise DridhError(ErrorCode.WORKER_FAILED, "business_rules names something that is not an approved rule or limit.", details=(flow_id[:40],))
+            row = {"flow_id": flow_id, **{key: _required_text(item.get(key), f"business_rules[{index}].{key}", limit=1500) for key in ("how_met", "example")}}
+            if any(re.match(r"\W*(OPEN|TBD|N/A)\b", row[key]) for key in ("how_met", "example")):
+                raise DridhError(ErrorCode.WORKER_FAILED, f"{flow_id} is approved, so the design cannot leave it open.",
+                                 details=(f"the rule: {wanted[flow_id].action_text}: {wanted[flow_id].result_text}"[:300],))
+            rules[flow_id] = row
+        missing = sorted(set(wanted) - set(rules))
+        if missing:
+            raise DridhError(ErrorCode.WORKER_FAILED, "Some approved rules do not say how the design meets them.",
+                             details=tuple(f"{flow}: {wanted[flow].action_text}"[:200] for flow in missing))
+        return [rules[flow] for flow in sorted(rules)]
+
+    @staticmethod
+    def _provisional(generated: dict[str, Any]) -> dict[str, Any]:
+        """Numbers to check a proposal with, before any is given out."""
+        return {"components": [{"key": item["key"], "component_id": f"CMP-{n:02d}", "name": item["name"]} for n, item in enumerate(generated["components"], 1)],
+                "decisions": [{"key": item["key"], "decision_id": f"DD-{n}"} for n, item in enumerate(generated["decisions"], 1)],
+                "risks": [{"risk_id": f"R{n}"} for n, _ in enumerate(generated["risks"], 1)]}
+
+    def _validate_document(self, reply: dict[str, Any], payload: dict[str, Any], source: dict[str, Any], names: list[str]) -> dict[str, Any]:
+        """The proposal, and the whole document made from it: a bad line in a table goes back to the worker that wrote it, which
+        corrects that part instead of writing the design again."""
+        generated = self._validate_generation(reply, source, names)
+        self._check_document(self._render_tdd(payload, generated, source, allocated=self._provisional(generated)), "TDD.md")
+        return generated
+
+    @staticmethod
+    def _check_document(document: str, name: str) -> tuple[Any, Any]:
+        """The deterministic checks of a design; returns its validation and its model."""
+        from dridh.engineering import design_findings, parse_rules
+
+        validation = validate_tdd(document, file=name)
+        if not validation.ok:
+            raise DridhError(ErrorCode.VALIDATION_FAILED, "Generated TDD failed deterministic validation.", details=tuple(validation.errors[:20]))
+        # Table 13 must cover every approved use case and flow, and the engineering rules (Standards 2.4.0) must agree with
+        # each other and with the design's components.
+        model = validated_tdd_model(document, name)
+        engineering = design_findings(parse_rules(document), {item.component_id for item in model.components})
+        if engineering:
+            raise DridhError(ErrorCode.VALIDATION_FAILED, "Generated TDD failed deterministic validation.",
+                             details=tuple(f"{finding.rule}: {finding.message}" for finding in engineering[:20]))
+        return validation, model
 
     @staticmethod
     def _check_records(sections: dict[str, str], trace: list[dict[str, Any]]) -> None:
@@ -876,7 +1027,16 @@ class DesignerService:
         blocks["target_dates"] = blocks.get("target_dates") or "N/A — no committed dates have been supplied."
         blocks["api_design"] = blocks.get("api_design") or "N/A — no API details were supplied; confirm with the API owner before approval."
         blocks["events"] = blocks.get("events") or "N/A — no event details were supplied; confirm with the integration owner before approval."
-        blocks["tdd_checklist"] = "\n".join(f"- [ ] {item}" for item in REVIEW_CHECKLIST)
+        blocks["tdd_checklist"] = "\n".join([*(f"- [x] {item}" for item in CHECKED_BY_DRIDH), *(f"- [ ] {item}" for item in REVIEW_CHECKLIST)])
+        if generated.get("business_rules"):
+            approved = {item.flow_id: f"{item.action_text}: {item.result_text}" for item in source["model"].flows}
+            blocks["feature_logic"] = "\n".join([
+                blocks["feature_logic"], "", "### How Each Business Rule Is Met", "",
+                _table(("Rule", "Approved Rule", "How The Design Meets It", "Worked Example"),
+                       [[row["flow_id"], approved[row["flow_id"]], row["how_met"], row["example"]] for row in generated["business_rules"]])])
+        research = research_references(self.workspace, payload["ideator_session_id"])
+        if research:
+            blocks["references"] = "\n".join([blocks.get("references", ""), "", "Research this design may rely on (accepted findings only):", "", *research]).strip()
         feature = payload["feature"]
         lines = [
             f"# {feature} — Technical Design Document",
@@ -938,7 +1098,11 @@ class DesignerService:
             else:
                 body = "\n\n".join(blocks.get(key, DEFAULT_SECTIONS.get(key, "OPEN — requires owner confirmation.")) for key in keys) if keys else "OPEN — requires owner confirmation."
                 lines.extend([body, ""])
-        document, _ = sanitize_tdd("\n".join(lines).rstrip() + "\n")
+        text = "\n".join(lines).rstrip() + "\n"
+        for key, number in decision_ids.items():  # a reader knows DD-1, not the working name the generator gave it
+            if re.fullmatch(r"[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+", key) and not re.fullmatch(r"DD-\d+", key):
+                text = re.sub(rf"(?<![\w-]){re.escape(key)}(?![\w-])", number, text)
+        document, _ = sanitize_tdd(text)
         return document
 
     def generate(self, session_id: str, *, model: str | None = None) -> dict[str, Any]:
@@ -953,6 +1117,9 @@ class DesignerService:
             raise DridhError(ErrorCode.VALIDATION_FAILED, "Technical inquiry is incomplete.", details=tuple(missing))
         source = self._validate_source_current(payload)
         names = self._repository_names()
+        steps = StepStore(self._directory(session_id))
+        changes = payload.get("changes_requested") or []
+        rules = [{"flow_id": item.flow_id, "rule": f"{item.action_text}: {item.result_text}"} for item in source["model"].flows if item.flow_type in RULE_TYPES]
         generated = self._worker(
             "dridh/workers/designer-doc-generator",
             "Generate a complete technical design proposal from the approved Use Case baseline and technical inquiry. "
@@ -967,6 +1134,11 @@ class DesignerService:
             "risk_controls: one item {flag, value: YES or NO, rationale} for EVERY flag in " + json.dumps(list(RISK_FLAGS)) + "; "
             "answer YES with what is unknown when the evidence cannot settle a flag (NO is a claim that must be supported). "
             "Do not allocate CMP, DD or R IDs. Do not mark requirements approved.\n"
+            + ("business_rules: one item {flow_id, how_met, example} for EVERY rule and limit below. how_met names the component and what it does; "
+               "example is one worked example with real values, the input and the exact result, which becomes a test. These rules are approved: never "
+               "write OPEN for them, and nothing elsewhere in the design may contradict them.\nAPPROVED RULES:\n" + json.dumps(rules, ensure_ascii=False) + "\n" if rules else "")
+            + "In the inquiry, a later part of an answer (after \"Later:\") corrects an earlier part. What an answer settles is settled: do not call it OPEN.\n"
+            + ("CHANGES THE PERSON ASKED FOR (make every one of them; the newest wins): " + json.dumps([c["wanted"] for c in changes], ensure_ascii=False) + "\n" if changes else "")
             + (("REPOSITORIES (this feature may change several; the first is the anchor, which keeps the documents): "
                 + json.dumps(names) + ". Every component item also has repository (one of these names) and uses (an array of "
                 "{component_key, contract} for each API, event or schema it uses from a component in another repository; empty when none). "
@@ -979,7 +1151,8 @@ class DesignerService:
             }}, ensure_ascii=False)
             + "\nINQUIRY:\n" + json.dumps(payload, ensure_ascii=False),
             model=model,
-            validate=lambda reply: self._validate_generation(reply, source, names),
+            validate=lambda reply: self._validate_document(reply, payload, source, names),
+            steps=steps,
         )
         with StateStore(self.workspace.state_db, self.workspace.workspace_id) as store:
             layout = session_layout(store.connection, self.workspace.workspace_id, designer=payload["session_id"], ideator=payload["ideator_session_id"])
@@ -998,29 +1171,17 @@ class DesignerService:
                 allocator = CoordinatorIdAllocator(connection)
                 if previous is not None:
                     allocator.reserve_document_ids(previous.decode("utf-8"), source_document=target_rel, document_type="tdd")
-                component_rows = []
-                for component in generated["components"]:
-                    component_rows.append({"key": component["key"], "component_id": allocator.allocate("component", source_document=target_rel), "name": component["name"]})
-                decision_rows = []
-                for decision in generated["decisions"]:
-                    decision_rows.append({"key": decision["key"], "decision_id": allocator.allocate("design_decision", source_document=target_rel)})
-                risk_rows = []
-                for _risk in generated["risks"]:
-                    risk_rows.append({"risk_id": allocator.allocate("risk", source_document=target_rel)})
+                earlier = _numbers(previous.decode("utf-8")) if previous is not None else {}  # what keeps its name keeps its number
+
+                def number(family: str, name: str) -> str:
+                    return earlier.pop((family, name.strip().casefold()), None) or allocator.allocate(family, source_document=target_rel)
+
+                component_rows = [{"key": item["key"], "component_id": number("component", item["name"]), "name": item["name"]} for item in generated["components"]]
+                decision_rows = [{"key": item["key"], "decision_id": number("design_decision", item["title"])} for item in generated["decisions"]]
+                risk_rows = [{"risk_id": number("risk", item["title"])} for item in generated["risks"]]
                 allocated = {"components": component_rows, "decisions": decision_rows, "risks": risk_rows}
                 document = self._render_tdd(payload, generated, source, allocated=allocated)
-                validation = validate_tdd(document, file=target.name)
-                if not validation.ok:
-                    raise DridhError(ErrorCode.VALIDATION_FAILED, "Generated TDD failed deterministic validation.", details=tuple(validation.errors[:20]))
-                # Verify Table 13 covers every approved Use Case/flow before recording the revision, and that the
-                # engineering rules (Standards 2.4.0) agree with each other and with the design's components.
-                tdd_model = validated_tdd_model(document, target.name)
-                from dridh.engineering import design_findings, parse_rules
-
-                engineering = design_findings(parse_rules(document), {item.component_id for item in tdd_model.components})
-                if engineering:
-                    raise DridhError(ErrorCode.VALIDATION_FAILED, "Generated TDD failed deterministic validation.",
-                                     details=tuple(f"{finding.rule}: {finding.message}" for finding in engineering[:20]))
+                validation, tdd_model = self._check_document(document, target.name)
                 revision, _ = DocumentRepository(connection, self.workspace.workspace_id).record_revision(
                     relative_path=target_rel,
                     document_type="tdd",
@@ -1043,8 +1204,7 @@ class DesignerService:
                     raise DridhError(ErrorCode.VALIDATION_FAILED, "SQLite design reconciliation is not clean.", details=tuple(finding.message for finding in findings[:10]))
                 reviews = ReviewRepository(connection, self.workspace.workspace_id)
                 review_id = reviews.create_review(document_id=str(metadata["id"]), revision_id=revision.id, reviewer="Technical Designer Review", actor="coordinator:technical-designer")
-                for item in REVIEW_CHECKLIST:
-                    reviews.set_checklist(review_id, item, False, actor="coordinator:technical-designer")
+                reviews.open_checklist(review_id, checked_by_dridh=CHECKED_BY_DRIDH, for_person=REVIEW_CHECKLIST)
                 component_ids = {item["key"]: item["component_id"] for item in component_rows}
                 decision_ids = {item["key"]: item["decision_id"] for item in decision_rows}
                 payload["generated"] = {
@@ -1079,12 +1239,14 @@ class DesignerService:
                         }
                         for row in generated["traceability"]
                     ],
+                    "business_rules": generated["business_rules"],
                     "counts": counts,
                 }
                 payload["review_id"] = review_id
                 payload["handoff"] = None
                 payload["status"] = "IN_REVIEW"
                 payload["generated_at"] = _now()
+                payload["checking"] = os.getpid()  # its form waits for what the check below finds, while this process lives
         try:
             _atomic_write(target, document)  # a crash mid-write leaves the previous document, never a half-written one
             self._save(payload)
@@ -1094,15 +1256,25 @@ class DesignerService:
             else:
                 target.write_bytes(previous)
             raise
+        steps.clear()
         # The document is written and recorded as IN_REVIEW. What follows is advisory (the handoff review and Jev): a
         # failure there, a provider error included, is recorded on the review and never removes the document.
         try:
             try:
                 handoff = self._worker(
                     "dridh/workers/designer-handoff",
-                    "Review this TDD and its traceability against the checklist. Return JSON only with summary(string), concerns(string array), and open_blockers(string array). "
-                    "Do not approve. Deterministic validation and human review are authoritative.\nCHECKLIST:\n"
-                    + json.dumps(list(REVIEW_CHECKLIST))
+                    "Review this TDD and its traceability against the checklist. Return JSON only with summary(string), concerns(string array), open_blockers(string array) and conflicts(string array). "
+                    "conflicts: every place where the PROGRAM would behave differently from an approved use case, an approved rule or an answer in the "
+                    "inquiry, where two parts of the design describe different behaviour or data, or where something an answer settled is left OPEN. Each is "
+                    "one plain sentence a person without technical knowledge can follow, the most serious first. Where only the document disagrees with itself "
+                    "(tables, lists of IDs, sections marked N/A) and the program would be the same, say it in concerns instead, never leave it out. "
+                    "Empty when there is none. "
+                    "Do not approve. Deterministic validation and human review are authoritative. "
+                    "Dridh has already checked and passed the format, the identifiers, the references and the validator: raise nothing about them. A concern is "
+                    "something the person should know about what the document says.\nCHECKLIST:\n"
+                    + json.dumps([*CHECKED_BY_DRIDH, *REVIEW_CHECKLIST])
+                    + "\nAPPROVED RULES:\n" + json.dumps(rules, ensure_ascii=False)
+                    + "\nAPPROVED USE CASES:\n" + json.dumps([{"id": item.flow_id, "what": f"{item.action_text}: {item.result_text}"} for item in source["model"].flows], ensure_ascii=False)
                     + "\nTDD:\n" + document
                     + "\nINQUIRY:\n" + json.dumps(payload, ensure_ascii=False),
                     model=model,
@@ -1112,6 +1284,7 @@ class DesignerService:
                     "summary": handoff["summary"][:5000],
                     "concerns": _strings(handoff.get("concerns", []), "handoff.concerns"),
                     "open_blockers": _strings(handoff.get("open_blockers", []), "handoff.open_blockers"),
+                    "conflicts": _strings(handoff.get("conflicts", []), "handoff.conflicts"),
                 }
             except (DridhError, AgentRunError) as exc:
                 reason = f"{exc.code.value if isinstance(exc, AgentRunError) else exc.code.name}: {exc.message}"
@@ -1132,7 +1305,13 @@ class DesignerService:
                     f"every approved Use Case and flow traced: yes."),
                 metadata={"source_revision_sha": generated.get("sha256")})
         finally:
-            self._save(payload)  # whatever the advisory steps recorded, the document and its review stand
+            # Whatever the advisory steps recorded, the document and its review stand, and so does what the person decided
+            # meanwhile: only what the check found is added to the session as it is now.
+            current = self._load(session_id)
+            current.pop("checking", None)
+            if (current.get("generated") or {}).get("revision_id") == payload["generated"]["revision_id"]:
+                current.update({key: payload[key] for key in ("handoff", "jev_checkpoint", "repair_history") if key in payload})
+            self._save(current)
         return self.status(session_id)
 
     def _validate_source_current(self, payload: dict[str, Any]) -> dict[str, Any]:

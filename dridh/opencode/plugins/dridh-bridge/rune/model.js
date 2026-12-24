@@ -170,14 +170,15 @@ const WATCHED = {
     mcp: ".opencode/dridh/mcp-live.json",
     database: ".opencode/dridh/state/dridh.sqlite",
     wal: ".opencode/dridh/state/dridh.sqlite-wal",
+    now: ".opencode/dridh/state/now.json",
 };
 
 /** One value that changes when any watched file does. `readText(path)` gives {text}, `stat(path)` gives {modified} or throws. */
 async function compositeStamp(project, readText, stat) {
     const when = async (relative) => { try { return (await stat(`${project}/${relative}`)).modified; } catch (_e) { return ""; } };
     const stamp = await readText(`${project}/${WATCHED.stamp}`).catch(() => ({ text: "" }));
-    const [mcp, database, wal] = await Promise.all([when(WATCHED.mcp), when(WATCHED.database), when(WATCHED.wal)]);
-    return [String((stamp && stamp.text) || "").trim(), mcp, database, wal].join("|");
+    const [mcp, database, wal, now] = await Promise.all([when(WATCHED.mcp), when(WATCHED.database), when(WATCHED.wal), when(WATCHED.now)]);
+    return [String((stamp && stamp.text) || "").trim(), mcp, database, wal, now].join("|");
 }
 
 /** How the panel keeps ticking: the host's own scheduler when it provides one, a timer otherwise, or "none"
@@ -231,4 +232,20 @@ function searchOutcome(data) {
     return { title: "Search is not available here", text: detail || "Web search is off.", variant: "default" };
 }
 
-module.exports = { keyToastBody, cleanDetail, serviceName, keySavedTitle, groupNumber, settingValue, needLine, updateOutcome, pickCheck, lastMessageLine, searchOutcome, toastVariant, TOAST_VARIANTS, WATCHED, compositeStamp, tickStrategy, chooseExit, firstErrorLine, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };
+
+// Where a person answers what waits, the same as the terminal panel says it (src/in-opencode.ts; a test keeps them equal):
+// a decision is a form in the chat, and a key is set on OpenCode's own key screen. The panel never asks for either itself.
+const IN_CHAT = "This is a form in your chat. A decision that waits appears by itself (/dridh-decisions lists them); /dridh-actions offers what you can do now.";
+const KEY_SCREEN = "Connect the key on OpenCode's own key screen: Integrations, then \"Dridh: Jev evaluator\" (Jev API key). Dridh saves it for you and checks it. A key is never typed in the chat.";
+
+const OPENED = "The form is open in your chat.";
+
+/** The one line that says what Dridh is doing now, with the time passed (the same as src/now.ts). */
+function nowLine(now, at) {
+    if (!now || !now.text) return "";
+    const passed = now.kind === "working" && now.since ? Math.floor(((at === undefined ? Date.now() : at) - Date.parse(now.since)) / 60000) : 0;
+    if (passed < 1) return now.text;
+    return `${now.text} · ${passed >= 60 ? `${Math.floor(passed / 60)} h ${passed % 60} min` : `${passed} min`}`;
+}
+
+module.exports = { OPENED, nowLine, IN_CHAT, KEY_SCREEN, keyToastBody, cleanDetail, serviceName, keySavedTitle, groupNumber, settingValue, needLine, updateOutcome, pickCheck, lastMessageLine, searchOutcome, toastVariant, TOAST_VARIANTS, WATCHED, compositeStamp, tickStrategy, chooseExit, firstErrorLine, SYMBOLS, WORDS, parseResult, statusEntries, statusLine, statusAction, checkWord, checkMessage, evaluatorBase, evaluatorFlags, shownPath, SYSTEMONE_PATH, parseHelperLine };

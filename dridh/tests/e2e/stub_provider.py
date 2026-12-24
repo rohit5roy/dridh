@@ -87,6 +87,7 @@ def _role(system: str) -> str:
         "dridh/workers/code-summarizer",
         "dridh/executor",
         "dridh/ideator",
+        "dridh/reporter",
     ):
         if f"Role identifier: {role}" in system:
             return role
@@ -232,6 +233,14 @@ def _route(text: str) -> re.Match | None:
 
 def decide(request: dict) -> dict:
     messages = request.get("messages", [])
+    if _control().get("feature"):  # a whole feature: every background worker answers (feature_script.py)
+        import feature_script
+
+        last = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
+        said = feature_script.reply(" ".join(_text(m) for m in messages if m.get("role") == "system"), _text(messages[last]) if messages else "",
+                                    results=[_text(m) for m in messages[last + 1:] if m.get("role") == "tool"])
+        if said is not None:
+            return _tool_call(said["tool"], said["arguments"], f"call_feature_{len(messages)}") if "tool" in said else {"content": said["text"]}
     if not request.get("tools"):
         return {"content": "Dridh E2E session"}
 
@@ -290,6 +299,27 @@ def decide(request: dict) -> dict:
         entities = _json_after_marker(user_text, "INPUT:").get("entities", []) if "INPUT:" in user_text else []
         return {"content": json.dumps({"summaries": [{"id": e["id"], "summary": f"Scripted summary of {e['name']}."} for e in entities]})}
 
+    if role == "dridh/reporter":  # the Report Writer: reads the context and every page of the dossier, then writes what a scenario put in the control file
+        session = re.search(r"research session (RS-\d+)", user_text)
+        sid = session.group(1) if session else ""
+        pages = 1
+        if results:
+            try:
+                pages = int(json.loads(_text(results[0])).get("pages", 1))
+            except (ValueError, AttributeError, TypeError):
+                pages = 1
+        if step == 0:
+            return _tool_call("dridh_research", {"operation": "research.report.context", "payload": {"session_id": sid}}, "call_report_context")
+        if step <= pages:
+            return _tool_call("dridh_research", {"operation": "research.report.context", "payload": {"session_id": sid, "page": step}},
+                              f"call_report_page_{step}")
+        if step == pages + 1:
+            time.sleep(float(_control().get("report_delay", 0)))  # a scenario that photographs the form while the report is still being written
+            synthesis = (_control().get("report_synthesis") or {}).get(sid, {})
+            return _tool_call("dridh_research", {"operation": "research.report.write", "payload": {"session_id": sid, "synthesis": synthesis}},
+                              "call_report_write")
+        return {"content": "REPORT_DONE"}
+
     if role == "dridh/ideator":
         if not results:
             return {"content": json.dumps({"clarifications": ["What format?"], "alternatives": ["JSON", "CSV"], "assumptions": ["UTF-8 encoding"]})}
@@ -331,6 +361,8 @@ def decide(request: dict) -> dict:
                 return _execute(EXECUTE_STEPS["info"], "call_probe_info_1")
             return {"content": "RUNTIME_PROBE_DONE"}
 
+        if user_text.startswith("Dridh:"):  # Dridh's own line after a decision (the wake line): the Coordinator carries on
+            return {"content": "Continuing."}
         return {"content": "NO_SCRIPT_FOR_MESSAGE"}
 
     return {"content": "NO_SCRIPT_FOR_ROLE"}

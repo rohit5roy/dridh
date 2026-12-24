@@ -110,12 +110,12 @@ and says why; nothing merged is reverted, nothing is force-pushed, and a re-run 
 
 - **Terminal panel:** the overview's `REPOSITORIES` section shows each repository's state. `PULL REQUESTS` shows how
   many are merged. The commands are `/dridh-repo-add`, `/dridh-repo-clone` (folder confirmed in a prompt) and
-  `/dridh-merge` (typed confirmation in the terminal). Lot stories show their repository.
+  `/dridh-merge` (the merge waits for the person's approval in the chat). Lot stories show their repository.
 - **Desktop panel:**
   - The *Repositories* section has *Add a repository* (a folder, or a URL with a proposed folder you can edit) and
     *Clone…* for a missing repository.
-  - The *Pull requests* card has *Merge in order…*, with the typed confirmation in a dialog. The panel's main process
-    allows `repo add|clone|move` as records and `deliver merge` as a typed decision, and nothing else new.
+  - The desktop panel's *Pull requests* card shows what is ready to merge; merging waits for the person's approval in
+    the chat (`/dridh-actions`), like every decision.
 
 ## Automation
 

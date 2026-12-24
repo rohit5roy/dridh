@@ -267,7 +267,11 @@ def test_further_charts_are_recorded_checked_and_drawn(project) -> None:
         "brief": "Refund subtracts a fixed fee of 2.", "method": "Read the code.", "analysis": "The fee is fixed.",
         "conclusions": ["Keep the fee documented."], "code_locations": [{"path": "orders/payments.py", "lines": [2, 2], "description": "the fee"}]}}))
     context = ok(call(project, "research.report.context", {"session_id": session}, agent="dridh/reporter"))
-    assert context["dossier"]["structure"]["charts"]["walkthrough"]["steps"][1]["to"] == "Ledger"
+    structure = {}
+    for number in range(1, context["pages"] + 1):  # the dossier comes in pages: read them all, as the Report Writer does
+        structure.update(ok(call(project, "research.report.context", {"session_id": session, "page": number},
+                                 agent="dridh/reporter"))["content"].get("structure", {}))
+    assert structure["charts"]["walkthrough"]["steps"][1]["to"] == "Ledger"
     written = ok(call(project, "research.report.write", {"session_id": session, "synthesis": {
         "dossier_revision": context["dossier_revision"], "title": "Refunds lose a fixed fee",
         "answer": {"text": "Every refund is reduced by a fixed fee of 2 [F-001].", "sure": "medium", "why_sure": "The code shows it [F-001]."},
@@ -347,3 +351,49 @@ def test_a_new_dossier_revision_marks_the_old_report_stale_and_a_new_report_need
     with StateStore(project.state_db, project.workspace_id) as store:
         after = {t: store.read().execute(f"SELECT count(*) FROM {t} WHERE session_id=?", (session,)).fetchone()[0] for t in researched}  # noqa: S608
     assert after == researched  # the report was rewritten from the record; nothing was researched again
+
+
+# ---------------------------------------------------------------- one writer, and numbers as people write them
+
+def _as(info, operation: str, payload: dict, session: str) -> dict:
+    request = {"protocol_version": 1, "request_id": str(uuid.uuid4()), "workspace_root": str(info.project_root), "operation": operation,
+               "payload": {**payload, "observation": {"state": "unset"}}, "caller": {"source": "plugin", "agent": "dridh/reporter", "session_id": session}}
+    return handle_request(json.dumps(request)).model_dump()
+
+
+def test_only_one_report_writer_works_at_a_time_and_the_status_says_so(generated) -> None:
+    project, session, _ = generated
+    status = lambda: ok(call(project, "research.status", {"session_id": session}, agent="dridh/coordinator"))["report"]  # noqa: E731
+    assert status()["being_written"] is False
+    ok(_as(project, "research.report.context", {"session_id": session}, "ses_one"))
+    assert status()["being_written"] is True and not status()["exists"]
+    refused = _as(project, "research.report.context", {"session_id": session}, "ses_two")
+    assert not refused["ok"] and "already writing" in refused["error"]["message"]
+    assert not _as(project, "research.report.write", {"session_id": session, "synthesis": synthesis(1)}, "ses_two")["ok"]
+    # the first one ends without a report: the plugin says so, and the next may start at once
+    ended = {"protocol_version": 1, "request_id": str(uuid.uuid4()), "workspace_root": str(project.project_root), "operation": "approval.pending",
+             "payload": {"writer_ended": {"session_id": session, "writer": "ses_one"}}, "caller": {"source": "plugin"}}
+    ok(handle_request(json.dumps(ended)).model_dump())
+    assert status()["being_written"] is False
+    ok(_as(project, "research.report.write", {"session_id": session, "synthesis": synthesis(1)}, "ses_two"))
+    assert status()["exists"] is True
+
+
+def test_an_approved_report_is_never_written_again(generated, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dridh.research import sessions
+
+    project, session, _ = generated
+    ok(_as(project, "research.report.write", {"session_id": session, "synthesis": synthesis(1)}, "ses_one"))
+    real = sessions.get
+    monkeypatch.setattr(sessions, "get", lambda connection, sid: {**dict(real(connection, sid)), "state": "APPROVED"})
+    refused = _as(project, "research.report.write", {"session_id": session, "synthesis": synthesis(1)}, "ses_one")
+    assert not refused["ok"] and "approved this report" in refused["error"]["message"]
+
+
+@pytest.mark.parametrize(("text", "value", "unit"), [
+    ("₹12,00,000 a year", "1200000", "INR"), ("Rs 1,23,456", "123456", "INR"), ("INR 5 lakh", "500000", "INR"), ("2.5 crore", "25000000", None),
+    ("₹3 crore", "30000000", "INR"), ("1,234,567 USD", "1234567", "USD"), ("$1.8M", "1800000", "USD"), ("5 million", "5000000", None),
+    ("12,000", "12000", None), ("450 crores", "4500000000", None)])
+def test_numbers_are_read_as_people_write_them(text: str, value: str, unit: str | None) -> None:
+    found = report._written(text)
+    assert len(found) == 1 and found[0]["value"] == __import__("decimal").Decimal(value) and found[0]["unit"] == unit

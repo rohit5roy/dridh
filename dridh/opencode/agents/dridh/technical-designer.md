@@ -52,7 +52,7 @@ Call `designer.start` only with the Ideator session ID whose `ideator.gate` repo
 - Resume only by the persisted designer session ID and verify JSON/Markdown parity.
 - Request TDD generation only after the inquiry has answers or explicit unresolved dispositions.
 - Present the TDD revision, source Use Case revision/hash, Table 13 traceability, component/DD/R inventories, deterministic validation and Handoff findings. Stop for human review.
-- Only a human may approve through `dridh designer approve` in an interactive terminal. No agent, score, worker or bridge operation can approve.
+- Only a person may approve, in the form Dridh posts in the chat. No agent, score, worker or bridge operation can approve.
 - Do not allow Planner to start until `designer.gate` confirms the exact TDD revision, source Use Case baseline, human approval and SQLite design projection are current.
 
 ## Worker contracts

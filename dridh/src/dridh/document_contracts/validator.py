@@ -1070,7 +1070,7 @@ def validate_ledger(
                 entity=ledger_id,
                 expected="approving human identity",
                 actual=cells[7] or "(empty)",
-                hint="Record approval through the human-only `dridh ledger approve` command",
+                hint="A person approves it on its form in the chat (it waits for them)",
             )
         if status in LEDGER_APPROVAL_REQUIRED:
             _check_ledger_approval(report, row.line, ledger_id, content, cells[7], decisions)
@@ -1933,12 +1933,12 @@ def _check_ledger_approval(
             "No persisted human decision was supplied; a populated Approved By cell is not approval evidence",
             line=line,
             entity=ldg_id,
-            hint="Record the decision with `dridh ledger approve`",
+            hint="A person decides it on its form in the chat (it waits for them)",
         )
         return
     record = decisions.get(ldg_id)
     if record is None:
-        report.error("LEDGER_APPROVAL_MISSING", "No human approval is recorded for this deviation", line=line, entity=ldg_id, hint="Record the decision with `dridh ledger approve`")
+        report.error("LEDGER_APPROVAL_MISSING", "No human approval is recorded for this deviation", line=line, entity=ldg_id, hint="A person decides it on its form in the chat (it waits for them)")
         return
     if record.decision != "approve":
         report.error("LEDGER_REJECTED", "The latest human decision rejects this deviation", line=line, entity=ldg_id, actual=record.decision)

@@ -118,7 +118,7 @@ def _status(request: BridgeRequest) -> dict[str, Any]:
     state = providers.status(workspace)
     state["presets"] = [{"id": key, "label": value["label"], "kind": value["kind"]} for key, value in providers.PRESETS.items()]
     state["ask"] = ("Ask the person which evaluator to use: offer the configured providers and their models, or the fixed fallback. "
-                    "Apply their answer with jev.select; to add a new provider they choose one with `dridh jev setup`, /dridh-evaluator in the terminal panel, or Evaluator (Jev) → Change… in the desktop app."
+                    "Apply their answer with jev.select; to add a new provider they choose one with “The evaluator (Jev)” in /dridh-actions, /dridh-evaluator in the terminal panel, or Evaluator (Jev) → Change… in the desktop app."
                     if state["needs_choice"] else None)
     return state
 
@@ -156,13 +156,14 @@ def _check(request: BridgeRequest) -> dict[str, Any]:
     if not spec.chosen:
         return {"ok": False, "passed": False, "status": "NOT_CONFIGURED", "provider": spec.name, "model": spec.model,
                 "detail": "No evaluator has been chosen, so nothing was tested.",
-                "fix": "The person chooses one: `dridh jev setup`, /dridh-evaluator in the terminal panel, or Evaluator (Jev) → "
-                       "Change… in the desktop app. The free SystemOne model needs no key."}
+                "fix": "The person chooses one in OpenCode: /dridh-evaluator in the terminal panel, or Evaluator (Jev) → Change… in the "
+                       "desktop app. The free SystemOne model needs no key."}
     result = providers.probe(spec, timeout=10.0)
     providers.record_probe(info, spec, result)
     fix = None
     if not result["ok"]:
-        fix = ("The person saves the key with `dridh jev key " + spec.name + "` or Set key… in the panel, or chooses the free model."
+        fix = ("The person connects the key on OpenCode's own key screen (Integrations, \"Dridh: Jev evaluator\") or with Set key… in "
+               "the panel, or chooses the free model."
                if result.get("status") in ("KEY_MISSING", "KEY_REFUSED") else
                "Check the address and that the service is reachable, or choose another evaluator.")
     return {"ok": True, "passed": bool(result["ok"]), "status": result["status"], "provider": spec.name, "model": spec.model,

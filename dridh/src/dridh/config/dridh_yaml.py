@@ -108,7 +108,7 @@ class DeliveryConfig(BaseModel):
     poll_seconds: float = Field(default=30.0, gt=0, le=600)
     checks_timeout_seconds: float = Field(default=1800.0, gt=0, le=86400)
     max_ci_repairs: int = Field(default=2, ge=0, le=3)
-    # Merging the PRs is a further step a person starts with `dridh deliver merge` and a typed confirmation. Off by
+    # Merging the PRs is a further step a person chooses in /dridh-actions (or `deliver merge` on the command line). Off by
     # default. "merge" keeps stacked PRs clean; "squash" or "rebase" rewrite commits a later story's PR still contains.
     merge: bool = False
     merge_method: Literal["merge", "squash", "rebase"] = "merge"
@@ -512,6 +512,9 @@ class UserJevConfig(BaseModel):
 
     keys: dict[str, str] = Field(default_factory=dict)
     providers: list[JevProviderConfig] = Field(default_factory=list)
+    # Provider names whose saved key was handed over from OpenCode's own key screen (the "Dridh: Jev evaluator" integration).
+    # Disconnecting it there deletes that copy; a key the person saved themselves (dridh jev key) is never removed for them.
+    from_opencode: list[str] = Field(default_factory=list)
 
     @field_validator("keys")
     @classmethod
@@ -522,10 +525,18 @@ class UserJevConfig(BaseModel):
         return value
 
 
+class PersonConfig(BaseModel):
+    """Who the person is, remembered once so no decision asks for the name again."""
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=120)
+
+
 class UserConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     jev: UserJevConfig = Field(default_factory=UserJevConfig)
+    person: PersonConfig = Field(default_factory=PersonConfig)
 
 
 def user_config_path() -> Path:
@@ -551,7 +562,9 @@ def save_user_config(config: UserConfig) -> Path:
 
     path = user_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = {"jev": config.jev.model_dump(exclude_defaults=True)}
+    # Every section is written together: saving a key must never drop the remembered name (or the reverse).
+    data = {"jev": config.jev.model_dump(exclude_defaults=True), "person": config.person.model_dump(exclude_defaults=True)}
+    data = {name: value for name, value in data.items() if value}
     descriptor = os.open(path.with_suffix(".tmp"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(yaml.safe_dump(data, sort_keys=False, default_flow_style=False))

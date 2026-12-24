@@ -37,7 +37,6 @@ runs:
         cache: npm
         cache-dependency-path: |
           dridh/opencode/plugins/dridh-bridge/package-lock.json
-          dridh/opencode/plugins/dridh-bridge/gui/package-lock.json
 
     - name: Check the toolchain versions
       shell: bash

@@ -56,10 +56,22 @@ def _review(info: WorkspaceInfo, review_id: str | None) -> dict[str, Any] | None
             review = ReviewRepository(store.read(), info.workspace_id).get_review(review_id)
     except DridhError:
         return None
-    items = [{"item": c["item"], "checked": bool(c["checked"]), "checked_by": c["checked_by"]} for c in review["checklist"]]
+    from dridh.state.reviews import DRIDH_CHECKS
+
+    items = [{"item": c["item"], "checked": bool(c["checked"]), "checked_by": c["checked_by"]} for c in review["checklist"] if c["checked_by"] != DRIDH_CHECKS]
     return {"id": review_id, "status": review["status"], "revision_id": review["revision_id"], "items": items,
-            "ticked": sum(1 for c in items if c["checked"]), "total": len(items),
+            "ticked": sum(1 for c in items if c["checked"]), "total": len(items), "checked_by_dridh": len(review["checklist"]) - len(items),
             "approved_by": next((a["reviewer"] for a in review["approvals"] if a["decision"] == "APPROVED"), None)}
+
+
+def _alive(pid: Any) -> bool:
+    import os
+
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def _stage_documents(info: WorkspaceInfo, feature: dict[str, Any]) -> dict[str, Any]:
@@ -75,6 +87,7 @@ def _stage_documents(info: WorkspaceInfo, feature: dict[str, Any]) -> dict[str, 
             "label": "Use Cases", "session_id": ideator["session_id"], "status": ideator["status"],
             "document": (ideator.get("generated") or {}).get("path"), "sha256": (ideator.get("generated") or {}).get("sha256"),
             "review": _review(info, ideator.get("review_id")), "concerns": list((ideator.get("handoff") or {}).get("concerns") or []),
+            "removed": list((ideator.get("generated") or {}).get("removed") or []),
             "jev": ideator.get("jev_checkpoint"), "approve": ["ideator", "approve", ideator["session_id"]],
         }
     designer = _payload(DesignerService(info), feature.get("designer_session_id"))
@@ -85,17 +98,20 @@ def _stage_documents(info: WorkspaceInfo, feature: dict[str, Any]) -> dict[str, 
             "document": generated.get("path"), "sha256": generated.get("sha256"),
             "review": _review(info, designer.get("review_id")),
             "concerns": list((designer.get("handoff") or {}).get("concerns") or []) + list((designer.get("handoff") or {}).get("open_blockers") or []),
+            "conflicts": list((designer.get("handoff") or {}).get("conflicts") or []),
+            "checking": _alive(designer.get("checking")),
             "jev": designer.get("jev_checkpoint"), "approve": ["designer", "approve", designer["session_id"]],
         }
     planner = _payload(PlannerService(info), feature.get("planner_session_id"))
     if planner:
         generated = planner.get("generated") or {}
         stages["plan"] = {
-            "label": "Plan", "session_id": planner["session_id"], "status": planner["status"],
+            "label": "Plan", "session_id": planner["session_id"], "status": "APPROVED" if planner.get("approval") else planner["status"],
             "document": generated.get("central_plan"), "sha256": None,
             "review": _review(info, (planner.get("review") or {}).get("review_id")),
             "concerns": [*(planner.get("indexer") or {}).get("blockers", []), *(planner.get("testing") or {}).get("blockers", [])],
             "jev": planner.get("jev_checkpoint"), "approve": ["planner", "approve", planner["session_id"]],
+            "story_titles": [str(item.get("title") or "") for item in (planner.get("indexer") or {}).get("stories") or []],
             "stories": generated.get("story_count"), "test_phases": generated.get("test_phase_count"),
         }
     return stages
@@ -126,7 +142,11 @@ def _runs(info: WorkspaceInfo, feature_id: str) -> list[dict[str, Any]]:
         for run in runs[-3:]:
             lots = repo.lots(run["id"])
             lots_shown = [{"ordinal": lot["ordinal"], "kind": lot["kind"], "status": lot["status"], "story_ids": lot["story_ids"]} for lot in lots]
-            out.append({"id": run["id"], "status": run["status"], "pause_reason": run.get("pause_reason"), "lots": lots_shown,
+            planned = {story for lot in lots for story in lot["story_ids"]} | {a["story_id"] for a in repo.attempts(run["id"])}
+            passed = {a["story_id"] for a in repo.attempts(run["id"]) if a["status"] == "PASSED"}
+            total = store.read().execute("SELECT COUNT(*) FROM story WHERE workspace_id=?", (info.workspace_id,)).fetchone()[0]
+            out.append({"built": {"done": len(passed), "total": max(total, len(planned))}, "since": run.get("created_at"),
+                        "id": run["id"], "status": run["status"], "pause_reason": run.get("pause_reason"), "lots": lots_shown,
                         **run_view(run["status"], run.get("pause_reason"), lots_shown)})
     return out
 
@@ -187,7 +207,7 @@ def _human_action(feature: dict[str, Any], stages: dict[str, Any], runs: list[di
             return {"kind": "advance", "text": f"The {doc['label'].lower()} is approved. Move the feature on.", "stage_key": by_stage[stage]}
         left = review["total"] - review["ticked"]
         if left:
-            return {"kind": "checklist", "text": f"Tick {left} checklist item{'s' if left != 1 else ''}, then approve the {doc['label'].lower()}.",
+            return {"kind": "checklist", "text": f"Check the {doc['label'].lower()} and approve: {left} question{'s' if left != 1 else ''} for you.",
                     "stage_key": by_stage[stage]}
         return {"kind": "approve", "text": f"Approve the {doc['label'].lower()}.", "stage_key": by_stage[stage]}
     if stage == "EXECUTION":
@@ -200,10 +220,14 @@ def _human_action(feature: dict[str, Any], stages: dict[str, Any], runs: list[di
             if check["awaiting_approval"]:
                 count = len(check["awaiting_approval"])
                 return {"kind": "deviations", "ledger_ids": check["awaiting_approval"],
-                        "text": f"Approve or reject {count} deviation{'s' if count != 1 else ''} from the approved use cases: "
-                                f"dridh ledger approve {check['awaiting_approval'][0]} --reviewer <name>."}
+                        "text": f"Decide {count} deviation{'s' if count != 1 else ''} from the approved use cases: the form is in the chat."}
             if not check["ready"]:
                 return {"kind": "delivery_blocked", "text": check["blockers"][0]}
+            if runs[-1]["status"] == "COMPLETED":  # nothing is left to build: it is put together, then the feature moves on
+                program = _program(info, feature)
+                if program and not program["passed"]:
+                    return {"kind": "combine", "run_id": program["run_id"], "text": "Put the stories together and test them as one program."}
+                return {"kind": "advance", "text": "Every story is built and tested. Move the feature on.", "stage_key": "execution"}
         if active is None:
             return {"kind": "execute", "text": "Start the execution run."}
         waiting = next((lot for lot in active["lots"] if lot["status"] == "AWAITING_REVIEW"), None)
@@ -212,8 +236,20 @@ def _human_action(feature: dict[str, Any], stages: dict[str, Any], runs: list[di
                     "run_id": active["id"], "lot": waiting["ordinal"]}
         return {"kind": "wait", "text": "Execution is running."}
     if stage == "DELIVERY_REVIEW":
-        return {"kind": "complete", "text": "Complete the feature."}
+        program = _program(info, feature) if info is not None else None
+        there = not program or not program["passed"] or program["handed_over"]
+        return {"kind": "complete", "text": "Complete the feature." if there else "It is built and tested. Put the program in your folder."}
     return None
+
+
+def _program(info: WorkspaceInfo, feature: dict[str, Any]) -> dict[str, Any] | None:
+    """The finished program of the newest completed run: tested together, on which branch, and in the person's folder or not."""
+    from dridh.executor.combine import view
+
+    try:
+        return view(info, feature["id"])
+    except DridhError:
+        return None
 
 
 def _setup(info: WorkspaceInfo) -> dict[str, Any]:
@@ -310,16 +346,20 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_liv
     status_row = _guarded(lambda: status_view(info, mcp_live))
     # The plugin wrote this when an update replaced its own code under the running one: only /reload applies that.
     reload_needed = (info.root / "state" / "panel-reload-needed").is_file()
+    # Who is deciding, remembered once in the person's own settings (the panels show "Deciding as <name>").
+    from dridh.approvals import decisions
+
+    person = _guarded(lambda: {"name": decisions.remembered() or ""})
     if not features:
         setup = _setup(info)
         current = next((step for step in setup["steps"] if step["state"] == "current"), None)
         action = ({"kind": "index", "text": "Index the code: /dridh-index."} if current and current["id"] == "index"
                   else {"kind": "create", "text": "Select Dridh/Coordinator (Shift+Tab) and describe a feature."})
-        return {"workspace": str(info.project_root), "mode": info.mode, "feature": None, "features": [],
+        return _with_now(info, {"workspace": str(info.project_root), "mode": info.mode, "feature": None, "features": [],
                 "setup": setup, "human_action": action, "code_index": _code_index(info), "metrics": _metrics_summary(info), "models": _models_headline(info),
                 "repositories": _repositories_summary(info), "automation": _automation_summary(info), "jev": _jev_summary(info),
                 "health": health, "activity": activity(info), "discovery": None, "trigger": trigger(info, None, None, ready, why_not),
-                "research": research_summary(info), "status": status_row, "reload_needed": reload_needed}
+                "research": research_summary(info), "status": status_row, "reload_needed": reload_needed, "person": person})
     active = [f for f in features if f["stage"] != "COMPLETED"]
     chosen = next((f for f in features if f["slug"] == feature_ref), None) if feature_ref else (active or features)[-1]
     if chosen is None:
@@ -335,9 +375,9 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_liv
     timeline = [{"stage": s, "label": STAGE_LABELS.get(s, s),
                  "state": "done" if i < current or feature["stage"] == "COMPLETED" else "current" if i == current else "todo"}
                 for i, s in enumerate(STAGES) if not (s == "CODEBASE_INDEXING" and feature.get("mode") != "existing")]
-    return {
+    return _with_now(info, {
         "workspace": str(info.project_root), "mode": info.mode,
-        "feature": {"slug": feature["slug"], "name": feature["name"], "stage": feature["stage"], "stage_label": STAGE_LABELS.get(feature["stage"]),
+        "feature": {"id": feature["id"], "slug": feature["slug"], "name": feature["name"], "stage": feature["stage"], "stage_label": STAGE_LABELS.get(feature["stage"]),
                     "status": feature["status"], "blocked_reason": feature.get("blocked_reason"), "blockers": status.get("blockers") or []},
         "features": [{"slug": f["slug"], "stage": f["stage"]} for f in features],
         "timeline": timeline, "documents": stages, "runs": runs,
@@ -359,7 +399,15 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_liv
         "engineering": _guarded(lambda: _engineering_summary(info)),
         "status": status_row,
         "reload_needed": reload_needed,
-    }
+        "person": person,
+    })
+
+
+def _with_now(info: WorkspaceInfo, state: dict[str, Any]) -> dict[str, Any]:
+    """The state with its one line (``now``), made here once so that no two panels ever say different things."""
+    from dridh.ui.now import now
+
+    return {**state, "now": _guarded(lambda: now(info.root, state))}
 
 
 def _guarded(work: Any) -> Any:
@@ -542,8 +590,16 @@ def document_view(info: WorkspaceInfo, stage_key: str, feature_ref: str | None =
             "concerns": doc.get("concerns") or [], "jev": doc.get("jev"), "review": doc.get("review"), "approve": doc["approve"]}
 
 
+def why_failed(evidence: dict[str, Any]) -> list[str]:
+    """Why an attempt failed, whatever kind of failure it was: a card must never say only "failed"."""
+    agent = evidence.get("agent_error") or {}
+    return [str(item) for key in ("findings", "worktree_error", "environment_error", "contract") for item in evidence.get(key) or []] + \
+        [str(value) for value in (evidence.get("blocked"), agent.get("message"), evidence.get("crash"), evidence.get("interrupted")) if value]
+
+
 def lot_view(info: WorkspaceInfo, run_id: str, ordinal: int) -> dict[str, Any]:
     """A checkpoint lot: each story's latest attempt, its evidence and its diff."""
+    from dridh.executor.story_runner import describe_tests
     from dridh.state.runs import RunRepository
 
     with StateStore(info.state_db, info.workspace_id) as store:
@@ -583,11 +639,13 @@ def lot_view(info: WorkspaceInfo, run_id: str, ordinal: int) -> dict[str, Any]:
             tests = evidence.get("tests") or {}
             planned = next((item for item in planned_stories if item["story_id"] == story_id), None) if planned_stories else None
             stories.append({
-                "story_id": story_id, "repository": repository, "attempts": len(attempts), "status": (last or {}).get("status"), "kind": (last or {}).get("kind"),
+                "story_id": story_id, "title": (planned or {}).get("title"), "repository": repository, "attempts": len(attempts), "status": (last or {}).get("status"), "kind": (last or {}).get("kind"),
                 "commit": commit, "summary": evidence.get("summary"), "changed_files": evidence.get("changed_files") or [],
                 "tests": {"command": tests.get("command"), "exit_code": tests.get("exit_code"),
                           "tail": str(tests.get("output") or tests.get("stdout") or "")[-1500:]},
-                "new_mocks": evidence.get("new_mocks") or [], "findings": evidence.get("findings") or [],
+                "new_mocks": evidence.get("new_mocks") or [], "findings": why_failed(evidence) if (last or {}).get("status") == "FAILED" else [],
+                "said": describe_tests(tests) if tests else "", "warnings": evidence.get("warnings") or [],
+                "deferred": evidence.get("deferred_to_other_stories") or [], "merge_resolved": evidence.get("merge_resolved") or [],
                 "jev": evidence.get("jev"), "diff": diff,
                 "engineering": _engineering_card(evidence.get("engineering") or {}, accepted),
                 "reuse": (planned or {}).get("reuse"),
@@ -646,13 +704,13 @@ WORKSPACE_ACTIONS = {"too_old": ("Rebuild the workspace", ["workspace", "recreat
                      # No button: updating Dridh is not something a panel runs (it replaces the program that runs the panel), so
                      # the reason says how, in words that fit every way Dridh is installed.
                      "too_new": None}
-UPDATE_STEPS = ("Update Dridh in a terminal with `dridh update` (or reinstall it the way you installed it), then reopen OpenCode. "
+UPDATE_STEPS = ("Update Dridh: “Update Dridh now” in /dridh-actions (or reinstall it the way you installed it), then reopen OpenCode. "
                 "This workspace is not changed in the meantime.")
 
 
 def workspace_problem_view(project_root: Any, error: Any = None) -> dict[str, Any]:
     """What a panel shows when the workspace cannot be opened: the verdict of ``dridh workspace diagnose`` as the Workspace item,
-    with the command that fixes it (run with your typed confirmation). Reads only."""
+    with the command that fixes it (run with your confirmation). Reads only."""
     from pathlib import Path
 
     from dridh.workspace import repair

@@ -30,7 +30,7 @@ from dridh.workspace.paths import validate_workspace_root
 # The newest OpenCode version this Dridh release was verified on, recorded in the automation qualification fingerprint.
 # CI itself always tests the newest release (.github/scripts/opencode-cli resolves it when a job runs); move this when a
 # release is cut. tests/integration/test_automation_runtime.py keeps it at or above the supported minimum.
-PINNED_OPENCODE_VERSION = "2.4.4"
+PINNED_OPENCODE_VERSION = "2.6.7"  # what CI ran when this was last moved (OpenCode 2.6 or later is supported)
 
 _SESSION_ID = re.compile(r"^ses_[A-Za-z0-9_-]{8,}$")
 _QUOTA_MARKERS = (
@@ -333,6 +333,7 @@ class OpenCodeRunner:
         child = dict(self.env)
         child.setdefault("CI", "1")
         child.setdefault("NO_COLOR", "1")
+        child["DRIDH_WORKER"] = "1"  # the plugin in it has no person to ask: no secret, no forms, no status files
         if self.config_dir is not None:
             child["OPENCODE_CONFIG_DIR"] = str(self.config_dir)
         # OpenCode takes its working directory from $PWD, not from the process's real working directory. An inherited

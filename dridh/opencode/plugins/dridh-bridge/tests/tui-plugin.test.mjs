@@ -185,3 +185,52 @@ test("every view a key, command or shortcut can open has a render case inside a 
   }
   for (const name of views) assert.ok(new RegExp(`panelView\\(\\)\\.name === "${name}"`).test(source), `${name} has a case in the in-session panel`)
 })
+
+test("a decision that is a form in the chat says so before asking anything (no name or reason dialog in front of it)", () => {
+  // The terminal smoke pressed a decision key and the name dialog hid the "form in your chat" notice: every handler whose
+  // action has a chat form checks the route first.
+  const handlers = [
+    ["const decideNow", /inChat\(.*\["research", verb\]\)/],
+    ["async function approveDocument", /inChat\(.*doc\.approve/],
+    ["async function researchBudget", /inChat\(.*\["research", "budget"\]\)/],
+    ["async function researchContinue", /inChat\(.*\["research", "continue"\]\)/],
+    ['if (verb === "confirm")', /inChat\(.*\["research", "confirm"\]\)/],
+    ["async function lotVerdict", /inChat\(.*\["execute", "review"\]\)/],
+    ['if (a.kind === "execute")', /inChat\(.*\["execute", "start"\]\)/],
+    ['if (a.kind === "complete")', /inChat\(.*\["feature", "complete"\]\)/],
+    ['if (verb === "accept")', /inChat\(.*\["research", "accept"\]\)/],
+    ['if (a.kind === "deviations")', /inChat\(.*\["ledger", "approve"\]\)/],
+    ['const acceptFinding = async', /inChat\(.*\["quality", "accept"\]\)/],
+  ]
+  for (const [start, route] of handlers) {
+    const at = source.indexOf(start)
+    assert.ok(at >= 0, `handler not found: ${start}`)
+    const body = source.slice(at, at + 2500)
+    const routed = body.search(route)
+    assert.ok(routed >= 0, `${start}: no chat-route check`)
+    for (const ask of ["await reviewer()", "dialogs.prompt(", "onTerminal("]) {
+      const asked = body.indexOf(ask)
+      if (asked >= 0) assert.ok(routed < asked, `${start}: ${ask} comes before the chat-route check`)
+    }
+  }
+})
+
+test("every shell hand-off left in the terminal panel is a command OpenCode answers itself, so none suspends OpenCode", async () => {
+  const { inOpenCodeRoute } = await import("../dist/in-opencode.js")
+  const source = readFileSync(new URL("../tui/index.tsx", import.meta.url), "utf8")
+  const calls = [...source.matchAll(/onTerminal\([^;]*?\[\s*"([a-z-]+)",\s*"([a-z-]+)"/gs)].map((m) => [m[1], m[2]])
+  assert.ok(calls.length >= 10, `found ${calls.length} hand-offs`)
+  for (const args of calls) assert.ok(inOpenCodeRoute(args), `${args.join(" ")} would open a shell`)
+})
+
+test("a run driven in the background, from the panel or a chat form, is told which OpenCode to drive its agents with", () => {
+  const panel = readFileSync(new URL("../tui/index.tsx", import.meta.url), "utf8")
+  assert.match(panel, /dridhJson\(\["execute", "resume", run\.id, "--background"\], root\(\), 60_000, opencodeEnv\(\)\)/)
+  const server = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8")
+  assert.match(server, /env: \{ DRIDH_AGENT_SESSION: "1", \.\.\.serverOpencode\(\) \}/)  // the bridge, and the action runner it starts
+})
+
+test("a form Dridh posts shows in an open terminal: its event names no location, so the terminal is asked to read the forms", () => {
+  assert.match(source, /ctx\.data\.session\.form\.sync\(sessionID\)[\s\S]{0,200}ctx\.data\.on\("form\.created"[\s\S]{0,200}showForms\(event\.data\.form\.sessionID\)/)
+  assert.match(source, /lastKey \+ FORM_QUIET_MS - Date\.now\(\)/)  // never in the middle of typing: Enter would answer it
+})

@@ -1,9 +1,8 @@
-"""The words of the research confirmations, as the desktop panels show them: read from the real command through the pty helper
-the panels use (it relays what Dridh asks for before a typed confirmation)."""
+"""The words of the research confirmations, as a person reads them: the real command runs in a real pty and its
+summary is read before it asks its one question (the panels show the same text)."""
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -15,7 +14,6 @@ from dridh.research import sessions
 from dridh.state.store import StateStore
 from dridh.workspace.layout import init_workspace
 
-HELPER = Path(__file__).resolve().parents[2] / "opencode" / "plugins" / "dridh-bridge" / "gui" / "src" / "confirm.py"
 DRIDH = str(Path(sys.executable).with_name("dridh"))
 
 
@@ -35,16 +33,42 @@ def project(tmp_path: Path) -> Path:
 
 
 def asked(project: Path, *args: str) -> str:
-    """What the command asks the person, before the typed phrase."""
+    """What the command says before its one question, read from a real pty (then it is left unanswered: nothing is
+    recorded). Box-drawing borders and colour codes are stripped, as the panels show plain text."""
+    import pty
+    import re
+    import select
+    import time
+
     env = {k: v for k, v in os.environ.items() if k != "DRIDH_AGENT_SESSION"}
-    process = subprocess.Popen([sys.executable, "-I", "-c", HELPER.read_text(encoding="utf-8"), json.dumps([DRIDH, *args, "--json", "--project", str(project)])],
-                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
-    line = process.stdout.readline()
-    process.stdin.close()  # no answer: the command stops, nothing is recorded
-    process.communicate(timeout=60)
-    event = json.loads(line)
-    assert event["event"] == "prompt", event
-    return event["summary"]
+    argv = [DRIDH, *args, "--json", "--project", str(project)]
+    pid, descriptor = pty.fork()
+    if pid == 0:
+        os.execvpe(argv[0], argv, env)
+    seen = b""
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([descriptor], [], [], 0.2)
+        if not ready:
+            continue
+        try:
+            chunk = os.read(descriptor, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        seen += chunk
+        if re.search(rb"\[(y/N|N/y)\]", seen):
+            break
+    try:
+        os.close(descriptor)
+    except OSError:
+        pass
+    os.waitpid(pid, 0)
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", seen.decode("utf-8", "replace"))
+    lines = [re.sub(r"^[│┃┌┐└┘├┤┬┴┼─━╭╮╰╯>\s]+", "", line).rstrip() for line in text.splitlines()]
+    joined = "\n".join(line for line in lines if line and not line.startswith("$ "))
+    return re.split(r"Proceed\? \[(?:y/N|N/y)\]", joined)[0].strip()  # the summary, before the one question
 
 
 def test_raise_budget_names_the_real_limit_and_says_continue(project: Path) -> None:

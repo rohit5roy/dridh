@@ -50,6 +50,29 @@ def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_F
     return DridhError(code, message, details=details)
 
 
+def summary_text(definition: dict[str, Any]) -> str:
+    """What the person confirms, one line each and never cut: the options; each criterion with its direction, unit
+    and weight; each assumption with its value and unit. Never raw Python lists."""
+    options = definition.get("options") or []
+    criteria = definition.get("criteria") or []
+    weights = definition.get("weights") or {}
+    assumptions = definition.get("assumptions") or []
+    lines = ["Options: " + ", ".join(str(option.get("label") or option.get("id")) for option in options)]
+    lines.append(f"Criteria ({len(criteria)}):")
+    for criterion in criteria:
+        weight = weights.get(criterion.get("id"), criterion.get("weight"))
+        unit = f", in {criterion['unit']}" if criterion.get("unit") else ""
+        lines.append(f"- {criterion.get('id')}: weight {weight}, {criterion.get('direction') or 'no'} is better{unit}. "
+                     f"{criterion.get('definition') or ''}".rstrip())
+    if assumptions:
+        lines.append(f"Assumptions ({len(assumptions)}):")
+        for assumption in assumptions:
+            value, unit = assumption.get("value"), assumption.get("unit")
+            shown = f" = {value}{(' ' + str(unit)) if unit else ''}" if value is not None else ""
+            lines.append(f"- {assumption.get('id')}: {assumption.get('rationale')}{shown}")
+    return "\n".join(lines)
+
+
 def comparison_hash(comparison: dict[str, Any]) -> str:
     return hashlib.sha256(canonical_json(comparison).encode()).hexdigest()
 
@@ -74,24 +97,17 @@ def _check_definition(definition: dict[str, Any], *, require_build: bool = True)
         raise _error("Building in house is one of the options (kind: build).")
     if not isinstance(criteria, list) or not criteria or len({c.get("id") for c in criteria}) != len(criteria):
         raise _error("A comparison has criteria, each with its own id.")
+    problems: list[DridhError] = []  # every criterion is checked before refusing: one round trip, not one per mistake
     for criterion in criteria:
-        if criterion.get("direction") not in ("higher", "lower"):
-            raise _error("Each criterion says whether higher or lower is better.", str(criterion.get("id")))
-        if criterion.get("kind") not in ("numeric", "categorical"):
-            raise _error("Each criterion is numeric or categorical.", str(criterion.get("id")))
-        if not str(criterion.get("definition", "")).strip() or not str(criterion.get("evidence", "")).strip():
-            raise _error("Each criterion has a definition and says what counts as evidence for it.", str(criterion.get("id")))
-        if criterion["kind"] == "numeric":
-            parse_unit(str(criterion.get("unit", "")))
-            bounds = criterion.get("bounds")
-            if bounds is not None:
-                low, high = parse_value(bounds)
-                if low == high:
-                    raise _error("Fixed bounds must differ.", str(criterion["id"]))
-        else:
-            mapping = criterion.get("mapping")
-            if not isinstance(mapping, dict) or not mapping or not all(0 <= Decimal(str(v)) <= 1 for v in mapping.values()):
-                raise _error("A categorical criterion maps each answer to a score from 0 to 1.", str(criterion["id"]))
+        try:
+            _check_criterion(criterion)
+        except DridhError as problem:
+            problems.append(problem)
+    if len(problems) == 1:
+        raise problems[0]
+    if problems:
+        raise _error(f"The comparison has {len(problems)} criteria to correct.",
+                     *(f"{problem.message} ({'; '.join(problem.details)})" for problem in problems))
     if not isinstance(weights, dict) or set(weights) != {c["id"] for c in criteria}:
         raise _error("Every criterion has exactly one weight.")
     if sum(Decimal(str(w)) for w in weights.values()) != 100 or any(Decimal(str(w)) < 0 for w in weights.values()):
@@ -105,6 +121,29 @@ def _check_definition(definition: dict[str, Any], *, require_build: bool = True)
             "assumptions": list(definition.get("assumptions") or [])}
 
 
+def _check_criterion(criterion: dict[str, Any]) -> None:
+    if criterion.get("direction") not in ("higher", "lower"):
+        raise _error("Each criterion says whether higher or lower is better.", str(criterion.get("id")))
+    if criterion.get("kind") not in ("numeric", "categorical"):
+        raise _error("Each criterion is numeric or categorical.", str(criterion.get("id")))
+    if not str(criterion.get("definition", "")).strip() or not str(criterion.get("evidence", "")).strip():
+        raise _error("Each criterion has a definition and says what counts as evidence for it.", str(criterion.get("id")))
+    if criterion["kind"] == "numeric":
+        try:
+            parse_unit(str(criterion.get("unit", "")))
+        except DridhError as wrong:
+            raise _error(wrong.message, str(criterion.get("id")), *wrong.details, "for example percent, INR/month or USD") from None
+        bounds = criterion.get("bounds")
+        if bounds is not None:
+            low, high = parse_value(bounds)
+            if low == high:
+                raise _error("Fixed bounds must differ.", str(criterion["id"]))
+    else:
+        mapping = criterion.get("mapping")
+        if not isinstance(mapping, dict) or not mapping or not all(0 <= Decimal(str(v)) <= 1 for v in mapping.values()):
+            raise _error("A categorical criterion maps each answer to a score from 0 to 1.", str(criterion["id"]))
+
+
 def define(connection: sqlite3.Connection, session_id: str, definition: dict[str, Any], actor: str) -> dict[str, Any]:
     """`research.comparison.define`: a new plan revision carrying the proposed comparison; it needs confirming."""
     mode = sessions.get(connection, session_id)["mode"]
@@ -116,7 +155,7 @@ def define(connection: sqlite3.Connection, session_id: str, definition: dict[str
     recorded = sessions.record_plan(connection, session_id, {**base, "comparison": comparison}, actor)
     digest = comparison_hash(comparison)
     return {**recorded, "comparison_sha256": digest, "confirmed": False,
-            "next": f"The person confirms it with `dridh research confirm {session_id}` before anything is scored."}
+            "next": "The person confirms it on the form in their chat before anything is scored (it appears by itself; /dridh-decisions lists what waits)."}
 
 
 def current(connection: sqlite3.Connection, session_id: str) -> tuple[dict[str, Any], int, str]:
@@ -142,7 +181,7 @@ def confirmation_text(session_id: str, revision: int, digest: str) -> str:
 
 def confirm(connection: sqlite3.Connection, session_id: str, *, expected_revision: int, expected_sha256: str,
             reviewer: str) -> dict[str, Any]:
-    """Human-only (the CLI takes the typed confirmation): record the person's confirmation of this exact comparison."""
+    """Human-only (the CLI takes the confirmation): record the person's confirmation of this exact comparison."""
     from dridh.approvals.human_approval import check_reviewer, refuse_agent_session
 
     refuse_agent_session()
@@ -155,6 +194,31 @@ def confirm(connection: sqlite3.Connection, session_id: str, *, expected_revisio
     append_ledger(connection, "RESEARCH_COMPARISON_CONFIRMED", f"human:{name}",
                   {"session_id": session_id, "plan_revision": revision, "comparison_sha256": digest})
     return confirmation(connection, session_id) or {}
+
+
+def change_asked(connection: sqlite3.Connection, session_id: str, revision: int) -> bool:
+    """Whether the person asked for this comparison to be changed (it then waits for the Researcher, not for them)."""
+    return connection.execute("SELECT 1 FROM ledger WHERE event_type='RESEARCH_COMPARISON_CHANGE_ASKED' AND "
+                              "json_extract(payload, '$.session_id')=? AND json_extract(payload, '$.plan_revision')=? LIMIT 1",
+                              (session_id, revision)).fetchone() is not None
+
+
+def ask_for_change(connection: sqlite3.Connection, session_id: str, *, expected_revision: int, reviewer: str, note: str) -> dict[str, Any]:
+    """Human-only: the person wants other options, criteria or weights. The Researcher reads the note and proposes again."""
+    from dridh.approvals.human_approval import check_reviewer, refuse_agent_session
+    from dridh.research import brief
+
+    refuse_agent_session()
+    if not note.strip():
+        raise _error("Say what should change in the comparison.")
+    _, revision, digest = current(connection, session_id)
+    if revision != expected_revision:
+        raise _error("The comparison changed since it was shown; nothing was recorded.", code=ErrorCode.APPROVAL_REQUIRED)
+    name = check_reviewer(reviewer)
+    asked = brief.decide(connection, session_id, "CHANGES_ASKED", actor=f"human:{name}", source="CHAT", note=f"The comparison: {note.strip()}")
+    append_ledger(connection, "RESEARCH_COMPARISON_CHANGE_ASKED", f"human:{name}",
+                  {"session_id": session_id, "plan_revision": revision, "comparison_sha256": digest, "note": note.strip()[:2000]})
+    return {"changes_asked": True, "note": note.strip(), "brief": asked}
 
 
 # --------------------------------------------------------------------------------------------------- the map

@@ -1,4 +1,4 @@
-"""Which desktop plugin `dridh install` wires into the package: the folder for OpenCode 2.6+, the bundle before it."""
+"""OpenCode 2.6 or later: `dridh install` wires the native panel in, refuses an older OpenCode, and says what to do."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from dridh.common.errors import DridhError
 from dridh.install import installer
 
 
@@ -17,36 +18,37 @@ def _fake_opencode(tmp_path: Path, version: str) -> Path:
     return script
 
 
-@pytest.mark.parametrize(
-    ("version", "expected"),
-    [("2.6.3", installer.RUNE_EXPORT), ("2.7.0", installer.RUNE_EXPORT), ("2.5.1", installer.ELECTRON_EXPORT), ("2.2.5", installer.ELECTRON_EXPORT)],
-)
-def test_the_installed_opencode_decides(tmp_path, monkeypatch, version, expected):
+@pytest.mark.parametrize("version", ["2.6.0", "2.6.4", "2.7.0"])
+def test_the_native_panel_is_always_the_desktop_export(tmp_path, monkeypatch, version) -> None:
     _fake_opencode(tmp_path, version)
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
-    monkeypatch.delenv("DRIDH_DESKTOP_PLUGIN", raising=False)
-    assert installer.desktop_export() == expected
-
-
-def test_without_opencode_the_newest_layout_is_used(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.delenv("DRIDH_DESKTOP_PLUGIN", raising=False)
     assert installer.desktop_export() == installer.RUNE_EXPORT
 
 
-def test_an_explicit_choice_wins(tmp_path, monkeypatch):
-    _fake_opencode(tmp_path, "2.6.3")
+def test_without_opencode_the_native_layout_is_used(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert installer.desktop_export() == installer.RUNE_EXPORT
+
+
+@pytest.mark.parametrize("version", ["2.5.1", "2.2.5"])
+def test_installing_on_an_older_opencode_is_refused_with_what_to_do(tmp_path, monkeypatch, version) -> None:
+    _fake_opencode(tmp_path, version)
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
-    monkeypatch.setenv("DRIDH_DESKTOP_PLUGIN", "electron")
-    assert installer.desktop_export() == installer.ELECTRON_EXPORT
+    source = tmp_path / "plugin"  # never the packaged folder: a wheel built after the tests would ship this empty plugin
+    (source / "dist").mkdir(parents=True)
+    (source / "dist" / "index.js").write_text("export default {}\n")
+    (source / "package.json").write_text(json.dumps({"name": "@dridh/opencode", "exports": {".": "./dist/index.js"}}))
+    with pytest.raises(DridhError) as raised:
+        installer.plan_install(installer.resolve_layout(tmp_path / "cfg"), plugin_source=source, agent_source=source)
+    assert "Update OpenCode to 2.6 or later" in (raised.value.recovery or "")
 
 
-def test_the_packaged_export_and_files_follow_the_choice(tmp_path, monkeypatch):
+def test_the_packaged_export_and_files_are_the_native_ones(tmp_path) -> None:
     source = Path(installer.__file__).resolve().parents[1] / "assets" / "plugin" / "dridh-bridge"
     if not (source / "dist" / "index.js").is_file():
         pytest.skip("Category B (local-only): needs the built assets (uv run python scripts/build_assets.py)")
-    monkeypatch.setenv("DRIDH_DESKTOP_PLUGIN", "rune")
     files = installer._plugin_files(source)
     assert json.loads(files["package.json"])["exports"]["./gui-experimental"] == "./rune/plugin.toml"
-    assert {"rune/plugin.toml", "rune/init.js", "rune/helper.js"} <= set(files)
+    assert {"rune/plugin.toml", "rune/init.js", "rune/model.js"} <= set(files)
     assert "rune/dridh-bin.json" not in files  # written per machine by the installer
+    assert not any(name.startswith("gui/") for name in files)

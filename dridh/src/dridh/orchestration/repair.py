@@ -20,6 +20,7 @@ propagate unchanged.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -74,7 +75,15 @@ def _clip(text: object, limit: int = _FEEDBACK_CHARS) -> str:
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
 
 
-def _feedback(problem: str, details: tuple[str, ...], repair_number: int, max_repairs: int) -> str:
+def _merged(previous: Any, reply: Any) -> Any:
+    """The previous reply with the corrected keys in place; an object inside it (the sections) is merged the same way."""
+    if not isinstance(previous, dict) or not isinstance(reply, dict):
+        return reply
+    merged = {**previous, **{key: _merged(previous.get(key), value) for key, value in reply.items()}}
+    return {key: value for key, value in merged.items() if not (key in reply and reply[key] is None)}
+
+
+def _feedback(problem: str, details: tuple[str, ...], repair_number: int, max_repairs: int, *, partial: bool = False) -> str:
     lines = [
         "Your previous reply was rejected by Dridh's deterministic validation.",
         f"Problem: {_clip(problem)}",
@@ -82,6 +91,12 @@ def _feedback(problem: str, details: tuple[str, ...], repair_number: int, max_re
     shown = [_clip(item, 300) for item in details[:_DETAIL_ITEMS]]
     if shown:
         lines.append("Details: " + "; ".join(shown))
+    if partial:  # a long document is not written again for one bad line in it
+        lines.append(
+            "Return one JSON object only (no commentary, no code fence) with just the top-level keys you correct, each one complete; of "
+            "an object such as sections, just the entries you correct. Dridh keeps everything you leave out exactly as you sent it; null removes an entry. "
+            f"Repair attempt {repair_number} of {max_repairs}.")
+        return "\n".join(lines)
     lines.append(
         "Return the complete corrected JSON object only (no commentary, no code fence, not a diff). "
         "Keep everything that was already valid and change only what the problem requires. "
@@ -90,10 +105,9 @@ def _feedback(problem: str, details: tuple[str, ...], repair_number: int, max_re
     return "\n".join(lines)
 
 
-def _judge(text: str, validate: Callable[[dict[str, Any]], Any] | None) -> tuple[Any, str | None, tuple[str, ...]]:
+def _judge(parsed: Any, validate: Callable[[dict[str, Any]], Any] | None) -> tuple[Any, str | None, tuple[str, ...]]:
     """Return (value, problem, details); ``problem`` is None when the reply is acceptable."""
 
-    parsed = extract_json_object(text)
     if not isinstance(parsed, dict):
         return None, "The reply was not a single valid JSON object.", ()
     if validate is None:
@@ -126,6 +140,7 @@ def call_with_repair(
     failed: list[RepairAttempt] = []
     feedback: str | None = None
     session_id: str | None = None
+    previous: Any = None  # the last reply that was an object: a continued session may correct only parts of it
     for number in range(1, max_repairs + 2):
         continued = feedback is not None and bool(session_id)
         if feedback is None:
@@ -140,14 +155,18 @@ def call_with_repair(
             # Only a failed *resume* is recoverable here: retry once in a fresh session with the full prompt.
             if not continued or exc.code is not AgentErrorCode.SESSION_RESUME_FAILED:
                 raise
-            continued = False
-            result = run(f"{prompt}\n\n{feedback}")
+            continued, previous = False, None
+            result = run(f"{prompt}\n\n{_feedback(failed[-1].problem, failed[-1].details, number - 1, max_repairs)}")
         session_id = getattr(result, "session_id", None) or None
-        value, problem, details = _judge(result.text, validate)
+        reply = extract_json_object(result.text)
+        parsed = _merged(previous, reply) if continued and isinstance(reply, dict) else reply
+        original = copy.deepcopy(parsed) if isinstance(parsed, dict) else None  # a validator may normalise it in place
+        value, problem, details = _judge(parsed, validate)
         if problem is None:
             return RepairOutcome(value, tuple(failed))
         failed.append(RepairAttempt(number, problem, tuple(str(item) for item in details), continued))
-        feedback = _feedback(problem, tuple(str(item) for item in details), number, max_repairs)
+        previous = original if session_id else None
+        feedback = _feedback(problem, tuple(str(item) for item in details), number, max_repairs, partial=previous is not None)
 
     last = failed[-1]
     raise DridhError(

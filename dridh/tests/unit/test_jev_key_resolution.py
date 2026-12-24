@@ -133,7 +133,7 @@ def test_a_model_that_needs_a_key_is_missing_without_calling_the_service(info, s
     monkeypatch.setenv("DRIDH_JEV_MODEL", "jev-1.13")
     result = providers.probe(builtin())
     assert not result["ok"] and result["status"] == "KEY_MISSING" and stub.requests == []
-    assert "dridh jev key opencode" in result["detail"]
+    assert "key screen" in result["detail"]
 
 
 def test_the_saved_key_beats_a_stray_environment_key(info, stub: SystemOne, monkeypatch) -> None:
@@ -149,7 +149,7 @@ def test_a_stray_environment_key_is_refused_with_a_message_that_names_it(info, s
     result = providers.probe(builtin())
     assert not result["ok"] and result["status"] == "KEY_REFUSED"
     assert "OPENCODE_API_KEY" in result["detail"] and "free model needs no key" in result["detail"]
-    assert "dridh jev key opencode" in result["detail"] and STRAY not in json.dumps(result)
+    assert "key screen" in result["detail"] and STRAY not in json.dumps(result)
 
 
 def test_a_provider_with_a_key_env_still_uses_the_key_saved_for_it(info, stub: SystemOne, monkeypatch) -> None:

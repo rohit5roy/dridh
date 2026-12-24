@@ -203,8 +203,10 @@ OPERATIONS: dict[str, dict[str, Any]] = {
          "tier": {"enum": ["owner", "standard", "third_party", "community", "code", "person"]}},
         ["session_id", "evidence_id", "tier"], {"session_id": "RS-001", "evidence_id": "EV-012", "tier": "owner"}),
     "research.report.context": _op(
-        "The report agent's input: the dossier at its latest revision, the parts its kind needs, and the rules.",
-        {"session_id": SESSION}, ["session_id"], {"session_id": "RS-001"}),
+        "The report agent's input. Without a page: the dossier's table of contents, the parts its kind needs and the rules. "
+        "With page N (1 to pages): that page of the dossier at its latest revision. Read every page before writing.",
+        {"session_id": SESSION, "page": {"type": "integer", "minimum": 1, "description": "A page of the dossier, from the table of contents."}},
+        ["session_id"], {"session_id": "RS-001", "page": 1}),
     "research.report.write": _op(
         "The report agent's synthesis; Dridh checks it against the dossier revision and composes the report.",
         {"session_id": SESSION, "synthesis": {"type": "object",
@@ -372,13 +374,14 @@ OPERATIONS: dict[str, dict[str, Any]] = {
                                               "conclusions": ["…"]}}),
     "research.review.respond": _op(
         "Answer Jev's advisory concerns: ADDRESSED or DISAGREE, with a note.",
-        {"session_id": SESSION, "review_id": {"type": "string"},
-         "responses": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["concern", "response", "note"],
-                                                                 "properties": {"concern": {"type": "string"},
+        {"session_id": SESSION, "review_id": {"type": ["integer", "string"]},
+         "responses": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["key", "response", "note"],
+                                                                 "properties": {"key": {"type": "string", "description":
+                                                                                        "The concern's key, exactly as the review lists it (F-001.support)."},
                                                                                 "response": {"enum": ["ADDRESSED", "DISAGREE"]},
                                                                                 "note": TEXT}}}},
         ["session_id", "responses"],
-        {"session_id": "RS-001", "responses": [{"concern": "C-1", "response": "ADDRESSED", "note": "Re-captured the page."}]}),
+        {"session_id": "RS-001", "responses": [{"key": "F-001.support", "response": "ADDRESSED", "note": "Re-captured the page."}]}),
 }
 
 DRY_RUN_OPERATIONS = frozenset(op for op, spec in OPERATIONS.items() if spec["dry_run"])

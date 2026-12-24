@@ -227,7 +227,7 @@ def test_ledger_approve_on_terminal_is_attributed_bound_and_audited(workspace: P
     ledger = write_fixture(tmp_path, "LEDGER.md")
     returncode, stdout, stderr = run_cli_on_tty(
         "ledger", "approve", "LDG-01", "--reviewer", "Rohit Roy", "--ledger-file", str(ledger), "--project", str(workspace),
-        typed="APPROVE LDG-01\n",
+        typed="y\n",
     )
     assert returncode == 0, stderr
     decision = json.loads(stdout)
@@ -254,7 +254,7 @@ def test_reject_on_terminal_blocks_the_deviation(workspace: Path, tmp_path: Path
     ledger = write_fixture(tmp_path, "LEDGER.md")
     returncode, _, stderr = run_cli_on_tty(
         "ledger", "reject", "LDG-01", "--reviewer", "Rohit Roy", "--reason", "needs evidence", "--ledger-file", str(ledger), "--project", str(workspace),
-        typed="REJECT LDG-01\n",
+        typed="y\n",
     )
     assert returncode == 0, stderr
     validated = run_cli("validate", "ledger", str(ledger), "--project", str(workspace), "--json", cwd=tmp_path)
@@ -266,7 +266,7 @@ def test_editing_an_approved_entry_makes_it_stale_on_the_cli(workspace: Path, tm
     ledger = write_fixture(tmp_path, "LEDGER.md")
     returncode, _, stderr = run_cli_on_tty(
         "ledger", "approve", "LDG-01", "--reviewer", "Rohit Roy", "--ledger-file", str(ledger), "--project", str(workspace),
-        typed="APPROVE LDG-01\n",
+        typed="y\n",
     )
     assert returncode == 0, stderr
     ledger.write_text(LEDGER_TEXT.replace("Review workflow is deferred", "Review workflow is deferred for now"), encoding="utf-8")

@@ -17,7 +17,7 @@ from tests.integration.test_cli import SOURCE_ROOT, run_module
 SECRET = "sk-or-v1-" + "d" * 40
 
 
-def _fake_opencode(tmp_path: Path, version: str = "opencode v2.2.5", code: int = 0) -> Path:
+def _fake_opencode(tmp_path: Path, version: str = "opencode v2.6.4", code: int = 0) -> Path:
     script = tmp_path / "fake-opencode"
     script.write_text(f"#!/bin/sh\necho '{version}'\nexit {code}\n")
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -67,19 +67,19 @@ def test_healthy_install_passes_and_warnings_do_not_fail_the_exit_code(tmp_path)
 @pytest.mark.parametrize(("version", "code"), [("opencode v1.9.0", 0), ("opencode v2.2.5", 1), ("", 0), ("opencode v3.0.0", 0)])
 def test_opencode_must_be_v2_and_runnable(tmp_path, version, code):
     check = diagnostics.check_opencode({"DRIDH_OPENCODE_BIN": str(_fake_opencode(tmp_path, version, code))}, diagnostics._run)
-    assert check.status == "FAIL" and "OpenCode V2" in (check.detail + check.remedy)
+    assert check.status == "FAIL" and "OpenCode" in (check.detail + check.remedy)
 
 
-@pytest.mark.parametrize("version", ["opencode v2.2.5", "opencode v2.2.6", "opencode v2.3.0", "opencode v2.10.1"])
-def test_opencode_2_2_5_or_any_later_v2_release_passes(tmp_path, version):
+@pytest.mark.parametrize("version", ["opencode v2.6.0", "opencode v2.6.4", "opencode v2.10.1"])
+def test_opencode_2_6_or_any_later_release_passes(tmp_path, version):
     check = diagnostics.check_opencode({"DRIDH_OPENCODE_BIN": str(_fake_opencode(tmp_path, version, 0))}, diagnostics._run)
     assert check.status == "PASS", check.detail
 
 
-@pytest.mark.parametrize("version", ["opencode v2.2.4", "opencode v2.1.9", "opencode v2.0.0"])
-def test_opencode_older_than_2_2_5_fails_with_an_upgrade_remedy(tmp_path, version):
+@pytest.mark.parametrize("version", ["opencode v2.2.5", "opencode v2.2.4", "opencode v2.5.9", "opencode v2.1.9"])
+def test_opencode_older_than_2_6_fails_with_an_upgrade_remedy(tmp_path, version):
     check = diagnostics.check_opencode({"DRIDH_OPENCODE_BIN": str(_fake_opencode(tmp_path, version, 0))}, diagnostics._run)
-    assert check.status == "FAIL" and "2.2.5 or later" in check.detail and "npm install -g @opencode/cli" in check.remedy
+    assert check.status == "FAIL" and "2.6" in check.detail and "Update OpenCode to 2.6 or later" in check.remedy
 
 
 def test_a_modified_managed_file_is_reported_with_the_upgrade_remedy(tmp_path):

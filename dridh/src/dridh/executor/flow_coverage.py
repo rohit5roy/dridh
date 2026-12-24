@@ -46,6 +46,27 @@ def flow_ids_in(text: str) -> set[str]:
     return {f"{m.group(1).upper()}-{m.group(2)}.{int(m.group(3))}" for m in _FLOW_IN_NAME.finditer(text)}
 
 
+def _values(text: str) -> set[str]:
+    """The numbers in a text, however they are grouped: 1,200 and 1200 and 1_200 are one value."""
+    return {number.rstrip("0").rstrip(".") if "." in number else number
+            for number in re.findall(r"\d+(?:\.\d+)?", re.sub(r"(?<=\d)[,_](?=\d)", "", text))}
+
+
+def unused_examples(flows: list[dict[str, Any]], root: Path) -> list[str]:
+    """Approved rules whose worked example no test uses: the values of the example are in no test file that names the rule."""
+    wanted = {flow["id"]: _values(flow["example"]) for flow in flows if flow.get("example")}
+    seen: dict[str, set[str]] = {flow: set() for flow in wanted}
+    for path in root.rglob("*") if wanted else ():
+        relative = path.relative_to(root)
+        if _SKIP_DIRS & set(relative.parts) or path.suffix not in _SOURCE_SUFFIXES or not _TEST_FILE.search(relative.as_posix()):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for flow in flow_ids_in(text) & set(wanted):
+            seen[flow] |= _values(text)
+    return [f"{flow}: no test uses the worked example of this approved rule (missing: {', '.join(sorted(values - seen[flow])[:5])})."
+            for flow, values in sorted(wanted.items()) if values - seen[flow]]
+
+
 @dataclass(frozen=True)
 class TestResult:
     name: str

@@ -206,7 +206,7 @@ def test_repair_budget_ends_blocked_with_evidence(env):
     result = asyncio.run(_controller(info, planner, agent, max_repair_attempts=1).drive(run["id"]))
     assert len(agent.calls) == 2  # one attempt plus one repair, never more
     assert planner.stories["ST-001"]["status"] == "BLOCKED" and planner.stories["ST-002"]["status"] == "NOT_STARTED"
-    assert result["run"]["status"] == "PAUSED" and "starving" in result["run"]["pause_reason"]
+    assert result["run"]["status"] == "PAUSED" and "could not be built (ST-001)" in result["run"]["pause_reason"]
 
 
 def test_new_mocks_and_out_of_scope_edits_fail_the_attempt(env):
@@ -345,7 +345,7 @@ def test_blocked_stories_open_a_starvation_lot_that_cannot_be_approved(env):
     run = _run(info, feature, max_repairs=0)
     result = asyncio.run(controller.drive(run["id"]))
     lot = result["lots"][-1]
-    assert lot["kind"] == "STARVATION" and lot["story_ids"] == ["ST-001"] and "starving" in result["run"]["pause_reason"]
+    assert lot["kind"] == "STARVATION" and lot["story_ids"] == ["ST-001"] and "could not be built (ST-001)" in result["run"]["pause_reason"]
     with pytest.raises(DridhError, match="cannot be approved"):
         controller.review_challenge(run["id"], lot["ordinal"], "approved")
     approve(controller, run["id"], lot["ordinal"], "rework", notes="Try again.")

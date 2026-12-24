@@ -43,13 +43,13 @@ NEXT_ACTIONS: dict[str, tuple[str, ...]] = {
     "INITIALISED": ("coordinator.sync",),
     "CODEBASE_INDEXING": ("code_reacher.index", "coordinator.sync"),
     "IDEATION": ("ideator.start", "ideator.answer", "ideator.generate", "coordinator.sync"),
-    "USE_CASE_REVIEW": ("human: `dridh ideator approve` or reject", "coordinator.sync"),
+    "USE_CASE_REVIEW": ("human: approve or reject in the chat", "coordinator.sync"),
     "TECHNICAL_DISCOVERY": ("designer.start", "designer.answer", "designer.generate", "coordinator.sync"),
     "TDD_REVIEW": ("human: `dridh designer approve` or reject", "coordinator.sync"),
     "PLANNING": ("planner.start", "planner.clarify", "planner.generate", "coordinator.sync"),
     "PLAN_VALIDATION": ("planner.gate", "coordinator.sync", "human: dridh planner approve"),
     "EXECUTION": ("Executor", "coordinator.sync"),
-    "DELIVERY_REVIEW": ("human: `dridh feature complete`",),
+    "DELIVERY_REVIEW": ("human: complete the feature in the form Dridh posts in the chat",),
     "COMPLETED": (),
 }
 
@@ -213,9 +213,16 @@ class StageEvidence:
             check = delivery_readiness(self.workspace)
             if not check["ready"]:
                 return Readiness(False, check["blockers"], {"stories": counts, "flows": check["flows"]})
+            from dridh.executor.combine import view
+
+            program = view(self.workspace, feature["id"]) if feature.get("id") else None  # each story passed on its own; the program must pass as a whole
+            if program and not program["passed"]:
+                problem = (program["record"] or {}).get("problem")
+                return Readiness(False, [problem or "The stories were not put together and tested as one program yet."],
+                                 {"stories": counts, "flows": check["flows"], "program": program})
             return Readiness(True, evidence={"stories": counts, "flows": check["flows"]})
         if stage == "DELIVERY_REVIEW":
-            return Readiness(False, ["Completion is an explicit human decision (`dridh feature complete`)."])
+            return Readiness(False, ["Completion is an explicit human decision: the person answers the form Dridh posts in the chat."])
         return Readiness(False, ["The feature is complete."])
 
     @staticmethod
@@ -333,7 +340,7 @@ class FeatureLifecycle:
             raise DridhError(ErrorCode.INVALID_TRANSITION, "The feature is already COMPLETED.")
         if feature["stage"] == "DELIVERY_REVIEW":
             raise DridhError(ErrorCode.APPROVAL_REQUIRED, "Completing a feature is a human decision.",
-                             recovery="Run `dridh feature complete` in a terminal.")
+                             recovery="Complete it in the form Dridh posts in your chat (/dridh-decisions lists what waits).")
         invariant = self.evidence.violated_invariant(feature)
         if invariant is not None:
             raise DridhError(ErrorCode.INVALID_TRANSITION, f"An earlier approval is no longer valid: {invariant[1]}",

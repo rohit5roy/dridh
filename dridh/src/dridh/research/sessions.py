@@ -41,7 +41,7 @@ ALL_MODES = (*FIRST_RELEASE_MODES, *WEB_MODES, *GENERAL_MODES, *MARKET_MODES)
 SOURCES = ("web", "code", "provided")  # where a session's evidence comes from: public web pages, this code, the person
 IMPLIED_SOURCES = {"codebase": ("code",), "problem": ("code",), "build_vs_buy": ("web",), "market": ("web",),
                    "competitive": ("web",)}  # comparison, technology and feasibility say theirs
-WEB_SETUP = ("Start Docker (Dridh then runs its own SearXNG for web search), or run `dridh searxng install --native`; or "
+WEB_SETUP = ("Start Docker (Dridh then runs its own SearXNG for web search), or choose “Prepare it without Docker” in /dridh-actions; or "
              "add a web search provider under research.search in dridh.yaml (SearXNG, Brave, Tavily or Exa: a name, its "
              "kind and the environment variable holding its key). Then start again. Or research what this codebase or "
              "information you provide can establish.")
@@ -56,8 +56,10 @@ REASON_TEXT = {
 # The Researcher's own research.pause is stored with reason "budget" too; only Dridh writes its detail, always starting
 # "Unanswered: ". A limit Dridh measured has the exceeded limits as its detail instead.
 RESEARCHER_PAUSED = "Paused by the Researcher: a budget limit is near"
-RESEARCHER_PAUSED_NEXT = ("Read what is still unanswered, then raise the limit (dridh research budget RS-N "
-                          "--max-total-tokens N, or Raise budget… in the panel) or narrow the question, and resume.")
+# One advice for every budget pause (the decision is the person's, on the form in their chat, never a terminal command).
+BUDGET_ADVICE = "Raise the limit from the form in your chat (it appears by itself; /dridh-decisions lists what waits) or with Raise budget… in the panel"
+RESEARCHER_PAUSED_NEXT = ("Read what is still unanswered, then " + BUDGET_ADVICE[0].lower() + BUDGET_ADVICE[1:]
+                          + ", or narrow the question, and resume.")
 UNANSWERED = "Unanswered: "
 
 
@@ -87,8 +89,7 @@ def number(value: Any) -> str:
 
 
 NEXT_STEP = {
-    "budget": "Raise the limit (dridh research budget RS-N --max-total-tokens N, or Raise budget… in the panel) or "
-              "narrow the question, then resume. dridh.yaml only sets limits for new sessions.",
+    "budget": BUDGET_ADVICE + ", or narrow the question, then resume. dridh.yaml only sets limits for new sessions.",
     "stopped": "Resume when you want it to continue, or close it.",
     "interrupted": "Resume to continue where it stopped.",
     "failed": "Read the error, then resume to try again.",
@@ -345,7 +346,7 @@ def resume(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[
     if over:
         raise _error("The session is still over a budget limit, so it was not reopened.", *over,
                      code=ErrorCode.BUDGET_EXCEEDED,
-                     recovery="Raise the limit (dridh research budget RS-N --max-total-tokens N, or Raise budget… in the panel), then resume.")
+                     recovery=BUDGET_ADVICE + ", then resume.")
     connection.execute("UPDATE research_execution SET active=0 WHERE session_id=? AND active=1", (session_id,))
     # resuming goes on with the tokens and cost as they stand: what was incomplete so far no longer pauses it, while
     # anything incomplete afterwards does again
@@ -608,8 +609,7 @@ def check_before_model_call(connection: sqlite3.Connection, session_id: str, act
             row = get(connection, session_id)
     if row["state"] == "PAUSED" and row["pause_reason"] == "budget" and not paused_by_researcher(row["pause_reason"], row["pause_detail"]):
         return (f"Research {session_id} is paused at its budget ({row['pause_detail']}), so its model calls are stopped. "
-                "Raise the limit (dridh research budget RS-N --max-total-tokens N, or Raise budget… in the panel), "
-                "or have the person resume it.")
+                + BUDGET_ADVICE + ", or have the person resume it.")
     return None
 
 
@@ -638,7 +638,7 @@ def require_open(connection: sqlite3.Connection, session_id: str, actor: str, *,
 
         raise RecordedRefusal(ErrorCode.INVALID_TRANSITION, "The research session reached a budget limit and is paused.",
                               details=over,
-                              recovery="Raise the limit (dridh research budget RS-N --max-total-tokens N, or Raise budget… in the panel), then resume.")
+                              recovery=BUDGET_ADVICE + ", then resume.")
     if count_operation:
         record_usage(connection, session_id, "operation", 1)
 
@@ -761,11 +761,11 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "overview": _overview(counts),
         "disclosure": _disclosure_line(json.loads(row["model_json"] or "{}"), current_brief),
         "budget_shown": shown_budget,
-        "dossier": dossier, "review": _review(connection, session_id, workspace), "controls": controls,
+        "dossier": dossier, "report": _report_state(connection, session_id, dossier),
+        "review": _review(connection, session_id, workspace), "controls": controls,
         # the person asked to continue and the Coordinator has not handed it back yet
         "continue_requested": continue_requested(connection, session_id),
         "brief": current_brief, "checkpoint": _brief.latest_checkpoint(connection, session_id),
-        "ask": _brief.ask(connection, session_id),  # put to the person with the question tool, exactly
         "title": (current_brief or {}).get("title"),
         "comparison": _comparison(connection, session_id),
         "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
@@ -789,7 +789,7 @@ def _comparison(connection: sqlite3.Connection, session_id: str) -> dict[str, An
                           **({"answers": sorted(c.get("mapping") or {})} if c.get("kind") == "categorical" else {"unit": c.get("unit")})}
                          for c in defined.get("criteria") or []],
             "weights": defined.get("weights") or {},
-            "next": None if confirmed else "Waiting for the person to confirm this comparison (dridh research confirm); do not record it again."}
+            "next": None if confirmed else "Waiting for the person to confirm this comparison on the form in their chat; do not record it again."}
 
 
 def _review(connection: sqlite3.Connection, session_id: str, workspace: WorkspaceInfo | None) -> dict[str, Any] | None:
@@ -885,6 +885,20 @@ def _budget_shown(budget: dict[str, dict[str, Any]], running: bool, state: str, 
             "text": f"{number(b['used'])} of {number(b['limit'])} {BUDGET_LABELS.get(name, name)}"
                     + (" · limit reached" if budget_pause else ""),
             "percent": round(100 * share), "reason": "limit reached" if budget_pause else "near limit" if share >= 0.75 else "running"}
+
+
+def _report_state(connection: sqlite3.Connection, session_id: str, dossier: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Whether the readable report of the latest dossier revision is written (the Coordinator reads it before starting a Report
+    Writer; the decision form offers Approve only when it is)."""
+    if not dossier:
+        return None
+    from dridh.research import report
+
+    written = report.latest(connection, session_id, dossier["revision"])
+    writer = None if written else report.writing(connection, session_id, dossier["revision"])
+    return {"exists": written is not None, "being_written": writer is not None, "writing_since": (writer or {}).get("since"),
+            "dossier_revision": dossier["revision"],
+            "revision": (written or {}).get("revision"), "path": (written or {}).get("path")}
 
 
 def list_sessions(connection: sqlite3.Connection, workspace: WorkspaceInfo | None = None) -> list[dict[str, Any]]:

@@ -112,7 +112,7 @@ def list_reviews(info: WorkspaceInfo, *, status: str | None = None) -> dict[str,
 
 
 def review_checklist(info: WorkspaceInfo, review_id: str) -> dict[str, Any]:
-    """One review's checklist: what a human still has to tick before `dridh reviews approve` (or the stage approve) is accepted."""
+    """One review's checklist: what a human still has to tick before the approval is accepted."""
     from dridh.state.reviews import ReviewRepository
 
     with StateStore(info.state_db, info.workspace_id) as store:
@@ -122,6 +122,6 @@ def review_checklist(info: WorkspaceInfo, review_id: str) -> dict[str, Any]:
     return {
         "review_id": review_id, "status": review["status"], "revision_id": review["revision_id"],
         "items": items, "outstanding": outstanding, "complete": not outstanding and bool(items),
-        "human_action": ("A human ticks the remaining items with `dridh reviews checklist " + review_id + " <item>` (or --all after reading them), "
-                         "then approves at a terminal.") if outstanding or not items else "A human can now approve at a terminal.",
+        "human_action": ("A human ticks the remaining items on the review's form in the chat (Check it and approve), then approves it there.")
+                         if outstanding or not items else "A human can now approve it on the review's form in the chat.",
     }

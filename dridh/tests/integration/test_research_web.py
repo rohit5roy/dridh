@@ -431,7 +431,7 @@ def test_a_comparison_dossier_is_refused_until_the_person_confirmed_it_and_dridh
     proposed = define(project)
     with pytest.raises(DridhError) as refused:
         run(project, dossier.generate, project, session_id="RS-001", actor=ACTOR, sections=COMPARISON_SECTIONS)
-    assert any("dridh research confirm RS-001" in d for d in refused.value.details), refused.value.details
+    assert any("form in their chat" in d for d in refused.value.details), refused.value.details
     confirm(project, proposed["comparison_sha256"], proposed["revision"])  # confirmed but not scored: still refused
     with pytest.raises(DridhError, match="mechanical validation"):
         run(project, dossier.generate, project, session_id="RS-001", actor=ACTOR, sections=COMPARISON_SECTIONS)

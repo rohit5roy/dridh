@@ -57,6 +57,12 @@ OPERATION_LABELS = {
     "runtime.info": "Reading Dridh's version",
     "workspace.init": "Setting up the workspace",
     "workspace.status": "Reading the workspace",
+    "approval.pending": "Reading what waits for you",
+    "approval.secret": "Setting the form handler's secret",
+    "approval.record": "Recording your decision",
+    "approval.card": "Preparing a card for the chat",
+    "approval.key": "Saving your evaluator's key",
+    "approval.job": "Reading how your chosen action went",
     "coordinator.create_feature": "Creating the feature",
     "coordinator.status": "Reading the feature's status",
     "coordinator.sync": "Updating the feature's stage",
@@ -96,7 +102,8 @@ OPERATION_LABELS = {
     "jev.check": "Testing Jev with sample text",
     "jev.select": "Switching Jev's evaluator",
 }
-TOOL_LABELS = {"dridh_jev_decide": "Asking Jev for advice", "dridh_code": "Searching the code"}
+TOOL_LABELS = {"dridh_jev_decide": "Asking Jev for advice", "dridh_code": "Searching the code", "execute": "Working on your request", "question": "Asking you a question",
+               "subagent": "Handing work to another agent", "read": "Reading files", "write": "Writing files", "edit": "Changing files", "grep": "Searching files", "glob": "Searching files"}
 
 TOPIC_LABELS = {
     "problem": "The problem", "why_for_whom": "Why, and for whom", "solution": "The solution", "scope": "What is in scope",

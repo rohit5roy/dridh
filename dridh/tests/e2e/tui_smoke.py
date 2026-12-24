@@ -194,6 +194,16 @@ def tmux(*args: str) -> str:
     return subprocess.run(["tmux", *args], check=True, capture_output=True, text=True).stdout  # noqa: S603, S607
 
 
+def opened_in_the_chat(smoke, step: str) -> None:
+    """A panel's button for a decision: the panel says so, its form comes up in the chat, and closing it decides nothing. The panel
+    has the keyboard again only when no form is left on the screen."""
+    if not until(lambda: "in your chat" in screen() or "esc dismiss" in screen(), 30):
+        raise StepFailed(f"{step}: the panel did not say that the form is in the chat; screen ends {screen()[-400:]!r}")
+    until(lambda: "esc dismiss" in screen(), 15)
+    smoke.save_plain(step)
+    smoke.steps.append({"step": step, "saw": "the form is in the chat"})
+
+
 def screen(ansi: bool = False) -> str:
     return tmux("capture-pane", "-t", SESSION, "-p", *(["-e"] if ansi else []))
 
@@ -261,7 +271,7 @@ class Smoke:
         if not PANEL_HEADER.search(text):
             excerpt = " / ".join(line.strip() for line in text.splitlines() if line.strip())[:500]
             raise StepFailed(f"{name}: refusing a screenshot without OpenCode on the left and the Dridh panel on the right; screen: {excerpt}")
-        if "Start this TUI screenshot session." not in text:
+        if "Start this TUI screenshot session." not in text and "esc dismiss" not in text:  # the chat, or a form that came up in it
             raise StepFailed(f"{name}: refusing a screenshot without the OpenCode conversation visible beside Dridh")
 
     def _write(self, name: str, text: str, ansi: str) -> None:
@@ -346,8 +356,21 @@ class Smoke:
         raise StepFailed(f"{name}: {needle!r} did not appear within {timeout:.0f} s\nLast screen:\n{text[-1500:]}{suffix}")
 
 
+def close_forms() -> None:
+    """A decision that waits shows as a form over the message box and has the keyboard: a person presses Esc to go on, and it
+    still waits. Each one waiting is closed; a closed one does not come back by itself."""
+    for _ in range(8):
+        if "esc dismiss" not in screen():
+            return
+        tmux("send-keys", "-t", SESSION, "Escape")
+        time.sleep(2.5)  # the next one, when several wait
+    raise StepFailed(f"a form does not close with Esc; screen ends {screen()[-600:]!r}")
+
+
 def keys(*sequence: str) -> None:
     for key in sequence:
+        if key.startswith("/"):  # a command is typed in the message box
+            close_forms()
         tmux("send-keys", "-t", SESSION, key)
         time.sleep(0.4)
 
@@ -659,17 +682,27 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
     keys("/dridh-merge")
     time.sleep(1)
     keys("Enter")
-    smoke.wait("18a-merge-dialog", "OpenCode steps aside", capture=False)
-    keys("Enter")
-    smoke.wait("18-merge-confirmation", f"Type exactly: {phrase}", timeout=90, capture=False)
-    smoke.save_plain("18-merge-confirmation")
-    if "notifications #1" not in screen():
-        raise StepFailed("18-merge-confirmation: the merge order does not list the notifications PR first")
-    tmux("send-keys", "-t", SESSION, "-l", phrase)
-    keys("Enter")
-    smoke.wait("19-merged", "[dridh exited 0]", timeout=300, capture=False)
+    # Merging is chosen in the chat (/dridh-actions, then its form): the panel says so and never hands the screen to a shell.
+    opened_in_the_chat(smoke, "18-merge-in-the-chat")
+    if "OpenCode steps aside" in screen() or "Proceed? [y/N]" in screen():
+        raise StepFailed("18-merge-in-the-chat: OpenCode stepped aside for a terminal confirmation; merging is a form in the chat")
+    keys("Escape")
+    # The merge itself, as the chat's form would run it (the same command; tests/integration covers the form path): the
+    # later steps need merged pull requests.
+    from pty_confirm import run_with_typed_confirmation
+
+    run_id = phrase.split()[1] if len(phrase.split()) > 1 else ""
+    shown = subprocess.run([str(dridh), "ui", "state", "--json", "--project", str(project)], capture_output=True, text=True, timeout=60)  # noqa: S603
+    delivery = (json.loads(shown.stdout or "{}").get("delivery") or {}) if shown.returncode == 0 else {}
+    # the fixture's stand-in GitHub: its `gh` first on PATH and its Git URL rules, as OpenCode was given them
+    fixture_env = json.loads((project.parent / f"github-for-{project.name}" / "env.json").read_text())
+    env = {**os.environ, **fixture_env, "PATH": fixture_env["PATH"].split(os.pathsep)[0] + os.pathsep + os.environ.get("PATH", "")}
+    merged = run_with_typed_confirmation([str(dridh), "deliver", "merge", str(delivery.get("run_id") or run_id), "--reviewer", REVIEWER,
+                                          "--project", str(project)], timeout=300, env=env)
+    if merged.exit_code != 0 or "notifications #1" not in merged.output:
+        raise StepFailed(f"19-merged: the merge did not run in order: {merged.output[-600:]}")
     smoke.save_plain("19-merged")
-    keys("Enter")
+    smoke.steps.append({"step": "19-merged", "saw": "merged in dependency order (notifications #1 first)"})
     keys("/dridh")
     time.sleep(1)
     keys("Enter")
@@ -784,11 +817,18 @@ def capture_run_controls(smoke: Smoke, project: Path, dridh: Path) -> None:
     if "/dridh-run-resume" not in screen():
         raise StepFailed("21b-run-paused: the paused run does not offer /dridh-run-resume")
     command("/dridh-run-resume")
-    smoke.wait("21c-run-resume-dialog", "OpenCode steps aside", capture=False)
-    keys("Enter")
-    smoke.wait("21c-run-resumed", "[dridh exited 0]", timeout=180, capture=False)
+    # Resumed inside OpenCode: the run is driven in the background, with no shell hand-off.
+    if not until(lambda: run_status(database, run_id)[0] == "COMPLETED", 180):
+        log = project / ".opencode" / "dridh" / "logs" / f"run-{run_id}.log"
+        tail = log.read_text(errors="replace")[-1500:] if log.is_file() else f"(no {log.name})"
+        running = subprocess.run(["ps", "-eo", "pid,ppid,etimes,args"], capture_output=True, text=True, check=False).stdout  # noqa: S607
+        drivers = "\n".join(line for line in running.splitlines() if "dridh" in line and "execute" in line)[:800]
+        raise StepFailed(f"21c-run-resumed: after resume the run is {run_status(database, run_id)}, not completed; "
+                         f"driver log: {tail!r}; drivers: {drivers!r}")
+    if "OpenCode steps aside" in screen():
+        raise StepFailed("21c-run-resumed: OpenCode stepped aside for a terminal")
     smoke.save_plain("21c-run-resumed")
-    keys("Enter")
+    smoke.steps.append({"step": "21c-run-resumed", "saw": "resumed in the panel and driven in the background to completion, with no shell"})
     if run_status(database, run_id)[0] != "COMPLETED":
         raise StepFailed(f"21c-run-resumed: after resume the run is {run_status(database, run_id)}, not completed")
 
@@ -805,7 +845,19 @@ def capture_run_controls(smoke: Smoke, project: Path, dridh: Path) -> None:
     command("/dridh-automation-pause")
     overview()
     smoke.wait("21e-automation-paused", "Automation paused", forbid=raw_json)
-    command("/dridh-automation-resume")
+    def automation_on() -> bool:
+        out = subprocess.run([str(dridh), "ui", "state", "--json", "--project", str(project)],  # noqa: S603
+                             capture_output=True, text=True, timeout=60)
+        try:
+            control = json.loads(out.stdout).get("automation_control") or {}
+        except ValueError:
+            return False
+        return str(control.get("state") or control.get("badge") or "").lower() in ("active", "on", "running")
+
+    for _ in range(3):  # the panel may not have focus: the command is retried until the stored state says on
+        command("/dridh-automation-resume")
+        if until(automation_on, 20):
+            break
     overview()
     smoke.wait("21f-automation-resumed", "Automation on", forbid=raw_json)
 
@@ -887,37 +939,26 @@ def capture_engineering(smoke: Smoke, project: Path, dridh: Path) -> None:
             raise StepFailed(f"40-engineering-story-card: {needle!r} is not shown")
     smoke.save("40-engineering-story-card", saw="a failed architecture rule and a measured warning")
     keys("x")
-    smoke.wait("41-engineering-reviewer", "Accept " + finding + ": reviewer", capture=False)
-    time.sleep(1)
-    tmux("send-keys", "-t", SESSION, "C-u")
-    type_fully(REVIEWER)
-    keys("Enter")
-    smoke.wait("41-engineering-reason", "Accept " + finding + ": reason", capture=False)
-    time.sleep(1)
-    type_fully("The legacy adapter cannot be reused yet.")
-    keys("Enter")
-    smoke.wait("41-engineering-scope", "Accept " + finding + ": scope", capture=False)
-    keys("Enter")  # feature, the first choice
-    smoke.wait("41-engineering-expiry", "Accept " + finding + ": expiry", capture=False)
-    time.sleep(1)
-    type_fully(expires)
-    keys("Enter")
-    smoke.wait("41-engineering-dialog", "OpenCode steps aside", capture=False)
-    keys("Enter")
-    smoke.wait("41-engineering-confirmation", f"Type exactly: accept {finding} until {expires}", timeout=90, capture=False)
-    smoke.save_plain("41-engineering-confirmation")
-    phrase = re.findall(r"Type exactly: (accept " + finding + r" until \d{4}-\d{2}-\d{2})", screen())[-1].strip()
-    tmux("send-keys", "-t", SESSION, "-l", phrase)
-    keys("Enter")
-    if not until(lambda: re.search(r"\[dridh exited 0\]", screen()) is not None, 120):
-        raise StepFailed(f"41-engineering-accepted: [dridh exited 0] was not shown; screen ends {screen()[-800:]!r}")
-    keys("Enter")
+    # Accepting a finding is a form in the chat (/dridh-actions): the panel says so before it asks anything, and never
+    # hands the screen to a shell.
+    opened_in_the_chat(smoke, "41-engineering-in-the-chat")
+    if "OpenCode steps aside" in screen() or f"Accept {finding}: reviewer" in screen():
+        raise StepFailed("41-engineering-in-the-chat: the panel asked or stepped aside; accepting is a form in the chat")
+    close_forms()
+    keys("Escape")
+    # The exception itself, as the chat's form runs it (the same command; tests/integration covers the form path).
+    from pty_confirm import run_with_typed_confirmation
+
+    accepted = run_with_typed_confirmation([str(dridh), "quality", "accept", finding, "--reviewer", REVIEWER, "--reason",
+                                            "The legacy adapter cannot be reused yet.", "--scope", "feature", "--expires", expires,
+                                            "--project", str(project)], timeout=120)
+    if accepted.exit_code != 0:
+        raise StepFailed(f"41-engineering-accepted: the exception was not recorded: {accepted.output[-600:]}")
     stored = query(database, "SELECT actor_name, reason FROM human_decision WHERE decision_type='EXCEPTION_APPROVAL' "
                              "AND subject_id=? ORDER BY rowid DESC LIMIT 1", finding)
     if not stored or stored[0][0] != REVIEWER or f"scope=feature; expires={expires};" not in stored[0][1]:
         raise StepFailed(f"41-engineering-accepted: Dridh stored {stored!r}")
-    # After the suspended terminal the panel redraws on the next navigation: open the lot again, then read the card.
-    open_lot()
+    open_lot()  # the panel reads the card again
     # The card's column is narrow, so the exception wraps: match it in pieces, and the date which only it carries.
     smoke.wait("41-engineering-accepted", "accepted", forbid=raw_json)
     if expires not in screen() or "Reviewer until" not in screen():
@@ -1051,6 +1092,11 @@ def research_tab() -> None:
     def dridh_open() -> bool:
         text = screen()
         return PANEL_HEADER.search(text) is not None or ("Dridh" in text and "esc back" in text)
+    if not until(dridh_open, 15) and "esc dismiss" in screen():  # a form came up while the command was typed
+        close_forms()
+        keys("C-u", "/dridh")  # the message box kept what was typed before
+        time.sleep(1)
+        keys("Enter")
     if not until(dridh_open, 30):
         raise StepFailed(f"research tab: the Dridh panel did not open; screen ends {screen()[-600:]!r}")
     for _ in range(3):
@@ -1203,6 +1249,8 @@ def _live_stop(smoke: Smoke, database: Path, project: Path, dridh: Path) -> None
                                                                 "prompt": f"Investigate research session {live}. ROUTE:{json.dumps(researcher)}"}}],
                    "reply": f"{live} is with the Researcher."}
     keys("Escape")
+    close_forms()
+
     def agent() -> str:  # the agent line under the message box: "<agent> · <model>"
         lines = [line for line in screen().splitlines() if "· Scripted" in line]
         return lines[-1] if lines else ""
@@ -1280,85 +1328,35 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         reader_rendered(f"{step}-reader")
         smoke.save_plain(f"{step}-reader")  # the dossier with its decision keys
         keys(key)
-        smoke.wait(f"{step}-reviewer", "Recorded with the decision as attribution", capture=False)
-        time.sleep(1)  # the prompt takes keys only once it is focused; earlier keys are lost
-        if REVIEWER not in screen():  # the field holds the last name used: clear it, then type exactly this one
-            tmux("send-keys", "-t", SESSION, "C-u")
-            type_fully(REVIEWER)
-        smoke.save_plain(f"{step}-reviewer")  # the reviewer's name typed, before it is submitted
-        # What comes after the Reviewer dialog: the reason's own prompt, or OpenCode stepping aside for the command.
-        after = ("What should change?", "Why reject it?") if reason else ("OpenCode steps aside",)
-        for _ in range(3):  # Enter until the Reviewer dialog has really closed; typing into it would rename the reviewer
-            keys("Enter")
-            if until(lambda: any(title in screen() for title in after), 10):
-                break
-        else:
-            raise StepFailed(f"{step}-reviewer: the Reviewer dialog did not close; screen ends {screen()[-600:]!r}")
-        if reason:
-            smoke.wait(f"{step}-reason", "Recorded with the decision.", capture=False)
-            time.sleep(1)
-            type_fully(reason)
-            smoke.save_plain(f"{step}-reason")  # the reason typed, before it is submitted
-            for _ in range(3):
-                keys("Enter")
-                if until(lambda: "OpenCode steps aside" in screen(), 10):
-                    break
-        smoke.wait(f"{step}-dialog", "OpenCode steps aside", capture=False)
-        smoke.save_plain(f"{step}-dialog")
-        keys("Enter")
-        verb = {"a": "approve", "c": "request changes", "x": "reject"}[key]
-        # The terminal still shows earlier commands: read only what this decision's own confirmation printed.
-        smoke.wait(f"{step}-confirmation", f"Type exactly: {verb} {session} ", timeout=90, capture=False)
-        smoke.save_plain(f"{step}-confirmation")  # Dridh's challenge, before anything is typed
-        phrase = re.findall(rf"Type exactly: ({verb} {session} .+)", screen())[-1].strip()
-        if "revision 1" not in phrase:
-            raise StepFailed(f"{step}: the confirmation {phrase!r} does not name the revision")
-        command = [line for line in screen().splitlines() if f"dridh research {verb.replace(' ', '-')} {session}" in line]
-        if not command or f"--reviewer {REVIEWER}" not in command[-1]:  # this decision's own command, not an earlier one
-            raise StepFailed(f"{step}: the command does not name the reviewer {REVIEWER!r}: {command[-1:]!r}")
-        tmux("send-keys", "-t", SESSION, "-l", (phrase + " please") if wrong else phrase)
-        keys("Enter")
-        exit_line = r"\[dridh exited [1-9]\d*\]" if wrong else r"\[dridh exited 0\]"  # a refusal: any non-zero code
-        if not until(lambda: re.search(exit_line, screen().rsplit(f"Type exactly: {phrase}", 1)[-1]) is not None, 120):
-            raise StepFailed(f"{step}: {exit_line} was not shown after the confirmation; screen ends {screen()[-800:]!r}")
+        # A decision is a form in the chat, the same on every app: the panel says so and never hands the screen to a shell.
+        opened_in_the_chat(smoke, f"{step}-in-the-chat")
+        time.sleep(1)
+        if "OpenCode steps aside" in screen() or "Proceed? [y/N]" in screen():
+            raise StepFailed(f"{step}: OpenCode stepped aside for a terminal confirmation; a decision is a form in the chat")
+        if query(database, "SELECT count(*) FROM human_decision") != [(0,)]:
+            raise StepFailed(f"{step}: pressing the key recorded a decision (the form in the chat records it)")
         smoke.save_plain(step)
-        if not wrong:  # what Dridh stored: exactly the reviewer and the reason typed, never anything else
-            stored = query(database, "SELECT actor_name, reason FROM human_decision WHERE decision_type='RESEARCH_DECISION' "
-                                     "ORDER BY rowid DESC LIMIT 1")
-            if stored != [(REVIEWER, reason)]:
-                raise StepFailed(f"{step}: Dridh stored {stored!r}, expected reviewer {REVIEWER!r} and reason {reason!r}")
-        smoke.steps.append({"step": step, "saw": "refused" if wrong else "recorded"})
-        keys("Enter")
+        smoke.steps.append({"step": step, "saw": "in the chat, no terminal"})
+        close_forms()
+        keys("Escape")
 
-    decide(seeded["approve"], "a", "33-research-wrong-confirmation", wrong=True)
-    if "did not match" not in (smoke.out / "33-research-wrong-confirmation.txt").read_text():
-        raise StepFailed("33-research-wrong-confirmation: the refusal is not shown")
-    if research_state(database, seeded["approve"])[0] != "IN_REVIEW" or query(database, "SELECT count(*) FROM human_decision") != [(0,)]:
-        raise StepFailed("33-research-wrong-confirmation: a wrong confirmation recorded something")
     decide(seeded["approve"], "a", "34-research-approved")
     decide(seeded["request_changes"], "c", "35-research-changes-requested", reason="Cite the webhook caller too.")
     decide(seeded["reject"], "x", "36-research-rejected", reason="Out of scope for this release.")
     states = {role: research_state(database, seeded[role])[0] for role in ("approve", "request_changes", "reject")}
-    if states != {"approve": "APPROVED", "request_changes": "OPEN", "reject": "REJECTED"}:
-        raise StepFailed(f"36-research-rejected: stored states are {states}")
+    if states != {"approve": "IN_REVIEW", "request_changes": "IN_REVIEW", "reject": "IN_REVIEW"}:  # nothing was decided in the panel
+        raise StepFailed(f"36-research-rejected: the panel decided something: stored states are {states}")
 
     # The same decision on the command line, in a terminal of its own (a pty), for the twin dossier.
     twin = seeded["cli_approve"]
     phrase = cli_decide(dridh, project, ["research", "approve", twin, "--reviewer", REVIEWER])
     if research_state(database, twin)[0] != "APPROVED":
         raise StepFailed(f"37-decision-records-compared: the command line did not approve {twin} ({phrase!r})")
-    columns = [row[1] for row in query(database, "PRAGMA table_info(human_decision)")]
-    rows = {row[columns.index("subject_id")]: dict(zip(columns, row, strict=True)) for row in query(database, "SELECT * FROM human_decision")}
-    tui, cli = rows[seeded["approve"]], rows[twin]
-    differ = {"id", "subject_id", "revision_id", "content_sha256", "created_at", "source"}  # per record, or where it came from
-    mismatched = {k: (tui[k], cli[k]) for k in columns if k not in differ and tui[k] != cli[k]}
-    if mismatched or (tui["source"], cli["source"]) != ("TUI", "CLI"):
-        raise StepFailed(f"37-decision-records-compared: {mismatched or (tui['source'], cli['source'])}")
+    cli = query(database, "SELECT source, actor_name, revision_id, content_sha256 FROM human_decision WHERE subject_id=?", twin)
     dossiers = {r[0]: r[1:] for r in query(database, "SELECT session_id, document_revision_id, markdown_sha256 FROM research_dossier")}
-    for record, session in ((tui, seeded["approve"]), (cli, twin)):
-        if (record["revision_id"], record["content_sha256"]) != dossiers[session]:
-            raise StepFailed(f"37-decision-records-compared: {session}'s decision does not name its dossier revision and hash")
-    (smoke.out / "37-decision-records-compared.json").write_text(json.dumps({"tui": tui, "cli": cli, "allowed_to_differ": sorted(differ)}, indent=2))
+    if len(cli) != 1 or cli[0][0] != "CLI" or (cli[0][2], cli[0][3]) != dossiers[twin]:
+        raise StepFailed(f"37-decision-records-compared: the command line's record is {cli!r}, expected one CLI record naming {twin}'s revision and hash")
+    (smoke.out / "37-decision-records-compared.json").write_text(json.dumps({"cli": cli[0][:2], "decided_in_the_panel": 0}, indent=2))
 
 
 def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
@@ -1391,6 +1389,7 @@ def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
     keys("Escape")
     # The evaluator: a decision model's path is asked after its address (SystemOne's offered).
     keys("Escape")
+    close_forms()  # a decision that waits has the keyboard: the command would be typed into it
     tmux("send-keys", "-t", SESSION, "-l", "/dridh-evaluator")
     time.sleep(1)
     keys("Enter")
@@ -1447,9 +1446,9 @@ def cli_decide(dridh: Path, project: Path, args: list[str]) -> str:
         if not chunk:
             break
         seen += chunk
-        found = re.search(rb"Type exactly: (.+?)\r?\n", seen)
+        found = re.search(rb"Proceed\? \[(y/N|N/y)\]", seen)
         if found and not phrase:
-            phrase = found.group(1).decode().strip()
+            phrase = "y" if found.group(1) == b"y/N" else "n"
             os.write(fd, phrase.encode() + b"\n")
     os.waitpid(pid, 0)
     return phrase

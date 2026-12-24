@@ -14,6 +14,7 @@ import json
 import platform
 import re
 import sys
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -155,30 +156,42 @@ def _operator() -> str:
     return f"cli:{getpass.getuser()}"
 
 
-def _confirm(expected: str, summary: str) -> None:
-    """Require a human to type ``expected`` on a terminal. A pipe or script cannot pass this; inside an agent session
-    (``DRIDH_AGENT_SESSION``) it is refused outright. Both are guards on the supported interfaces, not authentication."""
+def _confirm(expected: str, summary: str, *, answers: tuple[str, ...] = ("yes", "no")) -> str:
+    """Ask one decision: a short readable summary, then one ``[y/N]`` (an empty answer is No).
 
-    from dridh.approvals.human_approval import refuse_agent_session
+    ``expected`` names the object being decided (``RS-900 dossier revision 3``); it is shown, never typed.
+    A pipe or script cannot answer; inside an agent session (``DRIDH_AGENT_SESSION``) it is refused outright.
+    Both are guards on the supported interfaces, not authentication. Returns the answer value.
+    """
+    from dridh.approvals import decisions
+    from dridh.approvals.human_approval import form_confirmed, refuse_agent_session
 
     refuse_agent_session()
+    if form_confirmed():  # the person answered this in a chat form: the runner of that answer, nothing to ask again
+        return answers[0]
     if not sys.stdin.isatty():
         raise DridhError(
             ErrorCode.AUTHORIZATION_DENIED,
             "Approval needs an interactive terminal. Scripts, pipes and agents cannot approve.",
-            recovery="Run the command in a terminal and type the confirmation shown.",
+            recovery="Run the command in a terminal and answer the question shown.",
         )
-    sys.stderr.write(summary + "\n")
-    sys.stderr.write(f"Type exactly: {expected}\n> ")
-    sys.stderr.flush()
-    typed = sys.stdin.readline().strip()
-    if typed != expected:
+    allowed = tuple(decisions.Answer(value, value.capitalize()) for value in answers)
+    # The summary already names the object and the state; a title only when there is nothing else to read.
+    request = decisions.Decision(kind="cli", subject="", title="" if summary.strip() else f"Decide: {expected}",
+                                 detail=summary, answers=allowed)
+    try:
+        answer = decisions.ask(request)
+    except ValueError as exc:
+        raise DridhError(ErrorCode.APPROVAL_REQUIRED, "The answer was not understood. Nothing was changed.",
+                         details=(str(exc),), recovery="Run the command again and answer y or n (empty is No).") from None
+    if answer != answers[0]:
         raise DridhError(
             ErrorCode.APPROVAL_REQUIRED,
-            "The confirmation did not match. Nothing was changed.",
-            details=(f"expected: {expected}", f"typed: {typed[:120]}"),
-            recovery="Run the command again and type the confirmation exactly as shown, on one line.",
+            "No was answered. Nothing was changed.",
+            details=(f"answer: {answer}",),
+            recovery="Run the command again when you want to proceed.",
         )
+    return answer
 
 
 @app.callback()
@@ -262,7 +275,7 @@ def workspace_diagnose(project: str = PROJECT_OPTION) -> None:
 def workspace_recreate(force: bool = typer.Option(False, "--force", help="Rebuild even a workspace that is ok or upgradable."),
                        project: str = PROJECT_OPTION) -> None:
     """Back the workspace up (verified, outside the project), MOVE it aside (never deleted) and create a fresh one at the same
-    root. Needs your typed confirmation. Source files, .git, docs/dridh/ and your settings are not touched."""
+    root. Needs your confirmation. Source files, .git, docs/dridh/ and your settings are not touched."""
     from dridh.workspace import repair
 
     _emit(repair.recreate(_project(project), _confirm, force=force), "workspace-change")
@@ -273,7 +286,7 @@ def workspace_relocate(accept_unverified: bool = typer.Option(False, "--accept-u
                                                               "the project is the same (no Git history to compare)."),
                        project: str = PROJECT_OPTION) -> None:
     """After a project moved or was renamed: point its workspace at the new folder, after checking it is the same project.
-    Needs your typed confirmation. A workspace copied from a different project is refused."""
+    Needs your confirmation. A workspace copied from a different project is refused."""
     from dridh.workspace import repair
 
     _emit(repair.relocate(_project(project), _confirm, accept_unverified=accept_unverified), "workspace-change")
@@ -489,11 +502,6 @@ update_app = typer.Typer(
          "and install the newest release (asking first when it would not open your current projects).",
     invoke_without_command=True)
 app.add_typer(update_app, name="update")
-recovery_app = typer.Typer(help="Recover a project after an interrupted Dridh upgrade.", no_args_is_help=True)
-app.add_typer(recovery_app, name="recovery")
-
-
-@recovery_app.command("migration")
 def recovery_migration(
     continue_: bool = typer.Option(False, "--continue", help="Accept the database as it is now as the upgrade's new "
                                                              "starting point, after every check passes and a typed "
@@ -550,7 +558,7 @@ def update_command(
         if yes:
             return True
         if not sys.stdin.isatty():
-            return False
+            return False  # a chat form never answers this one: "Install it anyway" is its own answer (--yes)
         return typer.confirm(question, default=False)
 
     _update_result(updates.update_now(confirm=confirm))
@@ -588,7 +596,7 @@ def update_rollback(
     discard_changes: bool = typer.Option(False, "--discard-changes",
                                          help="Also roll back projects that changed since this version upgraded them. "
                                               "Their newer state is moved aside (state-discarded-…), never deleted, after "
-                                              "a typed confirmation naming each project."),
+                                              "a confirmation naming each project."),
 ) -> None:
     """Put back the version the last update replaced; the newer one is not installed again automatically.
 
@@ -942,7 +950,7 @@ def feature_complete(
     feature: str | None = typer.Argument(None),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Complete a feature in DELIVERY_REVIEW. Human only: needs an interactive terminal and a typed confirmation."""
+    """Complete a feature in DELIVERY_REVIEW. Human only: needs an interactive terminal and a confirmation."""
 
     lifecycle = _lifecycle(project)
     reference = _only_feature(lifecycle, feature)
@@ -1876,7 +1884,7 @@ def ledger_approve(
     ledger_file: str = typer.Option("", "--ledger-file", help=_LEDGER_FILE_HELP),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Approve a deviation. Requires an interactive terminal and a typed confirmation."""
+    """Approve a deviation. Requires an interactive terminal and a confirmation."""
 
     _ledger_decide(ledger_id, "approve", reviewer, "", ledger_file, project)
 
@@ -1889,7 +1897,7 @@ def ledger_reject(
     ledger_file: str = typer.Option("", "--ledger-file", help=_LEDGER_FILE_HELP),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Reject a deviation. Requires an interactive terminal and a typed confirmation."""
+    """Reject a deviation. Requires an interactive terminal and a confirmation."""
 
     _ledger_decide(ledger_id, "reject", reviewer, reason, ledger_file, project)
 
@@ -2498,10 +2506,14 @@ def execute_start(
     feature: str,
     confirmed_by: str = typer.Option(..., "--confirmed-by", help="Who is starting this run."),
     model: str = typer.Option("", "--model", help="Provider/model for the Executor agent."),
+    first_commit: bool = typer.Option(False, "--first-commit", help="In a repository without a commit, commit the approved documents first."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Start an execution run (typed confirmation) and drive it until it completes or pauses for review."""
+    """Start an execution run (confirmation) and drive it until it completes or pauses for review."""
     controller = _controller(project, model or None)
+    if first_commit:
+        controller.make_first_commit(confirmed_by)
+    controller.identify(confirmed_by)
     challenge = controller.challenge(feature)
     _confirm(
         challenge["confirmation"],
@@ -2519,11 +2531,26 @@ def execute_resume(
     model: str = typer.Option("", "--model"),
     background: bool = typer.Option(False, "--background", help="Drive the run in a background process (its output goes to "
                                     "a log file) and return at once, as the desktop app does."),
+    wait_for_driver: float = typer.Option(0, "--wait-for-driver", hidden=True,
+                                          help="Seconds to wait for a driver that is stopping (a pause just asked it to) to let go."),
     project: str = PROJECT_OPTION,
 ) -> None:
     """Resume a paused run (paused by you, or for a review), or recover a run whose process died, and drive it again."""
+    import time
+
     controller = _controller(project, model or None)
-    controller.resume(run_id, actor=_operator())
+    if controller.status(run_id)["run"]["status"] == "COMPLETED":  # the last lot was approved: put the stories together
+        _emit(asyncio.run(controller.finish(run_id, actor=_operator())))
+        return
+    deadline = time.monotonic() + max(0.0, wait_for_driver)
+    while True:
+        try:
+            controller.resume(run_id, actor=_operator())
+            break
+        except DridhError as error:  # the paused driver finishes its current step, then lets go of the run
+            if error.code != ErrorCode.CONFIGURATION_CONFLICT or time.monotonic() >= deadline:
+                raise
+            time.sleep(1)
     if background:
         _emit(_drive_in_background(controller, run_id, model, project))
         return
@@ -2539,7 +2566,7 @@ def _drive_in_background(controller: Any, run_id: str, model: str, project: str 
     info = _workspace(project)
     log = Path(info.root) / "logs" / f"run-{run_id}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
-    argv = [sys.executable, "-m", "dridh", "execute", "resume", run_id, "--project", str(info.project_root),
+    argv = [sys.executable, "-m", "dridh", "execute", "resume", run_id, "--project", str(info.project_root), "--wait-for-driver", "300",
             *(["--model", model] if model else [])]
     with log.open("a", encoding="utf-8") as out:
         subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,  # noqa: S603
@@ -2587,6 +2614,26 @@ def execute_review(
     _emit(controller.review_lot(run_id, lot, verdict=verdict, reviewer=reviewer, notes=notes, confirmation=challenge["confirmation"]))
 
 
+@execute_app.command("combine")
+def execute_combine(run_id: str, model: str = typer.Option("", "--model"), project: str = PROJECT_OPTION) -> None:
+    """Put the approved stories of a completed run together on one branch and run every test there (`resume` does it too)."""
+    result = asyncio.run(_controller(project, model or None).finish(run_id, actor=_operator()))
+    combined = result.get("combined") or {}
+    if combined and not combined["passed"]:
+        raise DridhError(ErrorCode.WORKER_FAILED, "The stories do not work together yet.", details=(str(combined.get("problem") or ""),),
+                         recovery="Choose it again to let an agent try once more; the branch " + str(combined.get("branch")) + " holds what there is.")
+    _emit(result)
+
+
+@execute_app.command("hand-over")
+def execute_hand_over(run_id: str, reviewer: str = typer.Option(..., "--reviewer"), project: str = PROJECT_OPTION) -> None:
+    """Merge the finished, tested program into the branch checked out in your folder. Your uncommitted work is never overwritten."""
+    from dridh.executor.combine import Combiner
+
+    _confirm(f"HAND OVER {run_id[:8]}", "Merge the finished program into the branch checked out in this folder. Nothing is pushed.")
+    _emit(Combiner(_controller(project)).hand_over(run_id, reviewer=reviewer))
+
+
 @execute_app.command("discard")
 def execute_discard(
     run_id: str,
@@ -2614,6 +2661,10 @@ def repo_list(project: str = PROJECT_OPTION) -> None:
 
 def _confirm_folder(proposed: str) -> str:
     """Ask the person where to clone: Enter accepts the proposed folder, or they type another one."""
+    from dridh.approvals.human_approval import form_confirmed
+
+    if form_confirmed():  # the chat form said where (its empty folder field is the proposed folder, as the form says)
+        return proposed
     if not sys.stdin.isatty():
         raise DridhError(ErrorCode.APPROVAL_REQUIRED, "Confirm the folder to clone into.", details=(f"proposed: {proposed}",),
                          recovery="Pass --into <folder> (the proposed folder or another).")
@@ -2758,7 +2809,7 @@ def deliver_merge(
     reviewer: str = typer.Option("", "--reviewer", help="Your name, recorded with the merge decision (default: your OS user)."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Merge the run's story PRs on GitHub in dependency order, then the feature's documents PR. Asks for a typed confirmation."""
+    """Merge the run's story PRs on GitHub in dependency order, then the feature's documents PR. Asks for a confirmation."""
     engine = _delivery(project)
     if not engine.config.merge:
         raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "Merging is off.", recovery="Set delivery.merge: true in .opencode/dridh/dridh.yaml.")
@@ -2865,6 +2916,20 @@ def ui_state(feature: str | None = typer.Option(None, "--feature"),
     typer.echo(dump(document))
 
 
+@ui_app.command("ask")
+def ui_ask(session: str = typer.Option(..., "--session", help="The chat the person is looking at."), project: str = PROJECT_OPTION) -> None:
+    """A panel's button for a decision: Dridh's form opens in that chat. It decides nothing itself."""
+    info = _workspace(project)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "That is not a chat.")
+    target = info.root / "state" / "ask-forms.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"session": session, "at": time.time()}), encoding="utf-8")
+    temporary.replace(target)
+    _emit({"asked": True})
+
+
 @ui_app.command("document")
 def ui_document(stage: str = typer.Argument(..., help="use_cases, design or plan"), feature: str | None = typer.Option(None, "--feature"),
                 project: str = PROJECT_OPTION) -> None:
@@ -2920,8 +2985,11 @@ def ui_lot(run_id: str, lot: int, project: str = PROJECT_OPTION) -> None:
     typer.echo(dump(lot_view(_workspace(project), run_id, lot)))
 
 
-recovery_app = typer.Typer(help="See and restore work Dridh saved before removing a worktree or branch.", no_args_is_help=True)
+recovery_app = typer.Typer(help="Recover a project after an interrupted Dridh upgrade (migration), or see and restore work Dridh "
+                                "saved before removing a worktree or branch (list, restore).", no_args_is_help=True)
 app.add_typer(recovery_app, name="recovery")
+# Two groups were both called "recovery" and the second hid the first: `dridh recovery migration` could not be reached.
+recovery_app.command("migration")(recovery_migration)
 
 
 @recovery_app.command("list")
@@ -2962,6 +3030,19 @@ jev_app = typer.Typer(
          "people and Dridh's own checks decide.",
     no_args_is_help=True)
 app.add_typer(jev_app, name="jev")
+
+
+approvals_app = typer.Typer(help="What is waiting for you, and how to answer it.", no_args_is_help=True)
+app.add_typer(approvals_app, name="approvals")
+
+
+@approvals_app.command("pending")
+def approvals_pending(project: str = PROJECT_OPTION) -> None:
+    """Every decision waiting for you, read-only: what it is, the object and its revision and hash, the answers,
+    and what continues after it. The panels show the same, and the chat posts a form for each."""
+    from dridh.approvals.pending import pending
+
+    _emit(pending(_workspace(project)))
 
 
 config_app = typer.Typer(help="Your Dridh settings: show what is in force, read one, or edit the file safely.",
@@ -3033,7 +3114,13 @@ def config_show(project: str = PROJECT_OPTION) -> None:
             return "user"
         return "default"
 
-    values = [{"key": key, "value": value, "source": source_of(key, value), **limits.get(key, {})}
+    from dridh.config.setting_help import help_for
+
+    def said(key: str) -> dict[str, str]:  # what the setting is for, in words (the panels show it instead of the key)
+        explained = help_for(key)
+        return {"area": explained.area, "name": explained.name, "purpose": explained.purpose} if explained else {}
+
+    values = [{"key": key, "value": value, "source": source_of(key, value), **limits.get(key, {}), **said(key)}
               for key, value in sorted(_dotted(config.model_dump(mode="json")).items())]
     _emit({"project_file": str(path), "project_file_exists": path.is_file(),
            "user_file": str(user_path), "user_file_exists": user_path.is_file(),
@@ -3095,6 +3182,102 @@ def config_edit(user: bool = typer.Option(False, "--user", help="Edit your own s
     _emit({"ok": True, "file": str(path), "backup": str(backup), "validated": True})
 
 
+def _settings_schema() -> dict[str, dict[str, Any]]:
+    """Each project setting's own JSON-schema entry, by its dotted key (nested sections followed through $ref)."""
+    from dridh.config.dridh_yaml import DridhConfig
+
+    schema = DridhConfig.model_json_schema()
+    definitions = schema.get("$defs", {})
+    found: dict[str, dict[str, Any]] = {}
+
+    def walk(node: dict[str, Any], prefix: str) -> None:
+        for name, spec in (node.get("properties") or {}).items():
+            ref = spec.get("$ref") or ((spec.get("allOf") or [{}])[0]).get("$ref")
+            if ref:
+                walk(definitions[ref.split("/")[-1]], f"{prefix}{name}.")
+            else:
+                found[f"{prefix}{name}"] = spec
+
+    walk(schema, "")
+    return found
+
+
+# Settings a person changes in the chat (\"Change a setting\"): never a key or a credential, which have their own screen.
+SECRET_SETTING_PARTS = ("key", "keys", "api_key", "token", "secret", "password", "credential", "credentials", "credentials_env")
+
+
+@config_app.command("set")
+def config_set(key: str = typer.Argument(..., help="A dotted setting, for example research.budget.max_total_tokens."),
+               value: str = typer.Argument(..., help="Its new value (a number, true/false, a word or a list as YAML)."),
+               user: bool = typer.Option(False, "--user", help="Change your own settings file instead of the project's."),
+               scope: str = typer.Option("project", "--scope", help="project (this project) or user (all your projects)."),
+               project: str = PROJECT_OPTION) -> None:
+    """Change one setting, validated by the same schema as the file. The previous file is kept as .bak, the new one written
+    at once (never half). A key or a credential is never a setting here: those are set on OpenCode's own key screen."""
+    import os
+
+    import yaml
+
+    from dridh.approvals.human_approval import refuse_agent_session
+    from dridh.config.dridh_yaml import CONFIG_FILENAME, DridhConfig, UserConfig, load_config, user_config_path
+
+    refuse_agent_session()
+    if scope not in ("project", "user"):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "The scope is project or user.", details=(scope,))
+    user = user or scope == "user"
+    parts = [part for part in key.strip().split(".") if part]
+    if not parts or any(part.lower() in SECRET_SETTING_PARTS or part.lower().endswith(("_key", "_token", "_secret")) for part in parts):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"{key} cannot be changed here.",
+                         recovery="Keys are set on OpenCode's own key screen (Integrations), never as a setting.")
+    if parts[0] == "workspace":
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "The workspace's own identity is not a setting.")
+    workspace = _workspace(project)
+    path = user_config_path() if user else workspace.root / CONFIG_FILENAME
+    current = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
+    known = _dotted((UserConfig() if user else DridhConfig.model_validate(load_config(workspace.root / CONFIG_FILENAME).model_dump())).model_dump(mode="json"))
+    if key not in known and not any(name.startswith(key + ".") for name in known):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"No setting named {key}.", recovery="/dridh-actions lists every setting you can change.")
+    try:
+        parsed = yaml.safe_load(value)
+    except yaml.YAMLError:
+        parsed = value
+    spec = _settings_schema().get(key) or {}
+    kinds = {item.get("type") for item in spec.get("anyOf", [])} | {spec.get("type")}
+    if "array" in kinds and isinstance(parsed, str):  # "a, b" from a form: a list of its words
+        parsed = [word.strip() for word in parsed.split(",") if word.strip()]
+    before = known.get(key)
+    node = current
+    for part in parts[:-1]:
+        child = node.get(part)
+        if child is None:
+            child = node[part] = {}
+        if not isinstance(child, dict):
+            raise DridhError(ErrorCode.VALIDATION_FAILED, f"{key} is inside a value that is not a section.")
+        node = child
+    node[parts[-1]] = parsed
+    try:
+        if user:
+            UserConfig.model_validate(current)
+        else:
+            DridhConfig.model_validate(current)
+    except Exception as exc:  # noqa: BLE001 - the schema's own words, nothing written
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"{value!r} is not a valid {key}. Nothing was changed.", details=(str(exc)[:600],)) from None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = path.with_name(path.name + ".bak")
+    if path.is_file():
+        backup.write_bytes(path.read_bytes())
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(yaml.safe_dump(current, sort_keys=False), encoding="utf-8")
+    if user:
+        os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+    from dridh.config.setting_help import help_for
+
+    explained = help_for(key)
+    _emit({"ok": True, "key": key, "name": explained.name if explained else key, "from": before, "to": parsed, "file": str(path),
+           "backup": str(backup) if backup.is_file() else None, "scope": "user" if user else "project"})
+
+
 quality_app = typer.Typer(
     help="The engineering checks: what the Executor enforced, what it measured, and the exceptions a person accepts.",
     no_args_is_help=True)
@@ -3131,7 +3314,7 @@ def quality_accept(
     expires: str = typer.Option(..., "--expires", help="The date it ends (YYYY-MM-DD); after it, the finding fails again."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Accept one engineering finding until a date. Human only: asks for a typed confirmation naming it."""
+    """Accept one engineering finding until a date. Human only: asks for a confirmation naming it."""
     from datetime import date
 
     from dridh.approvals.human_approval import refuse_agent_session
@@ -3574,7 +3757,7 @@ def automation_signoff(
     reviewer: str = typer.Option(..., "--reviewer", help="Your name, recorded with the sign-off."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Sign off a passing qualification report (QUALIFICATION_SIGNOFF). Needs your typed confirmation."""
+    """Sign off a passing qualification report (QUALIFICATION_SIGNOFF). Needs your confirmation."""
     from dridh.automation.qualification import sign_off, signoff_challenge
 
     workspace = _workspace(project)
@@ -3591,7 +3774,7 @@ def automation_dependency(
     reject: bool = typer.Option(False, "--reject", help="Reject the dependency change instead of approving it."),
     project: str = PROJECT_OPTION,
 ) -> None:
-    """Show a story's pending dependency change, or decide it (DEPENDENCY_APPROVAL). Deciding needs your typed confirmation."""
+    """Show a story's pending dependency change, or decide it (DEPENDENCY_APPROVAL). Deciding needs your confirmation."""
     from dridh.automation import dependencies
 
     workspace = _workspace(project)

@@ -52,13 +52,13 @@ command:
 | `corrupt_descriptor`, `corrupt_database` | unreadable descriptor, failed integrity checks, or a database of another workspace | `dridh workspace recreate` |
 | `root_mismatch` | the project moved or was renamed (its own error code, `WORKSPACE_ROOT_MISMATCH`) | `dridh workspace relocate` |
 
-`dridh workspace recreate [--force]` (typed confirmation; refused in an agent session): makes a verified backup outside the
+`dridh workspace recreate [--force]` (one confirmation, or the repair form in the chat; refused in an agent session): makes a verified backup outside the
 project (the normal backup, or a file-by-file verified copy when the database cannot be snapshotted), **moves** `.opencode/dridh`
 to `.opencode/dridh-archive-<time>/` (never deleted) and creates a fresh workspace at the same root. It never touches source
 files, `.git`, `docs/dridh/`, settings or other repositories, and refuses `too_new`. A journal outside the project records the
 stage, so a run interrupted after archiving is finished by running the command again, with the same backup.
 
-`dridh workspace relocate [--accept-unverified]` (typed confirmation): for `root_mismatch`. It checks the database and the
+`dridh workspace relocate [--accept-unverified]` (one confirmation, or the repair form in the chat): for `root_mismatch`. It checks the database and the
 descriptor name the same workspace and the project's Git root commit (or origin) equals the one recorded at `init`; a workspace
 copied from a different project is refused. After a verified backup only the recorded root changes. A workspace made before
 Dridh recorded a Git identity, or a project with no Git history, needs `--accept-unverified`.

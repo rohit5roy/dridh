@@ -48,7 +48,9 @@ to the ledger of the feature in progress, `docs/dridh/NNN-FEATURE/007-LEDGER.md`
 - the approver is left empty. The same flow and story never get a second entry;
 - the result is validated before it is written, so a failed draft never leaves a broken ledger behind.
 
-A story's `NOT_DONE` is not drafted while another story that owns the same flow is unfinished or already proves it:
+A story owns the flows its card names; only a card that names a use case and no flow owns all of them.
+
+A story's `NOT_DONE` or `CHANGED` is not drafted while another story that owns the same flow is unfinished or already proves it:
 a store story need not build its command-line flows, and the last owner's report decides. The attempt's evidence lists
 these flows under `deferred_to_other_stories`.
 
@@ -64,7 +66,20 @@ records the decision bound to the entry's hash. Editing an approved entry makes 
 
 - every story is `COMPLETED`, or `BLOCKED` with all its flows explained;
 - every approved flow is proven or explained;
-- the ledger reconciles without errors, and every non-`DONE` entry has a current human approval.
+- the ledger reconciles without errors, and every non-`DONE` entry has a current human approval;
+- the stories work **together** (unless pull requests on GitHub deliver them): `executor/combine.py` merges the approved stories in
+  the plan's order on the branch `dridh/combined/<feature>` and runs every test there. A failure is repaired by the Executor within
+  the usual limit, or shown with its reason.
+
+Two stories that changed the same lines are reconciled by the Executor, which may change only the files in conflict; when it cannot,
+the story says which files need a person. In delivery review "Put the program in my folder" merges the combined branch into the
+branch you have checked out. Your uncommitted changes are never overwritten, a conflict with your own commits is undone and
+said, and nothing is pushed.
+
+### Worked examples
+
+Each approved business rule and limit has a worked example in the design (`How Each Business Rule Is Met`). The Executor's test
+for that rule uses the example's values; a test that does not is named on the checkpoint lot.
 
 Each blocker is named, for example "BE-01.1 (ST-1.1) is not proven by a passing test named for it". The OpenCode panel
 shows pending approvals as the next action. Stories delivered before flow reports existed have no evidence: they block
@@ -81,7 +96,7 @@ files the story owns in the plan, marked `owns`, so a flow's future location is 
 In the panel, `j`/`k` selects a flow and its detail opens above the matrix: the flow text, the approved contract, the
 proving tests, the code, the story's execution lot and the ledger entry. `enter` opens the story's lot, with its diff,
 in the Lots tab. `g` shows the whole ledger entry: the original requirement, the actual behaviour, the reason, and the
-decision with its reviewer. `a` approves a waiting deviation through the typed confirmation in a real terminal.
+decision with its reviewer. `a` says the deviation waits for the person's approval in the chat, where it is approved or rejected with one click.
 
 ## The feature-wide engineering scan
 
@@ -110,7 +125,7 @@ A person may accept one finding, with a reason, a scope (`story` or `feature`) a
 dridh quality accept ENG-1a2b3c4d5e --reviewer "Your Name" --reason "..." --scope feature --expires 2027-01-31
 ```
 
-It shows what is being accepted and asks for the exact typed confirmation, like the other decision commands. The
+It shows what is being accepted and asks for one confirmation (in the chat, one click on the form), like the other decisions. The
 exception is an `EXCEPTION_APPROVAL` human decision (attribution is the reviewer name, not an authenticated
 identity); the Executor and Jev can never record one, and it is refused in an agent session or without a terminal.
 `dridh quality findings` lists the recorded findings and `dridh quality exceptions` lists the exceptions and whether

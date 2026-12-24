@@ -38,7 +38,7 @@ def test_a_new_workspace_without_credentials_says_what_is_missing_and_how_to_fix
     assert checks["workspace"]["state"] == "ok" and "schema" in checks["workspace"]["detail"]
     assert checks["code"]["state"] == "info"  # a new codebase has nothing to index
     assert checks["models"]["state"] == "warn" and "opencode auth login" in checks["models"]["fix"]
-    assert checks["jev"]["state"] == "info" and "dridh jev setup" in checks["jev"]["fix"]
+    assert checks["jev"]["state"] == "info" and "/dridh-actions" in checks["jev"]["fix"]
     assert report["summary"] == "1 thing needs attention." and report["problems"][0].startswith("Agent models:")
     assert "docker" not in checks and "git" not in checks  # quick mode reads local state only
 
@@ -70,7 +70,7 @@ def test_jev_that_is_set_up_but_keyless_or_not_answering_is_called_out(tmp_path:
     info, _ = init_workspace(tmp_path, mode="new")
     providers.upsert(info, JevProviderConfig(name="router", kind="openai_compatible", base_url="https://openrouter.ai/api/v1", model="m", key_env="OPENROUTER_API_KEY"), first=True)
     jev = by_id(health(info))["jev"]
-    assert jev["state"] == "warn" and "dridh jev key router" in jev["fix"] and "free model" in jev["fix"]
+    assert jev["state"] == "warn" and "key screen" in jev["fix"] and "free model" in jev["fix"]
     clean_env.setenv("OPENROUTER_API_KEY", "x")
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as conn:
         from dridh.state.execution import JevRepository
@@ -274,7 +274,7 @@ def test_the_coordinator_sets_up_with_the_mode_it_was_given_and_the_context_then
 def test_the_instructions_agree_with_what_the_bridge_says() -> None:
     """The inconsistency that was fixed: health used to send the person to /dridh while the instructions said set up yourself."""
     text = (Path(__file__).resolve().parents[2] / "opencode" / "agents" / "dridh" / "coordinator.md").read_text()
-    assert "never send the person to `/dridh` or `dridh init` for this" in text
+    assert "never send the person to `/dridh` or a terminal for this" in text
     assert "The one exception is a project that is not set up (`workspace: false`)" in text
     assert "pass that answer as `mode` to `workspace.init`; never guess it" in text  # the older rule, still in agreement
 

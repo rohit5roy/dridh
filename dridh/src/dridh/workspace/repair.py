@@ -7,7 +7,7 @@
   person's settings or another repository, and can be run again after an interruption.
 * ``relocate`` points a workspace that moved with its project at its new folder, after checking it is the same project.
 
-Both changing commands take a ``confirm`` callable (the typed confirmation of the CLI) and refuse an agent session.
+Both changing commands take a ``confirm`` callable (the confirmation of the CLI) and refuse an agent session.
 """
 from __future__ import annotations
 
@@ -224,10 +224,10 @@ def recreate(project_root: Path, confirm: Callable[[str, str], None], *, force: 
     verdict = found["verdict"]
     if verdict == "too_new":
         raise DridhError(ErrorCode.SCHEMA_UNSUPPORTED, "Update Dridh or use the supported rollback: a newer runtime wrote this state.",
-                         details=(found["why"],), recovery="Run `dridh update`, or `dridh update rollback` to restore the state a newer Dridh upgraded.")
+                         details=(found["why"],), recovery="Choose “Update Dridh now” in /dridh-actions, or roll back from /dridh-actions (Dridh updates) to restore the state a newer Dridh upgraded.")
     if verdict == "root_mismatch":
         raise DridhError(ErrorCode.WORKSPACE_ROOT_MISMATCH, "This workspace belongs to another folder; rebuilding would lose its history.",
-                         details=(found["why"],), recovery="Run `dridh workspace relocate` if this is the same project, moved.")
+                         details=(found["why"],), recovery="If this is the same project, moved, choose “point the workspace at this folder” on the chat's repair form.")
     if verdict == "no_workspace":
         raise DridhError(ErrorCode.WORKSPACE_NOT_FOUND, "There is no workspace to rebuild.", recovery="Run `dridh init`.")
     if verdict in ("ok", "migratable") and not force:
@@ -301,7 +301,7 @@ def relocate(project_root: Path, confirm: Callable[[str, str], None], *, accept_
     if not verified and not accept_unverified:
         raise DridhError(ErrorCode.VALIDATION_FAILED, "Dridh cannot confirm this is the same project: the workspace recorded no Git identity "
                          "to compare (it was made before Dridh recorded one), or there is no Git history here.",
-                         recovery="If you know it is the same project, run `dridh workspace relocate --accept-unverified`.")
+                         recovery="If you know it is the same project, choose “Move it although Dridh cannot confirm…” on the chat's repair form.")
     old = str(descriptor.get("project_root"))
     confirm(f"relocate {str(descriptor['workspace_id'])[:8]}", "\n".join([
         f"Workspace ID: {descriptor['workspace_id']}", f"Old location: {old}", f"New location: {root}",

@@ -96,7 +96,7 @@ RECOVERY_GUIDANCE.update(
             "Keep the damaged files for diagnosis. Restore them from a backup or reinitialise the workspace, then retry."
         ),
         ErrorCode.SCHEMA_UNSUPPORTED: (
-            "Open the project with a Dridh that can upgrade or open it (`dridh update`), or re-create the workspace "
+            "Open the project with a Dridh that can upgrade or open it (“Update Dridh now” in /dridh-actions), or re-create the workspace "
             "with this Dridh version if its state is older than any version this Dridh upgrades, then retry."
         ),
         ErrorCode.INVALID_TRANSITION: (
@@ -106,8 +106,8 @@ RECOVERY_GUIDANCE.update(
             "Correct the plan fields listed in details, or ask the Planner for a revised plan, then retry."
         ),
         ErrorCode.APPROVAL_REQUIRED: (
-            "A human must approve in a terminal by typing the confirmation shown: `dridh ideator approve`, `dridh designer approve`, "
-            "`dridh planner approve`, `dridh execute start` or `dridh execute review` (in OpenCode, the Dridh panel opens it for you)."
+            "A person decides this, in the form Dridh posts in your chat (it appears by itself; /dridh-decisions lists what "
+            "waits, /dridh-actions what you can do now)."
         ),
         ErrorCode.DEPENDENCY_NOT_READY: (
             "Wait for the listed dependencies to complete, or inspect why they have not, then retry."
@@ -116,8 +116,8 @@ RECOVERY_GUIDANCE.update(
             "This caller is not allowed to perform the operation. Use the documented interface for it."
         ),
         ErrorCode.WORKSPACE_ROOT_MISMATCH: (
-            "This workspace was created for another folder. Run `dridh workspace diagnose`; `dridh workspace relocate` "
-            "moves it to this folder when it is the same project."
+            "This workspace was created for another folder. Run `dridh workspace diagnose`; the chat then offers to move it to this "
+            "folder when it is the same project."
         ),
         ErrorCode.WORKER_FAILED: (
             "Inspect the worker run record and its redacted diagnostics, then retry the task if attempts remain."
@@ -138,7 +138,7 @@ RECOVERY_GUIDANCE.update(
             "The optional Jev service did not answer within its bounds. The deterministic fallback was used."
         ),
         ErrorCode.BUDGET_EXCEEDED: (
-            "Raise the session's limit with `dridh research budget RS-N --max-total-tokens N` (or Raise budget… in the panel), then resume."
+            "Raise the limit from the form in your chat (it appears by itself; /dridh-decisions lists what waits) or with Raise budget… in the panel, then resume."
         ),
     }
 )

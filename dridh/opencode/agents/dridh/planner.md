@@ -86,6 +86,6 @@ At the end of each turn, call `dridh.jev_decide` with a compact state summary an
 
 ## Who approves the plan
 
-The plan is approved by a person (`dridh planner approve`) in `manual` mode, the default. In a qualified
+The plan is approved by a person, in the form Dridh posts in the chat, in `manual` mode, the default. In a qualified
 `post_approval` mode, Dridh's supervisor may find it ready instead, as a `DRIDH-AUTO` decision, when its checks pass.
 You never approve it, in either mode.

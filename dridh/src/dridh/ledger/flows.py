@@ -15,15 +15,19 @@ def approved_flows(connection: sqlite3.Connection, workspace_id: str) -> dict[st
 
 
 def story_flows(connection: sqlite3.Connection, workspace_id: str) -> dict[str, list[str]]:
-    """``story_id -> [flow_id]``: the flows a story implements. A story linked to a whole Use Case owns all its flows."""
+    """``story_id -> [flow_id]``: the flows a story implements. A story linked to a Use Case without naming flows owns all of them;
+    one that names flows owns just those (its card always names their Use Case too), so a flow split off to another story is never
+    asked of this one."""
     flows = approved_flows(connection, workspace_id)
     by_use_case: dict[str, list[str]] = {}
     for flow_id, item in flows.items():
         by_use_case.setdefault(item["use_case"], []).append(flow_id)
+    links = connection.execute("SELECT story_id, use_case_id, flow_id FROM story_use_case WHERE workspace_id=?", (workspace_id,)).fetchall()
+    named = {(story_id, use_case_id) for story_id, use_case_id, flow_id in links if flow_id}
     owned: dict[str, set[str]] = {}
-    for story_id, use_case_id, flow_id in connection.execute(
-            "SELECT story_id, use_case_id, flow_id FROM story_use_case WHERE workspace_id=?", (workspace_id,)):
-        owned.setdefault(story_id, set()).update([flow_id] if flow_id else by_use_case.get(use_case_id, []))
+    for story_id, use_case_id, flow_id in links:
+        if flow_id or (story_id, use_case_id) not in named:
+            owned.setdefault(story_id, set()).update([flow_id] if flow_id else by_use_case.get(use_case_id, []))
     return {story: sorted(items) for story, items in owned.items()}
 
 
@@ -104,13 +108,14 @@ def superseded_entries(connection: sqlite3.Connection, workspace_id: str) -> set
     return found
 
 
-def still_open_elsewhere(connection: sqlite3.Connection, workspace_id: str, story_id: str, flow: str) -> bool:
+def still_open_elsewhere(connection: sqlite3.Connection, workspace_id: str, story_id: str, flow: str, *, changed: bool = False) -> bool:
     """Whether another story that owns ``flow`` is not finished yet or already proves it: then this story's NOT_DONE for
-    the flow is not a deviation (yet), and no ledger draft is written for it."""
+    the flow is not a deviation (yet), and no ledger draft is written for it. With ``changed`` (this story built it differently)
+    only an unfinished owner counts: one that proved its own part says nothing about what is different here."""
     others = [story for story in flow_owners(connection, workspace_id).get(flow, []) if story != story_id]
     if not others:
         return False
     statuses = {r[0]: r[1] for r in connection.execute("SELECT story_id, status FROM story WHERE workspace_id=?", (workspace_id,))}
     if any(statuses.get(story) != "COMPLETED" for story in others):
         return True
-    return bool(proving_stories(flow, others, statuses, delivered_flows(connection, workspace_id)))
+    return not changed and bool(proving_stories(flow, others, statuses, delivered_flows(connection, workspace_id)))

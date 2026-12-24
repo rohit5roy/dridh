@@ -70,3 +70,19 @@ def test_a_behaviour_change_still_needs_a_decision_even_when_another_owner_prove
                        "reason": "Reported by the Executor; to be confirmed by a human."}])
     readiness = delivery_readiness(info)
     assert readiness["ready"] is False and readiness["awaiting_approval"] and readiness["superseded"] == []
+
+
+def test_a_difference_reported_by_the_last_story_is_never_hidden_by_another_ones_proof(env):  # noqa: F811
+    """Found in a real run: the menu said that it left out a column the person had asked for; the story that made the list had
+    proven the flow, so nobody was told."""
+    from dridh.ledger.flows import still_open_elsewhere
+
+    info, feature, rest = env
+    _share(info)
+    _run(info, feature, rest)  # ST-1.2 proves the shared flows
+    connection = sqlite3.connect(info.state_db)
+    connection.row_factory = sqlite3.Row
+    assert still_open_elsewhere(connection, info.workspace_id, "ST-1.1", "SF-01.1") is True  # not built here, proven there: fine
+    assert still_open_elsewhere(connection, info.workspace_id, "ST-1.1", "SF-01.1", changed=True) is False  # different here: a decision
+    connection.execute("UPDATE story SET status='IN_PROGRESS' WHERE story_id='ST-1.2'")
+    assert still_open_elsewhere(connection, info.workspace_id, "ST-1.1", "SF-01.1", changed=True) is True  # the other may still build the rest

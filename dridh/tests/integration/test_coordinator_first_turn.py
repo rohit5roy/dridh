@@ -78,7 +78,7 @@ def test_a_failing_jev_condition_is_reported_by_a_live_check_and_no_research_ses
         assert checked["ok"], checked
         data = checked["data"]
         assert data["passed"] is False and data["status"] == "KEY_REFUSED" and data["key_source"] == "saved"
-        assert "dridh jev key opencode" in data["fix"] and "a-wrong-key-0000" not in json.dumps(checked)
+        assert "key screen" in data["fix"] and "a-wrong-key-0000" not in json.dumps(checked)
     finally:
         server.close()
     # The Coordinator's prompt makes that result a gate: it calls no research.start, so no session was created.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from dridh.common.protocol import ALLOWED_OPERATIONS, DESIGNER_OPERATIONS, JEV_OPERATIONS, ORCHESTRATION_OPERATIONS, RUNTIME_OPERATIONS
+from dridh.common.protocol import ALLOWED_OPERATIONS, APPROVAL_OPERATIONS, DESIGNER_OPERATIONS, JEV_OPERATIONS, ORCHESTRATION_OPERATIONS, RUNTIME_OPERATIONS
 
 ROOT = Path(__file__).resolve().parents[2]
 BRIDGE = ROOT / "src" / "dridh" / "orchestration" / "bridge_ops.py"
@@ -35,4 +35,4 @@ def test_coordinator_dispatches_designer_operations_but_never_approval() -> None
     from dridh.research.bridge_ops import RESEARCH_OPERATIONS
 
     assert ALLOWED_OPERATIONS == (set(RUNTIME_OPERATIONS) | set(JEV_OPERATIONS) | set(ORCHESTRATION_OPERATIONS)
-                                  | set(CODE_REACHER_OPERATIONS) | set(HOOK_OPERATIONS) | set(RESEARCH_OPERATIONS))
+                                  | set(CODE_REACHER_OPERATIONS) | set(HOOK_OPERATIONS) | set(RESEARCH_OPERATIONS) | set(APPROVAL_OPERATIONS))

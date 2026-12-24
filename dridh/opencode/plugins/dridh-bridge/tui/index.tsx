@@ -24,7 +24,10 @@ import { createStateReader } from "../dist/state-reader.js"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, groupSummary, shownFindings } from "../dist/engineering-view.js"
 import { terminalArgs } from "../dist/terminal-commands.js"
+import { inOpenCodeRoute } from "../dist/in-opencode.js"
 import { inboxText, offerFor } from "../dist/research-offer.js"
+import { findForm } from "../dist/decision-forms.js"
+import { nowLine, priceLabel, untestedChoices } from "../dist/now.js"
 import { checkedLine, firstAction, statusAttention, statusEntries, statusRow, statusSymbol, statusTone } from "../dist/status-view.js"
 import { missingExecutableMessage, panelOpencode, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
 import { readCliResult, WORKSPACE_NOT_FOUND } from "../dist/cli-result.js"
@@ -41,10 +44,10 @@ const opencodeEnv = (): Record<string, string> => {
 const bin = () => resolveDridhExecutable()
 
 /** Run a read-only or record-only Dridh command and parse its JSON. */
-function dridhJson(args: string[], cwd: string, timeout = 60_000): Promise<Json> {
+function dridhJson(args: string[], cwd: string, timeout = 60_000, extraEnv: Record<string, string> = {}): Promise<Json> {
   return new Promise((resolve, reject) => {
     const executable = bin()
-    execFile(executable, [...args, "--json", "--project", cwd], { cwd, timeout, maxBuffer: 8 << 20, env: { ...process.env, DRIDH_OUTPUT: "json" } },
+    execFile(executable, [...args, "--json", "--project", cwd], { cwd, timeout, maxBuffer: 8 << 20, env: { ...process.env, ...extraEnv, DRIDH_OUTPUT: "json" } },
       (error, stdout, stderr) => {
         if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return reject(new Error(missingExecutableMessage(executable)))
         try {
@@ -180,10 +183,10 @@ export default Plugin.define({
       const dir = join(folder, ".opencode", "dridh")
       const when = (path: string) => stat(path).then((f) => `${f.mtimeMs}:${f.size}`, () => "")
       // the stamp file, OpenCode's live MCP state, and the database's own write time (a write that skipped the stamp still shows)
-      const [stamp, live, database, wal] = await Promise.all([readFile(join(dir, "stamp"), "utf8").catch(() => ""), when(join(dir, "mcp-live.json")),
-        when(join(dir, "state", "dridh.sqlite")), when(join(dir, "state", "dridh.sqlite-wal"))])
-      const composite = `${stamp.trim()}|${live}|${database}|${wal}`
-      return composite === "|||" ? undefined : composite
+      const [stamp, live, database, wal, now] = await Promise.all([readFile(join(dir, "stamp"), "utf8").catch(() => ""), when(join(dir, "mcp-live.json")),
+        when(join(dir, "state", "dridh.sqlite")), when(join(dir, "state", "dridh.sqlite-wal")), when(join(dir, "state", "now.json"))])
+      const composite = `${stamp.trim()}|${live}|${database}|${wal}|${now}`
+      return composite === "||||" ? undefined : composite
     }
     const mcpArgs = (): string[] => {
       try {
@@ -298,6 +301,30 @@ export default Plugin.define({
     onCleanup(() => { clearInterval(followTimer); unsubscribe?.(); for (const reader of readers.values()) reader.dispose(); readers.clear() })
     const [researchStamp] = createSignal("")
     void researchStamp
+    // A form a server plugin posts comes with an event that names no location, and OpenCode's terminal drops such an event: the
+    // form would show only after the session is opened again. So the terminal is asked to read that session's forms.
+    // An open form takes the keyboard, and Enter chooses its first answer: one that came up in the middle of a word or a command
+    // would be answered by it. So a form is shown once the person has not typed for FORM_QUIET_MS; one that follows their own
+    // answer (the next page, a reason) comes at once.
+    const FORM_QUIET_MS = 2000
+    let lastKey = 0
+    const formWaits = new Map<string, ReturnType<typeof setTimeout>>()
+    const typed = (): void => { lastKey = Date.now() }
+    ctx.renderer.keyInput.on("keypress", typed)  // not useKeyboard: this runs while the plugin starts, outside any view
+    onCleanup(() => ctx.renderer.keyInput.off("keypress", typed))
+    const showForms = (sessionID: string): void => {
+      clearTimeout(formWaits.get(sessionID))
+      formWaits.delete(sessionID)
+      const left = lastKey + FORM_QUIET_MS - Date.now()
+      if (left > 0) { formWaits.set(sessionID, setTimeout(() => showForms(sessionID), left)); return }
+      ctx.data.session.form.invalidate(sessionID)
+      void ctx.data.session.form.sync(sessionID).catch(() => undefined)
+    }
+    onCleanup(ctx.data.on("form.created", (event) => {
+      if (!(event as { location?: unknown }).location) showForms(event.data.form.sessionID)
+    }))
+    onCleanup(ctx.data.on("form.replied", () => { lastKey = 0 }))
+    onCleanup(() => { for (const timer of formWaits.values()) clearTimeout(timer) })
     // What waits for the person, a progress note and a ready dossier are announced once each, in either panel's words.
     const announced = new Map<string, string>()
     createEffect(on(() => state()?.research?.sessions, (sessions?: Json[]) => {
@@ -306,7 +333,7 @@ export default Plugin.define({
         const key = need ? `${need.kind}:${r.brief?.revision ?? ""}:${r.dossier?.revision ?? ""}` : ""
         const seen = announced.get(r.session_id)
         if (seen !== undefined && key && key !== seen) {
-          ctx.ui.toast.show({ title: `Research ${r.session_id}`, message: `${need.title}. e opens the Research tab.`, variant: "warning", duration: 8000 })
+          ctx.ui.toast.show({ title: `Research ${r.session_id}`, message: `${need.title}: the form is in the chat.`, variant: "warning", duration: 8000 })
         }
         announced.set(r.session_id, key)
         const note = r.checkpoint?.at ? `note:${r.checkpoint.at}` : ""
@@ -347,7 +374,10 @@ export default Plugin.define({
 
     async function reviewer(): Promise<string | undefined> {
       await keySettled()
-      const name = await dialogs.prompt({ title: "Reviewer", description: "Recorded with the decision as attribution. Use your own name.", placeholder: "Your name", value: settings.reviewer })
+      // The remembered name is the default, shown as "Deciding as <name> (change)": asked at most once.
+      const known = settings.reviewer?.trim() || String(state()?.person?.name ?? "").trim()
+      const name = await dialogs.prompt({ title: known ? `Deciding as ${known} (change)` : "Reviewer",
+        description: "Recorded with the decision as attribution. Use your own name.", placeholder: "Your name", value: known })
       if (!name?.trim()) return undefined
       await setSettings((draft) => { draft.reviewer = name.trim() })
       return name.trim()
@@ -432,6 +462,11 @@ export default Plugin.define({
       if (busy && !spinTimer) spinTimer = setInterval(() => setFrame((f) => (f + 1) % SPINNER.length), 100)
       if (!busy && spinTimer) { clearInterval(spinTimer); spinTimer = undefined }
     })
+    // What Dridh is doing now, in Dridh's own words (the desktop panel and /dridh-status say the same), with the minutes passed.
+    const [minute, setMinute] = createSignal(Date.now())
+    const minuteTimer = setInterval(() => setMinute(Date.now()), 30_000)
+    onCleanup(() => clearInterval(minuteTimer))
+    const doing = () => nowLine(state()?.now, minute()) || working() || ""
     const spin = () => (working() !== undefined ? `${SPINNER[frame()]} ` : "")
 
     /** The panel's working line: the spinner and what Dridh is doing, below the list; indexing shows how far it is. */
@@ -572,9 +607,33 @@ export default Plugin.define({
       else show({ name: "overview" })
     }
 
+    /** The in-OpenCode route for a command, or undefined when it has none yet (see src/in-opencode.ts). */
+    const inOpenCodeInstead = inOpenCodeRoute
+
+    /** Before asking anything (a name, a reason, a number): when the action is a form in the chat, or the key's own screen,
+     *  say so at once and stop. Nothing is asked twice, and nothing waits behind a dialog the chat makes unnecessary. */
+    function inChat(title: string, args: string[]): boolean {
+      const route = inOpenCodeInstead(args)
+      if (!route) return false
+      const at = ctx.ui.router.current() as { type?: string; sessionID?: string }
+      const say = (message: string) => ctx.ui.toast.show({ title, message, variant: "info" })
+      // in a chat, its form opens there; on the home screen, say where it is
+      if (at.type === "session" && at.sessionID) void dridhJson(["ui", "ask", "--session", at.sessionID], root()).then(() => say("The form is open in your chat."), () => say(route))
+      else say(route)
+      return true
+    }
+
     /** Suspend OpenCode's screen and let the human run a Dridh confirmation command on the real terminal. `--project`
      *  is passed only when the command takes it (src/terminal-commands.ts). Returns the command's exit code. */
     async function onTerminal(title: string, lines: string[], args: string[]): Promise<number | null> {
+      // What a person can do inside OpenCode never leaves it: no shell. The decisions below are forms in the chat (the same on the
+      // desktop, the web and the phone), and the key has OpenCode's own key screen. The rest of this function stays only for the
+      // actions that have no form yet: src/approvals/registry.py lists them as `pending`, and a test keeps the two in step.
+      const inOpenCode = inOpenCodeInstead(args)
+      if (inOpenCode) {
+        ctx.ui.toast.show({ title, message: inOpenCode, variant: "info" })
+        return null
+      }
       await keySettled()
       const go = await dialogs.confirm({
         title,
@@ -894,7 +953,7 @@ export default Plugin.define({
       if (listed?.listed && (listed.models ?? []).length) {
         model = await dialogs.select<string>({
           title: `Pick a model (${listed.models.length})`,
-          options: listed.models.slice(0, 400).map((m: Json) => ({ title: m.id, value: m.id, description: [m.context ? `${Math.round(m.context / 1000)}k context` : "", m.prompt_price ? `$${(Number(m.prompt_price) * 1e6).toFixed(2)} / 1M in` : "", m.limit ? `limit: ${m.limit}` : ""].filter(Boolean).join(" · ") })),
+          options: listed.models.slice(0, 400).map((m: Json) => ({ title: m.id, value: m.id, description: [priceLabel(m), m.context ? `${Math.round(m.context / 1000)}k context` : "", m.limit ? `limit: ${m.limit}` : ""].filter(Boolean).join(" · ") })),
         })
       } else {
         model = (await dialogs.prompt({ title: `${preset.label}: model`, description: listed?.note ?? "The model name to ask.", value: model ?? "", placeholder: "model-name" }))?.trim()
@@ -902,9 +961,11 @@ export default Plugin.define({
       if (!model) return
       const args = ["jev", "add", ...base, ...pathArgs, "--model", model]
       let tested = false
+      let why = "It did not answer."
       try {
         const result = await busyWith("testing with sample text", () => dridhJson([...args, "--test-only"], root()))
         tested = Boolean(result.passed)
+        why = String(result.test?.detail ?? why)
         if (result.test?.detected_kind) {
           const at = args.indexOf("--kind"); if (at >= 0) args.splice(at, 2); args.push("--kind", result.test.detected_kind === "systemone" ? "decision" : "chat")
           const pathAt = args.indexOf("--path"); if (result.test.detected_kind !== "systemone" && pathAt >= 0) args.splice(pathAt, 2)  // a chat model has no path
@@ -912,8 +973,8 @@ export default Plugin.define({
         ctx.ui.toast.show({ title: `${preset.label} · ${model}`, message: tested ? `Answered in ${(result.test.latency_ms / 1000).toFixed(1)} s.${result.test.self_reported ? " A chat model: its answers are advice only." : " A decision model."}` : String(result.test?.detail ?? "No answer."), variant: tested ? "success" : "warning" })
       } catch (e) { fail(e) }
       if (!tested) {
-        const keep = await dialogs.confirm({ title: "The test did not pass", message: "Save it anyway? Jev will keep using the next provider until this one answers.", label: { confirm: "Save anyway", cancel: "Don't save" } })
-        if (!keep) return
+        const keep = await dialogs.select<string>({ title: "The test did not pass", options: untestedChoices(why) })  // Enter saves nothing
+        if (keep !== "save") return
         const kindAt = args.indexOf("--kind")
         if (kindAt >= 0 ? args[kindAt + 1] === "auto" : preset.kind === "auto") {  // untested, so say which kind it is
           const said = await dialogs.select<string>({ title: "Untested: what kind of model is it?", options: [{ title: "A decision model", value: "decision" }, { title: "A chat model", value: "chat" }] })
@@ -965,6 +1026,7 @@ export default Plugin.define({
       if (!doc) return ctx.ui.toast.show({ message: "Nothing is waiting for approval.", variant: "info" })
       const review = doc.review
       if (!review) return ctx.ui.toast.show({ message: `Open the ${doc.label.toLowerCase()} review first (/dridh-checklist).`, variant: "warning" })
+      if (inChat(`Approve ${doc.label.toLowerCase()}`, [...(doc.approve ?? [])])) return
       if (review.ticked < review.total) return ctx.ui.toast.show({ message: `${review.total - review.ticked} checklist item(s) are still unticked.`, variant: "warning" })
       const name = await reviewer()
       if (!name) return
@@ -988,6 +1050,7 @@ export default Plugin.define({
     }
 
     async function lotVerdict(runId: string, lot: number, verdict: "approved" | "rework") {
+      if (inChat(`${verdict === "approved" ? "Approve" : "Rework"} lot ${lot}`, ["execute", "review"])) return
       let notes = ""
       if (verdict === "rework") {
         notes = (await dialogs.prompt({ title: `Rework lot ${lot}`, description: "What must change. Every story in the lot goes back with these notes.", placeholder: "Notes for the Executor" }))?.trim() ?? ""
@@ -1016,13 +1079,15 @@ export default Plugin.define({
       }
       if (a.kind === "lot") return show({ name: "lot", data: { run: a.run_id, lot: a.lot } })
       if (a.kind === "execute") {
+        if (inChat(`Start execution · ${feature()?.slug}`, ["execute", "start"])) return
         const name = await reviewer()
         if (!name) return
         return onTerminal(`Start execution · ${feature()?.slug}`, ["Executor agents edit only story worktrees; nothing is pushed.", "The run stops at each checkpoint lot for your verdict."],
           ["execute", "start", feature().slug, "--confirmed-by", name])
       }
       if (a.kind === "deviations") {
-        // A deviation from the approved use cases is approved or rejected by a person, on the real terminal.
+        // A deviation from the approved use cases is approved or rejected by a person: a form in the chat.
+        if (inChat(`Deviation ${a.ledger_ids[0]}`, ["ledger", "approve"])) return
         const name = await reviewer()
         if (!name) return
         const id = a.ledger_ids[0]
@@ -1033,6 +1098,7 @@ export default Plugin.define({
       if (a.kind === "delivery_blocked") return ctx.ui.toast.show({ title: "Dridh", message: a.text, variant: "warning", duration: 10000 })
       if (a.kind === "automation") return ctx.ui.toast.show({ title: "Dridh", message: a.text, variant: "warning", duration: 10000 })
       if (a.kind === "complete") {
+        if (inChat(`Complete feature · ${feature()?.slug}`, ["feature", "complete"])) return
         const name = await reviewer()
         if (!name) return
         return onTerminal(`Complete feature · ${feature()?.slug}`, ["Completion is recorded under your name and cannot be done by an agent."], ["feature", "complete", feature().slug, "--reviewer", name])
@@ -1200,9 +1266,15 @@ export default Plugin.define({
       if (!run || !(run.controls ?? []).includes(action)) {
         return ctx.ui.toast.show({ message: run ? `The latest run is ${String(run.badge ?? run.status).toLowerCase()}: it cannot be ${action === "pause" ? "paused" : action === "resume" ? "resumed" : "stopped"} now.` : "This feature has no execution run.", variant: "warning" })
       }
-      if (action === "resume") {
-        return onTerminal(`Resume run ${run.id.slice(0, 8)} · ${feature()?.slug}`, [run.explanation ?? "", "The run continues where it stopped; agents edit only story worktrees."].filter(Boolean),
-          ["execute", "resume", run.id])
+      if (action === "resume") {  // inside OpenCode: the run is driven in the background, as the desktop app does
+        try {
+          quiet()
+          await busyWith(`resuming run ${run.id.slice(0, 8)}`, () => dridhJson(["execute", "resume", run.id, "--background"], root(), 60_000, opencodeEnv()))
+          await refresh()
+          return ctx.ui.toast.show({ message: `Run ${run.id.slice(0, 8)} resumed: it continues where it stopped; agents edit only story worktrees.`, variant: "success" })
+        } catch (e) {
+          return ctx.ui.toast.show({ message: (e as Error).message, variant: "error" })
+        }
       }
       if (action === "stop") {
         await keySettled()
@@ -1278,6 +1350,7 @@ export default Plugin.define({
       const sessions: Json[] = state()?.research?.sessions ?? []
       const target = wanted ? sessions.find((s) => s.session_id === wanted) : sessions.find((s) => s.state === "PAUSED")
       if (!target) return ctx.ui.toast.show({ message: "No paused research session to raise.", variant: "info" })
+      if (inChat(`Raise ${target.session_id}'s budget`, ["research", "budget"])) return
       const current = Number(target.budget?.total_tokens?.limit ?? 0)
       const given = words[1]
       const value = given ?? (await dialogs.prompt({
@@ -1300,6 +1373,7 @@ export default Plugin.define({
       const target = wanted ? sessions.find((s) => s.session_id === wanted)
         : sessions.find((s) => s.continue_requested || s.state === "PAUSED" || s.state === "OPEN")
       if (!target) return ctx.ui.toast.show({ message: "No open research session to continue.", variant: "info" })
+      if (inChat(`Continue ${target.session_id}`, ["research", "continue"])) return
       await onTerminal(`Continue ${target.session_id}`,
         [`${target.session_id} is ${target.state} (${target.shown_as}).`,
          "It resumes if it is paused and within its budget; the Coordinator then hands it back to the Researcher, the same session."],
@@ -1339,8 +1413,45 @@ export default Plugin.define({
     // ------------------------------------------------------------------ views (used by the session panel and the full pages)
 
     /** The status row's detail (Jev, Search, Browse, Docker, Workspace): each reason, its fix and its action. */
-    function StatusBody(props: { active: () => boolean }) {
+    function StatusBody(props: { active: () => boolean; sessionID?: string }) {
       const payload = () => state()?.status
+      // Decisions waiting for you: a button answers the chat form through OpenCode (the server's handler records it,
+      // with its secret, outdated and replay checks), or the terminal command is named when there is no form API.
+      const [decisions, setDecisions] = createSignal<Json[]>([])
+      const [waitingForms, setWaitingForms] = createSignal<Json[]>([])
+      const formApi = (ctx.data.session as unknown as { form?: { list?: Function; sync?: Function; reply?: Function } }).form
+      const hasForms = Boolean(formApi && typeof formApi.list === "function" && typeof formApi.reply === "function")
+      const loadDecisions = async () => {
+        try {
+          const listed = await dridhJson(["approvals", "pending"], root())
+          setDecisions(listed.decisions ?? [])
+          if (hasForms && props.sessionID) {
+            await formApi!.sync?.(props.sessionID)
+            setWaitingForms(formApi!.list(props.sessionID) ?? [])
+          }
+        } catch { /* the status page still shows the health */ }
+      }
+      void loadDecisions()
+      const choices = () => decisions().flatMap((decision: Json) => (decision.answers ?? []).map((answer: Json) => ({ decision, answer })))
+      const answer = async (decision: Json, value: string) => {
+        const form = findForm(waitingForms(), { kind: decision.kind, subject: decision.subject, title: decision.title, question: decision.question,
+          answers: decision.answers, revision: decision.revision, sha256: decision.sha256 })
+        if (!form || !props.sessionID || !hasForms) {
+          return ctx.ui.toast.show({ message: `Answer it on the terminal: dridh approvals pending lists the command for ${decision.subject}.`, variant: "info" })
+        }
+        try {
+          await formApi!.reply({ sessionID: props.sessionID, formID: form.id, answer: { answer: [value] } })
+          ctx.ui.toast.show({ message: `${decision.subject}: answered.`, variant: "success" })
+          await loadDecisions()
+          await refresh()
+        } catch (e) { ctx.ui.toast.show({ message: (e as Error).message, variant: "error" }) }
+      }
+      useKeyboard((key) => {
+        if (!props.active()) return
+        const number = Number(key.name)
+        const picked = Number.isInteger(number) && number >= 1 ? choices()[number - 1] : undefined
+        if (picked) void answer(picked.decision, picked.answer.value)
+      })
       const entries = () => statusEntries(payload())
       const runnable = () => firstAction(payload())
       const checked = (id: string) => checkedLine((payload()?.items ?? []).find((item: Json) => item.id === id))
@@ -1389,6 +1500,19 @@ export default Plugin.define({
           <Show when={!statusAttention(payload()).length}>
             <text fg={c.muted}>Nothing needs attention. Each action hands the decision to Dridh; nothing changes without you.</text>
           </Show>
+          <Show when={decisions().length}>
+            <text fg={c.heading}>Decisions waiting for you</text>
+            <For each={decisions()}>{(decision: Json) => (
+              <box flexDirection="column">
+                <text>{`${decision.subject} · ${decision.title}`}</text>
+                <text fg={c.muted}>{`  ${String(decision.question).slice(0, 140)}`}</text>
+              </box>
+            )}</For>
+            <For each={choices()}>{(pick: Json, at: () => number) => (
+              <text><span style={{ fg: c.accent }}>{`[${at() + 1}] `}</span>{`${pick.answer.label} (${pick.decision.subject})`}</text>
+            )}</For>
+            <text fg={c.dim}>{hasForms ? "A number answers it here (the same record path as the chat)." : "No form API on this server: answer it on the terminal."}</text>
+          </Show>
         </box>
       )
     }
@@ -1401,15 +1525,17 @@ export default Plugin.define({
       const load = () => dridhJson(["config", "show"], root()).then((v: Json) => { setData(v); setProblem(undefined) })
         .catch((e) => setProblem((e as Error).message))
       void load()
-      useKeyboard((key) => { if (props.active() && key.name === "e") void onTerminal("Edit the settings", ["The file opens in your editor; Dridh validates it when you save and keeps the previous one as .bak."], ["config", "edit"]) })
+      useKeyboard((key) => { if (props.active() && key.name === "e") void onTerminal("Change a setting", [], ["config", "edit"]) })  // says: in the chat
       const grouped = createMemo(() => {
         const out = new Map<string, Json[]>()
         for (const value of data()?.values ?? []) {
-          const group = String(value.key).split(".")[0]
+          const group = String(value.area ?? String(value.key).split(".")[0])
           out.set(group, [...(out.get(group) ?? []), value])
         }
         return [...out.entries()]
       })
+      const shownSetting = (value: unknown): string => value === true ? "On" : value === false ? "Off" : value === null || value === undefined || value === ""
+        ? "not set" : Array.isArray(value) ? (value.join(", ") || "none") : String(value)
       const range = (v: Json) => [v.minimum !== undefined ? `>= ${v.minimum}` : "", v.maximum !== undefined ? `<= ${v.maximum}` : "", v.enum ? `one of ${v.enum.join(", ")}` : ""].filter(Boolean).join(" ")
       return (
         <box flexDirection="column" gap={1}>
@@ -1418,15 +1544,17 @@ export default Plugin.define({
             <box flexDirection="column">
               <text fg={c.heading}>{group[0]}</text>
               <For each={group[1]}>{(v: Json) => (
-                <text><span style={{ fg: c.text }}>{`  ${String(v.key).slice(group[0].length + 1).padEnd(28)}`}</span>
-                  <span style={{ fg: c.accent }}>{String(v.value).slice(0, 40).padEnd(42)}</span>
-                  <span style={{ fg: v.source === "project" ? c.ok : v.source === "user" ? c.warn : c.muted }}>{v.source.padEnd(9)}</span>
-                  <span style={{ fg: c.dim }}>{range(v)}</span></text>
+                <box flexDirection="column">
+                  <text><span style={{ fg: c.text }}>{`  ${String(v.name ?? v.key).slice(0, 40).padEnd(42)}`}</span>
+                    <span style={{ fg: c.accent }}>{shownSetting(v.value).slice(0, 34).padEnd(36)}</span>
+                    <span style={{ fg: v.source === "project" ? c.ok : v.source === "user" ? c.warn : c.muted }}>{v.source === "default" ? "default" : v.source === "user" ? "all your projects" : "this project"}</span></text>
+                  <Show when={v.purpose}><text fg={c.dim}>{`    ${v.purpose}`}</text></Show>
+                </box>
               )}</For>
             </box>
           )}</For>
           <text fg={c.muted}>{`Project file: ${data()?.project_file ?? "?"} · user file: ${data()?.user_file ?? "?"}`}</text>
-          <text fg={c.muted}>Read-only here: e edits the file on the terminal, and Dridh validates it on save.</text>
+          <text fg={c.muted}>Read-only here. To change one: /dridh-actions in the chat, then Change a setting (e says the same).</text>
         </box>
       )
     }
@@ -1790,6 +1918,7 @@ export default Plugin.define({
         if (!findings.length) {
           return ctx.ui.toast.show({ title: "Dridh", message: "No blocking finding is recorded for this story.", variant: "default" })
         }
+        if (inChat(`Accept ${findings[0].slice(0, 14)}`, ["quality", "accept"])) return
         const id = findings[0].slice(0, 14)
         const reviewer = (await dialogs.prompt({ title: `Accept ${id}: reviewer`, description: "Recorded as attribution, not an authenticated identity.", placeholder: "Your name", value: settings.reviewer }))?.trim()
         if (!reviewer) return
@@ -1975,6 +2104,8 @@ export default Plugin.define({
       }
       if (working()) return `${spin()}dridh · ${step} · ${working()}`
       if (state()?.human_action?.kind === "index") return `dridh · ${step} · /dridh-index to index the code`
+      const underWay = (state()?.research?.sessions ?? []).find((item: any) => ["OPEN", "BRIEFING", "PAUSED"].includes(item.state))
+      if (underWay) return `dridh · ${underWay.session_id} · ${underWay.state === "BRIEFING" ? "the plan waits for you in the chat" : underWay.state === "PAUSED" ? "paused" : "research under way"}`
       const agent = sessionID ? (ctx.data.session.get(sessionID) as { agent?: string } | undefined)?.agent : undefined
       return `dridh · ${step} · ${agent === "dridh/coordinator" ? "describe a feature to start" : "Shift+Tab: Dridh/Coordinator, describe a feature"}`
     }
@@ -1986,8 +2117,9 @@ export default Plugin.define({
           </Show>
         </Show>}>
         <text fg={c.accent}>{spin()}dridh <span style={{ fg: c.muted }}>·</span> {feature().slug} <span style={{ fg: c.muted }}>·</span> {feature().stage_label}
-          <Show when={working()}><span style={{ fg: c.muted }}>{` · ${working()}`}</span></Show>
-          <Show when={!working() && action() && action().kind !== "wait"}><span style={{ fg: c.warn }}>{short ? " · ⚑ needs you" : ` · ⚑ ${action().text}`}</span></Show>
+          <Show when={panelWork()} fallback={<Show when={doing()}><span style={{ fg: state().now.kind === "needs_you" ? c.warn : c.muted }}>{state().now.kind === "needs_you" ? (short ? " · ⚑ needs you" : ` · ⚑ ${doing()}`) : ` · ${doing()}`}</span></Show>}>
+            <span style={{ fg: c.muted }}>{` · ${panelWork()}`}</span>
+          </Show>
         </text>
       </Show>
     )
@@ -2072,6 +2204,7 @@ export default Plugin.define({
         }
         if (key.name === "a" && row?.detail?.awaiting) {
           return void (async () => {
+            if (inChat(`Deviation ${row.detail.ledger}`, ["ledger", "approve"])) return
             const name = await reviewer()
             if (!name) return
             await onTerminal(`Approve deviation ${row.detail.ledger}`, [`${row.flow}: ${row.proof}`, "Type the confirmation to approve. To reject: dridh ledger reject " + row.detail.ledger + " --reviewer <name> --reason \"...\""],
@@ -2268,6 +2401,7 @@ export default Plugin.define({
         }
         if (verb === "confirm") {
           if (!has("confirm")) return ctx.ui.toast.show({ message: "No comparison is waiting for your confirmation.", variant: "info" })
+          if (inChat(`Confirm the comparison of research ${props.session}`, ["research", "confirm"])) return
           const name = await reviewer()
           if (!name) return
           await onTerminal(`Confirm the comparison of research ${props.session}`, ["Dridh shows the options, criteria, weights and assumptions, then asks you to type the confirmation.", "Nothing is scored until you confirm: the weights are yours, not the model's."], ["research", "confirm", props.session, "--reviewer", name])
@@ -2289,6 +2423,7 @@ export default Plugin.define({
         }
         if (verb === "accept") {
           if (v.dossier?.status !== "APPROVED") return ctx.ui.toast.show({ message: "Findings can be accepted for a feature once the dossier is approved.", variant: "info" })
+          if (inChat(`Accept findings of research ${props.session}`, ["research", "accept"])) return
           const name = await reviewer()
           if (!name) return
           await keySettled()
@@ -2424,6 +2559,7 @@ export default Plugin.define({
         if (verb === "approve" && view().dossier.stale) {
           return ctx.ui.toast.show({ message: "Approval is blocked while cited evidence is stale. Request changes (c) or reject (x).", variant: "warning" })
         }
+        if (inChat(`${verb === "approve" ? "Approve" : verb === "reject" ? "Reject" : "Request changes to"} research ${props.session}`, ["research", verb])) return
         const name = await reviewer()
         if (!name) return
         let reason: string | undefined
@@ -2517,7 +2653,7 @@ export default Plugin.define({
                     <span style={{ fg: c.accent, attributes: 1 }}>{"Dridh  "}</span>
                     <For each={TABS}>{([name, label]) => <span style={{ fg: panelView().name === name ? c.accent : c.muted, attributes: panelView().name === name ? 1 : 0 }}>{` ${label} `}</span>}</For>
                   </text>
-                  <text fg={c.muted}>{`alt+s status · ${input.presentation === "fullscreen" ? "f panel" : "f full screen"} · esc close`}</text>
+                  <text fg={c.muted}>{`alt+s status · click the message box to type · ${input.presentation === "fullscreen" ? "f panel" : "f full screen"} · esc close`}</text>
                 </box>
                 {/* One line under the tabs, across the panel: each item's state in its own colour and symbol
                     (off = optional and not used; attention = something a feature needs is missing; unknown = not
@@ -2532,7 +2668,7 @@ export default Plugin.define({
                 )}</Show>
                 </box>
                 <Show when={panelView().name === "overview"}><OverviewBody active={active} narrow={input.width < 110} /></Show>
-                <Show when={panelView().name === "status"}><StatusBody active={active} /></Show>
+                <Show when={panelView().name === "status"}><StatusBody active={active} sessionID={(input as { sessionID?: string }).sessionID} /></Show>
 
                 <Show when={panelView().name === "config"}><ConfigBody active={active} /></Show>
                 <Show when={panelView().name === "checklist"}><ChecklistBody stage={panelView().data?.stage} active={active} /></Show>

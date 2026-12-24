@@ -74,7 +74,7 @@ def _first_line(text: str) -> str:
     return ""
 
 
-OPENCODE_MINIMUM = (2, 2, 5)  # oldest supported OpenCode V2 release; CI tests it and the newest release
+OPENCODE_MINIMUM = (2, 6, 0)  # oldest supported OpenCode V2 release; CI tests the newest 2.6.x release
 
 
 def _version_tuple(text: str) -> tuple[int, ...] | None:
@@ -98,7 +98,7 @@ def check_opencode(env: Mapping[str, str], run: Runner) -> Check:
     minimum = ".".join(map(str, OPENCODE_MINIMUM))
     if found < OPENCODE_MINIMUM:
         return Check("opencode", "OpenCode V2 CLI", FAIL, f"{executable} is {version}; Dridh needs OpenCode {minimum} or later.",
-                     f"Upgrade OpenCode: npm install -g @opencode/cli@latest (any V2 release from {minimum} on).")
+                     "Update OpenCode to 2.6 or later: npm install -g @opencode/cli@latest")
     return Check("opencode", "OpenCode V2 CLI", PASS, f"{executable} ({version})")
 
 
@@ -171,7 +171,7 @@ def check_workspace(project: Path | None) -> Check | None:
                          "backup) the next time Dridh opens the project")
         if kind == "too_new":
             return Check("workspace", "Project workspace", FAIL, f"State schema version {version} was written by a newer Dridh.",
-                         "Update Dridh (`dridh update`), or `dridh update rollback` to restore the pre-upgrade state.")
+                         "Update Dridh (“Update Dridh now” in /dridh-actions), or roll back from /dridh-actions (Dridh updates) to restore the pre-upgrade state.")
         return Check("workspace", "Project workspace", FAIL,
                      f"State schema version is {version}; this Dridh upgrades {MIN_MIGRATABLE_SCHEMA}..{STATE_SCHEMA_VERSION}.",
                      "Back up the project and re-create the workspace with `dridh init` (state older than that is not migrated).")
@@ -192,11 +192,11 @@ def check_jev(project: Path | None) -> Check | None:
     first = state["providers"][0]
     summary = f"{first['name']} · {first['model']} ({first['kind']}), key {first['key'].replace('_', ' ')}"
     if state["needs_choice"]:
-        return Check("jev", "Jev evaluator", WARN, f"{summary}; it did not answer the last few times.", "Run `dridh jev check`; to choose another evaluator use `dridh jev setup` or /dridh-evaluator in the terminal panel.")
+        return Check("jev", "Jev evaluator", WARN, f"{summary}; it did not answer the last few times.", "Run `dridh jev check`; to choose another evaluator “The evaluator (Jev)” in /dridh-actions or /dridh-evaluator in the terminal panel.")
     if not state["configured"]:
-        return Check("jev", "Jev evaluator", WARN, "not set up; reviews use the fixed fallback without Jev's advice.", "Choose an evaluator: run `dridh jev setup`, or /dridh-evaluator in the terminal panel.")
+        return Check("jev", "Jev evaluator", WARN, "not set up; reviews use the fixed fallback without Jev's advice.", "Choose an evaluator: “The evaluator (Jev)” in /dridh-actions, or /dridh-evaluator in the terminal panel.")
     if first["key"] == "missing":
-        return Check("jev", "Jev evaluator", WARN, f"{summary}; this model needs a key and none was found.", f"Save it with `dridh jev key {first['name']}`, or choose the free model, which needs no key.")
+        return Check("jev", "Jev evaluator", WARN, f"{summary}; this model needs a key and none was found.", "Save it on OpenCode's key screen (Integrations, then “Dridh: Jev evaluator”), or choose the free model, which needs no key.")
     return Check("jev", "Jev evaluator", PASS, summary)
 
 
@@ -276,10 +276,10 @@ def check_searxng() -> Check:
     if state["how"] is None:
         return Check("searxng", "Web search (Dridh's SearXNG)", WARN,
                      "neither Docker nor a native install is available, so research can search only the codebase.",
-                     "Start Docker, or run `dridh searxng install --native`; or add a provider under research.search in dridh.yaml.")
+                     "Start Docker, or choose “Prepare it without Docker” in /dridh-actions; or add a provider under research.search in dridh.yaml.")
     if not state["prepared"]:
         return Check("searxng", "Web search (Dridh's SearXNG)", PASS,
-                     f"{state['how']}: the image is fetched by the first web search.", "Run `dridh searxng install` to fetch it now.")
+                     f"{state['how']}: the image is fetched by the first web search.", "Choose “Prepare it (with Docker)” in /dridh-actions to fetch it now.")
     return Check("searxng", "Web search (Dridh's SearXNG)", PASS,
                  f"{state['how']}, ready{', running' if state['running'] else ''}; engines {', '.join(state['engines'])}.")
 

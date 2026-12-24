@@ -11,9 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from dridh.common.errors import DridhError
+from dridh.common.errors import DridhError, ErrorCode
 from dridh.config.dridh_yaml import ExecutionConfig
-from dridh.executor.flow_coverage import check_report, prove, unproven_claims
+from dridh.executor.flow_coverage import check_report, prove, unproven_claims, unused_examples
 from dridh.executor.policy import WireMockException, detect_test_command, run_test_command, scan_new_mocks, skipped_tests, test_quality_warnings, wiremock_added_files
 from dridh.integrations.opencode import AgentErrorCode, AgentRunError
 from dridh.orchestration.output import extract_json_object
@@ -22,12 +22,48 @@ from dridh.state.execution import ExecutionRepository
 from dridh.state.runs import RunRepository
 from dridh.state.store import StateStore
 from dridh.workspace.layout import WorkspaceInfo
-from dridh.workspace.worktree import WorktreeManager
+from dridh.workspace.worktree import MergeConflict, WorktreeManager
 
 AGENT = "dridh/executor"
 TEST_DIRECTORIES = ("tests", "test", "src/test", "__tests__", "spec")
 PROTECTED = re.compile(r"(^|/)(\.opencode|\.git)(/|$)|(^|/)\.env[^/]*$")
+CONFLICT_MARK = re.compile(r"^(<{7}|={7}|>{7})( |$)", re.M)
 ACTOR = "executor"
+
+# what the usual test tools say at the end of a run: "102 passed", "Ran 426 tests", "Tests run: 12, Failures: 1", "# pass 9"
+_COUNTS = (re.compile(r"\b\d+ (?:passed|failed|errors?|skipped)\b(?:, \d+ \w+)*"), re.compile(r"^Ran \d+ tests?", re.M),
+           re.compile(r"Tests run: \d+, Failures: \d+, Errors: \d+"), re.compile(r"Tests: +[^\n]*\d+ total"), re.compile(r"^\W* ?pass \d+", re.M))
+_FAILED_TEST = re.compile(r"^(?:FAILED|ERROR):? +([^\s(]+(?: \([^)]+\))?)|^\s*✖ (.+?)(?: \(|$)|\[ERROR\]\s+(\S+:\d+)", re.M)
+
+
+def describe_tests(test: dict[str, Any]) -> str:
+    """The result in the test tool's own words, in one line: "425 passed, 1 failed"."""
+    output = str(test.get("output") or test.get("tail") or "")
+    for pattern in _COUNTS:
+        found = pattern.findall(output)
+        if found:
+            return str(found[-1]).strip()
+    return "tests passed" if test.get("passed") or test.get("exit_code") == 0 else "tests failed"
+
+
+def bad_result(test: dict[str, Any]) -> str:
+    """Why a test run counts as failed, for a person: which tests, or that they could not run."""
+    if test.get("infrastructure_failure"):
+        return f"the test environment failed: {str(test.get('output') or '')[-300:]}"
+    if test.get("timed_out"):
+        return "the tests did not finish in time"
+    names = list(dict.fromkeys(next(part for part in found if part) for found in _FAILED_TEST.findall(str(test.get("output") or ""))))
+    return describe_tests(test) + (f" ({', '.join(names[:3])}{', ...' if len(names) > 3 else ''})" if names else "")
+
+
+def conflict_prompt(files: list[str], problem: str = "") -> str:
+    return (
+        f"You are {AGENT}. Two approved stories changed the same lines, and Git left conflict markers (<<<<<<<, =======, >>>>>>>) in this "
+        f"worktree, in: {', '.join(files)}.\n"
+        "Resolve each conflict in those files only. Keep what both stories do; when both wrote the same thing in different words, keep "
+        "one. Remove every marker. Change nothing else.\n" + (f"{problem}\n" if problem else "")
+        + 'Reply with exactly one JSON object: {"status": "DONE" or "BLOCKED", "summary": "one sentence", "files_changed": ["relative/path"]}'
+    )
 
 
 def _environment_value(text: str, name: str) -> str:
@@ -59,7 +95,8 @@ def flow_rules(flows: list[dict[str, Any]]) -> str:
     """The story's approved flows and how to report and test them (empty for a story that owns no flow)."""
     if not flows:
         return ""
-    listed = "\n".join(f"- {f['id']} ({f['type'].lower()}): {f['text']}" for f in flows)
+    listed = "\n".join(f"- {f['id']} ({f['type'].lower()}): {f['text']}" + (f"\n  Worked example, approved: {f['example']}" if f.get("example") else "")
+                       for f in flows)
     example = flows[0]["id"]
     tag = example.lower().replace("-", "_").replace(".", "_")
     return (
@@ -67,6 +104,8 @@ def flow_rules(flows: list[dict[str, Any]]) -> str:
         "Every flow you implement needs at least one test whose name contains its ID, for example "
         f"test_{tag}_<what_it_checks>, @DisplayName(\"{example} ...\") or it(\"[{example}] ...\"). Dridh runs the tests and "
         "checks that each named test passed; a flow you report IMPLEMENTED without such a passing test fails the story.\n"
+        + ("The test of a flow with a worked example uses exactly the values of that example and expects exactly its result.\n"
+           if any(f.get("example") for f in flows) else "") +
         "Report every flow in \"flows\": IMPLEMENTED (built as written), CHANGED (built differently: say how in \"note\") or "
         "NOT_DONE (not built: say why in \"note\"). CHANGED and NOT_DONE become ledger entries a human must approve.\n"
     )
@@ -124,6 +163,8 @@ def implementation_prompt(story: dict[str, Any], allowed: list[str], feedback: l
         f"You may create or change files only under: {', '.join(allowed)}.\n"
         "Write tests that exercise real dependencies. Do not introduce mocks, stubs or fakes of the system under test or its "
         "dependencies; any new mock fails the story. You cannot run commands: Dridh runs the project's tests after you finish.\n"
+        "Other stories add tests beside yours: name test files after what this story does, and leave package markers (for example "
+        "tests/__init__.py) empty, so that two stories never write different text in the same file.\n"
         + flow_rules(story.get("flows") or [])
         + "Reply with exactly one JSON object and nothing else:\n"
         + ('{"status": "DONE" or "BLOCKED", "summary": "one sentence", "files_changed": ["relative/path"]'
@@ -185,8 +226,9 @@ class StoryRunner:
         story_id = story["story_id"]
         branch = story_branch(run["id"], story_id)
         worktree_id = f"exec-{run['id'][:8]}-{story_id.lower()}"
+        resolved: list[str] = []
         try:
-            info = await asyncio.to_thread(self._prepare, worktree_id, story_id, branch, prerequisite_commits, baseline)
+            info = await self._prepare_resolved(resolved, worktree_id, story_id, branch, prerequisite_commits, baseline)
         except DridhError as exc:
             reason = [f"Worktree preparation failed: {exc.message}", *[str(item)[:300] for item in (exc.details or ())][:3]]
             attempt = self._start_attempt(run["id"], story_id, "REPAIR" if story.get("ci_findings") else "IMPLEMENT")
@@ -203,7 +245,8 @@ class StoryRunner:
         for number in range(1, total + 1):
             kind = "IMPLEMENT" if number == 1 and not ci_repair else "REPAIR"
             attempt = self._start_attempt(run["id"], story_id, kind)
-            evidence: dict[str, Any] = {"kind": kind, **({"trigger": "CI", "ci_round": story.get("ci_round")} if ci_repair else {})}
+            evidence: dict[str, Any] = {"kind": kind, **({"trigger": "CI", "ci_round": story.get("ci_round")} if ci_repair else {}),
+                                        **({"merge_resolved": resolved} if resolved else {})}
             try:
                 result = await self.runner.run(
                     agent=AGENT, prompt=implementation_prompt(story, allowed, findings), session_id=session_id, model=self.model,
@@ -236,6 +279,10 @@ class StoryRunner:
             if report_findings:  # an invalid flow report is repaired like a failing check, before any test runs
                 findings = report_findings
                 self._finish(attempt, "FAILED", None, {**evidence, "findings": findings})
+                stop = await asyncio.to_thread(self._converging, run["id"], story_id, number, findings, info.path)
+                if stop:
+                    findings = [*findings, stop]
+                    break
                 continue
             evidence["flow_report"] = flow_report
             try:
@@ -300,6 +347,7 @@ class StoryRunner:
             self.worktrees._git("branch", "-D", branch)  # noqa: SLF001
         except DridhError:
             pass  # the branch did not exist
+        self.worktrees.discard_integration(f"int-{worktree_id}")  # the merge it was built on: made again from the approved stories
         with self._store() as store, store.transaction() as connection:
             repo = ExecutionRepository(connection, self.workspace.workspace_id)
             repo.record_worktree(worktree_id=worktree_id, path=str(self.worktrees.managed_root / worktree_id), story_id=story_id, status="CLEANED")
@@ -312,7 +360,11 @@ class StoryRunner:
         from dridh.ledger.flows import flows_for_story
 
         with self._store() as store:
-            return flows_for_story(store.read(), self.workspace.workspace_id, story_id)
+            flows = flows_for_story(store.read(), self.workspace.workspace_id, story_id)
+        from dridh.designer.service import worked_examples
+
+        examples = worked_examples(self.workspace) if flows else {}
+        return [{**flow, "example": examples[flow["id"]]} if flow["id"] in examples else flow for flow in flows]
 
     def _draft_deviations(self, story_id: str, flow_report: dict[str, dict[str, str]], evidence: dict[str, Any]) -> list[str]:
         """Write the flows reported CHANGED or NOT_DONE to the ledger as drafts awaiting a human decision. A failure is
@@ -321,14 +373,17 @@ class StoryRunner:
         from dridh.ledger.flows import still_open_elsewhere
 
         drafts = drafts_from_report(story_id, flow_report)
-        if any(d["status"] == "NOT_DONE" for d in drafts):
-            # A flow this story did not build is not a deviation while another story that owns it can still build it
-            # (or already did): a store story need not build its command-line flows. The last owner's report decides.
+        if drafts:
+            # A flow this story did not build, or built only its own layer of, is not a deviation while another story that owns it
+            # can still build the rest (or already did): a store story need not build its pages. The last owner's report decides.
             with self._store() as store:
                 connection = store.read()
                 deferred = [d["flow"] for d in drafts
-                            if d["status"] == "NOT_DONE" and still_open_elsewhere(connection, self.workspace.workspace_id, story_id, d["flow"])]
+                            if still_open_elsewhere(connection, self.workspace.workspace_id, story_id, d["flow"], changed=d["status"] != "NOT_DONE")]
             if deferred:
+                evidence.setdefault("warnings", []).extend(  # not a decision yet, and never silent
+                    f"{flow} is built only in part here, or differently: {str((flow_report.get(flow) or {}).get('note') or 'no note')[:300]}"
+                    for flow in deferred if (flow_report.get(flow) or {}).get("status") == "CHANGED")
                 evidence.setdefault("deferred_to_other_stories", deferred)
                 drafts = [d for d in drafts if d["flow"] not in deferred]
         if not drafts:
@@ -346,6 +401,51 @@ class StoryRunner:
             base = self.worktrees.integrate_prerequisites(f"int-{worktree_id}", prerequisites)
             return self.worktrees.allocate_from_commit(worktree_id, story_id, base, branch)
         return self.worktrees.allocate(worktree_id, story_id, branch)
+
+    async def _prepare_resolved(self, resolved: list[str], *args: Any) -> Any:
+        """The story's worktree on top of the stories it needs. Where those changed the same lines, the Executor resolves it."""
+        while True:
+            try:
+                return await asyncio.to_thread(self._prepare, *args)
+            except MergeConflict as conflict:
+                resolved += await self._resolve(conflict)  # commits that merge, or raises: the loop ends
+
+    async def merge_resolved(self, worktree: Path, commit: str, message: str) -> list[str]:
+        """Merge a commit; where both sides changed the same lines the Executor resolves it. Returns the files it resolved."""
+        try:
+            await asyncio.to_thread(self.worktrees.merge, worktree, commit, message)
+            return []
+        except MergeConflict as conflict:
+            return await self._resolve(conflict)
+
+    async def _resolve(self, conflict: MergeConflict) -> list[str]:
+        """Let the Executor finish a conflicted merge: only the files in conflict, no marker left, both sides kept. Two tries;
+        then the merge is undone and the story says which files need a person."""
+        git, session_id, problem = self.worktrees._git, None, ""  # noqa: SLF001
+        binary = [name for name in conflict.files if not (conflict.worktree / name).is_file()]
+        for _ in range(0 if binary else 2):
+            try:
+                result = await self.runner.run(agent=AGENT, prompt=conflict_prompt(conflict.files, problem), session_id=session_id, model=self.model,
+                                               title="Dridh: two stories changed the same lines", worktree_path=conflict.worktree)
+            except AgentRunError as error:
+                problem = f"Agent run failed: {error.message}"
+                break
+            session_id = getattr(result, "session_id", None) or session_id
+            left = [name for name in conflict.files if CONFLICT_MARK.search((conflict.worktree / name).read_text(encoding="utf-8", errors="replace"))]
+            if left:
+                problem = f"Conflict markers are still in: {', '.join(left)}."
+                continue
+            await asyncio.to_thread(git, "add", "--", *conflict.files, cwd=conflict.worktree)
+            other = [name for name in (await asyncio.to_thread(git, "diff", "--name-only", cwd=conflict.worktree)).splitlines() if name]
+            if other:
+                await asyncio.to_thread(git, "checkout", "--", *other, cwd=conflict.worktree)  # it may change the files in conflict only
+            await asyncio.to_thread(git, "clean", "-fdq", cwd=conflict.worktree)  # a worktree of Dridh's own: nothing in it is a person's
+            await asyncio.to_thread(git, "commit", "-q", "--no-edit", cwd=conflict.worktree)
+            return list(conflict.files)
+        await asyncio.to_thread(self.worktrees.abandon_merge, conflict.worktree)
+        raise DridhError(ErrorCode.WORKER_FAILED, "Two stories changed the same lines and the conflict could not be resolved.",
+                         details=(f"Files: {', '.join(conflict.files[:8])}", problem or "One of them is deleted on one side."),
+                         recovery="Send it back for rework to try again; your note is read.")
 
     async def _verify(self, worktree_id: str, path: Path, story: dict[str, Any], allowed: list[str],
                       story_id: str, evidence: dict[str, Any], base_commit: str, *, run_id: str) -> tuple[list[str], str | None]:
@@ -423,6 +523,8 @@ class StoryRunner:
             unproven = unproven_claims(evidence.get("flow_report") or {}, proof)
             if unproven:
                 return unproven, None
+            built = [f for f in story["flows"] if ((evidence.get("flow_report") or {}).get(f["id"]) or {}).get("status") == "IMPLEMENTED"]
+            evidence.setdefault("warnings", []).extend(await asyncio.to_thread(unused_examples, built, path))
         risk = await asyncio.to_thread(self._classify_risk, path, run_id)
         evidence["risk"] = risk.to_dict()
         if risk.outcome == "BLOCKED":  # e.g. a secret committed: the agent repairs it like any failing check
@@ -548,8 +650,9 @@ class StoryRunner:
                 (str(uuid.uuid4()), self.workspace.workspace_id, run["feature_id"], attempt_id, risk["policy_version"], risk["outcome"],
                  _json.dumps([item["rule"] for item in risk["matched"]]), _json.dumps(risk["matched"], sort_keys=True)))
 
-    async def _run_tests(self, command: list[str], path: Path, *, run_id: str, story_id: str, worktree_id: str) -> dict[str, Any]:
-        """Run the story's tests in a container when configured and possible, else on the host."""
+    async def _run_tests(self, command: list[str], path: Path, *, run_id: str, story_id: str, worktree_id: str | None) -> dict[str, Any]:
+        """Run the story's tests in a container when configured and possible, else on the host. The stories together (combine.py)
+        belong to no story's worktree: ``worktree_id`` is then ``None``."""
         from dridh.executor import containers as c
 
         config = self.settings.containers
@@ -576,7 +679,7 @@ class StoryRunner:
         self._record_environment(plan, story_id, worktree_id, "CLEANED" if record.get("cleanup") is not None else record.get("status", "FAILED"), record)
         return result
 
-    def _record_environment(self, plan: Any, story_id: str, worktree_id: str, status: str, record: dict[str, Any]) -> None:
+    def _record_environment(self, plan: Any, story_id: str, worktree_id: str | None, status: str, record: dict[str, Any]) -> None:
         with self._store() as store, store.transaction() as connection:
             ExecutionRepository(connection, self.workspace.workspace_id).record_docker_environment(
                 environment_id=plan.names["id"], compose_project=plan.names["project"], network_name=record.get("network") or plan.names["network"],
@@ -602,12 +705,10 @@ class StoryRunner:
                 run_id=run_id, story_id=story_id, kind=kind, actor=ACTOR)["id"]
 
     def _converging(self, run_id: str, story_id: str, number: int, findings: list[str], path: Path) -> str | None:
-        """In post_approval: stop a repair loop that repeats the same failure or makes no change (automation.repair)."""
+        """Stop a repair loop that repeats the same failure or makes no change (automation.repair), instead of spending every
+        attempt on what an agent evidently cannot repair."""
         from dridh.automation import repair
-        from dridh.automation.settings import post_approval
 
-        if not post_approval(self.workspace):
-            return None
         diff_digest = hashlib.sha256(self.worktrees._git("diff", "HEAD", cwd=path).encode()).hexdigest()  # noqa: SLF001
         key = (run_id, story_id)
         decision = repair.verdict(findings, diff_digest, self._last_failure.get(key))

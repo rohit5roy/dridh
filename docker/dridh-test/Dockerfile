@@ -16,6 +16,7 @@ ARG PYTHON_VERSION=3.13.18
 ARG NODE_VERSION=24.22.2
 ARG UV_VERSION=0.13.7
 
+ARG OPENCODE_CLI_VERSION=2.6.7
 FROM python:${PYTHON_VERSION}-slim-bookworm AS base
 
 ARG NODE_VERSION
@@ -56,7 +57,7 @@ RUN pip install --no-cache-dir "uv==${UV_VERSION}" \
 # Newest OpenCode CLI from npm, as CI installs it per run. Refresh with a rebuild.
 RUN mkdir -p /opt/opencode-cli && cd /opt/opencode-cli \
  && npm init -y >/dev/null \
- && npm install --no-audit --no-fund "@opencode/cli@latest" \
+ && npm install --no-audit --no-fund "@opencode/cli@${OPENCODE_CLI_VERSION}" \
  && ./node_modules/.bin/opencode --version
 
 # The Docker client, compose and buildx plugins (the E2E builds with BuildKit, as CI does), from Docker's own Debian repository (its signing key checked by fingerprint),

@@ -37,13 +37,24 @@ class WorktreeInfo:
     base_commit: str
 
 
-_BYPRODUCT_DIRS = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache")
+_BYPRODUCT_DIRS = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".eggs", "node_modules")
 
 
 def is_test_byproduct(path: str) -> bool:
-    """Bytecode and tool caches that running tests creates; never a story's own change."""
+    """Bytecode, tool caches and what installing the program for its tests generates; never a story's own change."""
     parts = path.split("/")
-    return path.endswith((".pyc", ".pyo", ".pyd")) or any(part in _BYPRODUCT_DIRS for part in parts[:-1]) or parts[-1] == ".coverage"
+    if path.startswith(".opencode/dridh/mcp-live."):  # written by Dridh's own plugin in worktrees of Dridh before 0.20
+        return True
+    return path.endswith((".pyc", ".pyo", ".pyd")) or any(part in _BYPRODUCT_DIRS or part.endswith(".egg-info") for part in parts[:-1]) or parts[-1] == ".coverage"
+
+
+class MergeConflict(DridhError):
+    """Two stories changed the same lines. The worktree is left in the conflicted merge, for someone to resolve it."""
+
+    def __init__(self, commit: str, files: list[str], worktree: Path) -> None:
+        super().__init__(ErrorCode.WORKER_FAILED, f"Integration conflict merging {commit[:8]}.",
+                         details=(f"Both sides changed: {', '.join(files[:8])}",))
+        self.commit, self.files, self.worktree = commit, files, worktree
 
 
 class WorktreeManager:
@@ -171,31 +182,85 @@ class WorktreeManager:
         # Create a temporary worktree for integration.
         target = self.managed_root / integration_id
         if target.exists():
-            # Reuse existing.
-            pass
+            self.abandon_merge(target)  # an earlier merge that nobody finished must not stop this one
         else:
             branch = f"dridh/integration/{integration_id}"
+            if self._has(f"refs/heads/{branch}"):
+                self._git("branch", "-D", branch)
             self._git("worktree", "add", "-b", branch, str(target), base_commit)
-        # Merge each prerequisite commit.
-        for commit in prerequisite_commits:
-            try:
-                self._git("merge", "--no-ff", "-m", f"Integrate {commit[:8]}", commit, cwd=target)
-            except DridhError as exc:
-                # Conflict - clean up and raise.
-                try:
-                    self._git("checkout", "--", ".", cwd=target)
-                except DridhError:
-                    pass
-                raise DridhError(
-                    ErrorCode.WORKER_FAILED,
-                    f"Integration conflict merging {commit[:8]}.",
-                    details=(str(exc.details)[:200],),
-                ) from None
-        result_sha = self._git("rev-parse", "HEAD", cwd=target)
-        return result_sha
+        for commit in prerequisite_commits:  # one already merged changes nothing
+            self.merge(target, commit, f"Integrate {commit[:8]}")
+        return self._git("rev-parse", "HEAD", cwd=target)
+
+    def _has(self, ref: str, cwd: Path | None = None) -> bool:
+        try:
+            self._git("rev-parse", "--verify", "--quiet", ref, cwd=cwd)
+            return True
+        except DridhError:
+            return False
+
+    def head(self) -> str:
+        """The commit checked out in the project."""
+        return self._git("rev-parse", "HEAD")
+
+    def merge(self, worktree: Path, commit: str, message: str) -> None:
+        """Merge a commit into one of Dridh's own worktrees. Raises :class:`MergeConflict`, with the merge left open."""
+        try:
+            self._git("merge", "--no-ff", "-m", message, commit, cwd=worktree)
+        except DridhError:
+            files = [line for line in self._git("diff", "--name-only", "--diff-filter=U", cwd=worktree).splitlines() if line]
+            if not files:
+                raise
+            raise MergeConflict(commit, files, worktree) from None
+
+    def abandon_merge(self, worktree: Path) -> None:
+        """Take a worktree out of an unfinished merge: back to its last commit."""
+        if self._has("MERGE_HEAD", cwd=worktree):
+            self._git("merge", "--abort", cwd=worktree)
+
+    def discard_integration(self, worktree_id: str, branch: str | None = None) -> None:
+        """Remove one of Dridh's own merge worktrees and its branch. It holds only merges of commits that are kept elsewhere."""
+        target = self.managed_root / worktree_id
+        if target.exists():
+            self.abandon_merge(target)
+            self.cleanup(worktree_id, force=True, reason="merge started again")
+        name = branch or f"dridh/integration/{worktree_id}"
+        if self._has(f"refs/heads/{name}"):
+            self._git("branch", "-D", name)
+
+    def merge_into_checkout(self, commit: str, message: str) -> dict[str, Any]:
+        """Merge a finished program into the branch checked out in the person's folder. Their uncommitted work is never
+        overwritten: Git refuses before it changes anything. A conflict with their own commits is undone and said."""
+        branch = self._git("branch", "--show-current")
+        if not branch:
+            raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "No branch is checked out in your folder.", recovery="Check a branch out, then choose it again.")
+        if self._contains(commit):
+            return {"branch": branch, "commit": self.head(), "already": True}
+        try:
+            self._git("merge", "--no-ff", "-m", message, commit)
+        except DridhError as error:
+            files = [line for line in self._git("diff", "--name-only", "--diff-filter=U").splitlines() if line]
+            self.abandon_merge(self.project_root)
+            if files:
+                raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, f"Your own commits on {branch} changed the same lines; nothing was changed.",
+                                 details=tuple(files[:10]), recovery="Choose \"Put the stories together\" again: they are then built on your newest commits.") from None
+            raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "Git did not merge the program; nothing in your folder was changed.",
+                             details=tuple(str(item) for item in error.details or ()), recovery="Commit or put away your own changes to these files, then choose it again.") from None
+        return {"branch": branch, "commit": self.head(), "already": False}
+
+    def _contains(self, commit: str) -> bool:
+        try:
+            self._git("merge-base", "--is-ancestor", commit, "HEAD")
+            return True
+        except DridhError:
+            return False
 
     BYPRODUCT_PATTERNS = ("__pycache__/", "*.py[cod]", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".coverage")
     _EXCLUDE_MARKER = "# dridh: test byproducts are never a story's changes"
+    # Added in 0.20, in a block of its own so that a repository with the older block gets it too. The test containers install the
+    # program (pip install -e ., npm install): two stories then conflicted over generated files nobody had written.
+    GENERATED_PATTERNS = (".opencode/dridh/mcp-live.*", "*.egg-info/", ".eggs/", "node_modules/")
+    _GENERATED_MARKER = "# dridh: its own status files and what installing generates are never a story's changes"
 
     def exclude_test_byproducts(self) -> None:
         """Keep files that running tests creates (bytecode, tool caches) out of every story's changes.
@@ -206,10 +271,12 @@ class WorktreeManager:
         common = Path(self._git("rev-parse", "--git-common-dir", cwd=self.project_root))
         exclude = (common if common.is_absolute() else self.project_root / common) / "info" / "exclude"
         current = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-        if self._EXCLUDE_MARKER in current:
+        blocks = [(self._EXCLUDE_MARKER, self.BYPRODUCT_PATTERNS), (self._GENERATED_MARKER, self.GENERATED_PATTERNS)]
+        missing = [line for marker, patterns in blocks if marker not in current for line in (marker, *patterns)]
+        if not missing:
             return
         exclude.parent.mkdir(parents=True, exist_ok=True)
-        block = "\n".join([self._EXCLUDE_MARKER, *self.BYPRODUCT_PATTERNS]) + "\n"
+        block = "\n".join(missing) + "\n"
         exclude.write_text(current + ("" if not current or current.endswith("\n") else "\n") + block, encoding="utf-8")
 
     def unstage_test_byproducts(self, worktree: Path) -> list[str]:

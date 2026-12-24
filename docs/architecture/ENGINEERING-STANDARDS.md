@@ -90,7 +90,7 @@ A person may accept one finding, with a reason, a scope and an expiry:
 dridh quality accept ENG-1a2b3c4d5e --reviewer "Your Name" --reason "..." --scope feature --expires 2027-01-31
 ```
 
-It shows what is being accepted and asks for the exact typed confirmation. The exception is an `EXCEPTION_APPROVAL`
+It shows what is being accepted and asks for the exact confirmation. The exception is an `EXCEPTION_APPROVAL`
 human decision: the reviewer name is attribution, not an authenticated identity.
 
 What an exception covers, exactly:

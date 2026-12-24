@@ -54,7 +54,7 @@ def _skeleton() -> str:
     return (f"# Coordinator Ledger\n\n> **Standards Version:** {STANDARDS_VERSION}  \n> **Document Status:** DRAFT  \n"
             f"> **Last Updated:** {utc_now()[:10]}\n\n"
             "Deviations from the approved Use Cases. Dridh writes DEVIATED and NOT_DONE entries as drafts; each needs a human "
-            "decision: `dridh ledger approve LDG-NN --reviewer <name>` or `dridh ledger reject`.\n\n" + header)
+            "decision: approve or reject it on its form in the chat (each waits for the person).\n\n" + header)
 
 
 def _existing(content: str) -> list[list[str]]:

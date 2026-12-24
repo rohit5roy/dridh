@@ -30,6 +30,7 @@ Return exactly one JSON object with these top-level keys:
   When the request lists REPOSITORIES, each component also has `repository` (one of those names: where its code lives) and `uses`: an array of `{component_key, contract}` for each API, event or schema it uses from a component in another repository (empty when none). Look up another repository's code with `dridh_code` `lookup` and its `repository` name.
 - `decisions`: array of objects with `key`, `title`, `context`, `decision`, `alternatives`, `rationale`, `consequences`, `reversibility`, `evidence`, `component_keys`, and `related_ids`.
 - `risks`: array of objects with `title`, `description`, and `mitigation`.
+- `business_rules`: one object with `flow_id`, `how_met` and `example` for every approved business rule (BR) and limit (BE) in the request. `how_met` names the component and what it does; `example` is one worked example with real values: the input and the exact result. It becomes a test.
 - `traceability`: array of objects with `uc_id`, `flow_ids`, `component_keys`, `decision_keys`, and `api_event`.
 
 ## Section keys
@@ -41,6 +42,8 @@ Use concise, self-contained bodies for: `document_purpose`, `blocking_reviewers`
 - Never allocate CMP-NN, DD-N or R identifiers; Python assigns them.
 - Provide complete decision context, alternatives, rationale, trade-offs, reversibility and evidence.
 - For unknown repository facts, mark OPEN and ask for confirmation. Do not manufacture OpenAPI/AsyncAPI contracts, schemas, cost measurements, capacity numbers or dates.
+- An approved rule is settled: never write OPEN for it, and let nothing else in the design contradict it. The same goes for what an inquiry answer settles; a part after "Later:" corrects what stands before it.
+- When you are asked to correct a reply, return only the keys you correct. Dridh keeps the rest.
 - If APIs or events do not apply, say so explicitly with a reason.
 - Every record the design names must list its fields. In `data_model`, give each entity's fields (an `erDiagram` whose entities have attribute blocks, a `| Record | Field | Type |` table, or a schema), or write `N/A — <reason>` or `OPEN — <what is missing>` when there is no persistent data. A capitalised type in a traceability `api_event` signature, such as `-> Hold`, must be defined the same way. A record named without fields is rejected.
 - Return proposal JSON only. Do not write files, database state or approvals.
