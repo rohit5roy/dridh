@@ -64,6 +64,16 @@ def _review(info: WorkspaceInfo, review_id: str | None) -> dict[str, Any] | None
             "approved_by": next((a["reviewer"] for a in review["approvals"] if a["decision"] == "APPROVED"), None)}
 
 
+def _alive(pid: Any) -> bool:
+    import os
+
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def _stage_documents(info: WorkspaceInfo, feature: dict[str, Any]) -> dict[str, Any]:
     """The three reviewable documents, each with its session, review, concerns and Jev checkpoint."""
     from dridh.designer.service import DesignerService
@@ -89,6 +99,7 @@ def _stage_documents(info: WorkspaceInfo, feature: dict[str, Any]) -> dict[str, 
             "review": _review(info, designer.get("review_id")),
             "concerns": list((designer.get("handoff") or {}).get("concerns") or []) + list((designer.get("handoff") or {}).get("open_blockers") or []),
             "conflicts": list((designer.get("handoff") or {}).get("conflicts") or []),
+            "checking": _alive(designer.get("checking")),
             "jev": designer.get("jev_checkpoint"), "approve": ["designer", "approve", designer["session_id"]],
         }
     planner = _payload(PlannerService(info), feature.get("planner_session_id"))
