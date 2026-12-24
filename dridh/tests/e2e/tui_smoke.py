@@ -1343,6 +1343,20 @@ def _live_stop(smoke: Smoke, database: Path, project: Path, dridh: Path) -> None
 REVIEWER = "Dridh E2E Reviewer"
 
 
+def command(text: str, landmark: str) -> None:
+    """Type a command and run it until its screen is there. A form that comes up in between has the keyboard, so the command never
+    ran: it is closed with Esc, as a person does, and the command is typed again. The caller waits for the landmark as before."""
+    for _ in range(3):
+        keys(text)
+        time.sleep(1)
+        if "esc dismiss" not in screen():
+            keys("Enter")
+            if until(lambda: landmark in screen(), 25) or "esc dismiss" not in screen():
+                return
+        close_forms()
+        keys("C-u")  # the message box may have kept part of it
+
+
 def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None:
     """Decisions from the reader (RESEARCH.md §9): a approve, c request changes, x reject, each with the typed
     confirmation on the terminal; a wrong confirmation records nothing. A twin dossier approved directly on the command
@@ -1356,9 +1370,7 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
 
     def decide(session: str, key: str, step: str, *, reason: str = "", wrong: bool = False) -> None:
         keys("Escape")
-        keys(f"/dridh-research-read {session}")
-        time.sleep(1)
-        keys("Enter")
+        command(f"/dridh-research-read {session}", f"Research {session} · dossier revision 1")
         smoke.wait(f"{step}-reader", f"Research {session} · dossier revision 1", forbid=raw_json, capture=False)
         reader_rendered(f"{step}-reader")
         smoke.save_plain(f"{step}-reader")  # the dossier with its decision keys
@@ -1404,9 +1416,7 @@ def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
     open_panel(project)
     research_tab()  # the panel takes keys only once it is open, as for the decisions
     keys("Escape")
-    keys(f"/dridh-research-read {session}")
-    time.sleep(1)
-    keys("Enter")
+    command(f"/dridh-research-read {session}", f"Research {session} · report, from dossier revision 1")
     smoke.wait("38-research-report-in-reader", f"Research {session} · report, from dossier revision 1", timeout=90, forbid=raw_json)
     seen = ""
     for _ in range(30):
