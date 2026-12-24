@@ -8,6 +8,8 @@ multiselect. The recording goes through the same services and review repository 
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
 
 from dridh.approvals.decisions import Answer, Decision
@@ -29,26 +31,53 @@ def _service(info: Any, key: str) -> Any:
     return getattr(importlib.import_module(module), name)(info)
 
 
-def card(key: str, stage: dict[str, Any]) -> str:
-    """What the person reads before deciding: the document, where it is, which revision, the checklist and the concerns."""
+# what each document decides, by the headings its own standard gives it
+_HEADINGS = {"use_cases": (re.compile(r"^### UC-\d+: (.+)$", re.M), "What it will do"),
+             "design": (re.compile(r"^#### DD-\d+: (.+)$", re.M), "What it decides")}
+
+
+def _contents(info: Any, key: str, stage: dict[str, Any]) -> str:
+    """What the document in review says, in a few lines from its own headings; empty when it cannot be read."""
+    if key not in _HEADINGS or info is None or not stage.get("document"):
+        return ""
+    pattern, label = _HEADINGS[key]
+    try:
+        titles = pattern.findall((Path(info.project_root) / stage["document"]).read_text(encoding="utf-8"))
+    except OSError:
+        return ""
+    shown = [f"- {' '.join(title.split())[:100]}" for title in titles[:12]]
+    return f"{label}:\n" + "\n".join(shown) + (f"\n- and {len(titles) - 12} more" if len(titles) > 12 else "") if shown else ""
+
+
+def card(key: str, stage: dict[str, Any], info: Any = None, feature: str = "") -> str:
+    """What the person reads before deciding, the most useful first: whose document, whether anything is open or in doubt, what
+    it says; where the file is and its revision come last."""
     review = stage.get("review") or {}
     ticked, total = review.get("ticked", 0), review.get("total", 0)
-    lines = [f"**{stage.get('label') or STAGES[key][3].capitalize()}**",
-             f"Document: {stage.get('document') or 'not written yet'}\n"
-             f"Revision: {str(review.get('revision_id') or '')[:12]}" + (f"  \nSHA-256: {str(stage['sha256'])[:12]}…" if stage.get("sha256") else ""),
-             f"Checklist: {ticked} of {total} ticked" + ("" if ticked == total else ". Approve appears when every item is ticked.")]
+    lines = [f"**{stage.get('label') or STAGES[key][3].capitalize()}" + (f" of {feature}" if feature else "") + "**"]
+    if ticked != total:
+        lines.append(f"Checklist: {ticked} of {total} ticked. Approve appears when every item is ticked.")
+    for conflict in (stage.get("conflicts") or [])[:4]:
+        lines.append(f"**Check this:** {str(conflict)[:260]}")
     concerns = [str(c) for c in stage.get("concerns") or []]
     if concerns:
         lines.append("Concerns raised:\n" + "\n".join(f"- {c[:140]}" for c in concerns[:3]) + (f"\n- and {len(concerns) - 3} more" if len(concerns) > 3 else ""))
     if stage.get("stories"):
         lines.append(f"The plan has {stage['stories']} stories and {stage.get('test_phases', 0)} test phases.")
+    contents = _contents(info, key, stage)
+    if contents:
+        lines.append(contents)
     jev = stage.get("jev")
     if isinstance(jev, dict) and jev.get("summary"):
         lines.append(f"Jev's check (advice only): {str(jev['summary'])[:160]}")
+    if ticked == total:
+        lines.append(f"Checklist: {ticked} of {total} ticked")
+    lines.append(f"Document: {stage.get('document') or 'not written yet'}\n"
+                 f"Revision: {str(review.get('revision_id') or '')[:12]}" + (f"  \nSHA-256: {str(stage['sha256'])[:12]}…" if stage.get("sha256") else ""))
     return "\n\n".join(lines)
 
 
-def decisions(documents: dict[str, Any]) -> list[Decision]:
+def decisions(documents: dict[str, Any], info: Any = None, feature: str = "") -> list[Decision]:
     """The documents in review that wait for the person."""
     found = []
     for key, stage in (documents or {}).items():
@@ -58,9 +87,9 @@ def decisions(documents: dict[str, Any]) -> list[Decision]:
         items = [item["item"] for item in review.get("items") or [] if not item.get("checked")]
         label = STAGES[key][3]
         answers = ((APPROVE,) if not items else (TICK,)) + (CHANGES, REJECT, COMMENT)
-        found.append(Decision(f"document.{key}", str(stage["session_id"]), f"The {label} is waiting for you", detail=card(key, stage),
+        found.append(Decision(f"document.{key}", str(stage["session_id"]), f"The {label} {'are' if key == 'use_cases' else 'is'} waiting for you", detail=card(key, stage, info, feature),
                               revision=review.get("revision_id"), sha256=stage.get("sha256") or review.get("revision_id"), answers=answers,
-                              extra={"continues": f"Carry on after the {label} decision.", "checklist": items, "review_id": review.get("id"),
+                              extra={"continues": f"Carry on after the {label} decision.", "about": f"the {label}" + (f" of {feature}" if feature else ""), "checklist": items, "review_id": review.get("id"),
                                      "inputs": {COMMENT.value: [{"key": "comment", "type": "string", "title": "Your comment", "required": True}]}}))
     return found
 

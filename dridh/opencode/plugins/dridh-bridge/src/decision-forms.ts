@@ -31,6 +31,7 @@ export interface PendingDecision {
   readonly limit?: { readonly name?: string; readonly label?: string; readonly current: number; readonly suggested: number; readonly decimal?: boolean }  // research.budget: which limit, where it is, and a next one
   readonly inputs?: Record<string, readonly Record<string, unknown>[]>  // an action: what each answer still asks, in a follow-up form
   readonly offer?: boolean       // an action the person may choose at any time (/dridh-actions), not one that waits
+  readonly about?: string        // what it is about in the person's words ("the use cases of Orders"): a session's id says nothing
   readonly long?: readonly string[]  // an action's answers that run for minutes: a progress card, then the result
 }
 
@@ -161,6 +162,20 @@ export function joined(answer: Record<string, unknown>): Record<string, unknown>
   return whole
 }
 
+/** The choices with one that commits to nothing first: Enter chooses the first, and an Enter meant for something else must
+ *  never approve, start or merge. First comes what only shows or ticks, else "Not now", else what still asks for something
+ *  (a reason). A decision with none of these keeps its order. */
+export function carefulFirst(decision: PendingDecision, choices: readonly Choice[]): Choice[] {
+  const harmless = [(value: string) => SHOW_ANSWERS.includes(value) || value === TICK || viewOf(value) !== null,
+    (value: string) => value === "not-now" || value === "no", (value: string) => followupFor(decision, value) !== null && value !== CHANGE_NAME]
+  if (!choices.length || harmless.some((test) => test(choices[0].value))) return [...choices]
+  for (const test of harmless) {
+    const found = choices.find((choice) => test(choice.value))
+    if (found) return [found, ...choices.filter((choice) => choice !== found)]
+  }
+  return [...choices]
+}
+
 /** Who is deciding, said where the person reads the question. */
 export function decidingAs(reviewer: string): string {
   return `Deciding as ${reviewer}.`
@@ -174,7 +189,7 @@ export function decidingAs(reviewer: string): string {
  *    one more choice. A decision is the choice and Send;
  *  - the name is not known: the choice and the name, on a page of its own, asked this once. */
 export function formFields(decision: PendingDecision, reviewer = "", note = "", view?: View): Record<string, unknown>[] {
-  const options = choicesFor(decision.answers.map((answer) => ({ value: answer.value, label: answer.label })), CHOICE_ROWS, view)
+  let options = choicesFor(decision.answers.map((answer) => ({ value: answer.value, label: answer.label })), CHOICE_ROWS, view)
   const taken = choiceRows(options) + (reviewer ? 3 : 0) + (note ? rowsOf(note) + 1 : 0)  // "Change my name", and who is deciding
   const whole = plain(decision.detail ?? "")
   let detail = whole ? pagesOf(whole, FORM_ROWS - taken) : []
@@ -183,6 +198,7 @@ export function formFields(decision: PendingDecision, reviewer = "", note = "", 
     detail = pagesOf(whole, Math.max(3, FORM_ROWS - taken - (offered ? 1 : 2)))
     if (!offered) options.push({ value: "show-all", label: "Show all of it" })
   }
+  options = carefulFirst(decision, options)
   if (reviewer) options.push({ value: CHANGE_NAME, label: "Change my name" })
   const asked = /[.?!]$/.test(decision.question) ? decision.question : `${decision.question}.`
   // the app shows a field's description in place of its title: so it is the whole text, as paragraphs. A note (an answer that
@@ -208,7 +224,13 @@ export function followupFor(decision: PendingDecision, answer: string): Followup
 }
 
 /** The follow-up form's one field. */
-export function followupFields(kind: Followup, decision: PendingDecision, answer: string): Record<string, unknown>[] {
+export function followupFields(kind: Followup, decision: PendingDecision, answer: string, draft: Record<string, unknown> = {}): Record<string, unknown>[] {
+  // what they had written when an answer could not be recorded is in the field again
+  return emptyFollowup(kind, decision, answer).map((field) =>
+    draft[String(field.key)] === undefined || draft[String(field.key)] === "" ? field : { ...field, default: draft[String(field.key)] })
+}
+
+function emptyFollowup(kind: Followup, decision: PendingDecision, answer: string): Record<string, unknown>[] {
   if (kind === "input") return (decision.inputs?.[answer] ?? []).flatMap((field) => tickFields(field))
   if (kind === "reason") {
     const ask = answer === "reject" ? "Why are you rejecting it?" : "What should change?"
@@ -256,18 +278,20 @@ export function answerFrom(reply: unknown): string | null {
 /** What the Coordinator is told after the reply, or null: only when the answer moves work on. It reads as
  *  Dridh's own message, never as the person's, and the person sees it too ("Dridh: you answered "Approve the
  *  dossier" for RS-7 - continuing."), followed by what the Coordinator should do. */
-export function wakeText(decision: PendingDecision, chosen: string | null): string | null {
+export function wakeText(decision: PendingDecision, chosen: string | null, reason = ""): string | null {
   // an answer that stops or changes nothing never wakes the Coordinator to "continue"
   if (!chosen || !decision.continues || ["cancel", "not-now", "no", "comment"].includes(chosen)) return null
   const label = decision.answers.find((answer) => answer.value === chosen)?.label ?? chosen
-  return `Dridh: you answered "${label}" for ${decision.subject} \u2014 continuing. ${decision.continues}`
+  // what they wrote goes with it: the agent must never ask the person to write it again
+  const wrote = reason.trim() ? ` They wrote: "${reason.trim()}"` : ""
+  return `Dridh: you answered "${label}" for ${decision.about ? `${decision.about} (${decision.subject})` : decision.subject} \u2014 continuing.${wrote} ${decision.continues}`
 }
 
 /** The one line the chat shows for that message. OpenCode's app cuts a notice at the screen's width (about 45 characters on
  *  a phone) and its opened view repeats the same line, so the line carries what matters first: who is continuing, and for what. */
 export function wakeNotice(decision: PendingDecision, chosen: string | null): string | null {
   if (!wakeText(decision, chosen)) return null
-  return `Dridh: continuing ${decision.subject}`
+  return decision.about && decision.kind.startsWith("document.") ? `Dridh: continuing with ${decision.about}` : `Dridh: continuing ${decision.subject}`
 }
 
 /** What the card that replaces an outdated one says first, in the person's words. */

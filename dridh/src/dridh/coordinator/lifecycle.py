@@ -213,6 +213,13 @@ class StageEvidence:
             check = delivery_readiness(self.workspace)
             if not check["ready"]:
                 return Readiness(False, check["blockers"], {"stories": counts, "flows": check["flows"]})
+            from dridh.executor.combine import view
+
+            program = view(self.workspace, feature["id"]) if feature.get("id") else None  # each story passed on its own; the program must pass as a whole
+            if program and not program["passed"]:
+                problem = (program["record"] or {}).get("problem")
+                return Readiness(False, [problem or "The stories were not put together and tested as one program yet."],
+                                 {"stories": counts, "flows": check["flows"], "program": program})
             return Readiness(True, evidence={"stories": counts, "flows": check["flows"]})
         if stage == "DELIVERY_REVIEW":
             return Readiness(False, ["Completion is an explicit human decision: the person answers the form Dridh posts in the chat."])

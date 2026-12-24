@@ -1,0 +1,149 @@
+// The decision forms as a person meets them: the plugin's setup runs against a stand-in OpenCode, the bridge is a stand-in too
+// (fake-approvals.mjs). Each test is something that went wrong in a real run.
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const root = resolve(fileURLToPath(new URL("..", import.meta.url)))
+process.env.DRIDH_NO_AUTO_UPDATE = "1"
+process.env.DRIDH_JOB_POLL_MS = "50"
+const plugin = await import(new URL("../dist/index.js", import.meta.url))
+const COORDINATOR = "dridh/coordinator"
+const DOCUMENT = { kind: "document.design", subject: "designer-1", title: "The technical design is waiting for you", question: "The technical design is waiting for you",
+  about: "the technical design of Orders", revision: "rev-1", sha256: "a".repeat(64), continues: "Carry on after the technical design decision.",
+  answers: [{ value: "approve", label: "Approve it" }, { value: "request-changes", label: "Request changes" }, { value: "reject", label: "Reject it" }] }
+const LOT = { kind: "execute.lot", subject: "run#1", title: "Lot 1 is waiting for your verdict", question: "Lot 1 is waiting for your verdict",
+  answers: [{ value: "approved", label: "Approve the lot" }, { value: "rework", label: "Send it back for rework" }], long: ["approved"],
+  inputs: { rework: [{ key: "reason", type: "string", title: "What must change?" }] } }
+const until = async (test, what) => {
+  for (let i = 0; i < 200; i++) { const found = await test(); if (found) return found; await new Promise((r) => setTimeout(r, 50)) }
+  assert.fail(`did not happen in 10 s: ${what}`)
+}
+
+async function opencode(state, { sessions = [], worker = false } = {}) {
+  const folder = mkdtempSync(join(tmpdir(), "dridh-forms-"))
+  const file = join(folder, "state.json")
+  writeFileSync(file, JSON.stringify(state))
+  process.env.DRIDH_BIN = join(root, "tests", "fake-approvals.mjs")
+  process.env.FAKE_STATE = file
+  if (worker) process.env.DRIDH_WORKER = "1"; else delete process.env.DRIDH_WORKER
+  const made = new Map(); const woken = []; const waiting = []; let wake
+  const say = (event) => { waiting.push(event); wake?.() }
+  let count = 0
+  const hook = async () => ({ dispose: async () => {} })
+  const commands = new Map()
+  const ctx = {
+    app: { version: "2.6.7" }, location: { directory: folder },
+    tool: { transform: async (build) => { build({ namespace: () => {}, add: () => {} }); return { dispose: async () => {} } }, hook },
+    command: { transform: async (build) => { build({ add: (command) => commands.set(command.name, command) }) }, reload: async () => {} },
+    session: { hook, list: async () => ({ data: sessions }), get: async () => ({ data: {} }), synthetic: async (input) => { woken.push(input) },
+      form: {
+        create: async (input) => { const id = `frm_${++count}`; made.set(id, { id, ...input, open: true }); return { id } },
+        list: async ({ sessionID }) => [...made.values()].filter((form) => form.open && form.sessionID === sessionID),
+        get: async ({ formID }) => made.get(formID), cancel: async ({ formID }) => { made.get(formID).open = false },
+      } },
+    permission: { hook },
+    event: { subscribe: () => ({ async *[Symbol.asyncIterator]() { for (;;) { while (waiting.length) yield waiting.shift(); await new Promise((r) => { wake = r }) } } }) },
+  }
+  const stop = await plugin.default.setup(ctx)
+  const open = () => [...made.values()].filter((form) => form.open)
+  const answer = (form, values) => {
+    form.open = false
+    form.state = { status: "answered", answer: values }
+    say({ type: "form.replied", data: { sessionID: form.sessionID, id: form.id } })
+  }
+  const read = () => JSON.parse(readFileSync(file, "utf8"))
+  return { folder, open, made, woken, answer, read, stop, commands, write: (more) => writeFileSync(file, JSON.stringify({ ...read(), ...more })),
+    form: (match, what) => until(() => open().find(match), what) }
+}
+const chat = [{ id: "ses_c", agent: COORDINATOR }]
+const isDecision = (kind) => (form) => form.metadata.kind === kind && !form.metadata.followup
+
+test("after a restart the decision that waited is asked again, without anyone writing in the chat", async () => {
+  const app = await opencode({ decisions: [DOCUMENT], reviewer: "Rohit" }, { sessions: [{ id: "ses_other", agent: "build" }, ...chat] })
+  try {
+    const form = await app.form(isDecision("document.design"), "the form")
+    assert.equal(form.sessionID, "ses_c")
+  } finally { await app.stop() }
+})
+
+test("an answer is recorded even when Dridh no longer knows the secret: it registers again, once", async () => {
+  const app = await opencode({ decisions: [DOCUMENT], reviewer: "Rohit", forgetSecrets: true }, { sessions: chat })
+  try {
+    app.answer(await app.form(isDecision("document.design"), "the form"), { answer: "approve" })
+    await until(() => app.read().recorded?.length, "the decision to be recorded")
+    assert.equal(app.read().recorded[0].answer, "approve")
+    assert.equal(app.read().calls.filter((call) => call.operation === "approval.secret").length, 2)
+  } finally { await app.stop() }
+})
+
+test("an OpenCode that Dridh started for an agent registers nothing, asks nothing and writes no file", async () => {
+  const app = await opencode({ decisions: [DOCUMENT], reviewer: "Rohit" }, { sessions: chat, worker: true })
+  try {
+    await new Promise((r) => setTimeout(r, 2500))
+    assert.equal(app.made.size, 0)
+    assert.ok(!(app.read().calls ?? []).some((call) => call.operation.startsWith("approval.")))
+    assert.ok(!existsSync(join(app.folder, ".opencode", "dridh", "mcp-live.alive")))
+  } finally { await app.stop(); delete process.env.DRIDH_WORKER }
+})
+
+test("the name is asked once, also when the first answer only shows something", async () => {
+  const plan = { ...DOCUMENT, kind: "research.plan", subject: "RS-1", answers: [{ value: "start", label: "Start" }, { value: "show-plan", label: "Show the full plan" }] }
+  const app = await opencode({ decisions: [plan] }, { sessions: chat })
+  try {
+    const first = await app.form(isDecision("research.plan"), "the form")
+    assert.deepEqual(first.fields.map((field) => field.key), ["answer", "name"])
+    app.answer(first, { answer: "show-plan", name: "Asha" })
+    app.answer(await app.form((form) => form.metadata.kind === "card.plan", "the plan"), { answer: "ok" })
+    const again = await app.form(isDecision("research.plan"), "the decision again")
+    assert.deepEqual(again.fields.map((field) => field.key), ["answer"])
+    assert.equal(app.read().reviewer, "Asha")  // and kept for the next start
+    app.answer(again, { answer: "start" })
+    await until(() => app.read().recorded?.length, "the decision to be recorded")
+    assert.equal(app.read().recorded[0].reviewer, "Asha")
+  } finally { await app.stop() }
+})
+
+test("what was written for an answer that was refused is in the field again, and goes to the agent once recorded", async () => {
+  const app = await opencode({ decisions: [DOCUMENT], reviewer: "Rohit", refuse: "The database is locked." }, { sessions: chat })
+  try {
+    const choose = async () => app.answer(await app.form(isDecision("document.design"), "the form"), { answer: "request-changes" })
+    await choose()
+    app.answer(await app.form((form) => form.metadata.followup === "reason", "the reason"), { reason: "Prices include tax" })
+    const again = await app.form(isDecision("document.design"), "the decision again")
+    assert.match(again.fields[0].description, /wasn't recorded: The database is locked/)
+    await choose()
+    const reason = await app.form((form) => form.metadata.followup === "reason", "the reason again")
+    assert.equal(reason.fields[0].default, "Prices include tax")
+    app.answer(reason, { reason: "Prices include tax" })
+    const wake = await until(() => app.woken[0], "the Coordinator to be told")
+    assert.match(wake.text, /They wrote: "Prices include tax"/)
+    assert.equal(wake.description, "Dridh: continuing with the technical design of Orders")
+  } finally { await app.stop() }
+})
+
+test("a finished action is said on the decision that follows, and leaves no card between two decisions", async () => {
+  const app = await opencode({ decisions: [LOT], reviewer: "Rohit", queued: "job-1", next: [{ ...LOT, subject: "run#2", title: "Lot 2 is waiting for your verdict" }] }, { sessions: chat })
+  try {
+    app.answer(await app.form(isDecision("execute.lot"), "lot 1"), { answer: "approved" })
+    await app.form((form) => form.metadata.kind === "card.job", "the card that says it started")
+    app.write({ job: { status: "DONE", title: "Lot 1: approve the lot" } })
+    await until(() => !app.open().some((form) => form.metadata.kind === "card.job"), "the started card to close")
+    const next = await app.form((form) => form.metadata.subject === "run#2", "lot 2")
+    assert.equal(app.open().length, 1)
+    assert.ok([...app.made.values()].filter((form) => form.metadata.kind === "card.job").length === 1)
+    assert.match(next.fields[0].description, /^Done: Lot 1: approve the lot\./)
+  } finally { await app.stop() }
+})
+
+test("/dridh-decisions opens the decision itself", async () => {
+  const app = await opencode({ decisions: [DOCUMENT], reviewer: "Rohit" })
+  try {
+    await app.commands.get("dridh-decisions").execute({ sessionID: "ses_here" })
+    assert.ok(app.open().some((form) => isDecision("document.design")(form) && form.sessionID === "ses_here"))
+    assert.ok(!app.open().some((form) => form.metadata.kind === "card.decisions"))
+  } finally { await app.stop() }
+})

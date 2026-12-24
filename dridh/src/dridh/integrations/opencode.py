@@ -333,6 +333,7 @@ class OpenCodeRunner:
         child = dict(self.env)
         child.setdefault("CI", "1")
         child.setdefault("NO_COLOR", "1")
+        child["DRIDH_WORKER"] = "1"  # the plugin in it has no person to ask: no secret, no forms, no status files
         if self.config_dir is not None:
             child["OPENCODE_CONFIG_DIR"] = str(self.config_dir)
         # OpenCode takes its working directory from $PWD, not from the process's real working directory. An inherited

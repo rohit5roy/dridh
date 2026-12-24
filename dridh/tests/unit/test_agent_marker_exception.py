@@ -70,7 +70,7 @@ def test_only_approval_record_enters_the_scope() -> None:
     assert confirmed.index("with form_handler_scope()") < confirmed.index("\ndef "), "the second use is inside form_confirmed_scope"
     text = (SOURCE / "approvals" / "pending.py").read_text(encoding="utf-8")
     before = text[: text.index("with form_handler_scope()")]
-    assert "hmac.compare_digest(given, stored)" in before, "the secret is checked before the scope opens"
+    assert "if not form_secret_known(" in before, "the secret is checked before the scope opens"
     assert 'source != "plugin-form"' in text and "is not available to any agent" in text, "the source and the agent are checked too"
 
 

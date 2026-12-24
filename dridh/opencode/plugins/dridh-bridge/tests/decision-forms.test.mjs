@@ -308,3 +308,14 @@ test("a decision made somewhere else takes its form out of the chat, and nothing
   assert.deepEqual(forms.settledForms(open, [other, newer]), [])                    // an outdated answer is still told apart
   assert.deepEqual(forms.settledForms(open, [other, newer], true), ["made", "reason"])  // until the new revision's form replaces it
 })
+
+test("Enter on a decision never approves, starts or merges: the first choice commits to nothing", () => {
+  const first = (answers, more = {}) => forms.formFields({ ...decision, kind: "x", ...more, answers: answers.map((value) => ({ value, label: value })) }, "Rohit")[0].options[0].value
+  assert.equal(first(["approve", "request-changes", "reject"]), "request-changes")               // it asks for a reason first
+  assert.equal(first(["approve", "next-section", "request-changes"]), "next-section")
+  assert.equal(first(["start", "change", "show-plan", "cancel"]), "show-plan")
+  assert.equal(first(["complete", "not-now"]), "not-now")
+  assert.equal(first(["approved", "rework"], { inputs: { rework: [{ key: "reason", type: "string" }] } }), "rework")
+  assert.equal(first(["approve", "reject"], { detail: "A long text.\n".repeat(60) }), "show-all")
+  assert.equal(first(["tick-checklist", "request-changes"]), "tick-checklist")
+})

@@ -2505,10 +2505,13 @@ def execute_start(
     feature: str,
     confirmed_by: str = typer.Option(..., "--confirmed-by", help="Who is starting this run."),
     model: str = typer.Option("", "--model", help="Provider/model for the Executor agent."),
+    first_commit: bool = typer.Option(False, "--first-commit", help="In a repository without a commit, commit the approved documents first."),
     project: str = PROJECT_OPTION,
 ) -> None:
     """Start an execution run (confirmation) and drive it until it completes or pauses for review."""
     controller = _controller(project, model or None)
+    if first_commit:
+        controller.make_first_commit()
     challenge = controller.challenge(feature)
     _confirm(
         challenge["confirmation"],
@@ -2534,6 +2537,9 @@ def execute_resume(
     import time
 
     controller = _controller(project, model or None)
+    if controller.status(run_id)["run"]["status"] == "COMPLETED":  # the last lot was approved: put the stories together
+        _emit(asyncio.run(controller.finish(run_id, actor=_operator())))
+        return
     deadline = time.monotonic() + max(0.0, wait_for_driver)
     while True:
         try:
@@ -2604,6 +2610,26 @@ def execute_review(
         "The verdict applies to the whole lot.",
     )
     _emit(controller.review_lot(run_id, lot, verdict=verdict, reviewer=reviewer, notes=notes, confirmation=challenge["confirmation"]))
+
+
+@execute_app.command("combine")
+def execute_combine(run_id: str, model: str = typer.Option("", "--model"), project: str = PROJECT_OPTION) -> None:
+    """Put the approved stories of a completed run together on one branch and run every test there (`resume` does it too)."""
+    result = asyncio.run(_controller(project, model or None).finish(run_id, actor=_operator()))
+    combined = result.get("combined") or {}
+    if combined and not combined["passed"]:
+        raise DridhError(ErrorCode.WORKER_FAILED, "The stories do not work together yet.", details=(str(combined.get("problem") or ""),),
+                         recovery="Choose it again to let an agent try once more; the branch " + str(combined.get("branch")) + " holds what there is.")
+    _emit(result)
+
+
+@execute_app.command("hand-over")
+def execute_hand_over(run_id: str, reviewer: str = typer.Option(..., "--reviewer"), project: str = PROJECT_OPTION) -> None:
+    """Merge the finished, tested program into the branch checked out in your folder. Your uncommitted work is never overwritten."""
+    from dridh.executor.combine import Combiner
+
+    _confirm(f"HAND OVER {run_id[:8]}", "Merge the finished program into the branch checked out in this folder. Nothing is pushed.")
+    _emit(Combiner(_controller(project)).hand_over(run_id, reviewer=reviewer))
 
 
 @execute_app.command("discard")

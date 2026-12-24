@@ -91,7 +91,7 @@ def _stage_documents(info: WorkspaceInfo, feature: dict[str, Any]) -> dict[str, 
     if planner:
         generated = planner.get("generated") or {}
         stages["plan"] = {
-            "label": "Plan", "session_id": planner["session_id"], "status": planner["status"],
+            "label": "Plan", "session_id": planner["session_id"], "status": "APPROVED" if planner.get("approval") else planner["status"],
             "document": generated.get("central_plan"), "sha256": None,
             "review": _review(info, (planner.get("review") or {}).get("review_id")),
             "concerns": [*(planner.get("indexer") or {}).get("blockers", []), *(planner.get("testing") or {}).get("blockers", [])],
@@ -204,6 +204,11 @@ def _human_action(feature: dict[str, Any], stages: dict[str, Any], runs: list[di
                                 f"dridh ledger approve {check['awaiting_approval'][0]} --reviewer <name>."}
             if not check["ready"]:
                 return {"kind": "delivery_blocked", "text": check["blockers"][0]}
+            if runs[-1]["status"] == "COMPLETED":  # nothing is left to build: it is put together, then the feature moves on
+                program = _program(info, feature)
+                if program and not program["passed"]:
+                    return {"kind": "combine", "run_id": program["run_id"], "text": "Put the stories together and test them as one program."}
+                return {"kind": "advance", "text": "Every story is built and tested. Move the feature on.", "stage_key": "execution"}
         if active is None:
             return {"kind": "execute", "text": "Start the execution run."}
         waiting = next((lot for lot in active["lots"] if lot["status"] == "AWAITING_REVIEW"), None)
@@ -214,6 +219,16 @@ def _human_action(feature: dict[str, Any], stages: dict[str, Any], runs: list[di
     if stage == "DELIVERY_REVIEW":
         return {"kind": "complete", "text": "Complete the feature."}
     return None
+
+
+def _program(info: WorkspaceInfo, feature: dict[str, Any]) -> dict[str, Any] | None:
+    """The finished program of the newest completed run: tested together, on which branch, and in the person's folder or not."""
+    from dridh.executor.combine import view
+
+    try:
+        return view(info, feature["id"])
+    except DridhError:
+        return None
 
 
 def _setup(info: WorkspaceInfo) -> dict[str, Any]:
@@ -341,7 +356,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_liv
                 for i, s in enumerate(STAGES) if not (s == "CODEBASE_INDEXING" and feature.get("mode") != "existing")]
     return {
         "workspace": str(info.project_root), "mode": info.mode,
-        "feature": {"slug": feature["slug"], "name": feature["name"], "stage": feature["stage"], "stage_label": STAGE_LABELS.get(feature["stage"]),
+        "feature": {"id": feature["id"], "slug": feature["slug"], "name": feature["name"], "stage": feature["stage"], "stage_label": STAGE_LABELS.get(feature["stage"]),
                     "status": feature["status"], "blocked_reason": feature.get("blocked_reason"), "blockers": status.get("blockers") or []},
         "features": [{"slug": f["slug"], "stage": f["stage"]} for f in features],
         "timeline": timeline, "documents": stages, "runs": runs,
@@ -547,8 +562,16 @@ def document_view(info: WorkspaceInfo, stage_key: str, feature_ref: str | None =
             "concerns": doc.get("concerns") or [], "jev": doc.get("jev"), "review": doc.get("review"), "approve": doc["approve"]}
 
 
+def why_failed(evidence: dict[str, Any]) -> list[str]:
+    """Why an attempt failed, whatever kind of failure it was: a card must never say only "failed"."""
+    agent = evidence.get("agent_error") or {}
+    return [str(item) for key in ("findings", "worktree_error", "environment_error", "contract") for item in evidence.get(key) or []] + \
+        [str(value) for value in (evidence.get("blocked"), agent.get("message"), evidence.get("crash"), evidence.get("interrupted")) if value]
+
+
 def lot_view(info: WorkspaceInfo, run_id: str, ordinal: int) -> dict[str, Any]:
     """A checkpoint lot: each story's latest attempt, its evidence and its diff."""
+    from dridh.executor.story_runner import describe_tests
     from dridh.state.runs import RunRepository
 
     with StateStore(info.state_db, info.workspace_id) as store:
@@ -588,11 +611,13 @@ def lot_view(info: WorkspaceInfo, run_id: str, ordinal: int) -> dict[str, Any]:
             tests = evidence.get("tests") or {}
             planned = next((item for item in planned_stories if item["story_id"] == story_id), None) if planned_stories else None
             stories.append({
-                "story_id": story_id, "repository": repository, "attempts": len(attempts), "status": (last or {}).get("status"), "kind": (last or {}).get("kind"),
+                "story_id": story_id, "title": (planned or {}).get("title"), "repository": repository, "attempts": len(attempts), "status": (last or {}).get("status"), "kind": (last or {}).get("kind"),
                 "commit": commit, "summary": evidence.get("summary"), "changed_files": evidence.get("changed_files") or [],
                 "tests": {"command": tests.get("command"), "exit_code": tests.get("exit_code"),
                           "tail": str(tests.get("output") or tests.get("stdout") or "")[-1500:]},
-                "new_mocks": evidence.get("new_mocks") or [], "findings": evidence.get("findings") or [],
+                "new_mocks": evidence.get("new_mocks") or [], "findings": why_failed(evidence) if (last or {}).get("status") == "FAILED" else [],
+                "said": describe_tests(tests) if tests else "", "warnings": evidence.get("warnings") or [],
+                "deferred": evidence.get("deferred_to_other_stories") or [], "merge_resolved": evidence.get("merge_resolved") or [],
                 "jev": evidence.get("jev"), "diff": diff,
                 "engineering": _engineering_card(evidence.get("engineering") or {}, accepted),
                 "reuse": (planned or {}).get("reuse"),

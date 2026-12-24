@@ -55,7 +55,8 @@ def plan_texts(session: dict[str, Any], comparison_text: str = "") -> tuple[str,
     scope = brief.get("scope") or {}
     sources = [f"{s.get('kind', 'source')}: {s.get('why', '')}".strip(": ") if isinstance(s, dict) else str(s) for s in brief.get("sources") or []]
     budget = brief.get("budget") or {}
-    budget_line = ", ".join(f"{_short(value)} {name.replace('max_', '').replace('_', ' ')}" for name, value in budget.items())
+    said = {"duration_minutes": "minutes", "model_cost_usd": "USD", "total_tokens": "tokens"}
+    budget_line = ", ".join(f"{_short(value)} {said.get(name.replace('max_', ''), name.replace('max_', '').replace('_', ' '))}" for name, value in budget.items())
     if not budget_line:  # the brief names none: the limits the session will run under
         limits = session.get("budget") or {}
         names = {"total_tokens": "tokens", "model_cost_usd": "USD", "duration_minutes": "min"}
@@ -129,8 +130,13 @@ _RANK = {"VERIFIED": 0, "CORROBORATED": 1, "INFERRED": 2, "CONTESTED": 3, "UNVER
 
 
 def _cut(text: str, limit: int) -> str:
+    """At most `limit` characters, ending at a whole word."""
     text = " ".join(str(text).split())
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    if len(text) <= limit:
+        return text
+    kept = text[: limit - 1]
+    whole = kept.rsplit(" ", 1)[0]
+    return (whole if len(whole) > limit * 0.6 else kept).rstrip(" ,;:(-") + "…"
 
 
 def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None, report_written: bool | None = None) -> str:
@@ -141,10 +147,10 @@ def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None,
     dossier = session.get("dossier") or {}
     body = body or {}
     sections = body.get("sections") or {}
-    lines = [f"**{session['session_id']}: {session.get('question') or 'research'}**"]
+    lines = []
     conclusion = sections.get("conclusions") or sections.get("recommendation")
     answer = "; ".join(str(c) for c in conclusion[:2]) if isinstance(conclusion, list) else str(conclusion or "")
-    lines.append(f"Answer: {_cut(answer, 220)}" if answer else "Answer: the dossier writes no conclusion yet.")
+    lines.append(f"**Answer:** {_cut(answer, 260)}" if answer else "Answer: the dossier writes no conclusion yet.")
     if report_written is not None:  # right after the answer: the app cuts a long form, and this decides whether Approve is there
         written = session.get("report") or {}
         lines.append(f"Readable report: written (revision {written.get('revision')})" if report_written
@@ -164,6 +170,7 @@ def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None,
     lines.append(checked)
     if counts.get("questions"):
         lines.append(f"{counts['questions'] - counts.get('open_questions', 0)} of {_n(counts['questions'], 'question')} answered")
+    lines.append(f"Asked: {session.get('question') or session['session_id']}")  # last: the person asked it; the answer is what they decide on
     if review.get("headline"):
         lines.append(f"Jev's review (advice only): {review['headline']}")
     return "\n\n".join(lines)
