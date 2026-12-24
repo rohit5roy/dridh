@@ -160,7 +160,7 @@ class Combiner:
             command = runner._test_command() or detect_test_command(path)  # noqa: SLF001
             if command is None:
                 raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "No test command was recognised for this project; set execution.test_command.")
-            test = await runner._run_tests(command, path, run_id=run["id"], story_id="combined", worktree_id=worktree_id)  # noqa: SLF001
+            test = await runner._run_tests(command, path, run_id=run["id"], story_id="combined", worktree_id=None)  # noqa: SLF001
             shown["tests"] = {**{k: test.get(k) for k in ("command", "exit_code", "passed")}, "said": describe_tests(test), "tail": str(test.get("output") or "")[-3000:]}
             shown["repairs"] = attempt
             if test["passed"]:

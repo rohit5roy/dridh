@@ -64,6 +64,25 @@ def test_dridhs_own_status_files_never_fail_a_story(committed) -> None:
     assert "mcp-live" not in _git(info.project_root, "show", "--name-only", "--format=", controller.status(run["id"])["attempts"][0]["commit_sha"])
 
 
+def test_what_installing_the_program_generates_is_never_part_of_a_story(committed) -> None:
+    """In a container the tests install the program first; pip then writes orders.egg-info. Two stories conflicted over those files."""
+    info, feature = committed
+
+    def script(story_id, call, root, kwargs):
+        for folder in ("src/orders.egg-info", "orders.egg-info", ".eggs", "node_modules/left"):
+            (root / folder).mkdir(parents=True, exist_ok=True)
+            (root / folder / "SOURCES.txt").write_text(f"{story_id}\n")
+        return _good(story_id, call, root, kwargs)
+
+    planner = FakePlanner([_story("ST-001"), _story("ST-002"), _story("ST-003", deps=("ST-001", "ST-002"))])
+    controller = _controller(info, planner, ScriptedAgent(script))
+    run = _run(info, feature)
+    assert finish(controller, run["id"])["run"]["status"] == "COMPLETED"
+    for attempt in controller.status(run["id"])["attempts"]:
+        names = _git(info.project_root, "show", "--name-only", "--format=", attempt["commit_sha"])
+        assert "egg" not in names and "node_modules" not in names
+
+
 def test_an_agent_that_changes_other_protected_files_is_still_refused(committed) -> None:
     info, feature = committed
 
@@ -343,7 +362,7 @@ def test_a_project_of_0_19_goes_on(committed) -> None:
     exclude.write_text(WorktreeManager._EXCLUDE_MARKER + "\n__pycache__/\n")  # what 0.19 wrote, once
     WorktreeManager(info.project_root).exclude_test_byproducts()
     WorktreeManager(info.project_root).exclude_test_byproducts()
-    assert exclude.read_text().count("mcp-live") == 1
+    assert exclude.read_text().count("mcp-live") == 1 and exclude.read_text().count("*.egg-info/") == 1
 
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
         row = connection.execute("SELECT id, revision_id FROM review LIMIT 1").fetchone()
@@ -354,3 +373,33 @@ def test_a_project_of_0_19_goes_on(committed) -> None:
             reviews.set_checklist(old, f"Technical item {number}", False, actor="coordinator:planner")
     shown = _review(info, old)
     assert shown["total"] == 10 and shown["ticked"] == 0  # a review opened before keeps its own questions, for the person
+
+
+def test_the_whole_program_can_be_tested_in_a_container_too(committed, monkeypatch) -> None:
+    """With Docker the combined run is recorded like a story's, though it belongs to no story. Docker itself is stood in for here;
+    CI runs the same way with the real one (tests/e2e/whole_feature.py)."""
+    from dridh.executor import containers
+    from dridh.executor.policy import run_test_command
+
+    async def there():
+        return True, "28"
+
+    async def in_container(plan, worktree, *, timeout):
+        for folder in ("orders.egg-info", ".eggs"):  # what the container's installation leaves behind
+            (worktree / folder).mkdir(exist_ok=True)
+            (worktree / folder / "SOURCES.txt").write_text(str(worktree))
+        return {**await run_test_command(plan.command, worktree, timeout=timeout), "containers": {"mode": "docker", "status": "CLEANED", "cleanup": []}}
+
+    monkeypatch.setattr(containers, "docker_available", there)
+    monkeypatch.setattr(containers, "run_in_container", in_container)
+    info, feature = committed
+    planner = FakePlanner([_story("ST-001"), _story("ST-002"), _story("ST-003", deps=("ST-001", "ST-002"))])
+    controller = _controller(info, planner, ScriptedAgent(_good))
+    controller.settings.containers.mode = "auto"
+    run = _run(info, feature)
+    assert finish(controller, run["id"])["run"]["status"] == "COMPLETED"
+    asyncio.run(controller.finish(run["id"], actor="t"))
+    record = latest(info, COMBINED, run["id"])
+    assert record["passed"], record["problem"]
+    assert Combiner(controller).hand_over(run["id"], reviewer="Asha")["repositories"][0]["branch"] == "main"
+

@@ -37,15 +37,15 @@ class WorktreeInfo:
     base_commit: str
 
 
-_BYPRODUCT_DIRS = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache")
+_BYPRODUCT_DIRS = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".eggs", "node_modules")
 
 
 def is_test_byproduct(path: str) -> bool:
-    """Bytecode and tool caches that running tests creates; never a story's own change."""
+    """Bytecode, tool caches and what installing the program for its tests generates; never a story's own change."""
     parts = path.split("/")
     if path.startswith(".opencode/dridh/mcp-live."):  # written by Dridh's own plugin in worktrees of Dridh before 0.20
         return True
-    return path.endswith((".pyc", ".pyo", ".pyd")) or any(part in _BYPRODUCT_DIRS for part in parts[:-1]) or parts[-1] == ".coverage"
+    return path.endswith((".pyc", ".pyo", ".pyd")) or any(part in _BYPRODUCT_DIRS or part.endswith(".egg-info") for part in parts[:-1]) or parts[-1] == ".coverage"
 
 
 class MergeConflict(DridhError):
@@ -257,7 +257,10 @@ class WorktreeManager:
 
     BYPRODUCT_PATTERNS = ("__pycache__/", "*.py[cod]", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".coverage")
     _EXCLUDE_MARKER = "# dridh: test byproducts are never a story's changes"
-    _STATUS_MARKER = "# dridh: its own status files are never a story's changes"
+    # Added in 0.20, in a block of its own so that a repository with the older block gets it too. The test containers install the
+    # program (pip install -e ., npm install): two stories then conflicted over generated files nobody had written.
+    GENERATED_PATTERNS = (".opencode/dridh/mcp-live.*", "*.egg-info/", ".eggs/", "node_modules/")
+    _GENERATED_MARKER = "# dridh: its own status files and what installing generates are never a story's changes"
 
     def exclude_test_byproducts(self) -> None:
         """Keep files that running tests creates (bytecode, tool caches) out of every story's changes.
@@ -268,7 +271,7 @@ class WorktreeManager:
         common = Path(self._git("rev-parse", "--git-common-dir", cwd=self.project_root))
         exclude = (common if common.is_absolute() else self.project_root / common) / "info" / "exclude"
         current = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-        blocks = [(self._EXCLUDE_MARKER, self.BYPRODUCT_PATTERNS), (self._STATUS_MARKER, (".opencode/dridh/mcp-live.*",))]
+        blocks = [(self._EXCLUDE_MARKER, self.BYPRODUCT_PATTERNS), (self._GENERATED_MARKER, self.GENERATED_PATTERNS)]
         missing = [line for marker, patterns in blocks if marker not in current for line in (marker, *patterns)]
         if not missing:
             return

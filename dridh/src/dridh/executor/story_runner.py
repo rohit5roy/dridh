@@ -650,8 +650,9 @@ class StoryRunner:
                 (str(uuid.uuid4()), self.workspace.workspace_id, run["feature_id"], attempt_id, risk["policy_version"], risk["outcome"],
                  _json.dumps([item["rule"] for item in risk["matched"]]), _json.dumps(risk["matched"], sort_keys=True)))
 
-    async def _run_tests(self, command: list[str], path: Path, *, run_id: str, story_id: str, worktree_id: str) -> dict[str, Any]:
-        """Run the story's tests in a container when configured and possible, else on the host."""
+    async def _run_tests(self, command: list[str], path: Path, *, run_id: str, story_id: str, worktree_id: str | None) -> dict[str, Any]:
+        """Run the story's tests in a container when configured and possible, else on the host. The stories together (combine.py)
+        belong to no story's worktree: ``worktree_id`` is then ``None``."""
         from dridh.executor import containers as c
 
         config = self.settings.containers
@@ -678,7 +679,7 @@ class StoryRunner:
         self._record_environment(plan, story_id, worktree_id, "CLEANED" if record.get("cleanup") is not None else record.get("status", "FAILED"), record)
         return result
 
-    def _record_environment(self, plan: Any, story_id: str, worktree_id: str, status: str, record: dict[str, Any]) -> None:
+    def _record_environment(self, plan: Any, story_id: str, worktree_id: str | None, status: str, record: dict[str, Any]) -> None:
         with self._store() as store, store.transaction() as connection:
             ExecutionRepository(connection, self.workspace.workspace_id).record_docker_environment(
                 environment_id=plan.names["id"], compose_project=plan.names["project"], network_name=record.get("network") or plan.names["network"],
