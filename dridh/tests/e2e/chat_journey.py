@@ -487,13 +487,15 @@ def main() -> int:
         said = server.form(budget_chat, raise_it["id"])["fields"][0].get("description", "")
         step("3a1-paused-card-says-which-limit", "Tokens: 4,000,000 of 4,000,000" in said and "Progress:" in said,
              f"the form shows the limit, used of allowed, and progress: {said[:120]!r}", budget_chat)
+        step("3a1b-one-click-raises-it", [o["value"] for o in server.form(budget_chat, raise_it["id"])["fields"][0]["options"]][:3] == ["no", "raise-to", "raise"],
+             "one choice raises the limit and continues at once; another limit can be typed; Enter alone changes nothing", budget_chat)
         server.reply(budget_chat, raise_it["id"], {"answer": "raise"})
         limit_form = followup(budget_chat, budget, "limit")
         step("3a2-limit-asked-after-raising", bool(limit_form) and limit_form["fields"][0]["type"] == "integer",
              "raising it asks for the new limit in a short form of its own", budget_chat)
         low = limit_form["fields"][0]
         status, refusal = server.reply(budget_chat, limit_form["id"], {"limit": 4_000_000}, expect=())
-        step("3a3-limit-must-be-higher", "now 4,000,000" in low["title"] and low.get("default") == 8_000_000 and status == 400,
+        step("3a3-limit-must-be-higher", "now 4,000,000" in low["title"] and low.get("default") is None and status == 400,
              f"the form shows the current limit and suggests 8,000,000; 4,000,000 is refused ({status})", budget_chat)
         server.reply(budget_chat, limit_form["id"], {"limit": 8_000_000})
         raised = wait_until(lambda: json.loads(database(project).execute(
@@ -549,8 +551,22 @@ def main() -> int:
             approve_chat, approval = fresh_decision[0]  # the form may be posted to another chat of the project
             return card_form
 
-        read = reopen("card.report-text", "4b1-report-card", "read-report")
-        step("4b2-report-text", f"The report for {approve_sid} (1 of" in read["fields"][0]["description"], "the readable report, page by page, in the chat", approve_chat)
+        # the readable report: its parts to choose from, one at a time, then the decision again
+        server.reply(approve_chat, approval["id"], {"answer": "read-report"})
+        parts = wait_until(lambda: [f for f in server.forms(approve_chat) if f["metadata"].get("kind") == "menu.report"], 60)
+        listed = {o["label"]: o["value"] for o in server.form(approve_chat, parts[0]["id"])["fields"][0]["options"]} if parts else {}
+        asked = server.form(approve_chat, parts[0]["id"])["fields"][0]["description"] if parts else ""
+        step("4b1-report-parts", "which part?" in asked and "The answer" in listed and "Back to the decision" in listed and "Sources" not in listed, f"{list(listed)}", approve_chat)
+        server.reply(approve_chat, parts[0]["id"], {"answer": listed["The answer"]})
+        read = wait_until(lambda: [f for f in server.forms(approve_chat) if f["metadata"].get("kind") == "card.report-text"], 60)
+        text = server.form(approve_chat, read[0]["id"])["fields"][0]["description"] if read else ""
+        step("4b2-report-text", "The answer" in text and "[^" not in text and "|" not in text, "a part of the report as plain text, without citation marks", approve_chat)
+        server.reply(approve_chat, read[0]["id"], {"answer": "ok"})
+        parts = wait_until(lambda: [f for f in server.forms(approve_chat) if f["metadata"].get("kind") == "menu.report"], 60)
+        server.reply(approve_chat, parts[0]["id"], {"answer": "back"})
+        again = wait_until(lambda: waiting(approve_sid, not_ids=(approval["id"],)), 60)
+        step("4b3-back-to-the-decision", bool(again), "the decision is posted again; reading decided nothing", approve_chat)
+        approve_chat, approval = again[0]
         section = reopen("card.dossier-section", "4c-next-section-card", "next-section")
         step("4c2-section-text", "(1 of" in section["fields"][0]["description"] and "The question" in section["fields"][0]["description"],
              "the first section, with its place in the dossier", approve_chat)

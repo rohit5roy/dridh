@@ -563,6 +563,16 @@ jobs:
             --dridh "$GITHUB_WORKSPACE/dridh/.venv/bin/dridh" \
             --out "$RUNNER_TEMP/chat/terminal" | tee "$RUNNER_TEMP/chat/terminal.log"
 
+      - name: Stopped research goes on, and nothing used is lost
+        shell: bash
+        working-directory: dridh
+        run: |
+          set -euo pipefail
+          uv run python tests/e2e/research_recovery.py \
+            --opencode "$GITHUB_WORKSPACE/.github/scripts/opencode-cli/node_modules/.bin/opencode" \
+            --dridh "$GITHUB_WORKSPACE/dridh/.venv/bin/dridh" \
+            --out "$RUNNER_TEMP/chat/recovery" | tee "$RUNNER_TEMP/chat/recovery.log"
+
       - name: From an empty folder to a finished program, from the chat alone
         shell: bash
         working-directory: dridh

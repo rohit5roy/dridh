@@ -242,7 +242,8 @@ def _sessions(state: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _research_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
-    """Stop, resume or close a research session (a budget pause has its own decision, which raises the limit)."""
+    """Stop, resume or close a research session. Resuming hands it back to the Researcher. One that reached a limit cannot
+    go on until the limit is raised, which has its own form."""
     found = []
     for session in _sessions(state):
         sid, current = str(session.get("session_id")), str(session.get("state") or "")
@@ -250,9 +251,13 @@ def _research_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
         if current == "OPEN":
             answers.append(Answer("stop", "Stop it now"))
             argv["stop"] = ["research", "stop", sid]
-        if current == "PAUSED" and session.get("pause_reason") != "budget":
+        reached = (session.get("budget_shown") or {}).get("cause") == "limit reached"
+        if current == "PAUSED" and not reached:
             answers.append(Answer("resume", "Resume it where it stopped"))
-            argv["resume"] = ["research", "resume", sid]
+            argv["resume"] = ["research", "continue", sid]
+        if current == "OPEN" and not session.get("running"):  # open with nobody at work: the last turn failed or ended early
+            answers.insert(0, Answer("resume", "Continue it now"))
+            argv["resume"] = ["research", "continue", sid]
         if current in ("BRIEFING", "OPEN", "PAUSED"):
             answers.append(Answer("close", "Close it for good"))
             argv["close"] = ["research", "close", sid, "--yes"]
@@ -260,8 +265,11 @@ def _research_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
             verbs = " or ".join(a.label.split()[0].lower() for a in answers)
             found.append(Decision("research.control", sid, f"{verbs[0].upper()}{verbs[1:]} research {sid}",
                                   detail=f"**{sid}**\n\n{session.get('question') or session.get('title') or ''}\n\n"
-                                         "Closing is final: the session becomes read-only and cannot be resumed.",
-                                  answers=(*answers, Answer(NOT_NOW, "Not now")), extra={"argv": argv}))
+                                         + ("It stopped at a limit: raise it on its own form in this chat (/dridh-decisions shows it).\n\n"
+                                            if current == "PAUSED" and reached else "")
+                                         + "Closing is final: the session becomes read-only and cannot be resumed.",
+                                  answers=(*answers, Answer(NOT_NOW, "Not now")),
+                                  extra={"argv": argv, "continues": f"Continue {sid}: hand the same session to the Researcher now."}))
     return found
 
 
@@ -370,7 +378,8 @@ def _update_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
     if now.get("previous"):
         answers.append(Answer("rollback", f"Go back to {now['previous']}"))
         argv["rollback"] = ["update", "rollback", "--yes"]
-    latest = f" The last check found {now['latest']}." if now.get("latest") else ""
+    # an older release than this one is no update (a release candidate is ahead of the last release)
+    latest = f" The last check found {now['latest']}." if now.get("latest") and updates.newer(str(now["latest"]), str(now.get("version"))) else ""
     return [Decision("update.run", "dridh", f"Dridh {now.get('version')}: updates",
                      detail=f"**Dridh {now.get('version')}**\n\nUpdates are {'automatic' if now.get('automatic') else 'off'}.{latest} An update "
                             "replaces Dridh's own program; your projects are migrated only after a verified backup. After it, /reload "

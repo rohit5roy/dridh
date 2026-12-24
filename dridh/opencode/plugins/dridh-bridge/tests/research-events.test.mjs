@@ -3,7 +3,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-const { ResearchEvents, backoff, supported } = await import(new URL("../dist/research-events.js", import.meta.url))
+const { ResearchEvents, backoff, supported, usageTotals } = await import(new URL("../dist/research-events.js", import.meta.url))
 
 const ev = (session, seq, type = "session.step.started", data = {}) =>
   ({ id: `evt_${session}_${seq}`, type, durable: { aggregateID: session, seq, version: 1 }, data: { sessionID: session, ...data } })
@@ -170,4 +170,10 @@ test("every Dridh tool's refusal puts the code, details and what to do in the me
   assert.match(lines[2], /^What to do: This is a Dridh Coordinator operation\. Switch this session to the Dridh Coordinator agent/)
   assert.match(lines[3], /^\(operation coordinator\.status · request req-7 · agent build · \d+ ms\)$/)
   assert.equal(surfaced.recovery, error.recovery) // the properties stay for callers that read them
+})
+
+test("the conversation's total is passed on as numbers only, and not at all when OpenCode does not say", () => {
+  const tokens = { input: 10, output: 2, reasoning: 0, cache: { read: 5, write: 1 } }
+  assert.deepEqual(usageTotals({ id: "A", title: "private", cost: 0, tokens }), { tokens, cost: 0 })
+  for (const nothing of [undefined, {}, { cost: 1 }, { tokens }]) assert.equal(usageTotals(nothing), undefined)
 })

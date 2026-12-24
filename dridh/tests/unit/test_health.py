@@ -43,6 +43,22 @@ def test_a_new_workspace_without_credentials_says_what_is_missing_and_how_to_fix
     assert "docker" not in checks and "git" not in checks  # quick mode reads local state only
 
 
+def test_a_sign_in_dridh_cannot_see_is_no_problem_once_a_model_answered(tmp_path: Path, clean_env) -> None:
+    import sqlite3
+
+    clean_env.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    (tmp_path / "data" / "opencode").mkdir(parents=True)
+    with sqlite3.connect(tmp_path / "data" / "opencode" / "opencode.db") as connection:
+        connection.execute("CREATE TABLE session_message (id TEXT, type TEXT)")
+        connection.execute("INSERT INTO session_message VALUES ('m1', 'user')")
+    (tmp_path / "orders").mkdir()
+    info, _ = init_workspace(tmp_path / "orders", mode="new")
+    assert by_id(health(info))["models"]["state"] == "warn"  # asked, never answered
+    with sqlite3.connect(tmp_path / "data" / "opencode" / "opencode.db") as connection:
+        connection.execute("INSERT INTO session_message VALUES ('m2', 'assistant')")
+    assert by_id(health(info))["models"]["state"] == "ok"
+
+
 def test_credentials_are_found_and_never_printed(tmp_path: Path, clean_env) -> None:
     clean_env.setenv("OPENROUTER_API_KEY", "synthetic-health-secret-77")
     info, _ = init_workspace(tmp_path, mode="new")

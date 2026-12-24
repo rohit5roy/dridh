@@ -389,7 +389,7 @@ export default Plugin.define({
         title: "Set up Dridh",
         options: [
           { title: "New codebase", value: "new", description: "Start from an idea" },
-          { title: "Existing codebase", value: "existing", description: "Add to the code here (indexed first)" },
+          { title: "Existing codebase", value: "existing", description: "Index it first, then add to it" },
         ],
       })
       if (!mode) return
@@ -635,6 +635,10 @@ export default Plugin.define({
       const only = actionFor(args)
       void chatForForm(title).then(async (sessionID) => {
         if (!sessionID) return say(route, "warning")
+        if (only === "update.run") {  // the chat's own command: it works in a folder where Dridh is not set up, too
+          await (ctx.client as any).session.command({ sessionID, name: "dridh-update", text: "" })
+          return
+        }
         await dridhJson(["ui", "ask", "--session", sessionID, ...(only ? ["--only", only] : [])], root())
         say("The form opens in this chat.")
       }).catch(() => say(route, "warning"))
@@ -2100,7 +2104,9 @@ export default Plugin.define({
     const setupLine = (sessionID?: string) => {
       const setup = state()?.setup
       const job = indexingHere()
-      const step = setup ? `setup ${job ? Math.min(2, setup.total) : setup.step}/${setup.total}` : "ready"
+      const sessions: any[] = state()?.research?.sessions ?? []
+      const underWay = sessions.find((item) => ["OPEN", "BRIEFING", "PAUSED"].includes(item.state))
+      const step = underWay ? underWay.session_id : setup ? `setup ${job ? Math.min(2, setup.total) : setup.step}/${setup.total}` : "ready"
       if (job) {
         const what = job.phase === "files" ? "indexing" : "embedding"
         const count = job.total ? ` ${job.done}/${job.total}` : ""
@@ -2108,8 +2114,12 @@ export default Plugin.define({
       }
       if (working()) return `${spin()}dridh · ${step} · ${working()}`
       if (state()?.human_action?.kind === "index") return `dridh · ${step} · /dridh-index to index the code`
-      const underWay = (state()?.research?.sessions ?? []).find((item: any) => ["OPEN", "BRIEFING", "PAUSED"].includes(item.state))
-      if (underWay) return `dridh · ${underWay.session_id} · ${underWay.state === "BRIEFING" ? "the plan waits for you in the chat" : underWay.state === "PAUSED" ? "paused" : "research under way"}`
+      if (underWay) {
+        const changing = underWay.state === "BRIEFING" && underWay.brief?.decision?.decision === "CHANGES_ASKED" && underWay.brief.decision.revision === underWay.brief.revision
+        return `dridh · ${step} · ${underWay.state === "BRIEFING" ? (changing ? "the plan is being changed" : underWay.brief ? "the plan waits for you in the chat" : "the plan is being written")
+          : underWay.state === "PAUSED" ? "paused" : underWay.running ? "research under way"
+          : underWay.continue_requested ? "waiting for the Coordinator to continue" : "nobody is working on it; /dridh-actions continues it"}`
+      }
       const agent = sessionID ? (ctx.data.session.get(sessionID) as { agent?: string } | undefined)?.agent : undefined
       return `dridh · ${step} · ${agent === "dridh/coordinator" ? "describe a feature to start" : "Shift+Tab: Dridh/Coordinator, describe a feature"}`
     }
@@ -2811,7 +2821,7 @@ export default Plugin.define({
         { id: "dridh.research.close", title: "Dridh: close research", description: "End a research session for good (asks first)",
           group: "Dridh", palette: true, slash: { name: "dridh-research-close", arguments: true }, run: (raw?: string) => void researchControl("close", raw) },
         { id: "dridh.update", title: "Dridh: update Dridh", description: "Update now, turn automatic updates on or off, or go back a version (a form in the chat)",
-          group: "Dridh", palette: true, slash: { name: "dridh-update" }, run: () => void onTerminal("Update Dridh", ["It checks for a newer release and installs it if it is safe for your projects.", "You can roll back with dridh update rollback."], ["update"]) },
+          group: "Dridh", palette: true, run: () => void onTerminal("Update Dridh", ["It checks for a newer release and installs it if it is safe for your projects.", "You can roll back with dridh update rollback."], ["update"]) },
         { id: "dridh.research.continue", title: "Dridh: continue a research session", description: "Resume it within budget and hand it back to the Researcher (the same session, never a new one)",
           group: "Dridh", palette: true, slash: { name: "dridh-research-continue" }, run: (raw?: string) => void researchContinue(raw) },
         { id: "dridh.research.budget", title: "Dridh: raise a research session's budget", description: "A session keeps its creation budget; raise it (a person's decision), then resume it",

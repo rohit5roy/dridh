@@ -212,7 +212,8 @@ def main() -> int:
         # A display of its own: Xvfb picks a free number and says which (-displayfd), so a leftover server or lock on a fixed
         # number can never answer for it. Before the app starts, this server must be alive and must answer a client.
         read_end, write_end = os.pipe()
-        xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(write_end), "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-ac", "-nolisten", "tcp"],  # noqa: S603
+        xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(write_end), "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-ac", "-nolisten", "tcp",
+                                 "-noreset"],  # else it restarts when its last client leaves: the check below, just as the app connects  # noqa: S603
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(write_end,))
         os.close(write_end)
         DISPLAY = display_of(read_end, xvfb)

@@ -21,7 +21,7 @@ export const PANEL_COMMANDS: readonly PanelCommand[] = [
   { terminal: "dridh-jev-key", rune: "Dridh: Set the Jev key" },
   { terminal: "dridh-config", rune: "Dridh: Settings" },
   { terminal: "dridh-research-budget", rune: "Dridh: Research budget" },
-  { terminal: "dridh-update", rune: "Dridh: Update" },
+  { rune: "Dridh: Update", reason: "/dridh-update is a command of the chat itself (src/index.ts); a second one here would list it twice" },
   { rune: "Dridh: Open research", reason: "the terminal panel opens Research with the e key in the panel (and /dridh-research-this starts one)" },
   { terminal: "dridh-research-this", reason: "the desktop app starts research from the Research tab's \"Start research\" button" },
   { terminal: "dridh-research-continue", reason: "the desktop continues a session from its research detail page (the Continue button)" },

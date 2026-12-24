@@ -498,6 +498,7 @@ STEP_COMPLETE = "model step"
 STEP_PARTIAL = "model step: partial"
 STEP_MISSING = "model step: not reported"
 USAGE_GAP = "usage events may have been lost"
+USAGE_SETTLED = "settled from the conversation's own total"  # what the missed events held, read from OpenCode afterwards
 USAGE_ACCEPTED = "accepted as it stands by the person on resume"
 _MODEL_METRICS = {"total_tokens": "tokens", "model_cost_usd": "cost_usd"}
 COMPLETENESS_TEXT = {"partial": "some model steps reported only part of it",
@@ -525,6 +526,12 @@ def record_usage_gap(connection: sqlite3.Connection, session_id: str) -> None:
         record_usage(connection, session_id, kind, 0, USAGE_GAP)
 
 
+def record_usage_settled(connection: sqlite3.Connection, session_id: str, *, tokens: float, cost: float, cache_read: float) -> None:
+    """OpenCode's total for the conversation accounts for what was missed: the difference is counted, and the gap is closed."""
+    for kind, amount in (("tokens", tokens), ("cost_usd", cost), ("cache_read_tokens", cache_read)):
+        record_usage(connection, session_id, kind, max(0.0, amount), USAGE_SETTLED)
+
+
 def completeness(connection: sqlite3.Connection, session_id: str) -> dict[str, dict[str, Any]]:
     """Whether the tokens and cost totals account for all of the Researcher's model use: ``complete``; ``partial``
     (some steps reported a figure in part or not at all); ``unavailable`` (the Researcher ran but no step reported
@@ -538,6 +545,8 @@ def completeness(connection: sqlite3.Connection, session_id: str) -> dict[str, d
     for name, kind in _MODEL_METRICS.items():
         rows = connection.execute("SELECT id, detail, recorded_at FROM research_usage WHERE session_id=? AND kind=? ORDER BY id",
                                   (session_id, kind)).fetchall()
+        settled_id = max((r["id"] for r in rows if r["detail"] == USAGE_SETTLED), default=0)
+        rows = [r for r in rows if r["detail"] != USAGE_GAP or r["id"] > settled_id]  # a gap settled since is no gap
         count = {detail: sum(1 for r in rows if r["detail"] == detail)
                  for detail in (STEP_COMPLETE, STEP_PARTIAL, STEP_MISSING, USAGE_GAP)}
         steps = count[STEP_COMPLETE] + count[STEP_PARTIAL] + count[STEP_MISSING]
@@ -559,6 +568,12 @@ def completeness(connection: sqlite3.Connection, session_id: str) -> dict[str, d
             state = "complete"
         out[name] = {"state": state, "steps": steps, "unsettled": unsettled}
     return out
+
+
+def cost_unpriced(used: dict[str, float], whole: dict[str, dict[str, Any]]) -> bool:
+    """The model worked and every step came with a cost of 0: a subscription or a free model. The cost limit then measures
+    nothing, which is said wherever that limit is shown."""
+    return bool(whole["model_cost_usd"]["steps"]) and used["total_tokens"] > 0 and used["model_cost_usd"] <= 0
 
 
 def usage(connection: sqlite3.Connection, session_id: str, *, now: datetime | None = None) -> dict[str, float]:
@@ -586,15 +601,26 @@ def exceeded(connection: sqlite3.Connection, session_id: str, *, now: datetime |
     used = usage(connection, session_id, now=now)
     whole = completeness(connection, session_id)
     out = []
+    for name, cause in _limits_hit(budget, used, whole):
+        label, limit = BUDGET_LABELS.get(name, name), budget[dict(_LIMITS)[name]]
+        out.append(f"{label} {number(used[name])} of {number(limit)}" if cause == REACHED else
+                   f"{label} cannot be established ({COMPLETENESS_TEXT[whole[name]['state']]}); at least {number(used[name])} of {number(limit)}")
+    return out
+
+
+REACHED, UNCOUNTED = "limit reached", "could not be counted"
+
+
+def _limits_hit(budget: dict[str, Any], used: dict[str, float], whole: dict[str, dict[str, Any]]) -> list[tuple[str, str]]:
+    """What stops the session: each limit really reached, and each figure that could not be counted."""
+    out = []
     for name, limit in _LIMITS:
         if limit not in budget:
             continue
-        label = BUDGET_LABELS.get(name, name)
         if used[name] >= budget[limit]:
-            out.append(f"{label} {number(used[name])} of {number(budget[limit])}")
+            out.append((name, REACHED))
         elif name in whole and whole[name]["unsettled"]:
-            out.append(f"{label} cannot be established ({COMPLETENESS_TEXT[whole[name]['state']]}); "
-                       f"at least {number(used[name])} of {number(budget[limit])}")
+            out.append((name, UNCOUNTED))
     return out
 
 
@@ -722,7 +748,8 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
     step = _step(connection, row, counts, dossier)
     paused = row["state"] == "PAUSED"
     shown_budget = _budget_shown({name: {"used": used[name], "limit": budget.get(limit)} for name, limit in _LIMITS},
-                                 running, row["state"], None if by_researcher else reason)
+                                 running, row["state"],
+                                 _limits_hit(budget, used, whole) if paused and reason == "budget" and not by_researcher else [])
     measured_limit = paused and reason == "budget" and not by_researcher
     from dridh.research import brief as _brief
 
@@ -737,6 +764,7 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "running": running,
         "budget": {name: {"used": used[name], "limit": budget.get(limit),
                           **({"completeness": whole[name]["state"]} if name in whole else {}),
+                          **({"unpriced": True} if name == "model_cost_usd" and cost_unpriced(used, whole) else {}),
                           # cache reads are shown beside the token total; they are never counted against it
                           **({"cache_reads": used.get("cache_read_tokens", 0)} if name == "total_tokens" else {})}
                    for name, limit in _LIMITS},
@@ -764,7 +792,7 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         "dossier": dossier, "report": _report_state(connection, session_id, dossier),
         "review": _review(connection, session_id, workspace), "controls": controls,
         # the person asked to continue and the Coordinator has not handed it back yet
-        "continue_requested": continue_requested(connection, session_id),
+        "continue_requested": row["state"] in ("OPEN", "PAUSED") and continue_requested(connection, session_id),
         "brief": current_brief, "checkpoint": _brief.latest_checkpoint(connection, session_id),
         "title": (current_brief or {}).get("title"),
         "comparison": _comparison(connection, session_id),
@@ -867,24 +895,27 @@ def _warnings(counts: dict[str, Any], dossier: dict[str, Any] | None) -> list[st
     return out
 
 
-def _budget_shown(budget: dict[str, dict[str, Any]], running: bool, state: str, reason: str | None) -> dict[str, Any] | None:
-    """At most one budget on the card, the one closest to its limit: while running, at 80% or more of a limit, or
-    after a budget pause; never for a session in review, decided or closed. Budgets are about cost and safety, never
-    research quality; `dridh research status` and the reader have them all."""
+def _budget_shown(budget: dict[str, dict[str, Any]], running: bool, state: str, hit: list[tuple[str, str]]) -> dict[str, Any] | None:
+    """At most one budget on the card: after a budget pause, the one that stopped it (``hit``: a limit really reached
+    before a figure that could not be counted); otherwise the one closest to its limit, while running or at 75% or more.
+    Never for a session in review, decided or closed. Budgets are about cost and safety, never research quality;
+    `dridh research status` and the reader have them all."""
     if state not in ("OPEN", "PAUSED"):
         return None
-    rows = sorted(((float(b["used"] or 0) / float(b["limit"]), name, b) for name, b in budget.items() if b.get("limit")),
-                  key=lambda row: row[0], reverse=True)
+    causes = dict(hit)
+    rows = sorted(((causes.get(name) == REACHED, name in causes, float(b["used"] or 0) / float(b["limit"]), name, b)
+                   for name, b in budget.items() if b.get("limit")),
+                  key=lambda row: (row[0], row[1], 0 if row[1] and not row[0] else row[2]), reverse=True)  # uncounted: tokens first
     if not rows:
         return None
-    share, name, b = rows[0]
-    budget_pause = state == "PAUSED" and reason == "budget"
-    if not (running or share >= 0.75 or budget_pause):  # warned at 75%, before it pauses at 100%
+    _, _, share, name, b = rows[0]
+    cause = causes.get(name)
+    if not (running or share >= 0.75 or cause):  # warned at 75%, before it pauses at 100%
         return None
-    return {"name": name, "label": BUDGET_LABELS.get(name, name), "used": b["used"], "limit": b["limit"],
-            "text": f"{number(b['used'])} of {number(b['limit'])} {BUDGET_LABELS.get(name, name)}"
-                    + (" · limit reached" if budget_pause else ""),
-            "percent": round(100 * share), "reason": "limit reached" if budget_pause else "near limit" if share >= 0.75 else "running"}
+    figure = f"{number(b['used'])} of {number(b['limit'])} {BUDGET_LABELS.get(name, name)}"
+    return {"name": name, "label": BUDGET_LABELS.get(name, name), "used": b["used"], "limit": b["limit"], "cause": cause,
+            "text": f"at least {figure} · {UNCOUNTED}" if cause == UNCOUNTED else figure + (f" · {REACHED}" if cause else ""),
+            "percent": round(100 * share), "reason": cause or ("near limit" if share >= 0.75 else "running")}
 
 
 def _report_state(connection: sqlite3.Connection, session_id: str, dossier: dict[str, Any] | None) -> dict[str, Any] | None:

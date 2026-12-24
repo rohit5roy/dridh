@@ -174,7 +174,8 @@ test("raising a limit shows where it is, suggests a next one and refuses one tha
   assert.equal(fields[0].title, "New token limit (now 4,000,000; must be higher, e.g. 8,000,000)")
   assert.equal(fields[0].type, "integer")
   assert.equal(fields[0].minimum, 4000001)  // the server refuses 4,000,000 and below
-  assert.equal(fields[0].default, 8000000)
+  assert.equal(fields[0].default, undefined)  // empty: what is typed is added to a filled-in number (800 and 500 became 800500)
+  assert.equal(fields[0].maximum, 40000000)  // a limit only goes up, so a digit too many is refused
   const cost = { ...budget, limit: { name: "max_model_cost_usd", label: "cost in USD", current: 5, suggested: 10, decimal: true } }
   const money = forms.followupFields("limit", cost, "raise")
   serverAccepts(money)

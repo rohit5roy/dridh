@@ -1190,7 +1190,8 @@ needs the person:
 - **Dossier:** its state and revision. A stale dossier always carries a prominent warning and is never shown as
   validation passing alone.
 - **Budget:** at most one indicator, for the limit closest to exhaustion, and only while research runs, at 80% or
-  more of a limit, or when it paused at a limit. None while idle below 80%, in review, decided or closed. A budget
+  more of a limit, or when it paused at a limit (then the limit that stopped it, or the figure that could not be counted,
+  never merely the one nearest to full). None while idle below 80%, in review, decided or closed. A budget
   indicator says nothing about research quality. Every limit stays in `dridh research status` and the reader.
 
 | Journey | Terminal panel (TUI) | Desktop app panel |

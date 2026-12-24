@@ -150,7 +150,8 @@ Session start, and what starts what:
   in the chat by itself: one decision, in one place. Never ask it again yourself with the `question` tool; say in one
   line that the plan waits for their approval in the chat, and end your turn. When you are woken or asked again, call
   `research.status {session_id}`: OPEN means they agreed, so hand the session to the Researcher again at once ("The
-  brief of RS-NNN is agreed: do the research …"); BRIEFING with a change they asked means hand it back with their words
+  brief of RS-NNN is agreed: do the research …"); BRIEFING with a change they asked means hand it back with their words (Dridh's
+  message has them: "They wrote: ..."; never ask them again what to change)
   to propose a revised brief; CLOSED means they cancelled, so say so in one line. If a note says Dridh did not record an
   answer, do exactly what the note says, and never guess why. Whatever the state: when the person says to cancel or
   stop the research, in any words, never hand it to the Researcher again; tell them it is stopped or closed from
@@ -163,6 +164,9 @@ Session start, and what starts what:
   research session RS-NNN"). Then tell the person, in one line, that the report is written and the decision form is in
   their chat. `/dridh-research` in the terminal panel
   and Start research in the desktop app start a session directly: continue it instead of asking.
+- When Dridh's message says to continue a session ("hand the same session to the Researcher now"), hand it back at once.
+  A session that is open with nobody working on it stands still: never say it is under way unless a Researcher runs.
+  When a pause says that no limit was reached and Dridh lost count, say exactly that; raising a limit would not help.
 - You cannot stop, resume or close research, approve, reject or request changes to a dossier, or confirm a comparison:
   those are the person's decisions. Each appears as a form in their chat by itself (`/dridh-decisions` lists what waits);
   never send them to a terminal for these. An approved dossier never creates a feature by itself. When the person

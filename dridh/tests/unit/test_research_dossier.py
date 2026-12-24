@@ -178,11 +178,11 @@ def test_the_research_group_shows_document_status_including_stale(project) -> No
     researched(project)
     generate(project)
     group = document_tree(project)["research"][0]
-    assert group["session_id"] == "RS-001" and group["counts"] == {"in_review": 1} and group["activity"] == "IN_REVIEW"
+    assert group["session_id"] == "RS-001" and group["counts"] == {"in_review": 1, "recorded": 1} and group["activity"] == "IN_REVIEW"
     (project.project_root / "orders" / "payments.py").write_text("def refund(order_id, amount, key):\n    return amount\n")
     run(project, evidence.check_freshness, project, {"orders": project.project_root})
     group = document_tree(project)["research"][0]
-    assert group["counts"] == {"evidence_stale": 1} and group["dossier"]["stale"]
+    assert group["counts"] == {"evidence_stale": 1, "recorded": 1} and group["dossier"]["stale"]
     assert "001-WHY-DO-REFUNDS-POST-TWICE/" in render_tree(document_tree(project))
     assert all(not p.startswith("docs/dridh/research") for p in json.dumps(document_tree(project)["other"]).split('"') if p)
 

@@ -147,3 +147,28 @@ test("/dridh-decisions opens the decision itself", async () => {
     assert.ok(!app.open().some((form) => form.metadata.kind === "card.decisions"))
   } finally { await app.stop() }
 })
+
+const PAUSED = { kind: "research.control", subject: "RS-1", title: "Resume or close research RS-1", question: "Resume or close research RS-1", offer: true,
+  continues: "Continue RS-1: hand the same session to the Researcher now.", answers: [{ value: "resume", label: "Resume it where it stopped" },
+    { value: "close", label: "Close it for good" }, { value: "not-now", label: "Not now" }] }
+
+for (const [answer, goesOn] of [["resume", true], ["close", false]]) {
+  test(`${answer}: the Coordinator is ${goesOn ? "told to go on, after the command has run" : "not told to go on"}`, async () => {
+    const app = await opencode({ decisions: [PAUSED], reviewer: "Rohit", queued: "job-9", job: { status: "DONE", title: "RS-1" } }, { sessions: chat })
+    try {
+      await until(() => app.read().secrets?.length, "the plugin has started")
+      await app.commands.get("dridh-actions").execute({ sessionID: "ses_c" })
+      app.answer(await app.form((form) => form.metadata.kind === "menu.actions", "the menu"), { answer: "0" })
+      app.answer(await app.form(isDecision("research.control"), "the form"), { answer })
+      if (goesOn) {
+        const said = await until(() => app.woken[0], "the Coordinator told")
+        assert.match(said.text, /hand the same session to the Researcher now/)
+        assert.equal(app.woken.length, 1)
+        assert.equal(app.open().some((form) => form.metadata.kind === "card.job"), false)  // no card that says only "done"
+      } else {
+        await app.form((form) => form.metadata.kind === "card.job", "the result")
+        assert.equal(app.woken.length, 0)
+      }
+    } finally { await app.stop() }
+  })
+}

@@ -30,7 +30,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { RELOAD_NEEDED, codeChanged, registryFor, reloadScope, type Registry } from "./reload-scope.js"
-import { MIN_SUPPORTED_OPENCODE, ResearchEvents, subscriptionLoop, supported } from "./research-events.js"
+import { MIN_SUPPORTED_OPENCODE, ResearchEvents, subscriptionLoop, supported, usageTotals } from "./research-events.js"
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
@@ -476,14 +476,27 @@ export default Plugin.define({
       quietly(client.call("hook.session_event", { agent, session_id: sessionID, type }, { caller: hookCaller(agent, sessionID), timeoutMs: 10_000 }))
     const research = new ResearchEvents()
     const pendingDurable = new Map<string, unknown[]>() // durable events of sessions not yet known, replayed on binding
+    const forwarding = new Map<string, Promise<unknown>>() // the last event of each conversation still on its way to Dridh
+    const readSession = (sessionID: string) => Promise.race([
+      ctx.session.get({ sessionID } as never),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 5_000)),
+    ])
     const forwardResearch = (raw: unknown) => {
       const { forward, gap } = research.onEvent(raw)
       if (forward) {
-        quietly(client.call("hook.research_event", {
-          agent: "dridh/researcher", session_id: forward.sessionID, type: forward.type, seq: forward.seq,
-          event_id: forward.eventID, continuous_from: Number.isFinite(forward.continuousFrom) ? forward.continuousFrom : null,
-          source: "live", data: forward.data,
-        }, { caller: hookCaller("dridh/researcher", forward.sessionID), timeoutMs: 10_000 }))
+        // One after the other per conversation, each with the conversation's own total read after it: when an event was
+        // missed, Dridh counts what it held from that total instead of stopping the research.
+        const after = forwarding.get(forward.sessionID) ?? Promise.resolve()
+        const sent = after.then(async () => {
+          const totals = usageTotals(await readSession(forward.sessionID).catch(() => undefined))
+          await client.call("hook.research_event", {
+            agent: "dridh/researcher", session_id: forward.sessionID, type: forward.type, seq: forward.seq,
+            event_id: forward.eventID, continuous_from: Number.isFinite(forward.continuousFrom) ? forward.continuousFrom : null,
+            source: "live", data: forward.data, ...(totals ? { totals } : {}),
+          }, { caller: hookCaller("dridh/researcher", forward.sessionID), timeoutMs: 10_000 })
+        }).catch(() => undefined)
+        forwarding.set(forward.sessionID, sent)
+        quietly(sent)
       }
       if (gap) reconcile(gap)
     }
@@ -491,10 +504,7 @@ export default Plugin.define({
     const reconcile = (sessionID: string) => quietly((async () => {
       let read: { ok: boolean; version?: string; info?: unknown } = { ok: false }
       try {
-        const info = await Promise.race([
-          ctx.session.get({ sessionID } as never),
-          new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 5_000)),
-        ])
+        const info = await readSession(sessionID)
         read = { ok: true, version: ctx.app?.version, info }
       } catch {
         read = { ok: false }
@@ -666,7 +676,8 @@ export default Plugin.define({
     interface CardPages { title: string; pages: string[]; page: number; kind: string; done: string }
     const cardPages = new Map<string, CardPages>()    // a long card's form: the pages after it
     const formDecisions = new Map<string, { decision: PendingDecision; sessionID: string; reviewer: string; followup?: boolean; card?: boolean;
-      menu?: PendingDecision[] }>()
+      menu?: PendingDecision[]; parts?: ReportPart[] }>()
+    interface ReportPart { title: string; text: string }
     const formTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
     function scheduleDecisionForms(sessionID: string, agent?: string): void {
@@ -893,6 +904,20 @@ export default Plugin.define({
       if (offer) await postOneDecision(offer, sessionID, String(reply?.reviewer ?? "")); else await showActions(sessionID)
     }
 
+    /** The report's parts, to read in any order: a form shows a page at a time, and nobody pages through a whole report. */
+    async function postParts(known: { decision: PendingDecision; sessionID: string; reviewer: string; parts?: ReportPart[] }, sessionID: string, view?: View): Promise<void> {
+      if (!forms) return
+      const title = `The report for ${known.decision.subject}: which part?`  // in the text too: a phone shows no title
+      const options = choicesFor([...(known.parts ?? []).map((part, index) => ({ value: String(index), label: fit(part.title, 80) })),
+        { value: "back", label: "Back to the decision" }], LIST_ROWS, view)
+      const made = await forms.create({ sessionID, title, fields: [choiceField(title,
+        `${title}\n\nNothing is decided by reading. The sources and notes are in the report's file.`, options)], metadata: { kind: "menu.report" } } as never).catch(() => undefined)
+      const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
+      if (madeID) { formDecisions.set(madeID, { decision: known.decision, sessionID, reviewer: known.reviewer, parts: known.parts, followup: true }); return }
+      postedForms.delete(formKey(known.decision))
+      scheduleDecisionForms(sessionID)
+    }
+
     async function postMenu(offers: PendingDecision[], sessionID: string, reviewer: string, view?: View): Promise<void> {
       if (!forms) return
       const options = choicesFor([...offers.map((decision, index) => ({ value: String(index), label: decision.title.slice(0, 80) })),
@@ -929,7 +954,12 @@ export default Plugin.define({
           else {
             doneNote = fit(`Done: ${status.title ?? decision.title}.`, 120)
             await postDecisionForms(sessionID)  // what waits now (a lot after a run starts, a merge after a delivery)
-            if (doneNote) { doneNote = ""; await postCard(sessionID, "Done", `${status.title ?? decision.title}: done.${changed}`, "card.job") }
+            // work that goes on is handed to the Coordinator, not left behind a card that only says "done"
+            const wake = wakeText(decision, answer)
+            if (wake) {
+              doneNote = ""
+              await ctx.session.synthetic({ sessionID, text: wake, description: wakeNotice(decision, answer) ?? undefined }).catch(() => undefined)
+            } else if (doneNote) { doneNote = ""; await postCard(sessionID, "Done", `${status.title ?? decision.title}: done.${changed}`, "card.job") }
           }
           if (long) {
             const id = `dridh:job:${job}`
@@ -975,6 +1005,18 @@ export default Plugin.define({
           const nextID = await postPage(sessionID, { ...reading, page: reading.page + 1 })
           if (nextID) { formDecisions.set(nextID, known); return }
         }
+        if (known.parts) {  // the report's parts: read the chosen one, then the list again; nothing is decided
+          const chosen = answerFrom({ answer: (detail as { state?: { answer?: Record<string, unknown> } }).state?.answer })
+          const part = known.card ? undefined : known.parts[Number(chosen ?? -1)]
+          if (part) {
+            const cardID = await postCard(sessionID, part.title, part.text, "card.report-text", "Back to the report's parts")
+            if (cardID) { formDecisions.set(cardID, { ...known, followup: true, card: true }); return }
+          }
+          if (known.card || viewOf(chosen)) { await postParts(known, sessionID, known.card ? undefined : viewOf(chosen) ?? undefined); return }
+          postedForms.delete(formKey(known.decision))
+          scheduleDecisionForms(sessionID)
+          return
+        }
         if (known.menu) {  // the /dridh-actions menu: post the chosen action's own form
           const chosen = answerFrom({ answer: (detail as { state?: { answer?: Record<string, unknown> } }).state?.answer })
           const part = viewOf(chosen)
@@ -1011,7 +1053,8 @@ export default Plugin.define({
           const which = next.answer === "show-plan" ? "plan" : next.answer === "show-sources" ? "dossier-sources" : next.answer === "read-report" ? "report-text" : "dossier-section"
           const indexKey = `${known.decision.subject}|${known.decision.revision ?? ""}`
           const shown = await client.call("approval.card", { which, subject: known.decision.subject, index: sectionIndex.get(indexKey) ?? 0 },
-            { caller: { source: "plugin" } as never, timeoutMs: 30_000 }).catch(() => undefined) as { title?: string; text?: string; more?: boolean } | undefined
+            { caller: { source: "plugin" } as never, timeoutMs: 30_000 }).catch(() => undefined) as { title?: string; text?: string; more?: boolean; parts?: ReportPart[] } | undefined
+          if (shown?.parts?.length) { await postParts({ decision: known.decision, sessionID, reviewer: known.reviewer, parts: shown.parts }, sessionID); return }
           if (shown?.text) {
             if (which === "dossier-section") sectionIndex.set(indexKey, shown.more ? (sectionIndex.get(indexKey) ?? 0) + 1 : 0)
             // The app shows one form at a time, the oldest first: the decision is posted again when the card is answered.
@@ -1038,11 +1081,11 @@ export default Plugin.define({
         // decision stays "posted" until it is recorded: a poll in between would post it again, with the old name.
         const fields = decisionFrom(detail, known.reviewer)
         if (!fields) { postedForms.delete(formKey(known.decision)); return }
-        const recorded = await withSecret<{ ok?: boolean; error?: { message?: string } }>("approval.record", fields, fields.kind === "workspace.repair" ? 600_000 : 60_000)
+        const recorded = await withSecret<{ ok?: boolean; error?: { message?: string } }>("approval.record", fields, ["workspace.repair", "update.run"].includes(fields.kind) ? 600_000 : 60_000)
             .catch((error) => ({ ok: false, error: { message: String(error) } }))
         if (recorded.ok === false) {
-            if (fields.reason || fields.limit !== undefined || fields.values) {  // what they wrote is in the field when they choose it again
-              drafts.set(draftKey(known.decision, fields.answer), { ...fields.values, ...(fields.reason ? { reason: fields.reason } : {}), ...(fields.limit !== undefined ? { limit: fields.limit } : {}) })
+            if (fields.reason || fields.values) {  // what they wrote is in the field when they choose it again
+              drafts.set(draftKey(known.decision, fields.answer), { ...fields.values, ...(fields.reason ? { reason: fields.reason } : {}), }) // never a refused limit: typing adds to what is in the field
             }
             const why = String(recorded.error?.message ?? "it was refused").replace(/^\w*Error: /, "")
             // Not a message in the chat (that starts a model turn): the person is told on the card that takes its place, or,
@@ -1068,7 +1111,7 @@ export default Plugin.define({
         const decided = fields.answer === TICK && (recorded as { approved?: boolean }).approved ? "approve" : fields.answer
         if (decided === CHANGE_NAME || decided === TICK || fields.answer === "comment") { scheduleDecisionForms(sessionID); return }  // no decision: the card, again, as it stands now  // the name is kept: the same decision, again, with it
         await clearNotice(formKey(known.decision))
-        const wake = wakeText(known.decision, decided, fields.reason)
+        const wake = job ? null : wakeText(known.decision, decided, fields.reason)  // a job wakes it when it is done
         // As Dridh's own message (synthetic), never as the person's - and only when work goes on.
         if (wake) await ctx.session.synthetic({ sessionID, text: wake, description: wakeNotice(known.decision, decided) ?? undefined }).catch(() => undefined)
     }

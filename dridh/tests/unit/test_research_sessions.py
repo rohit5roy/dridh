@@ -753,7 +753,8 @@ def test_one_budget_shows_only_when_it_matters(used, running, state, reason, sho
     from dridh.research.sessions import _budget_shown
 
     budget = {"operations": {"used": used, "limit": 1000}, "total_tokens": {"used": 10, "limit": 400000}}
-    result = _budget_shown(budget, running, state, reason)
+    hit = [("operations", "limit reached")] if state == "PAUSED" and reason == "budget" else []
+    result = _budget_shown(budget, running, state, hit)
     assert (result or {}).get("reason") == shown
     if result:
         assert result["name"] == "operations" and result["percent"] == round(used / 10)  # the one closest to its limit
@@ -988,3 +989,111 @@ def test_the_research_page_always_carries_the_cache_reads_beside_the_tokens(proj
     tokens = next(row for row in page["budget"] if row["name"] == "total_tokens")
     assert tokens["cache_reads"] == 0  # zero is said, so a panel can write "cache reads: 0, not counted"
     assert all("cache_reads" not in row for row in page["budget"] if row["name"] != "total_tokens")
+
+
+# ------------------------------------------------------------------- missed usage is counted from the conversation's total
+
+
+def _total(steps: int, *, cost: float | None = None) -> dict:
+    """OpenCode's own total of a conversation after so many FULL_STEPs."""
+    part = FULL_STEP["tokens"]
+    return {"tokens": {"input": part["input"] * steps, "output": part["output"] * steps, "reasoning": part["reasoning"] * steps,
+                       "cache": {"read": part["cache"]["read"] * steps, "write": 0}},
+            "cost": FULL_STEP["cost"] * steps if cost is None else cost}
+
+
+def _step(info, seq: int, *, continuous_from: int = 0, totals: dict | None = None, data: dict | None = None) -> None:
+    with tx(info) as connection:
+        executions.on_event(connection, opencode_session_id=OC, type_="session.step.ended", seq=seq, event_id=f"evt_{seq}",
+                            continuous_from=continuous_from, source="live", data=FULL_STEP if data is None else data, totals=totals)
+
+
+def _used(info) -> dict:
+    with tx(info) as connection:
+        return sessions.usage(connection, "RS-001")
+
+
+def test_missed_steps_are_counted_from_the_total_and_do_not_pause(project) -> None:
+    start(project)
+    bind(project)
+    _step(project, 5, totals=_total(1))
+    _step(project, 9, continuous_from=9, totals=_total(4))  # 6 to 8 were never seen: two steps were in them
+    assert _used(project)["total_tokens"] == 4 * 1550 and _used(project)["model_cost_usd"] == pytest.approx(4 * 0.0042)
+    assert _used(project)["cache_read_tokens"] == 4 * 4000
+    assert completeness(project) == {"total_tokens": "complete", "model_cost_usd": "complete"}
+    with tx(project) as connection:
+        assert sessions.check_before_model_call(connection, "RS-001", "opencode:model.request") is None
+        assert sessions.get(connection, "RS-001")["state"] == "OPEN"
+    _step(project, 10, continuous_from=9, totals=_total(5))
+    assert _used(project)["total_tokens"] == 5 * 1550  # the next step counts once
+
+
+def test_a_step_already_in_the_total_when_it_arrives_is_not_counted_twice(project) -> None:
+    start(project)
+    bind(project)
+    _step(project, 5, totals=_total(1))
+    _step(project, 9, continuous_from=9, totals=_total(4))  # the total was read when step 10 had ended, too
+    _step(project, 10, continuous_from=9, totals=_total(4))
+    assert _used(project)["total_tokens"] == 4 * 1550
+
+
+def test_a_gap_without_a_usable_total_pauses_until_a_later_event_settles_it(project) -> None:
+    start(project)
+    bind(project)
+    _step(project, 5, totals=_total(3))
+    _step(project, 9, continuous_from=9)  # OpenCode could not be asked
+    assert completeness(project)["total_tokens"] == "gap"
+    _step(project, 10, continuous_from=9, totals=_total(2))  # a total below what the steps reported proves nothing
+    assert completeness(project)["total_tokens"] == "gap"
+    _step(project, 11, continuous_from=9, totals=_total(6))
+    assert completeness(project)["total_tokens"] == "complete" and _used(project)["total_tokens"] == 6 * 1550
+
+
+def test_a_lost_limit_check_still_pauses_when_the_total_is_over_the_limit(project) -> None:
+    start(project)
+    bind(project)
+    with tx(project) as connection:
+        connection.execute("UPDATE research_session SET budget_json=json_set(budget_json, '$.max_total_tokens', 5000)")
+    _step(project, 5, totals=_total(1))
+    _step(project, 9, continuous_from=9, totals=_total(4))  # 6,200 tokens, most of them never seen as events
+    with tx(project) as connection:
+        assert sessions.check_before_model_call(connection, "RS-001", "opencode:model.request")
+        shown = sessions.status(connection, "RS-001")["budget_shown"]
+    assert shown["name"] == "total_tokens" and shown["reason"] == "limit reached"
+
+
+def test_a_pause_names_what_stopped_it_never_the_limit_nearest_to_full(project) -> None:
+    from dridh.approvals import chat_cards
+
+    start(project)
+    bind(project)
+    with tx(project) as connection:
+        connection.execute("UPDATE research_session SET budget_json=json_set(budget_json, '$.max_operations', 10)")
+        sessions.record_usage(connection, "RS-001", "operation", 3)  # 30% of its limit, the nearest to full
+    _step(project, 5)
+    _step(project, 9, continuous_from=9)
+    with tx(project) as connection:
+        assert sessions.check_before_model_call(connection, "RS-001", "opencode:model.request")
+        status = sessions.status(connection, "RS-001")
+    assert status["budget_shown"]["name"] == "total_tokens" and status["budget_shown"]["cause"] == "could not be counted"
+    text = chat_cards.paused_text(status)
+    assert "No limit was reached" in text and "Tokens: at least 3,100 of 4,000,000" in text and "limit reached)" not in text
+
+
+def test_a_model_without_a_price_says_the_cost_limit_cannot_stop_it(project) -> None:
+    from dridh.approvals import chat_cards
+    from dridh.research import view
+
+    start(project)
+    bind(project)
+    free = {**FULL_STEP, "cost": 0}
+    _step(project, 5, data=free)
+    with tx(project) as connection:
+        status = sessions.status(connection, "RS-001")
+        assert sessions.exceeded(connection, "RS-001") == []  # said, never a pause of its own
+    row = next(r for r in view._budget(status) if r["name"] == "model_cost_usd")
+    assert row["used"] is None and "reports none" in row["text"] and "cannot stop this research" in row["text"]
+    assert "cost limit cannot stop this research" in chat_cards.paused_text(status)
+    _step(project, 6)  # a step with a price: the limit measures again
+    with tx(project) as connection:
+        assert "unpriced" not in sessions.status(connection, "RS-001")["budget"]["model_cost_usd"]

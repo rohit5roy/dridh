@@ -40,6 +40,7 @@ REPO="rohit5roy/dridh"
 OPENCODE_MINIMUM="2.2.5"   # oldest supported OpenCode V2 release; any later V2 release is accepted
 PYTHON_VERSION="3.13"
 FASTEMBED_VERSION="0.9.1"
+RESEARCH_PACKAGES=("trafilatura==2.4.0" "pypdf==7.2.0" "tldextract==5.4.0" "rapidfuzz==3.14.7")  # pyproject's research-web extra
 GLOW_VERSION="2.1.1"
 UV_VERSION="0.11.32"
 # When piped (curl ... | bash) there is no script file, so there is no checkout either.
@@ -153,6 +154,7 @@ fi
 
 if [ "$want_embeddings" -eq 1 ]; then row fastembed install "fastembed==$FASTEMBED_VERSION goes into the dridh tool environment"
 else row fastembed skip "--no-embeddings: Code Reacher uses its hashing fallback"; fi
+row research install "web page and PDF reading go into the dridh tool environment"
 
 if [ "$want_embeddings" -eq 0 ]; then row model skip "--no-embeddings"
 elif [ -n "$model_archive" ]; then
@@ -326,11 +328,12 @@ required = ("dridh/assets/plugin/dridh-bridge/dist/index.js", "dridh/assets/plug
 sys.exit(0 if all(r in names for r in required) and any(n.startswith("dridh/assets/agents/dridh/") for n in names) else 1)
 PY
 
-# --- 4. install the command (with fastembed unless --no-embeddings) ------------------------------------------
+# --- 4. install the command (with the web research packages, and fastembed unless --no-embeddings) ------------------------------------------
 with_args=()
-[ "$want_embeddings" -eq 1 ] && with_args=(--with "fastembed==$FASTEMBED_VERSION")
+for package in "${RESEARCH_PACKAGES[@]}"; do with_args+=(--with "$package"); done
+[ "$want_embeddings" -eq 1 ] && with_args+=(--with "fastembed==$FASTEMBED_VERSION")
 if [ "$want_embeddings" -eq 1 ]; then say "installing $(basename "$wheel") with uv, with fastembed $FASTEMBED_VERSION"; else say "installing $(basename "$wheel") with uv"; fi
-uv tool install --force --python "$PYTHON_VERSION" ${with_args[@]+"${with_args[@]}"} "$wheel"
+uv tool install --force --python "$PYTHON_VERSION" "${with_args[@]}" "$wheel"
 bin_dir="$(uv tool dir --bin)"
 dridh_bin="$bin_dir/dridh"
 [ -x "$dridh_bin" ] || die "dridh was not installed at $dridh_bin"

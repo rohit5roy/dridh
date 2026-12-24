@@ -103,6 +103,13 @@ export class ResearchEvents {
   }
 }
 
+/** The conversation's whole usage as OpenCode keeps it (`session.get`), or undefined when it does not say. */
+export function usageTotals(info: unknown): Record<string, unknown> | undefined {
+  const found = info as { tokens?: unknown; cost?: unknown } | undefined
+  if (!found || typeof found.tokens !== "object" || !found.tokens || typeof found.cost !== "number") return undefined
+  return pick("session.step.ended", { tokens: found.tokens, cost: found.cost })
+}
+
 function pick(type: string, data: Record<string, unknown>): Record<string, unknown> {
   if (type === "session.step.ended") { // only the figures: never the model's text, files or snapshot
     const tokens = (data.tokens && typeof data.tokens === "object" ? data.tokens : {}) as Record<string, unknown>

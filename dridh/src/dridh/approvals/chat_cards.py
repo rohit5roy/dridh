@@ -58,8 +58,11 @@ def plan_texts(session: dict[str, Any], comparison_text: str = "") -> tuple[str,
     budget = brief.get("budget") or {}
     said = {"duration_minutes": "minutes", "model_cost_usd": "USD", "total_tokens": "tokens"}
     budget_line = ", ".join(f"{_short(value)} {said.get(name.replace('max_', ''), name.replace('max_', '').replace('_', ' '))}" for name, value in budget.items())
+    limits = session.get("budget") or {}
+    stop = (limits.get("duration_minutes") or {}).get("limit")
+    if budget_line and stop:  # what the Researcher expects to use is no limit: say where Dridh really stops it
+        budget_line = f"about {budget_line} (it pauses at {_short(stop)} min)"
     if not budget_line:  # the brief names none: the limits the session will run under
-        limits = session.get("budget") or {}
         names = {"total_tokens": "tokens", "model_cost_usd": "USD", "duration_minutes": "min"}
         budget_line = ", ".join(f"{_short(limits[key]['limit'])} {label}" for key, label in names.items() if (limits.get(key) or {}).get("limit"))
     head = [f"**{brief.get('restated') or session.get('question') or brief.get('title') or session['session_id']}**"]
@@ -113,9 +116,19 @@ def paused_text(session: dict[str, Any]) -> str:
     lines = []
     if shown:
         label = str(shown.get("label") or shown.get("name") or "limit")
-        lines.append(f"{label.capitalize()}: {_number(shown.get('used'))} of {_number(shown.get('limit'))} ({shown.get('reason', 'limit reached')})")
+        label = "Cost in USD" if label == "USD" else label.capitalize()
+        figure = f"{_number(shown.get('used'))} of {_number(shown.get('limit'))}"
+        if shown.get("cause") == "could not be counted":
+            lines.append("No limit was reached. Dridh lost count of what the model used, so it stopped rather than guess.")
+            lines.append(f"{label}: at least {figure}")
+        else:
+            lines.append(f"{label}: {figure} ({shown.get('reason', 'limit reached')})")
     elif session.get("pause_detail"):
         lines.append(str(session["pause_detail"]))
+    if ((session.get("budget") or {}).get("model_cost_usd") or {}).get("unpriced"):
+        from dridh.research.view import UNPRICED
+
+        lines.append(f"{UNPRICED} The cost limit cannot stop this research; check your provider's usage page.")
     overview = str(session.get("overview") or "")
     progress = next((part.strip() for part in overview.split("·") if "question" in part), "")
     if progress:
@@ -169,7 +182,7 @@ def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None,
     sections = body.get("sections") or {}
     lines = []
     conclusion = sections.get("conclusions") or sections.get("recommendation")
-    answer = "; ".join(str(c) for c in conclusion[:2]) if isinstance(conclusion, list) else str(conclusion or "")
+    answer = " ".join(str(c).strip() if str(c).strip().endswith((".", "!", "?")) else f"{str(c).strip()}." for c in conclusion[:2]) if isinstance(conclusion, list) else str(conclusion or "")
     lines.append(f"**Answer:** {_cut(answer, 260)}" if answer else "Answer: the dossier writes no conclusion yet.")
     if report_written is not None:  # right after the answer: the app cuts a long form, and this decides whether Approve is there
         written = session.get("report") or {}
@@ -214,13 +227,49 @@ def section_card(body: dict[str, Any], index: int) -> dict[str, Any]:
     return {"title": f"{title} ({index + 1} of {len(sections)})", "text": text, "more": index + 1 < len(sections), "index": index}
 
 
-def report_text(markdown: str) -> str:
-    """The report as plain text for a form's pages: the terminal shows Markdown's marks as they are written."""
-    lines = []
+NOT_IN_CHAT = ("What we were asked", "Sources")  # the record behind the report: in its file, with every note
+MARKS = re.compile(r"\s*(?:\[\^[A-Z]+-\d+\])+")
+
+
+def report_parts(markdown: str) -> list[dict[str, str]]:
+    """The report's parts for reading in the chat, each with its title, as plain text: no citation marks, a table's rows as
+    lines, and without the coverage table, the sources and the notes. A form shows Markdown as it is written, a page at a
+    time, so a whole report would be a hundred pages."""
+    parts: list[dict[str, Any]] = []
+    header: list[str] | None = None
+    drawing = False
     for line in markdown.splitlines():
-        line = re.sub(r"^#{1,6} +", "", re.sub(r"^> ?", "", line))
-        lines.append(re.sub(r"(?<![\w*])\*(?!\*)([^*\n]+)\*(?![\w*])", r"\1", line))
-    return "\n".join(lines)
+        if line.startswith("```"):
+            drawing = not drawing
+            if drawing and parts:
+                parts[-1]["lines"].append("(A chart: see it in the report's file.)")
+            continue
+        if drawing:
+            continue
+        if line.strip() == "---":
+            break
+        if line.startswith("## "):
+            parts.append({"title": line[3:].strip(), "lines": []})
+            header = None
+            continue
+        if not parts:
+            continue  # the title and the line about revisions: the form has both
+        line = re.sub(r"^> ?", "", MARKS.sub("", line))
+        if line.startswith("|"):
+            cells = [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+            if all(re.fullmatch(r":?-{2,}:?", cell) for cell in cells):
+                continue
+            if header is None:
+                header = cells
+                continue
+            named = [f"{name}: {cell}" if name else cell for name, cell in zip(header[1:], cells[1:], strict=False) if cell]
+            parts[-1]["lines"].append(f"- {cells[0]}: " + "; ".join(named) if named else f"- {cells[0]}")
+            continue
+        header = None
+        line = re.sub(r"^#{1,6} +", "", line)
+        parts[-1]["lines"].append(re.sub(r"(?<![\w*])\*(?!\*)([^*\n]+)\*(?![\w*])", r"\1", line))
+    return [{"title": part["title"], "text": "\n".join(part["lines"]).strip()} for part in parts
+            if part["title"] not in NOT_IN_CHAT and "\n".join(part["lines"]).strip()]
 
 
 def sources_card(body: dict[str, Any]) -> dict[str, Any]:
