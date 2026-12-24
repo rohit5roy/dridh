@@ -33,13 +33,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -402,7 +403,7 @@ def main() -> int:
         print("tmux is required", file=sys.stderr)
         return 2
 
-    with tempfile.TemporaryDirectory(prefix="dridh-tui-smoke-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="dridh-tui-smoke-", ignore_cleanup_errors=True) as tmp:
         home, project, other = Path(tmp) / "home", Path(tmp) / "project", Path(tmp) / "other"
         home.mkdir()
         project.mkdir()
@@ -635,6 +636,7 @@ def main() -> int:
             if smoke.recorder:
                 smoke.recorder.end()
             subprocess.run(["tmux", "kill-session", "-t", SESSION], capture_output=True, check=False)  # noqa: S603, S607
+            wait_for_exit(tmp)
             (out / "steps.json").write_text(json.dumps({
                 "required_screenshots": list(smoke.required_screenshots),
                 "steps": smoke.steps,
@@ -642,6 +644,25 @@ def main() -> int:
 
     print(f"all {len(smoke.steps)} steps passed; screens in {out}")
     return 0
+
+
+def wait_for_exit(folder: str, seconds: float = 15) -> None:
+    """Wait until every process whose home is in this folder has ended, then end what is left. OpenCode and its server still write
+    there for a moment after their terminal is closed; deleting the folder under them failed a run in which every step had passed."""
+    def running() -> list[int]:
+        found = []
+        for entry in Path("/proc").glob("[0-9]*/environ"):  # nothing on a machine without /proc
+            try:
+                if f"HOME={folder}/".encode() in entry.read_bytes():
+                    found.append(int(entry.parent.name))
+            except OSError:
+                continue  # it ended meanwhile, or belongs to someone else
+        return found
+
+    if not until(lambda: not running(), seconds):
+        for pid in running():
+            with suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
 
 
 def research_project(project: str) -> Path:

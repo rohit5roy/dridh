@@ -6,12 +6,13 @@ turns it off by default: nothing may start Docker or search the web by accident)
 * offline: a fresh project has no search settings, and web research is offered through Dridh's SearXNG exactly when Docker or
   a native install is there, with what to do when neither is;
 * with Docker (CI has it): the first health check starts the pinned container, JSON answers are on, a real search is recorded
-  as evidence, and the status row says search is ok. No engine answering from this network is a skip, not a failure: the
-  engines belong to other people.
+  as evidence, and the status row says search is ok. Every engine refusing this network is a skip that is reported and does not
+  fail the run (summarize_results.py, category O): the engines belong to other people.
 """
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import urllib.request
@@ -27,6 +28,7 @@ from dridh.ui.state import status_view
 from dridh.workspace.layout import init_workspace
 
 ACTOR = "agent:dridh/researcher"
+REFUSED = r"too many requests|access denied|captcha|suspended|timeout"  # what a public engine answers a shared address
 
 
 @pytest.fixture()
@@ -77,7 +79,10 @@ def test_with_docker_and_no_configuration_the_first_check_starts_searxng_and_a_r
             document = json.loads(answer.read())
         assert "results" in document  # JSON answers are on, with Dridh's settings and no change of its own
         if first["status"] != "ready" and not document["results"]:
-            pytest.skip(f"no search engine answered from this network: {first.get('detail')}")
+            # Only the engines' own refusals are theirs: any other reason (an engine that no longer parses, a broken setting) is ours.
+            reasons = re.findall(r"[\w. -]+: ([^;)]+)", str(first.get("detail")).partition("every engine failed (")[2])
+            assert reasons and all(re.search(REFUSED, reason, re.I) for reason in reasons), first
+            pytest.skip(f"Outside service: no search engine answered from this network: {first.get('detail')}")
         assert first["status"] == "ready", first
         (provider,), _why = sessions.search_providers(fresh)
         with StateStore(fresh.state_db, fresh.workspace_id) as store, store.transaction() as connection:
