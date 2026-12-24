@@ -164,6 +164,17 @@ def main() -> int:
             raise Failed(f"{word!r} is not on screen")
         return found
 
+    def row_text(word: str) -> str:
+        """The words of one row of the panel, also the dim grey ones: OCR of the whole screen drops those when the chat beside the
+        panel shows something bright (a form, a notice)."""
+        y = word_at(word, left_of=700)[1]
+        shot = out / ".ocr.png"
+        run(["import", "-window", "root", "-crop", f"460x26+540+{y - 13}", "+repage", str(shot)], env=env)
+        run(["convert", str(shot), "-colorspace", "Gray", "-resize", "400%", "-level", "10%,40%", "-negate", "-bordercolor", "white", "-border", "20", str(shot)], env=env)
+        read = run(["tesseract", str(shot), "-", "--psm", "7"], env=env).stdout
+        shot.unlink(missing_ok=True)
+        return " ".join(read.split())
+
     def notice(phrases: tuple[str, ...], seconds: float = 10) -> str:
         """A toast's words (bottom right, light text on dark): read whole and cropped-inverted until one phrase shows."""
         deadline, seen = time.time() + seconds, ""
@@ -192,18 +203,6 @@ def main() -> int:
             raise Failed(f"seeding failed: {seed.stderr[-600:]}")
         env.update(json.loads((project.parent / f"github-for-{project.name}" / "env.json").read_text()))
         run([str(dridh), "feature", "sync", "Order intake", "--json", "--project", str(project)], env=env)
-        researched = run([python, str(repo / "tests" / "e2e" / "research_fixture.py"), "report", str(project)], env=env, timeout=120)
-        if researched.returncode != 0:
-            raise Failed(f"seeding the research failed: {researched.stderr[-600:]}")
-        # as long as a real one: a page of fourteen sub-questions does not fit the panel
-        with sqlite3.connect(project / ".opencode" / "dridh" / "state" / "dridh.sqlite") as state_db:
-            found = state_db.execute("SELECT * FROM research_plan ORDER BY rowid DESC LIMIT 1")
-            plan = dict(zip([column[0] for column in found.description], found.fetchone(), strict=True))
-            longer = json.loads(plan["plan_json"])
-            longer["questions"] += [f"Sub-question {n}: what does each part of the refund flow do when a call is repeated, and which records show that it "
-                                    "happened, how often, for which orders and at what cost to the shop and its customers?" for n in range(3, 15)]
-            plan.update(plan_json=json.dumps(longer), revision=plan["revision"] + 1)  # a plan is never changed: the next revision
-            state_db.execute(f"INSERT INTO research_plan({', '.join(plan)}) VALUES({', '.join('?' * len(plan))})", tuple(plan.values()))  # noqa: S608
         installed = run([str(dridh), "install"], cwd=home, env=env)
         step_ok = installed.returncode == 0 and (home / ".config/opencode/dridh/plugin/dridh-bridge/rune/plugin.toml").is_file()
         shipped = json.loads((home / ".config/opencode/dridh/plugin/dridh-bridge/package.json").read_text())["exports"]["./gui-experimental"]
@@ -394,14 +393,28 @@ def main() -> int:
         on_row = False
         for _ in range(30):
             try:
-                row_y = word_at("technical", left_of=700)[1]
-                on_row = any(abs(y - row_y) <= 10 for _, y in words_at("approved", left_of=700))
+                on_row = "approved" in row_text("technical")
             except Failed:
                 on_row = False
             if on_row:
                 break
             time.sleep(1)
         step("13-panel-shows-approved", on_row, "the panel redraws with the technical design approved, on its own row")
+
+        # Seeded only now: the steps above read a panel and a chat in which nothing waits but the design.
+        researched = run([python, str(repo / "tests" / "e2e" / "research_fixture.py"), "report", str(project)], env=env, timeout=120)
+        if researched.returncode != 0:
+            raise Failed(f"seeding the research failed: {researched.stderr[-600:]}")
+        # as long as a real one: a page of fourteen sub-questions does not fit the panel
+        with sqlite3.connect(project / ".opencode" / "dridh" / "state" / "dridh.sqlite") as state_db:
+            found = state_db.execute("SELECT * FROM research_plan ORDER BY rowid DESC LIMIT 1")
+            plan = dict(zip([column[0] for column in found.description], found.fetchone(), strict=True))
+            longer = json.loads(plan["plan_json"])
+            longer["questions"] += [f"Sub-question {n}: what does each part of the refund flow do when a call is repeated, and which records show that it "
+                                    "happened, how often, for which orders and at what cost to the shop and its customers?" for n in range(3, 15)]
+            plan.update(plan_json=json.dumps(longer), revision=plan["revision"] + 1)  # a plan is never changed: the next revision
+            state_db.execute(f"INSERT INTO research_plan({', '.join(plan)}) VALUES({', '.join('?' * len(plan))})", tuple(plan.values()))  # noqa: S608
+        time.sleep(8)  # the panel reads the new state
 
         # The Research tab: a session's page is longer than the panel, so it scrolls; and its report opens from there.
         def scroll(clicks: int) -> None:
