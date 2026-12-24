@@ -106,9 +106,13 @@ module.exports = plugin.defineWindow((ctx) => {
 
     /** A decision waits in the chat as a form (one click, the same on the desktop, the web and the phone): the panel
      *  says so, and records nothing itself. */
-    function inChat(title) {
-        toast(title, model.IN_CHAT, "default");
-        return Promise.resolve({ ok: false, routed: true, error: { message: model.IN_CHAT } });
+    async function inChat(title) {
+        // the chat the person is looking at shows the form itself; without one open, say where it is
+        const chat = Sessions.Routed();
+        const asked = chat && chat.id && chat.directory ? await run(chat.directory, ["ui", "ask", "--session", String(chat.id)]) : undefined;
+        const said = asked && asked.ok ? model.OPENED : model.IN_CHAT;
+        toast(title, said, "default");
+        return { ok: false, routed: true, error: { message: said } };
     }
 
     /** A key is connected on OpenCode's own key screen; Dridh saves it from there and checks it. Never typed here. */
@@ -181,6 +185,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // ---- views -------------------------------------------------------------------------------------------------
 
     const muted = (text, props) => ui.text(text, Object.assign({ size: 12, color: "text-weak" }, props || {}));
+    const para = (text) => muted(text, { w: "full" });  // a line of its own: as wide as the panel, so a long one wraps
     const heading = (text) => ui.text(text, { size: 12, weight: "semibold", color: "text-weak" });
     const button = (text, onPress, props) => ui.button(Object.assign({ text, size: "small", variant: "ghost", onPress }, props || {}));
 
@@ -224,19 +229,21 @@ module.exports = plugin.defineWindow((ctx) => {
         const nodes = [];
         const feature = state.feature;
         nodes.push(ui.text("Dridh", { size: 12, weight: "semibold", color: "text-weak" }));
-        nodes.push(ui.text(feature ? feature.name : "No feature yet", { size: 16, weight: "semibold" }));
-        if (panelWork) nodes.push(muted(panelWork));
-        if (feature) nodes.push(muted(feature.stage_label));
+        nodes.push(ui.text(feature ? feature.name : "No feature yet", { size: 16, weight: "semibold", w: "full" }));
+        if (panelWork) nodes.push(para(panelWork));
+        if (feature) nodes.push(para(feature.stage_label));
+        const doing = model.nowLine(state.now);
+        if (doing) nodes.push(ui.text(doing, { size: 13, w: "full", color: state.now.kind === "needs_you" ? "status-warning" : undefined }));
         if (state.status) { nodes.push(ui.divider()); nodes.push(heading("Status")); nodes.push(...statusRows(project, state.status)); }
-        if (state.human_action) {
+        if (state.human_action && state.human_action.text !== (state.now || {}).text) {
             nodes.push(ui.divider());
             nodes.push(heading("Next step"));
-            nodes.push(ui.text(state.human_action.text, { size: 13 }));
+            nodes.push(ui.text(state.human_action.text, { size: 13, w: "full" }));
         }
         const docs = DOCUMENTS.filter((d) => state.documents && state.documents[d.key]);
         nodes.push(ui.divider());
         nodes.push(heading("Documents"));
-        if (!docs.length) nodes.push(muted("No documents yet. They appear here as the agents write them."));
+        if (!docs.length) nodes.push(para("No documents yet. They appear here as the agents write them."));
         for (const d of docs) {
             const doc = state.documents[d.key];
             const approved = doc.status === "APPROVED";
@@ -261,7 +268,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     ui.pill({ text: lastRun.badge || lastRun.status, tone: TONE[lastRun.status] }),
                 ]));
                 if (lastRun.explanation) nodes.push(ui.text(lastRun.explanation, { size: 12 }));
-                if (lastRun.next) nodes.push(muted(lastRun.next));
+                if (lastRun.next) nodes.push(para(lastRun.next));
                 const buttons = [];
                 if (has(lastRun, "pause")) buttons.push(button("Pause", ctxHandler(() => record(project, ["execute", "pause", lastRun.id], `Run ${id} paused`))));
                 if (has(lastRun, "resume")) buttons.push(button("Resume", ctxHandler(() => record(project, ["execute", "resume", lastRun.id, "--background"], `Run ${id} resumed`)), { variant: "primary" }));
@@ -275,7 +282,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     ui.text("Automation", { size: 13, weight: "semibold" }),
                     ui.pill({ text: auto.badge, tone: auto.state === "ACTIVE" ? "status-success" : "status-warning" }),
                 ]));
-                if (auto.explanation) nodes.push(muted(auto.explanation));
+                if (auto.explanation) nodes.push(para(auto.explanation));
                 const buttons = [];
                 if (has(auto, "pause")) buttons.push(button("Pause", ctxHandler(() => record(project, ["automation", "pause", feature.slug], "Automation paused"))));
                 if (has(auto, "resume")) buttons.push(button("Resume", ctxHandler(() => record(project, ["automation", "resume", feature.slug], "Automation resumed")), { variant: "primary" }));
@@ -286,7 +293,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (jev) {
             nodes.push(ui.divider());
             nodes.push(heading("Evaluator (Jev)"));
-            nodes.push(muted("Jev advises at each checkpoint. It never approves anything: people and Dridh's own checks decide."));
+            nodes.push(para("Jev advises at each checkpoint. It never approves anything: people and Dridh's own checks decide."));
             for (const p of jev.providers || []) {
                 nodes.push(ui.row({ gap: 8, align: "center", w: "full" }, [
                     ui.text(p.name, { size: 13, weight: p.active ? "semibold" : "regular" }),
@@ -355,17 +362,17 @@ module.exports = plugin.defineWindow((ctx) => {
             const row = [need.action, ...(need.also || [])].filter((a) => a && a.verb !== "resume").map((a, n) => offered(a, n === 0));
             if (row.length) nodes.push(ui.row({ gap: 6 }, row));
         }
-        if (view.now && !(view.needs_you || []).length) nodes.push(muted(String(view.now)));
+        if (view.now && !(view.needs_you || []).length) nodes.push(para(String(view.now)));
         const brief = view.brief;
         if (brief) {  // the whole brief, always: it is what the person is agreeing (before anything is gathered)
             nodes.push(ui.divider());
             nodes.push(heading(`Brief, revision ${brief.revision}${view.state === "BRIEFING" ? " (waiting for you)" : ""}`));
             if (brief.restated) nodes.push(ui.text(brief.restated, { size: 13 }));
-            for (const q of brief.questions || []) nodes.push(muted(`- ${q.text}`));
-            for (const s of brief.sources || []) nodes.push(muted(`- source ${s.kind}${s.name ? ` (${s.name})` : ""}: ${s.why || ""}`));
-            if ((brief.deliverables || []).length) nodes.push(muted(`- produces: ${brief.deliverables.join("; ")}`));
-            if (brief.scope && (brief.scope.out || []).length) nodes.push(muted(`- out of scope: ${brief.scope.out.join("; ")}`));
-            if (brief.method) nodes.push(muted(`- method: ${brief.method}`));
+            for (const q of brief.questions || []) nodes.push(para(`- ${q.text}`));
+            for (const s of brief.sources || []) nodes.push(para(`- source ${s.kind}${s.name ? ` (${s.name})` : ""}: ${s.why || ""}`));
+            if ((brief.deliverables || []).length) nodes.push(para(`- produces: ${brief.deliverables.join("; ")}`));
+            if (brief.scope && (brief.scope.out || []).length) nodes.push(para(`- out of scope: ${brief.scope.out.join("; ")}`));
+            if (brief.method) nodes.push(para(`- method: ${brief.method}`));
         }
         if ((view.progress || []).length) {
             nodes.push(ui.divider());
@@ -377,14 +384,14 @@ module.exports = plugin.defineWindow((ctx) => {
             nodes.push(heading("Budget"));
             for (const b of view.budget) {
                 nodes.push(ui.text(`${b.label}: ${model.groupNumber(b.used)} of ${model.groupNumber(b.limit)}`, { size: 12, color: b.tone === "danger" || b.tone === "attention" ? `status-${b.tone === "danger" ? "danger" : "warning"}` : "text-weak" }));
-                if (b.name === "total_tokens" && b.cache_reads !== undefined) nodes.push(muted(`cache reads: ${model.groupNumber(b.cache_reads)}, not counted`));
+                if (b.name === "total_tokens" && b.cache_reads !== undefined) nodes.push(para(`cache reads: ${model.groupNumber(b.cache_reads)}, not counted`));
             }
         }
         const activity = (view.activity || []).slice(-5);
         if (activity.length) {
             nodes.push(ui.divider());
             nodes.push(heading("Recent activity"));
-            for (const a of activity) nodes.push(muted(`${String(a.at).slice(11, 16)} ${a.text}`));
+            for (const a of activity) nodes.push(para(`${String(a.at).slice(11, 16)} ${a.text}`));
         }
         nodes.push(ui.divider());
         nodes.push(...researchControls(project, view));
@@ -397,10 +404,10 @@ module.exports = plugin.defineWindow((ctx) => {
         const sessions = research.sessions || [];
         const nodes = [ui.text("Research", { size: 16, weight: "semibold" })];
         if (research.error) {  // never "No research yet" when the read failed
-            nodes.push(muted(`Dridh could not read research: ${research.error}`));
+            nodes.push(para(`Dridh could not read research: ${research.error}`));
             nodes.push(button("Try again", ctxHandler(() => readerFor(project).refresh())));
         } else if (!sessions.length) {
-            nodes.push(muted("No research yet. Ask the Research agent to start a session."));
+            nodes.push(para("No research yet. Ask the Research agent to start a session."));
         }
         for (const r of sessions) {
             nodes.push(ui.col({ gap: 2, w: "full" }, [
@@ -419,7 +426,7 @@ module.exports = plugin.defineWindow((ctx) => {
             nodes.push(heading("Closed"));
             const closed = research.closed;
             nodes.push(ui.text(closed.title || closed.session_id, { size: 13, weight: "semibold" }));
-            nodes.push(muted([closed.session_id, closed.state, closed.shown_as].filter(Boolean).join(" · ")));
+            nodes.push(para([closed.session_id, closed.state, closed.shown_as].filter(Boolean).join(" · ")));
             nodes.push(ui.row({ gap: 6 }, [button("Open", ctxHandler(() => openResearch(project, closed.session_id)))]));
         }
         return ui.col({ w: "full", pad: 16, gap: 10 }, nodes);
@@ -456,7 +463,7 @@ module.exports = plugin.defineWindow((ctx) => {
             if (value.purpose) nodes.push(muted(String(value.purpose), { w: "full" }));
         }
         nodes.push(ui.divider());
-        nodes.push(muted(`Project file: ${settings.project_file} · user file: ${settings.user_file}`));
+        nodes.push(para(`Project file: ${settings.project_file} · user file: ${settings.user_file}`));
         nodes.push(button("Change a setting", ctxHandler(() => Toast.Show({ title: "Change a setting",
             description: "In the chat: /dridh-actions, then Change a setting. The value is checked by the same rules as the file, and the previous file is kept as .bak." }))));
         return ui.col({ w: "full", pad: 16, gap: 8 }, nodes);

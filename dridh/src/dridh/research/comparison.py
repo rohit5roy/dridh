@@ -196,6 +196,31 @@ def confirm(connection: sqlite3.Connection, session_id: str, *, expected_revisio
     return confirmation(connection, session_id) or {}
 
 
+def change_asked(connection: sqlite3.Connection, session_id: str, revision: int) -> bool:
+    """Whether the person asked for this comparison to be changed (it then waits for the Researcher, not for them)."""
+    return connection.execute("SELECT 1 FROM ledger WHERE event_type='RESEARCH_COMPARISON_CHANGE_ASKED' AND "
+                              "json_extract(payload, '$.session_id')=? AND json_extract(payload, '$.plan_revision')=? LIMIT 1",
+                              (session_id, revision)).fetchone() is not None
+
+
+def ask_for_change(connection: sqlite3.Connection, session_id: str, *, expected_revision: int, reviewer: str, note: str) -> dict[str, Any]:
+    """Human-only: the person wants other options, criteria or weights. The Researcher reads the note and proposes again."""
+    from dridh.approvals.human_approval import check_reviewer, refuse_agent_session
+    from dridh.research import brief
+
+    refuse_agent_session()
+    if not note.strip():
+        raise _error("Say what should change in the comparison.")
+    _, revision, digest = current(connection, session_id)
+    if revision != expected_revision:
+        raise _error("The comparison changed since it was shown; nothing was recorded.", code=ErrorCode.APPROVAL_REQUIRED)
+    name = check_reviewer(reviewer)
+    asked = brief.decide(connection, session_id, "CHANGES_ASKED", actor=f"human:{name}", source="CHAT", note=f"The comparison: {note.strip()}")
+    append_ledger(connection, "RESEARCH_COMPARISON_CHANGE_ASKED", f"human:{name}",
+                  {"session_id": session_id, "plan_revision": revision, "comparison_sha256": digest, "note": note.strip()[:2000]})
+    return {"changes_asked": True, "note": note.strip(), "brief": asked}
+
+
 # --------------------------------------------------------------------------------------------------- the map
 
 

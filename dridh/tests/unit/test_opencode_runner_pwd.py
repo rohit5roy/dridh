@@ -15,7 +15,7 @@ from dridh.integrations.opencode import OpenCodeRunner
 FAKE = """#!{python}
 import json, os
 with open(os.environ["DRIDH_TEST_PWD_LOG"], "w") as handle:  # a POSIX shell would reset PWD itself; Python, like OpenCode, does not
-    handle.write(os.environ.get("PWD", "") + "\\n" + os.getcwd() + "\\n")
+    handle.write(os.environ.get("PWD", "") + "\\n" + os.getcwd() + "\\n" + os.environ.get("DRIDH_WORKER", "") + "\\n")
 for event in ({{"type": "step_start", "sessionID": "ses_0123456789abcdefghijklmnop", "part": {{"type": "step-start"}}}},
               {{"type": "text", "sessionID": "ses_0123456789abcdefghijklmnop", "part": {{"type": "text", "text": "ok"}}}}):
     print(json.dumps(event))
@@ -38,6 +38,7 @@ def test_the_agent_runs_with_pwd_set_to_its_worktree_not_the_callers_directory(t
             runner.run_sync(agent="dridh/executor", prompt="go", worktree_path=target) if target else runner.run_sync(agent="dridh/executor", prompt="go")
         except Exception:  # noqa: BLE001 - only the environment the child saw matters here
             pass
-        pwd, real = log.read_text().splitlines()
+        pwd, real, worker = log.read_text().splitlines()
+        assert worker == "1"  # the plugin in it then holds no secret, posts no form and writes no status file
         expected = str((target or project).resolve())
         assert pwd == expected and os.path.realpath(real) == expected, (pwd, real)

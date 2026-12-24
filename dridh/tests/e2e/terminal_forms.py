@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -25,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chat_journey as journey  # noqa: E402
 
 CHOICES = ("Start research with this plan", "Use equal weights", "Change the plan", "Show the full plan", "Cancel research")
+FULL_PLAN = "Show the full plan"
 LONG = [f"Question {n}: how does each queue library handle case {n} (retries, delays, ordering and failure reporting) in a small service?"
         for n in range(1, 13)]
 
@@ -67,6 +69,11 @@ def main() -> int:
     def shown(*texts: str, timeout: float = 30) -> bool:
         return journey.wait_until(lambda: all(text in screen() for text in texts), timeout)
 
+    def choose(label: str) -> None:
+        """Press the number the form shows beside a choice, as a person does."""
+        found = journey.wait_until(lambda: re.search(rf"(\d)\. {re.escape(label)}", screen()), 15)
+        tmux("send-keys", "-t", "forms", found.group(1) if found else "?")
+
     def state() -> str:
         return journey.database(project).execute("SELECT state FROM research_session WHERE id='RS-001'").fetchone()[0]
 
@@ -106,7 +113,7 @@ def main() -> int:
         journey.wait_until(lambda: all(choice in screen() for choice in CHOICES), 15)  # a toast may cover them for a moment
         step("2-every-choice-on-screen", all(choice in screen() for choice in CHOICES), "a plan of twelve long questions leaves every choice visible")
 
-        tmux("send-keys", "-t", "forms", "4")
+        choose(FULL_PLAN)
         step("3-full-plan", shown("(1 of ", "Next page"), "the full plan opens as pages")
         tmux("send-keys", "-t", "forms", "Enter")
         step("4-next-page", shown("(2 of ", "Back to the decision"), "Enter turns the page, and the way back is on screen")
@@ -123,8 +130,8 @@ def main() -> int:
             tmux("send-keys", "-t", "forms", "Enter")
         step("7-the-decision-comes-back", shown("Start research with this plan"), "/dridh-decisions shows it again")
 
-        tmux("send-keys", "-t", "forms", "Enter")
-        step("8-one-key-starts-it", journey.wait_until(lambda: state() == "OPEN", 30), "Enter on Start research started it")
+        choose("Start research with this plan")
+        step("8-one-key-starts-it", journey.wait_until(lambda: state() == "OPEN", 30), "one key on Start research started it")
 
         def last_choice() -> str:
             """The last choice of the open form, by the server: when it is on screen with the footer, so are all before it."""
@@ -197,8 +204,8 @@ def main() -> int:
 
         seed_approved_baseline(project, feature="order-intake", design_approved=False)
         server.call("POST", f"/api/session/{chat}/prompt", {"text": 'ROUTE:{"calls": [], "reply": "again"}'})
-        shown("Tick the checklist", timeout=60)
-        tmux("send-keys", "-t", "forms", "1")
+        shown("Check it and approve", timeout=60)
+        choose("Check it and approve")
         journey.wait_until(lambda: any(f["metadata"].get("followup") == "ticks" for f in server.forms(chat)), 20)
         pages = server.form(chat, server.forms(chat)[0]["id"])["fields"]
         whole = True
@@ -210,7 +217,8 @@ def main() -> int:
         step("13-checklist-fits", whole, f"{sum(len(p['options']) for p in pages)} items on {len(pages)} pages, each to its last item")
         shown("enter submit", timeout=10)
         tmux("send-keys", "-t", "forms", "Enter")
-        ticked = journey.wait_until(lambda: journey.database(project).execute("SELECT sum(checked) FROM review_checklist_item").fetchone()[0] == len(pages), 40)
+        by_person = "SELECT count(*) FROM review_checklist_item WHERE checked=1 AND checked_by LIKE 'human:%'"
+        ticked = journey.wait_until(lambda: journey.database(project).execute(by_person).fetchone()[0] == len(pages), 40)
         step("14-ticks-recorded", ticked, "one item ticked on every page, all recorded")
     finally:
         tmux("kill-server")

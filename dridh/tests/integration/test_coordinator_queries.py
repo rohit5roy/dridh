@@ -125,7 +125,7 @@ def test_review_checklist_queries_show_outstanding_items_and_change_nothing(info
 
     checklist = queries.review_checklist(info, review_id)
     assert checklist["outstanding"] == ["Actors are named"] and checklist["complete"] is False
-    assert "Tick the checklist" in checklist["human_action"] and "terminal" not in checklist["human_action"]
+    assert "Check it and approve" in checklist["human_action"] and "terminal" not in checklist["human_action"]
     with pytest.raises(DridhError):
         queries.review_checklist(info, "no-such-review")
     with StateStore(info.state_db, info.workspace_id) as store:

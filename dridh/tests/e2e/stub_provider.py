@@ -233,6 +233,14 @@ def _route(text: str) -> re.Match | None:
 
 def decide(request: dict) -> dict:
     messages = request.get("messages", [])
+    if _control().get("feature"):  # a whole feature: every background worker answers (feature_script.py)
+        import feature_script
+
+        last = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
+        said = feature_script.reply(" ".join(_text(m) for m in messages if m.get("role") == "system"), _text(messages[last]) if messages else "",
+                                    results=[_text(m) for m in messages[last + 1:] if m.get("role") == "tool"])
+        if said is not None:
+            return _tool_call(said["tool"], said["arguments"], f"call_feature_{len(messages)}") if "tool" in said else {"content": said["text"]}
     if not request.get("tools"):
         return {"content": "Dridh E2E session"}
 

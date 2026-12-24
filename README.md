@@ -79,10 +79,10 @@ default; [post-approval automation](#after-the-two-approvals-optional) is opt-in
 
 | Stage | What Dridh produces | Your step |
 |---|---|---|
-| Use Cases | Actors, flows and business rules (`001-USE-CASES.md`) | Tick the checklist, then `dridh ideator approve <session>` |
-| Technical design | A validated technical design document (`002-TECHNICAL-DESIGN.md`) | Tick the checklist, then `dridh designer approve <session>` |
-| Plan | Central plan, component plans, story cards, test plan (`003-` to `006-`, and `components/`) | Tick the checklist, then `dridh planner approve <session>` (in `post_approval`, Dridh checks the plan instead) |
-| Execution | One Git worktree and branch per story; each story's tests run in their own Docker container (in `manual` mode, on the host when Docker is missing; `post_approval` requires Docker). Every use-case flow must be proven by a passing test named for it, or recorded in the ledger (`007-LEDGER.md`) as a deviation | `dridh execute start <feature>`, then a verdict per checkpoint lot (`dridh execute review`), and a decision on each deviation (`dridh ledger approve`). In `post_approval`, Dridh starts the run and releases eligible lots; deviations stay yours |
+| Use Cases | Actors, flows and business rules (`001-USE-CASES.md`) | Three questions on its form in the chat; all three ticked approves it. "Request changes" sends it back with your words |
+| Technical design | A validated technical design document (`002-TECHNICAL-DESIGN.md`) | The same form; contradictions Dridh found are at its top |
+| Plan | Central plan, component plans, story cards, test plan (`003-` to `006-`, and `components/`) | The same form (in `post_approval`, Dridh checks the plan instead) |
+| Execution | One Git worktree and branch per story; each story's tests run in their own Docker container (in `manual` mode, on the host when Docker is missing; `post_approval` requires Docker). Every use-case flow must be proven by a passing test named for it, or recorded in the ledger (`007-LEDGER.md`) as a deviation | "Start the run" (it makes the first Git commit when there is none), a verdict per checkpoint lot, a decision on each deviation, then "Put the program in my folder" once every story passes its tests together with the others: each a form in the chat. In `post_approval`, Dridh starts the run and releases eligible lots; deviations stay yours |
 | Delivery | Optional stacked pull requests on GitHub (off by default). With `delivery.merge: true`, `dridh deliver merge` merges them in dependency order after you type a confirmation, then a last PR with the feature's documents | `dridh feature complete` |
 
 ### Where the documents are

@@ -504,6 +504,16 @@ jobs:
             --dridh "$GITHUB_WORKSPACE/dridh/.venv/bin/dridh" \
             --out "$RUNNER_TEMP/journey/terminal" | tee "$RUNNER_TEMP/terminal.log"
 
+      - name: From an empty folder to a finished program, from the chat alone
+        shell: bash
+        working-directory: dridh
+        run: |
+          set -euo pipefail
+          uv run python tests/e2e/whole_feature.py \
+            --opencode "$GITHUB_WORKSPACE/.github/scripts/opencode-cli/node_modules/.bin/opencode" \
+            --dridh "$GITHUB_WORKSPACE/dridh/.venv/bin/dridh" \
+            --out "$RUNNER_TEMP/journey/feature" | tee "$RUNNER_TEMP/journey/feature.log"
+
       - name: Scan the journey's evidence for credential material
         if: always()
         shell: bash
@@ -519,6 +529,8 @@ jobs:
             ${{ runner.temp }}/journey/steps.json
             ${{ runner.temp }}/journey/server.log
             ${{ runner.temp }}/journey.log
+            ${{ runner.temp }}/journey/feature.log
+            ${{ runner.temp }}/journey/feature/*
           if-no-files-found: warn
           retention-days: 90
 

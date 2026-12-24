@@ -27,6 +27,7 @@ import { terminalArgs } from "../dist/terminal-commands.js"
 import { inOpenCodeRoute } from "../dist/in-opencode.js"
 import { inboxText, offerFor } from "../dist/research-offer.js"
 import { findForm } from "../dist/decision-forms.js"
+import { nowLine, priceLabel, untestedChoices } from "../dist/now.js"
 import { checkedLine, firstAction, statusAttention, statusEntries, statusRow, statusSymbol, statusTone } from "../dist/status-view.js"
 import { missingExecutableMessage, panelOpencode, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
 import { readCliResult, WORKSPACE_NOT_FOUND } from "../dist/cli-result.js"
@@ -182,10 +183,10 @@ export default Plugin.define({
       const dir = join(folder, ".opencode", "dridh")
       const when = (path: string) => stat(path).then((f) => `${f.mtimeMs}:${f.size}`, () => "")
       // the stamp file, OpenCode's live MCP state, and the database's own write time (a write that skipped the stamp still shows)
-      const [stamp, live, database, wal] = await Promise.all([readFile(join(dir, "stamp"), "utf8").catch(() => ""), when(join(dir, "mcp-live.json")),
-        when(join(dir, "state", "dridh.sqlite")), when(join(dir, "state", "dridh.sqlite-wal"))])
-      const composite = `${stamp.trim()}|${live}|${database}|${wal}`
-      return composite === "|||" ? undefined : composite
+      const [stamp, live, database, wal, now] = await Promise.all([readFile(join(dir, "stamp"), "utf8").catch(() => ""), when(join(dir, "mcp-live.json")),
+        when(join(dir, "state", "dridh.sqlite")), when(join(dir, "state", "dridh.sqlite-wal")), when(join(dir, "state", "now.json"))])
+      const composite = `${stamp.trim()}|${live}|${database}|${wal}|${now}`
+      return composite === "||||" ? undefined : composite
     }
     const mcpArgs = (): string[] => {
       try {
@@ -461,6 +462,11 @@ export default Plugin.define({
       if (busy && !spinTimer) spinTimer = setInterval(() => setFrame((f) => (f + 1) % SPINNER.length), 100)
       if (!busy && spinTimer) { clearInterval(spinTimer); spinTimer = undefined }
     })
+    // What Dridh is doing now, in Dridh's own words (the desktop panel and /dridh-status say the same), with the minutes passed.
+    const [minute, setMinute] = createSignal(Date.now())
+    const minuteTimer = setInterval(() => setMinute(Date.now()), 30_000)
+    onCleanup(() => clearInterval(minuteTimer))
+    const doing = () => nowLine(state()?.now, minute()) || working() || ""
     const spin = () => (working() !== undefined ? `${SPINNER[frame()]} ` : "")
 
     /** The panel's working line: the spinner and what Dridh is doing, below the list; indexing shows how far it is. */
@@ -609,7 +615,11 @@ export default Plugin.define({
     function inChat(title: string, args: string[]): boolean {
       const route = inOpenCodeInstead(args)
       if (!route) return false
-      ctx.ui.toast.show({ title, message: route, variant: "info" })
+      const at = ctx.ui.router.current() as { type?: string; sessionID?: string }
+      const say = (message: string) => ctx.ui.toast.show({ title, message, variant: "info" })
+      // in a chat, its form opens there; on the home screen, say where it is
+      if (at.type === "session" && at.sessionID) void dridhJson(["ui", "ask", "--session", at.sessionID], root()).then(() => say("The form is open in your chat."), () => say(route))
+      else say(route)
       return true
     }
 
@@ -943,7 +953,7 @@ export default Plugin.define({
       if (listed?.listed && (listed.models ?? []).length) {
         model = await dialogs.select<string>({
           title: `Pick a model (${listed.models.length})`,
-          options: listed.models.slice(0, 400).map((m: Json) => ({ title: m.id, value: m.id, description: [m.context ? `${Math.round(m.context / 1000)}k context` : "", m.prompt_price ? `$${(Number(m.prompt_price) * 1e6).toFixed(2)} / 1M in` : "", m.limit ? `limit: ${m.limit}` : ""].filter(Boolean).join(" · ") })),
+          options: listed.models.slice(0, 400).map((m: Json) => ({ title: m.id, value: m.id, description: [priceLabel(m), m.context ? `${Math.round(m.context / 1000)}k context` : "", m.limit ? `limit: ${m.limit}` : ""].filter(Boolean).join(" · ") })),
         })
       } else {
         model = (await dialogs.prompt({ title: `${preset.label}: model`, description: listed?.note ?? "The model name to ask.", value: model ?? "", placeholder: "model-name" }))?.trim()
@@ -951,9 +961,11 @@ export default Plugin.define({
       if (!model) return
       const args = ["jev", "add", ...base, ...pathArgs, "--model", model]
       let tested = false
+      let why = "It did not answer."
       try {
         const result = await busyWith("testing with sample text", () => dridhJson([...args, "--test-only"], root()))
         tested = Boolean(result.passed)
+        why = String(result.test?.detail ?? why)
         if (result.test?.detected_kind) {
           const at = args.indexOf("--kind"); if (at >= 0) args.splice(at, 2); args.push("--kind", result.test.detected_kind === "systemone" ? "decision" : "chat")
           const pathAt = args.indexOf("--path"); if (result.test.detected_kind !== "systemone" && pathAt >= 0) args.splice(pathAt, 2)  // a chat model has no path
@@ -961,8 +973,8 @@ export default Plugin.define({
         ctx.ui.toast.show({ title: `${preset.label} · ${model}`, message: tested ? `Answered in ${(result.test.latency_ms / 1000).toFixed(1)} s.${result.test.self_reported ? " A chat model: its answers are advice only." : " A decision model."}` : String(result.test?.detail ?? "No answer."), variant: tested ? "success" : "warning" })
       } catch (e) { fail(e) }
       if (!tested) {
-        const keep = await dialogs.confirm({ title: "The test did not pass", message: "Save it anyway? Jev will keep using the next provider until this one answers.", label: { confirm: "Save anyway", cancel: "Don't save" } })
-        if (!keep) return
+        const keep = await dialogs.select<string>({ title: "The test did not pass", options: untestedChoices(why) })  // Enter saves nothing
+        if (keep !== "save") return
         const kindAt = args.indexOf("--kind")
         if (kindAt >= 0 ? args[kindAt + 1] === "auto" : preset.kind === "auto") {  // untested, so say which kind it is
           const said = await dialogs.select<string>({ title: "Untested: what kind of model is it?", options: [{ title: "A decision model", value: "decision" }, { title: "A chat model", value: "chat" }] })
@@ -2105,8 +2117,9 @@ export default Plugin.define({
           </Show>
         </Show>}>
         <text fg={c.accent}>{spin()}dridh <span style={{ fg: c.muted }}>·</span> {feature().slug} <span style={{ fg: c.muted }}>·</span> {feature().stage_label}
-          <Show when={working()}><span style={{ fg: c.muted }}>{` · ${working()}`}</span></Show>
-          <Show when={!working() && action() && action().kind !== "wait"}><span style={{ fg: c.warn }}>{short ? " · ⚑ needs you" : ` · ⚑ ${action().text}`}</span></Show>
+          <Show when={panelWork()} fallback={<Show when={doing()}><span style={{ fg: state().now.kind === "needs_you" ? c.warn : c.muted }}>{state().now.kind === "needs_you" ? (short ? " · ⚑ needs you" : ` · ⚑ ${doing()}`) : ` · ${doing()}`}</span></Show>}>
+            <span style={{ fg: c.muted }}>{` · ${panelWork()}`}</span>
+          </Show>
         </text>
       </Show>
     )

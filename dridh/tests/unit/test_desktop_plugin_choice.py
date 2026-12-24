@@ -34,8 +34,8 @@ def test_without_opencode_the_native_layout_is_used(tmp_path, monkeypatch) -> No
 def test_installing_on_an_older_opencode_is_refused_with_what_to_do(tmp_path, monkeypatch, version) -> None:
     _fake_opencode(tmp_path, version)
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
-    source = Path(installer.__file__).resolve().parents[1] / "assets" / "plugin" / "dridh-bridge"
-    (source / "dist").mkdir(parents=True, exist_ok=True)
+    source = tmp_path / "plugin"  # never the packaged folder: a wheel built after the tests would ship this empty plugin
+    (source / "dist").mkdir(parents=True)
     (source / "dist" / "index.js").write_text("export default {}\n")
     (source / "package.json").write_text(json.dumps({"name": "@dridh/opencode", "exports": {".": "./dist/index.js"}}))
     with pytest.raises(DridhError) as raised:

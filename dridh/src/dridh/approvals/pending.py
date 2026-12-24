@@ -16,9 +16,11 @@ An outdated decision (the object moved) and a replayed one (already recorded) ar
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import os
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -33,32 +35,71 @@ APPROVAL_OPERATIONS = frozenset({PENDING, RECORD, SECRET, CARD, KEY, JOB})
 
 # The form handler's secret, given by the plugin at startup over stdin (the bridge protocol), never in the
 # environment or on a command line, so it is not in `ps` or /proc/environ. The bridge runs one process per call
-# (the plugin spawns it per request), so it is kept in a file only the person can read, under their state folder,
-# and every approval.record compares against it. It guards the supported tools against agents: a hostile process
+# (the plugin spawns it per request), so its hash is kept in a file only the person can read, under their state folder,
+# and every approval.record checks against it. Each running OpenCode registers its own. It guards the supported tools against agents: a hostile process
 # on the same machine can do anything a person can, and this does not claim otherwise.
 _FORM_SECRET: str | None = None
 
 
 def form_secret_path() -> Path:
+    """Where Dridh before 0.20 kept the one secret of whichever OpenCode started last. Still read, so an OpenCode that
+    was running while Dridh was updated can go on recording."""
+    return _state_folder() / "form-secret"
+
+
+def form_secrets_dir() -> Path:
+    return _state_folder() / "form-secrets"
+
+
+def _state_folder() -> Path:
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(base) / "dridh" / "form-secret"
+    return Path(base) / "dridh"
+
+
+SECRET_DAYS = 30  # an OpenCode that used its secret within this time is still running, as far as Dridh can tell
+
+
+def _secret_file(secret: str) -> Path:
+    return form_secrets_dir() / hashlib.sha256(secret.encode()).hexdigest()
+
+
+def form_secret_known(given: str) -> bool:
+    """Whether this is the secret of an OpenCode that registered it. Each running OpenCode (the terminal, the desktop app,
+    another project) has its own, so none takes another's away. Only a hash is kept on disk."""
+    if len(given) < 32:
+        return False
+    if _FORM_SECRET is not None and hmac.compare_digest(given, _FORM_SECRET):
+        return True
+    try:
+        os.utime(_secret_file(given))  # in use: not removed as old
+        return True
+    except OSError:
+        pass
+    try:
+        earlier = form_secret_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    return bool(earlier) and hmac.compare_digest(given, earlier)
 
 
 def set_form_secret(secret: str) -> None:
-    """Store the handler's secret: once per bridge process (a second call is refused), and in the person's state
-    file (0600, atomically) so the next call's process can check it. The plugin gives a new one at each start."""
+    """Register the handler's secret: once per bridge process (a second call is refused), and as a hash in the person's
+    state folder (0600) so the next call's process can check it. The plugin gives a new one at each start."""
     global _FORM_SECRET
     if _FORM_SECRET is not None:
         raise _error("The form handler's secret is already set for this process.", code=ErrorCode.AUTHORIZATION_DENIED)
     if not secret or len(secret) < 32:
         raise _error("The form handler's secret is too short.", code=ErrorCode.VALIDATION_FAILED)
-    path = form_secret_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(secret)
-    os.replace(temporary, path)
+    path = _secret_file(secret)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
+    os.utime(path)
+    for old in path.parent.iterdir():
+        try:
+            if time.time() - old.stat().st_mtime > SECRET_DAYS * 86_400:
+                old.unlink()
+        except OSError:
+            continue  # another OpenCode is removing it too
     _FORM_SECRET = secret
 
 # The answers of each kind, as buttons (the form's multiselect options).
@@ -68,6 +109,7 @@ PLAN = (Answer("start", "Start research with this plan"), Answer("weights", "Use
         Answer("change", "Change the plan"))
 CANCEL_RESEARCH = Answer("cancel", "Cancel research (nothing is gathered)")
 SHOW_PLAN = Answer("show-plan", "Show the full plan")
+COMPARISON = (Answer("confirm", "Compare them this way"), Answer("request-changes", "Change how they are compared"))
 SHOW_SECTION, SHOW_SOURCES = Answer("next-section", "Show next section"), Answer("show-sources", "Show sources")
 # Answers that show something and decide nothing: the plugin answers them with a card, and approval.record refuses them.
 SHOW_REPORT = Answer("write-report", "Write the readable report")
@@ -105,7 +147,8 @@ def card(info: WorkspaceInfo, which: str, subject: str = "", index: int = 0) -> 
     from dridh.ui.state import workspace_state
 
     waiting = pending(info)["decisions"]
-    where = {"research.plan": "the plan", "research.dossier": "the dossier", "research.budget": "a paused limit"}
+    where = {"research.plan": "the plan", "research.dossier": "the dossier", "research.budget": "a paused limit",
+             "research.comparison": "how the options are compared"}
     lines_waiting = [f"- {item['subject']}: {where.get(item['kind'], item['title'].lower())} ({item['title'].lower()})" for item in waiting]
     if which == "decisions":
         if not waiting:
@@ -126,12 +169,25 @@ def card(info: WorkspaceInfo, which: str, subject: str = "", index: int = 0) -> 
     lines = [f"- {item['session_id']}: {str(item.get('state') or '').lower().replace('_', ' ')}"
              + (f", dossier {str(item['dossier'].get('status') or '').lower().replace('_', ' ')}" if item.get("dossier") else "")
              for item in sessions]
+    doing = state.get("now") or {}
     nxt = (f"Next: answer {waiting[0]['subject']}'s form ({waiting[0]['title'].lower()})." if waiting
            else "Next: nothing needs you.")
+    if doing.get("kind") == "working":
+        since = f", for {_minutes(doing['since'])}" if doing.get("since") else ""
+        lines_now = f"Now: {doing['text']}{since}\n\n"
+    else:
+        lines_now = ""
     return {"title": "Dridh status",
-            "text": f"Research sessions: {len(sessions)}\n\n" + "\n".join(lines or ["- none yet"])
+            "text": lines_now + f"Research sessions: {len(sessions)}\n\n" + "\n".join(lines or ["- none yet"])
             + f"\n\nWaiting for you: {len(waiting)}\n\n{nxt}",
             "count": len(waiting)}
+
+
+def _minutes(since: str) -> str:
+    from dridh.ui.activity import _age
+
+    minutes = _age(since) // 60
+    return "less than a minute" if minutes < 1 else f"{minutes} minute{'' if minutes == 1 else 's'}"
 
 
 def _list_card(info: WorkspaceInfo, which: str, waiting: list[dict[str, Any]]) -> dict[str, Any]:
@@ -227,12 +283,7 @@ def store_key(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict
     key is read from the request and never returned, logged or put in a message."""
     agent = getattr(caller, "agent", None)
     _check_caller(KEY, agent, getattr(caller, "source", None))
-    given = str(payload.get("form_secret") or "")
-    try:
-        stored = _FORM_SECRET or form_secret_path().read_text(encoding="utf-8").strip()
-    except OSError:
-        stored = ""
-    if not stored or not hmac.compare_digest(given, stored):
+    if not form_secret_known(str(payload.get("form_secret") or "")):
         raise _error(f"{KEY} needs the server plugin's secret.", code=ErrorCode.AUTHORIZATION_DENIED)
     from dridh.jev import providers
 
@@ -272,7 +323,17 @@ def _bound(decision: Decision, agent: str | None) -> dict[str, Any]:
             # needs (a follow-up form), and whether it is offered on request (/dridh-actions) rather than waiting
             "argv": decision.extra.get("argv"), "then": decision.extra.get("then"), "long": decision.extra.get("long"),
             "inputs": decision.extra.get("inputs"), "offer": bool(decision.extra.get("offer")),
+            "about": decision.extra.get("about"),  # what it is about, in the person's words (a document's session id says nothing)
             "asked_by": agent}
+
+
+def report_writer_ended(info: WorkspaceInfo, session_id: str, writer: str) -> None:
+    """The plugin saw a Report Writer's turn end: it no longer keeps another one from starting."""
+    from dridh.research import report
+    from dridh.state.store import StateStore
+
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        report.release(connection, session_id, writer)
 
 
 def pending(info: WorkspaceInfo, agent: str | None = None, *, offers: bool = False) -> dict[str, Any]:
@@ -291,6 +352,9 @@ def pending(info: WorkspaceInfo, agent: str | None = None, *, offers: bool = Fal
                                       answers=(PLAN[0], *((PLAN[1],) if brief.get("comparison") else ()), PLAN[2],  # equal weights only where there are weights
                                                *((SHOW_PLAN,) if len(full) > len(summary) else ()), CANCEL_RESEARCH),
                                       extra={"continues": f"Continue {session['session_id']}."}))
+        compared = _comparison_waiting(info, session)
+        if compared is not None:
+            decisions.append(compared)
         if session.get("dossier") and session["dossier"].get("status") == "IN_REVIEW":
             dossier = session["dossier"]
             written = bool((session.get("report") or {}).get("exists"))
@@ -309,7 +373,7 @@ def pending(info: WorkspaceInfo, agent: str | None = None, *, offers: bool = Fal
                                       extra={"continues": f"Continue {session['session_id']}.", "fields": ["limit"], "limit": limit}))
     from dridh.approvals import documents as document_decisions
 
-    decisions.extend(document_decisions.decisions(state.get("documents") or {}))
+    decisions.extend(document_decisions.decisions(state.get("documents") or {}, info, str((state.get("feature") or {}).get("name") or "")))
     from dridh.approvals import actions
 
     decisions.extend(actions.waiting(info, state))
@@ -323,6 +387,24 @@ def pending(info: WorkspaceInfo, agent: str | None = None, *, offers: bool = Fal
     return {"decisions": [_bound(decision, agent) for decision in decisions],
             # the form asks for the name only when there is none yet (a string field), never a key
             "reviewer": name or "", "reviewer_known": bool(name)}
+
+
+def _comparison_waiting(info: WorkspaceInfo, session: dict[str, Any]) -> Decision | None:
+    """A comparison the Researcher proposed after the plan was agreed: nothing is scored until the person confirms it. One
+    proposed with the plan is confirmed by agreeing the plan, and has no form of its own."""
+    if session.get("state") != "OPEN" or not any(item.get("kind") == "comparison" for item in session.get("needs_you") or []):
+        return None
+    from dridh.research import comparison
+    from dridh.state.store import StateStore
+
+    with StateStore(info.state_db, info.workspace_id) as store:
+        connection = store.read()
+        definition, revision, digest = comparison.current(connection, session["session_id"])
+        if comparison.change_asked(connection, session["session_id"], revision):
+            return None  # the Researcher is changing it: the next one gets its own form
+    return Decision("research.comparison", session["session_id"], "Confirm how the options are compared",
+                    detail=comparison.summary_text(definition), revision=revision, sha256=digest, answers=COMPARISON,
+                    extra={"continues": f"Continue {session['session_id']}.", "about": "the comparison"})
 
 
 def current(info: WorkspaceInfo, kind: str, subject: str) -> dict[str, Any] | None:
@@ -346,12 +428,7 @@ def check_form_handler(payload: dict[str, Any], caller: Any) -> None:
     _check_caller(RECORD, agent, getattr(caller, "source", None))
     # The handler's secret, generated when the plugin starts and given to this bridge process only: a tool call
     # cannot know it, even if it claims the handler's source.
-    given = str(payload.get("form_secret") or "")
-    try:
-        stored = _FORM_SECRET or form_secret_path().read_text(encoding="utf-8").strip()
-    except OSError:
-        stored = ""
-    if not stored or not hmac.compare_digest(given, stored):
+    if not form_secret_known(str(payload.get("form_secret") or "")):
         raise _error(f"{RECORD} needs the form handler's secret.", code=ErrorCode.AUTHORIZATION_DENIED,
                      recovery="Answer the decision form in the chat; agents cannot record decisions.")
 
@@ -433,7 +510,7 @@ def record(info: WorkspaceInfo, payload: dict[str, Any], caller: Any) -> dict[st
             remembered_service.remember(reviewer)
         except Exception:  # noqa: BLE001
             pass
-        return {"recorded": answer not in ("tick-checklist", "comment"), "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **result}
+        return {"recorded": answer not in ("tick-checklist", "comment") or bool(result.get("approved")), "kind": kind, "subject": subject, "answer": answer, "reviewer": reviewer, **result}
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
         if connection.execute("SELECT 1 FROM approval_form_use WHERE form_id=?", (form_id,)).fetchone():
             raise _error("This form was already answered (a replayed form).", form_id, code=ErrorCode.INVALID_TRANSITION,
@@ -482,6 +559,14 @@ def _apply(connection: sqlite3.Connection, info: WorkspaceInfo, kind: str, subje
         label = {"start": "Start research", "weights": "Change the brief", "change": "Change the brief", "cancel": "Cancel research"}[answer]
         recorded = brief.answer(connection, question["questions"], [[label]], actor=f"human:{reviewer}")
         return {"recorded_brief": recorded}
+    if kind == "research.comparison":
+        from dridh.research import comparison
+
+        if answer == "confirm":
+            return {"comparison": comparison.confirm(connection, subject, expected_revision=int(now["revision"]),
+                                                     expected_sha256=str(now["sha256"]), reviewer=reviewer)}
+        return {"comparison": comparison.ask_for_change(connection, subject, expected_revision=int(now["revision"]), reviewer=reviewer,
+                                                        note=str((fields or {}).get("reason") or ""))}
     if kind == "research.dossier":
         from dridh.research import dossier
 

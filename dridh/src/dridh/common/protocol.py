@@ -298,35 +298,35 @@ def _dispatch(request: BridgeRequest) -> BridgeSuccess:
         from dridh.approvals import pending as approvals
         from dridh.workspace.layout import open_workspace, workspace_exists
 
+        agent = request.caller.agent if request.caller else None
+        source = request.caller.source if request.caller else None
+        approvals._check_caller(request.operation, agent, source)
+        # First, and without a workspace: OpenCode starts before the project is set up, and the secret is the person's, kept in
+        # their state folder. Refused here, no answer could be recorded until OpenCode was started again.
+        if request.operation == approvals.SECRET:
+            approvals.set_form_secret(str(request.payload.get("secret") or ""))
+            return BridgeSuccess(request_id=request.request_id, data={"stored": True})
         if not workspace_exists(workspace_root):
             raise DridhError(ErrorCode.WORKSPACE_NOT_FOUND, "The project has no Dridh workspace.",
                              details=(str(workspace_root / ".opencode" / "dridh"),),
                              recovery="Run dridh init in the project root first.")
-        agent = request.caller.agent if request.caller else None
-        source = request.caller.source if request.caller else None
-        approvals._check_caller(request.operation, agent, source)
         from dridh.approvals import repair_forms
 
         # A workspace that cannot be opened still has one decision: its repair, answered in the chat like any other.
         broken = repair_forms.needed(workspace_root) if request.operation in (approvals.PENDING, approvals.RECORD) else None
-        if request.operation == approvals.SECRET:  # the handler's own secret: the person's state folder, never the workspace
-            approvals.set_form_secret(str(request.payload.get("secret") or ""))
-            return BridgeSuccess(request_id=request.request_id, data={"stored": True})
         if broken is not None and request.operation == approvals.PENDING:
             return BridgeSuccess(request_id=request.request_id, data=repair_forms.pending(workspace_root))
         if broken is not None and request.operation == approvals.RECORD:
             return BridgeSuccess(request_id=request.request_id, data=repair_forms.record(workspace_root, request.payload, request.caller))
         info = open_workspace(workspace_root)
-        if request.operation == approvals.SECRET:
-            if agent is not None:
-                raise DridhError(ErrorCode.AUTHORIZATION_DENIED, f"{approvals.SECRET} is not available to {agent}.")
-            approvals.set_form_secret(str(request.payload.get("secret") or ""))
-            data = {"stored": True}
-        elif request.operation == approvals.KEY:
+        if request.operation == approvals.KEY:
             data = approvals.store_key(info, request.payload, request.caller)
         else:
             from dridh.approvals import jobs as action_jobs
 
+            ended = request.payload.get("writer_ended")
+            if request.operation == approvals.PENDING and agent is None and isinstance(ended, dict):
+                approvals.report_writer_ended(info, str(ended.get("session_id") or ""), str(ended.get("writer") or ""))
             data = (approvals.pending(info, agent, offers=request.payload.get("offers") is True) if request.operation == approvals.PENDING
                     else action_jobs.status(info, str(request.payload.get("job") or "")) if request.operation == approvals.JOB
                     else approvals.card(info, str(request.payload.get("which") or "status"), str(request.payload.get("subject") or ""), int(request.payload.get("index") or 0)) if request.operation == approvals.CARD

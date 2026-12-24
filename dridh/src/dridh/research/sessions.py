@@ -895,7 +895,9 @@ def _report_state(connection: sqlite3.Connection, session_id: str, dossier: dict
     from dridh.research import report
 
     written = report.latest(connection, session_id, dossier["revision"])
-    return {"exists": written is not None, "dossier_revision": dossier["revision"],
+    writer = None if written else report.writing(connection, session_id, dossier["revision"])
+    return {"exists": written is not None, "being_written": writer is not None, "writing_since": (writer or {}).get("since"),
+            "dossier_revision": dossier["revision"],
             "revision": (written or {}).get("revision"), "path": (written or {}).get("path")}
 
 
