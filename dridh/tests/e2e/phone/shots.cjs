@@ -21,8 +21,8 @@ const STEPS = {
   "5e-second-session-card": [{ name: "second-session-card", wait: "What waits for your decision" }],
   "1e-research-card": [{ name: "research-card", wait: "Research (" }],
   "1f-docs-card": [{ name: "docs-card", wait: "Documents (" }],
-  "5h-document-card": [{ name: "document-card", wait: "Checklist: 0 of" }],
-  "5h2-checklist-in-one-form": [{ name: "document-checklist", wait: "Tick what you have read" }],
+  "5h-document-card": [{ name: "document-card", wait: "3 questions left for you" }],
+  "5h2-checklist-in-one-form": [{ name: "document-checklist", wait: "Tick what is true for you" }],
   "1g-jev-key-on-opencodes-screen": [{ name: "jev-key-saved", wait: "The evaluator's key is saved" }],
   "2a-outdated-refused": [{ name: "outdated-refused", wait: "wasn't recorded" }],
   "4c-next-section-card": [{ name: "dossier-section-card", wait: "(1 of" }],
@@ -55,7 +55,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, colorScheme: scheme, hasTouch: true, isMobile: true })
     const page = await context.newPage()
     await page.goto(`${base}/?auth_token=${token}`, { waitUntil: "load", timeout: 90000 })
-    await page.waitForFunction(() => document.body.innerText.includes("New session") || document.body.innerText.includes("Send"), null, { timeout: 90000 }).catch(() => undefined)
+    await page.waitForFunction(() => ["Choose project", "New session", "Send"].some((text) => document.body.innerText.includes(text)), null, { timeout: 90000 }).catch(() => undefined)
     await sleep(8000) // the app loads its list of sessions in the background; a session opened before that stays on its skeleton
     await page.goto(`${base}/${Buffer.from(project).toString("base64url")}/session/${session}`, { waitUntil: "load", timeout: 90000 })
     const has = (text) => page.waitForFunction((t) => document.body.innerText.toLowerCase().includes(t.toLowerCase()), text, { timeout: 90000 }).then(() => true, () => false)
