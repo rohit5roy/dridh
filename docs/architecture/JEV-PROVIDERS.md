@@ -68,6 +68,10 @@ A project provider with no key takes the key saved under its name here, whatever
 
 **One credential resolver** serves every provider (built-in, preset and custom) and every reader of a key (the check, the status, the health line, the doctor, the client and the evaluation). It looks, in this order, at: the provider's explicit `api_key` reference (`{env:NAME}`, `{file:PATH}`), the key saved under its name (`jev.keys`), its `key_env`, and for the built-in provider `DRIDH_JEV_API_KEY`, `OPENCODE_PROVIDER_CREDENTIAL`, `OPENCODE_API_KEY`; otherwise none. It returns the key and its **source** (`reference`, `saved`, `env:NAME`, `none`); only the source is ever shown ("key: saved in your Dridh settings", "key: from OPENCODE_API_KEY"), never the key.
 
+**OpenCode Go.** The `opencode-go` preset points at the decision models of the paid plan, at `https://opencode.ai/zen/go/v1/systemone`, with
+`OPENCODE_API_KEY`. In the pickers every model says FREE or PAID first, and a model that fails its test shows why; "Don't save" is
+the first choice.
+
 **OpenRouter decision models.** OpenRouter lists decision models (output modality `decisions`) that speak SystemOne's format at
 `https://openrouter.ai/api/v1/decisions`; the "OpenRouter decision models" preset points at it (`dridh jev add --preset
 openrouter-decision --model perplexity/pplx-decider-v1.3:free`) and `dridh jev models --preset openrouter-decision` lists them,

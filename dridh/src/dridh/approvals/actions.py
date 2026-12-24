@@ -72,7 +72,7 @@ def _run_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
             plan = controller.first_commit_plan()
             label = "Make the first commit and start"
             first = (f"This project has no Git commit yet, and the stories are built on one. Dridh commits the approved documents ({len(plan['files'])} "
-                     f"file{'' if len(plan['files']) == 1 else 's'}) as your first commit.")
+                     f"file{'' if len(plan['files']) == 1 else 's'}) as your first commit, under your name.")
             if plan["left_out"]:
                 first += (f" Your other files are not committed, so the agents will not see them: {', '.join(plan['left_out'][:5])}"
                           + (f" and {len(plan['left_out']) - 5} more" if len(plan["left_out"]) > 5 else "") + ". Commit them first if they belong to this.")

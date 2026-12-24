@@ -349,13 +349,13 @@ def main() -> int:
 
         # Dridh's tools exist once the server has loaded the plugin and the plugin has started (it gives its bridge its secret):
         # wait for both, then start; nothing is retried.
-        secret_file = home / ".local/state/dridh/form-secret"
+        secret_files = home / ".local/state/dridh/form-secrets"
 
         def plugin_loaded() -> bool:
             status, listed = server.call("GET", "/api/plugin", expect=())  # 503 service_starting until the server is up
             if status != 200:
                 return False
-            return "dridh" in json.dumps(listed).lower() and secret_file.exists()
+            return "dridh" in json.dumps(listed).lower() and secret_files.is_dir() and any(secret_files.iterdir())
 
         step("0a-plugin-ready", bool(wait_until(plugin_loaded, 90)), "the server loaded Dridh's plugin, and it started")
 
@@ -372,8 +372,8 @@ def main() -> int:
         step("1a2-plan-says-what-is-approved", all(part in said for part in ("Which job queue libraries suit a small Python service?",
              "Which libraries are maintained?", "In scope: app", "Out of scope: mobile", "Budget:",
              "Compares: Library A, Library B, Build in house", "Weights (suggested): Maintenance 50, Fit 30, Latency 20"))
-             and [o["value"] for o in fields["answer"]["options"]][-2:] == ["show-plan", "cancel"],
-             "the form shows the question, sub-questions, scope in and out, comparison and budget, and offers the whole plan", session)
+             and [o["value"] for o in fields["answer"]["options"]][:2] == ["show-plan", "start"] and fields["answer"]["options"][-1]["value"] == "cancel",
+             "the form shows the question, sub-questions, scope in and out, comparison and budget; Enter alone only shows the whole plan", session)
         server.reply(session, plan["id"], {"answer": "start", "name": "Rohit Roy"})
         agreed = wait_until(lambda: database(project).execute(
             "SELECT 1 FROM approval_form_use WHERE form_id=?", (plan["id"],)).fetchone(), 60)
@@ -528,9 +528,9 @@ def main() -> int:
         approve_chat, approval = ready[0]
         fields = server.form(approve_chat, approval["id"])["fields"]
         step("4a-decision-form-is-the-choice-alone", [f["key"] for f in fields] == ["answer"]
-             and [o["value"] for o in fields[0]["options"]] == ["approve", "next-section", "show-sources", "request-changes", "reject", "show-all", "change-name"]
+             and [o["value"] for o in fields[0]["options"]] == ["next-section", "approve", "show-sources", "request-changes", "reject", "show-all", "change-name"]
              and "Answer:" in fields[0]["description"] and "Readable report: written" in fields[0]["description"],
-             "the answer, Approve, Show next section, Show sources, Request changes, Reject, Show all of it, Change my name", approve_chat)
+             "the answer; Show next section first, so a stray Enter approves nothing; then Approve, Show sources, Request changes, Reject, Show all of it, Change my name", approve_chat)
 
         def reopen(kind: str, label: str, answer: str) -> dict:
             """Answer with a show: a card appears, then the same decision is posted again (a new form of the same revision)."""
@@ -684,8 +684,8 @@ def main() -> int:
         doc_fields = server.form(doc_chat, doc_decision["id"])["fields"]
         doc_text = doc_fields[0].get("description", "")
         step("5h-document-card", [o["value"] for o in doc_fields[0]["options"]][:3] == ["tick-checklist", "request-changes", "reject"]
-             and "002-TECHNICAL-DESIGN.md" in doc_text and "3 questions left for you" in doc_text and "Ticking all of them approves it" in doc_text,
-             "what the document decides, its path and revision, and the three questions only a person can answer", doc_chat)
+             and "3 questions left for you" in doc_text and "Ticking all of them approves it" in doc_text and "What it decides" in doc_text,
+             f"what the document decides, and the three questions only a person can answer: {' '.join(doc_text.split())[:300]}", doc_chat)
         server.reply(doc_chat, doc_decision["id"], {"answer": "tick-checklist"})
         ticks = followup(doc_chat, doc_subject, "ticks")
         tick_pages = {field["key"]: [o["value"] for o in field["options"]] for field in ticks["fields"]} if ticks else {}

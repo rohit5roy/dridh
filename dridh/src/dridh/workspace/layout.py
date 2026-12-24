@@ -205,9 +205,7 @@ def init_workspace(project_root: str | Path, *, mode: str | None = None, workspa
         }
         for name in SUBDIRECTORIES:
             (workspace_root / name).mkdir(parents=True, exist_ok=True)
-        gitignore = workspace_root / ".gitignore"
-        if not gitignore.exists():
-            gitignore.write_text(GITIGNORE, encoding="utf-8")
+        refresh_gitignore(workspace_root)
         _atomic_write_json(descriptor, payload)
         info = _info(root_path, workspace_root, payload)
         cfg = create_default_config(root_path, mode=mode, workspace_id=info.workspace_id)
@@ -215,6 +213,14 @@ def init_workspace(project_root: str | Path, *, mode: str | None = None, workspa
     for name in SUBDIRECTORIES:
         (workspace_root / name).mkdir(parents=True, exist_ok=True)
     return info, created
+
+
+def refresh_gitignore(workspace_root: Path) -> None:
+    """Dridh's own .gitignore, also in a workspace an older version made. One a person changed is theirs."""
+    path = workspace_root / ".gitignore"
+    text = path.read_text(encoding="utf-8") if path.is_file() else None
+    if text is None or (text != GITIGNORE and GITIGNORE.startswith(text)):
+        path.write_text(GITIGNORE, encoding="utf-8")
 
 
 def open_workspace(project_root: str | Path) -> WorkspaceInfo:

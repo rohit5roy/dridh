@@ -222,18 +222,19 @@ know it and it matters; the dossier lists the independence analysis that was use
 
 ## The report
 
-The dossier is the record; the report is what you read. Once the dossier is waiting for your decision, the Coordinator
+The dossier is the record; the report is what you read. Once the dossier is waiting for your decision, Dridh
 asks the **Report Writer** (`dridh/reporter`) to write `002-RESEARCH-REPORT.md` beside it. Each report revision is
 kept as written in `reports/002-RESEARCH-REPORT-revision-N.md` (the recorded file, bound to its hash); the file beside
 the dossier is a copy of the latest, and says on its first line when a newer dossier revision has made it out of date.
-The Report Writer has one
+Only one Report Writer works at a time (`research.status` says when one does), and a report you
+approved is never written again. The Report Writer has one
 tool, Dridh's research tool, and sees only the dossier at one revision (`research.report.context`): no web, no code, no
 conversation. It writes structured text per section and cites finding and evidence IDs; Dridh then checks it and refuses
 it, with the reasons, when:
 
 - a reference names a finding or evidence that is not in that dossier revision;
 - an unverified finding is stated anywhere but the open points, or an inferred one without hedging;
-- a number is not one recorded in the dossier (within the precision shown);
+- a number is not one recorded in the dossier (within the precision shown; 1,200,000, 12,00,000, 1.2 million and 12 lakh are one number);
 - a deliverable the brief promised is missing, or a verdict contradicts Dridh's own scorecard.
 
 Dridh composes the accepted text itself, in the format for the kind of research (see `RESEARCH-REPORT-FORMATS.md`):
@@ -305,6 +306,7 @@ Researcher cannot treat it as evidence.
   `research.review.max_findings` findings per review (default 16, the most consequential first). Set
   `research.review.enabled: false` to switch it off. A paused or over-budget session is not reviewed.
   `dridh research review RS-001` asks for one more yourself; asking is your consent to what receives the dossier.
+- **Not sure is not fine:** an answer the evaluator itself gives less than an even chance is shown as "not sure", never as no concern.
 - **Decision models and chat models:** a decision model (`kind: systemone`) answers with probabilities and can be used
   where Dridh has a threshold. A chat model (`kind: openai_compatible`: OpenRouter, a gateway, a local server) is
   **advice only**: Dridh shows the confidence it stated, never turns it into probabilities, and never lets it pass a

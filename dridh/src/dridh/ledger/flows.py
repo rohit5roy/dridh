@@ -15,15 +15,19 @@ def approved_flows(connection: sqlite3.Connection, workspace_id: str) -> dict[st
 
 
 def story_flows(connection: sqlite3.Connection, workspace_id: str) -> dict[str, list[str]]:
-    """``story_id -> [flow_id]``: the flows a story implements. A story linked to a whole Use Case owns all its flows."""
+    """``story_id -> [flow_id]``: the flows a story implements. A story linked to a Use Case without naming flows owns all of them;
+    one that names flows owns just those (its card always names their Use Case too), so a flow split off to another story is never
+    asked of this one."""
     flows = approved_flows(connection, workspace_id)
     by_use_case: dict[str, list[str]] = {}
     for flow_id, item in flows.items():
         by_use_case.setdefault(item["use_case"], []).append(flow_id)
+    links = connection.execute("SELECT story_id, use_case_id, flow_id FROM story_use_case WHERE workspace_id=?", (workspace_id,)).fetchall()
+    named = {(story_id, use_case_id) for story_id, use_case_id, flow_id in links if flow_id}
     owned: dict[str, set[str]] = {}
-    for story_id, use_case_id, flow_id in connection.execute(
-            "SELECT story_id, use_case_id, flow_id FROM story_use_case WHERE workspace_id=?", (workspace_id,)):
-        owned.setdefault(story_id, set()).update([flow_id] if flow_id else by_use_case.get(use_case_id, []))
+    for story_id, use_case_id, flow_id in links:
+        if flow_id or (story_id, use_case_id) not in named:
+            owned.setdefault(story_id, set()).update([flow_id] if flow_id else by_use_case.get(use_case_id, []))
     return {story: sorted(items) for story, items in owned.items()}
 
 

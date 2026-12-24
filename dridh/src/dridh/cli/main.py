@@ -2512,7 +2512,8 @@ def execute_start(
     """Start an execution run (confirmation) and drive it until it completes or pauses for review."""
     controller = _controller(project, model or None)
     if first_commit:
-        controller.make_first_commit()
+        controller.make_first_commit(confirmed_by)
+    controller.identify(confirmed_by)
     challenge = controller.challenge(feature)
     _confirm(
         challenge["confirmation"],

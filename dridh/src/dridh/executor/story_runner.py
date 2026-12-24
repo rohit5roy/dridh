@@ -279,6 +279,10 @@ class StoryRunner:
             if report_findings:  # an invalid flow report is repaired like a failing check, before any test runs
                 findings = report_findings
                 self._finish(attempt, "FAILED", None, {**evidence, "findings": findings})
+                stop = await asyncio.to_thread(self._converging, run["id"], story_id, number, findings, info.path)
+                if stop:
+                    findings = [*findings, stop]
+                    break
                 continue
             evidence["flow_report"] = flow_report
             try:
