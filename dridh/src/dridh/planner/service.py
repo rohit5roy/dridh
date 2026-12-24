@@ -51,6 +51,7 @@ from dridh.state.planning import (
 from dridh.state.reviews import ReviewRepository
 from dridh.state.store import StateStore, canonical_json
 from dridh.state.usecases import UseCaseRepository
+from dridh.ui.now import doing
 from dridh.workspace.documents_layout import UNASSIGNED, DocumentLayout, session_layout
 from dridh.workspace.layout import WorkspaceInfo
 
@@ -70,7 +71,12 @@ TEST_MODES = frozenset({"TESTCONTAINERS", "DOCKER_COMPOSE", "REAL_QA_ENDPOINT", 
 STORY_STATUSES = ("NOT_STARTED", "IN_PROGRESS", "IN_REVIEW", "COMPLETED", "BLOCKED")
 TEST_STATUS = "NOT_STARTED"
 PLANNER_VALIDATOR_VERSION = "1"
-REVIEW_CHECKLIST = (
+REVIEW_CHECKLIST = (  # what only a person can judge
+    "The stories build what I approved, and nothing else.",
+    "The order makes sense to me: what I want to see first comes first.",
+    "The way it is tested is good enough for me to rely on.",
+)
+CHECKED_BY_DRIDH = (  # what the validators establish before a plan is shown at all
     "The approved Use Case revision and TDD revision are still current.",
     "Every approved Use Case and flow maps to one or more implementation stories.",
     "Every story maps to a canonical TDD component or is explicitly classified as infrastructure.",
@@ -388,7 +394,8 @@ class PlannerService:
                 agent=agent, prompt=call_prompt, model=model, title=f"Dridh Planner: {agent}", **kwargs,
             )
 
-        return call_with_repair(run, prompt, label=_WORKER_LABELS.get(agent, agent), validate=validate)
+        with doing(self.workspace, agent):
+            return call_with_repair(run, prompt, label=_WORKER_LABELS.get(agent, agent), validate=validate)
 
     def _feature_name(self, designer_session_id: str) -> str:
         """The approved design's feature name, for display ('' when its session cannot be read)."""
@@ -747,7 +754,8 @@ class PlannerService:
         """Build a prompt with instructions first and the canonical JSON input last."""
         parts = [
             "You are the Central Plan Indexer. Return JSON only. Decompose the approved TDD into independently executable, "
-            "small stories. Preserve all approved Use Cases and their flows; every supplied flow must be covered. Components must match "
+            "small stories. Preserve all approved Use Cases and their flows; every supplied flow must be covered. When several stories each build a part of one flow "
+            "(one the calculation, another the screen that uses it), name the flow in every one of them, so that the last one is asked for the whole. Components must match "
             "the supplied canonical CMP IDs and flow-to-component matrix. Do not invent codebase facts. For each story return: key "
             "(unique lowercase slug), component_id, title, description, use_case_ids, flow_ids, todos (ordered strings), acceptance_criteria "
             "(ordered strings), definition_of_done (ordered strings), dependencies (other story keys), dependency_rationale (object keyed "
@@ -1347,6 +1355,10 @@ class PlannerService:
             "",
             *[f"- [ ] {item}" for item in REVIEW_CHECKLIST],
             "",
+            "Checked by Dridh:",
+            "",
+            *[f"- [x] {item}" for item in CHECKED_BY_DRIDH],
+            "",
             "Review the Central Plan Index, all component masters and phase files, the test plan and the project structure recommendations. This checklist is a handoff aid, not an approval.",
             "",
         ])
@@ -1510,6 +1522,20 @@ class PlannerService:
         self._save(payload)
         return self._run_indexer(payload, source_info, tdd, use_cases, code_index, model=model)
 
+    def request_changes(self, session_id: str, *, reviewer: str, reason: str) -> None:
+        """The person sent the plan back: the same session is open again and revises its plan; untouched stories keep their numbers."""
+        payload = self._load(session_id)
+        if payload["status"] != "GENERATED" or payload.get("approval"):
+            return
+        payload.setdefault("clarifications", []).append({"question": f"What must change in the plan ({reviewer} sent it back)?", "answer": reason[:4000],
+                                                         "source": "user", "recorded_at": _now()})
+        payload["previous_indexer"] = payload["indexer"]
+        payload["previous_identifiers"] = payload.get("identifiers")
+        for key in ("indexer", "components", "testing", "identifiers", "generated", "review", "last_error"):
+            payload[key] = None
+        payload["status"] = "INQUIRY"
+        self._save(payload)
+
     def generate(self, session_id: str, *, model: str | None = None) -> dict[str, Any]:
         payload = self._load(session_id)
         if payload["status"] == "GENERATED":
@@ -1630,12 +1656,17 @@ class PlannerService:
             with StateStore(self.workspace.state_db, self.workspace.workspace_id) as store:
                 with store.transaction() as connection:
                     allocator = CoordinatorIdAllocator(connection)
+                    before = payload.get("previous_identifiers") or {}  # a plan sent back: a story that stays keeps its number
                     for key in order_keys:
-                        story_ids[key] = allocator.allocate("story", phase=depths[key], source_document=layout.central_plan())
+                        earlier = str((before.get("story_ids") or {}).get(key) or "")
+                        story_ids[key] = earlier if earlier.startswith(f"ST-{depths[key]}.") else \
+                            allocator.allocate("story", phase=depths[key], source_document=layout.central_plan())
                     for item in payload["testing"]["phases"]:
                         mode = item["dependency_mode"]
                         prefix = "D" if mode == "DOCKER_COMPOSE" else ("X" if mode in {"REAL_QA_ENDPOINT", "WIREMOCK_EXCEPTION"} else "S")
-                        test_ids[item["key"]] = allocator.allocate("test_phase", prefix=prefix, source_document=layout.test_plan())
+                        earlier = str((before.get("test_phase_ids") or {}).get(item["key"]) or "")
+                        test_ids[item["key"]] = earlier if earlier.startswith(prefix) else \
+                            allocator.allocate("test_phase", prefix=prefix, source_document=layout.test_plan())
             payload["identifiers"] = {"story_ids": story_ids, "test_phase_ids": test_ids}
             self._save(payload)
         unlock_keys: dict[str, list[str]] = {key: [] for key in order_keys}
@@ -1908,8 +1939,7 @@ class PlannerService:
                         return {"review_id": existing["review_id"], "revision_id": revision.id, "checklist": review["checklist"]}
                 reviews = ReviewRepository(connection, self.workspace.workspace_id)
                 review_id = reviews.create_review(document_id=str(meta["id"]), revision_id=revision.id, reviewer="Planner Review", actor="coordinator:planner")
-                for item in REVIEW_CHECKLIST:
-                    reviews.set_checklist(review_id, item, False, actor="coordinator:planner")
+                reviews.open_checklist(review_id, checked_by_dridh=CHECKED_BY_DRIDH, for_person=REVIEW_CHECKLIST)
                 created = reviews.get_review(review_id)
         payload["review"] = {"review_id": review_id, "revision_id": revision.id}
         self._save(payload)

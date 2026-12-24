@@ -229,3 +229,8 @@ test("a run driven in the background, from the panel or a chat form, is told whi
   const server = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8")
   assert.match(server, /env: \{ DRIDH_AGENT_SESSION: "1", \.\.\.serverOpencode\(\) \}/)  // the bridge, and the action runner it starts
 })
+
+test("a form Dridh posts shows in an open terminal: its event names no location, so the terminal is asked to read the forms", () => {
+  assert.match(source, /ctx\.data\.session\.form\.sync\(sessionID\)[\s\S]{0,200}ctx\.data\.on\("form\.created"[\s\S]{0,200}showForms\(event\.data\.form\.sessionID\)/)
+  assert.match(source, /lastKey \+ FORM_QUIET_MS - Date\.now\(\)/)  // never in the middle of typing: Enter would answer it
+})

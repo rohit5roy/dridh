@@ -63,13 +63,40 @@ def _run_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
     if not feature or feature.get("stage") != "EXECUTION":
         return []
     if action.get("kind") == "execute":  # the plan is approved and no run is active
+        from dridh.executor.controller import ExecutionController
+
+        controller = ExecutionController(info)
+        missing = controller.first_commit_missing()
+        first, label = "", "Start the run"
+        if missing:  # every story is built on a commit: said here, not found out when each of them fails
+            plan = controller.first_commit_plan()
+            label = "Make the first commit and start"
+            first = (f"This project has no Git commit yet, and the stories are built on one. Dridh commits the approved documents ({len(plan['files'])} "
+                     f"file{'' if len(plan['files']) == 1 else 's'}) as your first commit, under your name.")
+            if plan["left_out"]:
+                first += (f" Your other files are not committed, so the agents will not see them: {', '.join(plan['left_out'][:5])}"
+                          + (f" and {len(plan['left_out']) - 5} more" if len(plan["left_out"]) > 5 else "") + ". Commit them first if they belong to this.")
         return [Decision("execute.run", feature["slug"], f"Start the run for {feature['name']}",
-                         detail=f"**Start the execution run**\n\nFeature: {feature['name']}\n\nExecutor agents edit only story worktrees; "
-                                "nothing is pushed. The run stops at each checkpoint lot for your verdict.",
-                         answers=(Answer("start", "Start the run"), Answer("not-now", "Not now")),
-                         extra={"argv": {"start": ["execute", "start", feature["slug"], "--confirmed-by", "{reviewer}"]},
+                         detail="\n\n".join(part for part in (first, f"Feature: {feature['name']}", "Executor agents edit only story worktrees; "
+                                             "nothing is pushed. The run stops at each checkpoint lot for your verdict.") if part),
+                         answers=(Answer("start", label), Answer("not-now", "Not now")),
+                         extra={"argv": {"start": ["execute", "start", feature["slug"], "--confirmed-by", "{reviewer}", *(["--first-commit"] if missing else [])]},
                                 "long": ["start"]})]
+    if action.get("kind") == "combine":
+        return [_combine_decision(info, feature, str(action["run_id"]))]
     return []
+
+
+def _combine_decision(info: Any, feature: dict[str, Any], run_id: str) -> Decision:
+    """The stories are built; together they were not tested, or do not work together yet."""
+    from dridh.executor.combine import COMBINED, latest
+
+    record = latest(info, COMBINED, run_id)
+    said = (f"{record.get('problem') or 'The tests of the whole program fail.'}\n\nTrying again lets an agent repair it once more. What there is so far is on "
+            f"the branch {record['branch']}." if record else "Each story passed its own tests. Now they are put together on one branch, and every test runs there.")
+    return Decision("execute.combine", run_id, f"{feature['name']}: " + ("the stories do not work together yet" if record else "put the stories together"),
+                    detail=said, answers=(Answer("combine", "Try again" if record else "Put them together and test"), Answer("not-now", "Not now")),
+                    extra={"argv": {"combine": ["execute", "combine", run_id]}, "long": ["combine"]})
 
 
 def _run_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
@@ -97,21 +124,24 @@ def _lot_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
     run = next((item for item in _runs(state) if item.get("id") == run_id), {})
     lot = next((item for item in run.get("lots") or [] if item.get("ordinal") == ordinal), {})
     evidence = _lot_evidence(info, run_id, ordinal)
-    detail = (f"**Lot {ordinal} ({str(lot.get('kind') or '').lower()})**\n\nStories: {', '.join(lot.get('story_ids') or [])}\n\n"
-              + (evidence or "The tests and gates of each story are in the Dridh panel.")
-              + "\n\nThe verdict applies to the whole lot. Approving releases its stories; the run then continues.")
-    return [Decision("execute.lot", f"{run_id}#{ordinal}", f"Lot {ordinal} is waiting for your verdict", detail=detail,
-                     answers=(Answer("approved", "Approve the lot"), Answer("rework", "Send it back for rework")),
+    failed = lot.get("kind") == "STARVATION"  # stories that could not be built: there is nothing to approve
+    detail = ((evidence or f"Stories: {', '.join(lot.get('story_ids') or [])}. Their tests and gates are in the Dridh panel.")
+              + ("\n\nNothing else can start without them. Your note goes to the agent, and the run continues." if failed
+                 else "\n\nThe verdict applies to the whole lot; the run then continues."))
+    rework = Answer("rework", "Try them again, with a note" if failed else "Send it back for rework")
+    return [Decision("execute.lot", f"{run_id}#{ordinal}", f"Lot {ordinal}: {len(lot.get('story_ids') or [])} could not be built" if failed
+                     else f"Lot {ordinal} is waiting for your verdict", detail=detail,
+                     answers=(rework, Answer("not-now", "Not now")) if failed else (Answer("approved", "Approve the lot"), rework),
                      extra={"argv": {"approved": ["execute", "review", run_id, str(ordinal), "--verdict", "approved", "--reviewer", "{reviewer}"],
                                      "rework": ["execute", "review", run_id, str(ordinal), "--verdict", "rework", "--reviewer", "{reviewer}",
                                                 "--notes", "{reason}"]},
-                            "then": {"approved": ["execute", "resume", run_id]},
+                            "then": {"approved": ["execute", "resume", run_id], "rework": ["execute", "resume", run_id]},
                             "inputs": {"rework": _reason("What must change? (needed for rework)")},
-                            "long": ["approved"]})]
+                            "long": ["approved", "rework"]})]
 
 
 def _lot_evidence(info: Any, run_id: str, ordinal: int) -> str:
-    """Each story's tests and gates, in one line each, from Dridh's records."""
+    """Each story: what it is, what its tests said, or why it failed. From Dridh's records."""
     try:
         from dridh.ui.state import lot_view
 
@@ -120,25 +150,37 @@ def _lot_evidence(info: Any, run_id: str, ordinal: int) -> str:
         return ""
     lines = []
     for story in view.get("stories") or []:
-        gates = story.get("gates") or {}
-        passed = sum(1 for gate in gates.values() if (gate or {}).get("status") == "PASS") if isinstance(gates, dict) else 0
-        total = len(gates) if isinstance(gates, dict) else 0
-        lines.append(f"- {story.get('story_id')}: {str(story.get('status') or '').lower()}" + (f", gates {passed} of {total} passed" if total else ""))
-    return "Evidence:\n\n" + "\n".join(lines) if lines else ""
+        name = f"{story.get('story_id')}" + (f" {story['title']}" if story.get("title") else "")
+        if story.get("findings"):
+            tries = story.get("attempts") or 1
+            lines.append(f"- {name}: failed after {tries} {'try' if tries == 1 else 'tries'}. {' '.join(' '.join(str(item) for item in story['findings'][:3]).split())[:300]}")
+            continue
+        said = story.get("said") or str(story.get("status") or "").lower()
+        warned = len(story.get("warnings") or [])
+        lines.append(f"- {name}: {said}, {len(story.get('changed_files') or [])} files" + (f", {warned} to look at" if warned else ""))
+        lines += [f"  Look at: {' '.join(str(item).split())[:260]}" for item in (story.get("warnings") or [])[:3]]
+        if story.get("summary"):
+            lines.append(f"  {' '.join(str(story['summary']).split())[:200]}")
+    return "\n".join(lines)
 
 
 def _discard_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
     run = next((item for item in reversed(_runs(state)) if item.get("status") in ("PAUSED", "STOPPED")), None)
     if run is None:
         return []
-    stories = sorted({story for lot in run.get("lots") or [] for story in lot.get("story_ids") or []})
+    from dridh.state.store import StateStore
+
+    with StateStore(info.state_db, info.workspace_id) as store:  # a finished story cannot be discarded, so it is not offered
+        open_ones = {row[0] for row in store.read().execute("SELECT story_id FROM story WHERE workspace_id=? AND status NOT IN ('COMPLETED','IN_PROGRESS')",
+                                                            (info.workspace_id,))}
+    stories = sorted({story for lot in run.get("lots") or [] for story in lot.get("story_ids") or []} & open_ones)
     if not stories:
         return []
     return [Decision("execute.discard", run["id"], f"Discard a story's work in run {run['id'][:8]}",
                      detail="**Discard a story's worktree and branch** so it can start again. Its attempts stay on record.",
                      answers=(Answer("discard", "Choose the story to discard"), Answer("not-now", "Not now")),
                      extra={"argv": {"discard": ["execute", "discard", run["id"], "{story}", "--reviewer", "{reviewer}"]},
-                            "inputs": {"discard": [_input("story", "multiselect", "Which story?", minItems=1, maxItems=1,
+                            "inputs": {"discard": [_input("story", "string", "Which story?",
                                                           options=[{"value": story, "label": story} for story in stories])]}})]
 
 
@@ -164,14 +206,33 @@ def _delivery_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
     return found
 
 
-def _complete_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
+def _delivery_review(info: Any, state: dict[str, Any]) -> list[Decision]:
+    """What is left in delivery review, in order: the program in the person's folder first, then completing the feature. The first
+    one waits; completing without taking the program is in /dridh-actions."""
     feature = _feature(state)
     if not feature or feature.get("stage") != "DELIVERY_REVIEW":
         return []
-    return [Decision("feature.complete", feature["slug"], f"Complete {feature['name']}",
-                     detail=f"**Complete the feature**\n\n{feature['name']} is in delivery review. Completing it is recorded under your name.",
-                     answers=(Answer("complete", "Complete the feature"), Answer("not-now", "Not now")),
-                     extra={"argv": {"complete": ["feature", "complete", feature["slug"], "--reviewer", "{reviewer}"]}})]
+    from dridh.executor.combine import view
+
+    program = view(info, feature["id"])
+    record = (program or {}).get("record") or {}
+    tests = "; ".join(str((item.get("tests") or {}).get("said") or "") for item in record.get("repositories") or [] if item.get("tests"))
+    where = ""
+    found: list[Decision] = []
+    if program and program["handed_over"]:
+        where = "The program is in your folder, on the branch " + ", ".join(sorted({item["branch"] for item in program["handed_over"]["repositories"]})) + "."
+    elif program and program["passed"]:
+        where = f"The program is on the branch {record['branch']}. It is not in your folder yet."
+        found.append(Decision("feature.handover", feature["slug"], f"Put {feature['name']} in your folder",
+                              detail=f"It is built, and all stories work together ({tests or 'every test passes'}).\n\nThis merges them into the branch you have checked out. Your own "
+                                     "uncommitted changes are never overwritten, and nothing is pushed.",
+                              answers=(Answer("put", "Put the program in my folder"), Answer("not-now", "Not now")),
+                              extra={"argv": {"put": ["execute", "hand-over", program["run_id"], "--reviewer", "{reviewer}"]}}))
+    found.append(Decision("feature.complete", feature["slug"], f"Complete {feature['name']}",
+                          detail="\n\n".join(part for part in (where, f"Completing {feature['name']} is recorded under your name.") if part),
+                          answers=(Answer("complete", "Complete the feature"), Answer("not-now", "Not now")),
+                          extra={"argv": {"complete": ["feature", "complete", feature["slug"], "--reviewer", "{reviewer}"]}}))
+    return found
 
 
 # --------------------------------------------------------------------------------------------- research and reviews
@@ -228,7 +289,7 @@ def _owner_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
                      extra={"argv": {"record": ["research", "owner", "{domain}", "{owner}", "--basis", "{basis}", "--detail", "{detail?}"]},
                             "inputs": {"record": [_input("domain", "string", "The domain, e.g. vendor.example"),
                                                   _input("owner", "string", "The organisation that owns it"),
-                                                  _input("basis", "multiselect", "How do you know?", minItems=1, maxItems=1,
+                                                  _input("basis", "string", "How do you know?",
                                                          options=[{"value": "person", "label": "I confirm it myself"},
                                                                   {"value": "legal_notice", "label": "Its legal notice says so"}]),
                                                   {**_input("detail", "string", "Where it says so, e.g. the legal notice's address (optional)"),
@@ -250,8 +311,8 @@ def _accept_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
                 body = dossiers.dossier_json(store.read(), session["session_id"], int(dossier["revision"]))
         except Exception:  # noqa: BLE001
             continue
-        options = [{"value": str(item.get("id")), "label": f"{item.get('id')}: {str(item.get('claim') or '')[:70]}"}
-                   for item in body.get("findings") or [] if item.get("id")]
+        options = [{"value": str(item["finding_id"]), "label": f"{item['finding_id']}: {str(item.get('claim') or '')[:70]}"}
+                   for item in body.get("findings") or [] if item.get("finding_id") and not item.get("withdrawn")]
         if not options:
             continue
         sid = session["session_id"]
@@ -340,10 +401,10 @@ def _setting_field(key: str, now: Any, spec: dict[str, Any]) -> list[dict[str, A
     said = f"{explained.name}: {explained.purpose} Now: {shown_value(now)}."
     kinds = {item.get("type") for item in spec.get("anyOf", [])} | {spec.get("type")}
     if "boolean" in kinds:
-        field = _input("value", "multiselect", explained.name, minItems=1, maxItems=1,
+        field = _input("value", "string", explained.name,
                        options=[{"value": "true", "label": "On"}, {"value": "false", "label": "Off"}])
     elif spec.get("enum"):
-        field = _input("value", "multiselect", explained.name, minItems=1, maxItems=1,
+        field = _input("value", "string", explained.name,
                        options=[{"value": str(choice), "label": str(choice)} for choice in spec["enum"]])
     elif kinds & {"integer", "number"} and "array" not in kinds:
         bounds = {name: spec[name] for name in ("minimum", "maximum") if name in spec}
@@ -365,7 +426,7 @@ def _setting_field(key: str, now: Any, spec: dict[str, Any]) -> list[dict[str, A
         if "null" in kinds:
             said += " Type null to clear it."
     field["description"] = said
-    scope = _input("scope", "multiselect", "For which projects?", minItems=1, maxItems=1,
+    scope = _input("scope", "string", "For which projects?",
                    options=[{"value": "project", "label": "This project only"}, {"value": "user", "label": "All my projects"}])
     return [field, scope]
 
@@ -400,13 +461,13 @@ def _jev_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
     presets = [{"value": item["id"], "label": item.get("label") or item["id"]} for item in providers.preset_list()]
     answers, argv, inputs = [Answer("add", "Add or replace an evaluator")], {}, {}
     argv["add"] = ["jev", "add", "--preset", "{preset}", "--model", "{model}", "--base-url", "{base_url?}", "--kind", "{kind}"]
-    inputs["add"] = [_input("preset", "multiselect", "Where does its advice come from?", minItems=1, maxItems=1, options=presets),
+    inputs["add"] = [_input("preset", "string", "Where does its advice come from?", options=presets),
                      _input("model", "string", "The model's name",
                             description="As the service lists it, for example jev-1.13-free for OpenCode's free model."),
                      {**_input("base_url", "string", "The service's web address (optional)",
                                description="Needed for a custom service, for example http://localhost:4000 for a LiteLLM proxy. "
                                            "Leave it empty for the others."), "required": False},
-                     _input("kind", "multiselect", "What kind of model is it?", minItems=1, maxItems=1,
+                     _input("kind", "string", "What kind of model is it?",
                             description="A decision model gives typed answers with how sure it is; a chat model's answers are "
                                         "advice only. Not sure: let Dridh test it.", options=[
                          {"value": "auto", "label": "Test which it is"}, {"value": "decision", "label": "Decision model (typed answers)"},
@@ -414,12 +475,12 @@ def _jev_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
     if len(named) > 1:
         answers.append(Answer("use", "Use another evaluator first"))
         argv["use"] = ["jev", "use", "{provider}"]
-        inputs["use"] = [_input("provider", "multiselect", "Which evaluator should Jev use?", minItems=1, maxItems=1,
+        inputs["use"] = [_input("provider", "string", "Which evaluator should Jev use?",
                                 options=[{"value": name, "label": name} for name in named])]
     if named:
         answers.append(Answer("remove", "Remove an evaluator"))
         argv["remove"] = ["jev", "remove", "{provider}"]
-        inputs["remove"] = [_input("provider", "multiselect", "Which evaluator should be removed?", minItems=1, maxItems=1,
+        inputs["remove"] = [_input("provider", "string", "Which evaluator should be removed?",
                                    options=[{"value": name, "label": name} for name in named])]
     active = f"Now: {now.get('active')} ({now.get('model')})." if now.get("active") else "No evaluator is set up yet."
     return [Decision("jev.setup", "jev", "The evaluator (Jev)",
@@ -429,6 +490,11 @@ def _jev_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
 
 
 # --------------------------------------------------------------------------------------------- deviations, automation, exceptions
+
+def _cut(text: str, limit: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+
 
 def _ledger_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
     action = state.get("human_action") or {}
@@ -448,13 +514,14 @@ def _ledger_waiting(info: Any, state: dict[str, Any]) -> list[Decision]:
         cells = rows.get(ledger_id) or []
         # each line item under the name a person reads it by (the ledger's own columns, said plainly)
         named = ("Use case flow", "What happened", "Story", "What was approved", "What was built instead", "Why")
-        what = "\n".join(f"- **{label}:** {cell[:240]}" for label, cell in zip(named, cells[1:7], strict=False) if cell and cell not in ("-", "—"))
+        columns = list(zip(named, cells[1:7], strict=False))
+        what = "\n".join(f"- **{label}:** {_cut(cell, 130 if label == 'What was approved' else 300)}" for label, cell in [*columns[3:5], *columns[:3], *columns[5:]] if cell and cell not in ("-", "—"))
         found.append(Decision("ledger.decision", ledger_id, f"Deviation {ledger_id}",
-                              detail=f"**Deviation {ledger_id}**: built differently from the approved use cases, or not built.\n\n"
-                                     f"{what or 'From the approved use cases.'}\n\nApproving accepts it for this feature (with your name in "
+                              detail=f"{what or 'From the approved use cases.'}\n\nApproving accepts it for this feature (with your name in "
                                      "the ledger); rejecting sends it back to be built.",
                               answers=(Answer("approve", "Approve it"), Answer("reject", "Reject it"), Answer(NOT_NOW, "Not now")),
-                              extra={"argv": {"approve": ["ledger", "approve", ledger_id, "--reviewer", "{reviewer}"],
+                              extra={"then": {"approve": ["feature", "sync", str((_feature(state) or {}).get("slug"))]} if _feature(state) else {},
+                                     "argv": {"approve": ["ledger", "approve", ledger_id, "--reviewer", "{reviewer}"],
                                               "reject": ["ledger", "reject", ledger_id, "--reviewer", "{reviewer}", "--reason", "{reason}"]},
                                      "inputs": {"reject": _reason("Why is it rejected?")}}))
     return found
@@ -552,10 +619,10 @@ def _quality_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
                      extra={"argv": {"accept": ["quality", "accept", "{finding}", "--reviewer", "{reviewer}", "--reason", "{reason}",
                                                 "--scope", "{scope}", "--expires", "{expires}"]},
                             "inputs": {"accept": [
-                                _input("finding", "multiselect", "Which finding?", minItems=1, maxItems=1,
+                                _input("finding", "string", "Which finding?",
                                        options=[{"value": key, "label": label} for key, label in list(findings.items())[:40]]),
                                 *_reason("Why is it accepted?"),
-                                _input("scope", "multiselect", "What does it cover?", minItems=1, maxItems=1,
+                                _input("scope", "string", "What does it cover?",
                                        options=[{"value": "feature", "label": "Any story of the feature"}, {"value": "story", "label": "This story only"}]),
                                 _input("expires", "string", f"Until when? (YYYY-MM-DD, for example {soon})")]}})]
 
@@ -587,7 +654,7 @@ SPECS: tuple[Spec, ...] = (
     Spec("execute.lot", waiting=_lot_waiting),
     Spec("execute.discard", offers=_discard_offers),
     Spec("deliver", offers=_delivery_offers),
-    Spec("feature.complete", waiting=_complete_waiting),
+    Spec("feature.complete", waiting=lambda info, state: _delivery_review(info, state)[:1], offers=lambda info, state: _delivery_review(info, state)[1:]),
     Spec("research.control", offers=_research_offers),
     Spec("research.prune", offers=_prune_offers),
     Spec("research.owner", offers=_owner_offers),
@@ -610,7 +677,7 @@ NOT_NOW = "not-now"
 
 def kinds() -> set[str]:
     """Every decision kind an action can have (deliver.run and deliver.merge share one spec)."""
-    return {"execute.run", "execute.control", "execute.lot", "execute.discard", "deliver.run", "deliver.merge", "feature.complete",
+    return {"execute.run", "execute.combine", "execute.control", "execute.lot", "execute.discard", "feature.handover", "deliver.run", "deliver.merge", "feature.complete",
             "research.control", "research.prune", "research.owner", "research.accept", "document.open_review",
             "search.setup", "update.run", "settings.edit", "jev.setup", "ledger.decision", "automation.signoff",
             "automation.dependency", "automation.control", "quality.exception", "repo.change"}

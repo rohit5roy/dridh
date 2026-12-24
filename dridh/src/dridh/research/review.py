@@ -294,10 +294,17 @@ def _question(key: str, spec: dict[str, Any]):
 # ---------------------------------------------------------------------------------------------------- reading answers
 
 
+NOT_SURE_BELOW = 0.5  # an answer the evaluator itself gives less than an even chance is no answer
+
+
 def _item(key: str, target: str, spec: dict[str, Any], answer: dict[str, Any], provider: str, model: str) -> dict[str, Any]:
     choice = str(answer.get("choice"))
     _, severity, concern, suggestion = spec["choices"][choice]
     confidence = answer.get("confidence")
+    if isinstance(confidence, int | float) and confidence < NOT_SURE_BELOW:  # neither "fine" nor a finding: the person looks
+        choice, severity = "not_sure", "suggestion"
+        concern = f"Jev is not sure: {spec['text'].split('? ')[0].rstrip('?')}?"
+        suggestion = "Check this one yourself."
     return {"key": key, "target": target, "dimension": spec["dimension"], "outcome": choice, "severity": severity,
             "confidence": round(float(confidence), 2) if isinstance(confidence, int | float) else None,
             "explanation": concern, "suggestion": suggestion, "provider": provider, "model": model}
@@ -524,7 +531,9 @@ def respond(connection: sqlite3.Connection, session_id: str, responses: list[dic
     now = utc_now()
     recorded_in: list[int] = []
     for entry in responses:
-        key, answer, note = str(entry.get("key", "")).strip(), str(entry.get("response", "")).upper(), str(entry.get("note", "")).strip()
+        # "key" is the field the schema and the Researcher use; "concern" is the older name, still read
+        key = str(entry.get("key") or entry.get("concern") or "").strip()
+        answer, note = str(entry.get("response", "")).upper(), str(entry.get("note", "")).strip()
         # the newest review that raised this concern: the Researcher may be answering the review of an earlier revision, after
         # a newer revision was reviewed (its review may raise nothing)
         owner = next((row for row in reviews if key in concerns[row["id"]]), None)

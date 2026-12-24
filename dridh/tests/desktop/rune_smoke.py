@@ -179,7 +179,7 @@ def main() -> int:
         return seen
 
     try:
-        # A feature whose technical design waits for review, 8 of its 10 checklist items ticked (the same fixture as the Electron
+        # A feature whose technical design waits for review, one of its three questions ticked (the same fixture as the Electron
         # journey): the fixture creates the Git repository and the workspace.
         python = str(dridh.with_name("python"))
         seed = run([python, str(repo / "tests" / "e2e" / "multi_repo_fixture.py"), "prepare", str(project), "--design-review"], env=env, timeout=300)
@@ -346,7 +346,7 @@ def main() -> int:
             if not item["checked"]:
                 run([str(dridh), "reviews", "checklist", review["id"], item["item"], "--checked", "--json", "--project", str(project)], env=env)
         ticked = design()["review"]
-        step("09-checklist-complete", ticked["ticked"] == ticked["total"] == 10, f"{ticked['ticked']} of {ticked['total']} ticked")
+        step("09-checklist-complete", ticked["ticked"] == ticked["total"] == 3, f"{ticked['ticked']} of {ticked['total']} ticked")
 
         # The panel's Approve: no dialog and no typed answer. The approval waits in the chat (a form, one click), so the panel
         # says so and records nothing itself.

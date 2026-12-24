@@ -1761,7 +1761,8 @@ export const RESEARCH_INPUT_SCHEMA = {
             "responses": {
               "items": {
                 "properties": {
-                  "concern": {
+                  "key": {
+                    "description": "The concern's key, exactly as the review lists it (F-001.support).",
                     "type": "string"
                   },
                   "note": {
@@ -1776,7 +1777,7 @@ export const RESEARCH_INPUT_SCHEMA = {
                   }
                 },
                 "required": [
-                  "concern",
+                  "key",
                   "response",
                   "note"
                 ],
@@ -1786,7 +1787,10 @@ export const RESEARCH_INPUT_SCHEMA = {
               "type": "array"
             },
             "review_id": {
-              "type": "string"
+              "type": [
+                "integer",
+                "string"
+              ]
             },
             "session_id": {
               "description": "The research session, RS-NNN.",

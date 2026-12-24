@@ -13,6 +13,7 @@ import re
 import tempfile
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,10 +24,13 @@ from dridh.document_contracts.validator import JOURNEY_RELATIONS, STANDARDS_VERS
 from dridh.integrations.opencode import OpenCodeRunner
 from dridh.jev import JevClient
 from dridh.orchestration.repair import call_with_repair
+from dridh.orchestration.steps import StepStore
+from dridh.research.handoff import research_references
 from dridh.state.documents import DocumentRepository, content_hash
 from dridh.state.reviews import ReviewRepository
 from dridh.state.store import StateStore
 from dridh.state.usecases import UseCaseRepository, validated_model
+from dridh.ui.now import doing
 from dridh.workspace.documents_layout import UNASSIGNED, session_layout
 from dridh.workspace.layout import WorkspaceInfo
 
@@ -48,7 +52,12 @@ FLOW_TYPES = {
     "BOUNDARY": "boundary_flow",
     "BUSINESS_RULE": "business_rule",
 }
-CHECKLIST = (
+CHECKLIST = (  # what only a person can judge
+    "It covers what I want, and nothing I did not ask for.",
+    "The rules and limits are right, with their numbers.",
+    "What it leaves out is really not needed now.",
+)
+CHECKED_BY_DRIDH = (  # what the validators below establish before the use cases are shown at all
     "Problem statement and scope reflect the approved discovery answers",
     "Every actor is registered and has a valid ACT-NN identifier",
     "Every use case has a summary row and a matching UC-NN section",
@@ -68,6 +77,78 @@ class IdeatorError(DridhError):
 
     def __init__(self, message: str) -> None:
         super().__init__(ErrorCode.VALIDATION_FAILED, message)
+
+
+ANSWER_CHARS = 8000
+
+
+def added_answer(before: str, new: str, *, replace: bool, topic: str) -> str:
+    """An answer added to what was already said on the topic. Nothing is lost silently: what does not fit is refused."""
+    if replace or not before or not new:
+        return new or before
+    if new in before:
+        return before
+    if before in new:
+        return new
+    joined = f"{before}\n\nLater: {new}"
+    if len(joined) > ANSWER_CHARS:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"The answers on {topic} no longer fit ({len(joined)} of {ANSWER_CHARS} characters); nothing was changed.",
+                         recovery="Send one shorter answer that keeps everything already said on this topic, with replace: true.")
+    return joined
+
+
+@dataclass(frozen=True)
+class _Continued:
+    """The numbers a new version keeps from the current one, and what it no longer has."""
+
+    actors: dict[str, str]
+    use_cases: dict[int, str]  # position in the proposal -> UC-NN
+    flows: dict[tuple[int, int], str]  # (use case position, 1-based flow position) -> SF-NN.N ...
+    removed: list[str]
+
+
+def _continued(proposal: dict[str, Any], earlier: dict[str, Any]) -> _Continued:
+    """Match a new version with the current one: by the number the generator says it continues, else by the same words."""
+    def same(left: Any, right: Any) -> bool:
+        return " ".join(str(left).split()).casefold() == " ".join(str(right).split()).casefold()
+
+    actors = {item["name"].casefold(): item["id"] for item in earlier["actors"]}
+    before = {case["id"]: case for case in earlier["use_cases"]}
+    use_cases: dict[int, str] = {}
+    flows: dict[tuple[int, int], str] = {}
+    for by_id in (True, False):  # what is named first, so that equal words never take a number someone else named
+        for number, case in enumerate(proposal["use_cases"]):
+            if number in use_cases:
+                continue
+            free = [item for item in before.values() if item["id"] not in use_cases.values()]
+            found = next((item["id"] for item in free if (case.get("id") == item["id"] if by_id else same(case["title"], item["title"]))), None)
+            if found:
+                use_cases[number] = found
+    for number, uc_id in use_cases.items():
+        given = list(enumerate(proposal["use_cases"][number]["flows"], 1))
+        for by_id in (True, False):
+            for position, flow in given:
+                if (number, position) in flows:
+                    continue
+                free = [item for item in before[uc_id]["flows"] if item["type"] == flow["type"] and item["id"] not in flows.values()]
+                found = next((item["id"] for item in free if (flow.get("id") == item["id"] if by_id else
+                              same(flow["action"], item["action"]) and same(flow["result"], item["result"]))), None)
+                if found:
+                    flows[number, position] = found
+        last = 0  # success steps are numbered in journey order: from a step put in between, the following ones are new numbers
+        broken = False
+        for position, flow in given:
+            if flow["type"] != "SUCCESS":
+                continue
+            step = int(flows[number, position].rsplit(".", 1)[1]) if (number, position) in flows else 0
+            broken = broken or step <= last
+            if broken:
+                flows.pop((number, position), None)
+            last = max(last, step)
+    removed = [f"{case['id']} {case['title']}" for case in before.values() if case["id"] not in use_cases.values()]
+    for uc_id in use_cases.values():
+        removed += [f"{flow['id']} {flow['subject']}: {flow['action']}" for flow in before[uc_id]["flows"] if flow["id"] not in flows.values()]
+    return _Continued(actors, use_cases, flows, removed)
 
 
 def _now() -> str:
@@ -337,7 +418,9 @@ class IdeatorService:
         unresolved: bool = False,
         actor_refs: list[str] | None = None,
         flow_refs: list[str] | None = None,
+        replace: bool = False,
     ) -> dict[str, Any]:
+        """Record an answer. The same question answered again is added to; ``replace`` is for a person who says it was wrong."""
         if topic not in TOPICS:
             raise IdeatorError(f"topic must be one of: {', '.join(TOPICS)}")
         question, answer = question.strip(), answer.strip()
@@ -373,12 +456,29 @@ class IdeatorService:
                 "flow_refs": [],
             }
             payload["questions"].append(record)
-        record["answer"] = answer
+        if not isinstance(replace, bool):
+            raise IdeatorError("replace must be a boolean")
+        record["answer"] = added_answer(record["answer"], answer, replace=replace, topic=topic)
         record["answered_at"] = _now()
         record["unresolved"] = unresolved
         record["source"] = source.strip()[:80] or "user"
         record["actor_refs"] = _string_list(actor_refs, "actor_refs") if actor_refs is not None else []
         record["flow_refs"] = _string_list(flow_refs, "flow_refs") if flow_refs is not None else []
+        self._reopen(payload)
+        self._save(payload)
+        return self.status(session_id)
+
+    def request_changes(self, session_id: str, *, reviewer: str, reason: str) -> None:
+        """The person sent the use cases back: the same session is open again, and what they wrote goes into the next version."""
+        payload = self._load(session_id)
+        if payload["status"] != "IN_REVIEW":
+            return
+        payload.setdefault("changes_requested", []).append({"wanted": reason[:4000], "by": reviewer, "at": _now()})
+        self._reopen(payload)
+        self._save(payload)
+
+    @staticmethod
+    def _reopen(payload: dict[str, Any]) -> None:
         payload["status"] = "DISCOVERY"
         payload["proposal"] = None
         payload["discovery_summary"] = None
@@ -391,8 +491,6 @@ class IdeatorService:
         payload.pop("approved_at", None)
         payload.pop("approved_by", None)
         payload.pop("sqlite_projection", None)
-        self._save(payload)
-        return self.status(session_id)
 
     def _missing_topics(self, payload: dict[str, Any]) -> list[str]:
         covered = {item["topic"] for item in payload["questions"] if item.get("answered_at") and (item.get("answer") or item.get("unresolved"))}
@@ -421,6 +519,7 @@ class IdeatorService:
             "objective": payload["objective"],
             "questions_recorded": len(payload["questions"]),
             "topics_missing": self._missing_topics(payload),
+            "changes_requested": payload.get("changes_requested", []),
             "unresolved_questions": [item["question_id"] for item in payload["questions"] if item.get("unresolved")],
             "parity": parity,
             "document": payload.get("generated"),
@@ -442,25 +541,32 @@ class IdeatorService:
             executable=os.environ.get("DRIDH_OPENCODE_BIN", "opencode"),
             workspace_root=self.project_root,
             config_dir=config_dir,
-            timeout=float(os.environ.get("DRIDH_IDEATOR_WORKER_TIMEOUT", "600")),
+            timeout=float(os.environ.get("DRIDH_IDEATOR_WORKER_TIMEOUT", "900")),
             env=env,
         )
         return self.runner
 
     def _worker(
         self, agent: str, prompt: str, *, model: str | None = None,
-        validate: Callable[[dict[str, Any]], Any] | None = None,
+        validate: Callable[[dict[str, Any]], Any] | None = None, steps: StepStore | None = None,
     ) -> dict[str, Any]:
-        """Run a worker until its reply passes ``validate`` (at most three repairs, plan rule 9)."""
+        """Run a worker until its reply passes ``validate`` (at most three repairs, plan rule 9). With ``steps``, a step that an
+        earlier try finished is not done again."""
+        kept = steps.get(agent, prompt) if steps else None
+        if kept is not None:
+            return dict(kept)
 
         def run(call_prompt: str, **kwargs: Any) -> Any:
             return self._runner().run_sync(
                 agent=agent, prompt=call_prompt, model=model, title=f"Dridh Ideator: {agent}", **kwargs,
             )
 
-        outcome = call_with_repair(run, prompt, label=_WORKER_LABELS.get(agent, agent), validate=validate)
+        with doing(self.workspace, agent):
+            outcome = call_with_repair(run, prompt, label=_WORKER_LABELS.get(agent, agent), validate=validate)
         if outcome.attempts:
             self._repair_log.append({"agent": agent, "recorded_at": _now(), "attempts": [a.to_dict() for a in outcome.attempts]})
+        if steps:
+            steps.put(agent, prompt, outcome.value)
         return outcome.value
 
     @staticmethod
@@ -508,6 +614,9 @@ class IdeatorService:
                 details=tuple(missing),
                 recovery="Resume the session, answer the missing topics, then generate again.",
             )
+        steps = StepStore(self._session_dir(session_id))
+        earlier = self._earlier_version(self._use_cases_path(session_id))
+        changes = payload.get("changes_requested") or []
         if proposal is None:
             if not run_workers:
                 raise IdeatorError("A structured proposal is required when run_workers=False")
@@ -518,6 +627,7 @@ class IdeatorService:
                 + json.dumps(payload, ensure_ascii=False),
                 model=model,
                 validate=self._check_inquirer,
+                steps=steps,
             )
             payload["discovery_summary"] = inquirer
             proposal = self._worker(
@@ -536,10 +646,16 @@ class IdeatorService:
                 "happened), ALWAYS_AFTER (it always follows that flow) and BEFORE (it must be completed before that flow) "
                 "name from_use_case and from_flow of a different use case. condition says when the link applies. "
                 "Every use case needs at least one row and at least one row is STARTED_BY. "
-                "Do not invent requirements or links; record uncertainty as assumptions.\n"
-                "DISCOVERY:\n" + json.dumps(payload, ensure_ascii=False) + "\nANALYSIS:\n" + json.dumps(inquirer, ensure_ascii=False),
+                "Do not invent requirements or links; record uncertainty as assumptions. "
+                "In the discovery, a later part of an answer (after \"Later:\") corrects an earlier part.\n"
+                + ("CHANGES THE PERSON ASKED FOR (make every one of them; the newest wins): " + json.dumps([c["wanted"] for c in changes], ensure_ascii=False) + "\n" if changes else "")
+                + ("CURRENT VERSION: revise it, do not start over. Give every use case and flow that continues one of these its id in an \"id\" field, "
+                   "keep what the discovery and the changes do not touch word for word, and leave something out only when the person asked for that. "
+                   "What is new has no id.\n" + json.dumps(earlier, ensure_ascii=False) + "\n" if earlier else "")
+                + "DISCOVERY:\n" + json.dumps(payload, ensure_ascii=False) + "\nANALYSIS:\n" + json.dumps(inquirer, ensure_ascii=False),
                 model=model,
                 validate=self._validate_proposal,
+                steps=steps,
             )
         self._validate_proposal(proposal)
         rel = self._use_cases_path(session_id)
@@ -565,7 +681,8 @@ class IdeatorService:
                         recovery="Review the edit and record/import a new validated revision before regenerating.",
                     )
         self._refuse_other_sessions_document(session_id)  # checked again: workers may have run for minutes
-        document, allocated = self._render_document(proposal, questions=payload["questions"], source_document=rel)
+        document, allocated = self._render_document(proposal, questions=payload["questions"], source_document=rel, earlier=earlier,
+                                                    research=research_references(self.workspace, session_id))
         validation = validate_use_cases(document, file=Path(rel).name)
         if not validation.ok:
             raise DridhError(
@@ -581,8 +698,10 @@ class IdeatorService:
                 "dridh/workers/ideator-handoff",
                 "Review this generated Use Case document against the supplied checklist. Return JSON only with "
                 "keys summary (string) and concerns (array of strings). Do not approve the document. "
-                "Do not claim validation that you did not perform.\nCHECKLIST:\n"
-                + json.dumps(list(CHECKLIST))
+                "Do not claim validation that you did not perform. "
+                    "Dridh has already checked and passed the format, the identifiers, the references and the validator: raise nothing about them. A concern is "
+                    "something the person should know about what the document says.\nCHECKLIST:\n"
+                + json.dumps([*CHECKED_BY_DRIDH, *CHECKLIST])
                 + "\nDISCOVERY:\n"
                 + json.dumps(
                     {
@@ -613,6 +732,7 @@ class IdeatorService:
             "sha256": content_hash(document),
             "actor_ids": allocated["actor_ids"],
             "use_case_ids": allocated["use_case_ids"],
+            "removed": allocated["removed"],
             "revision_id": None,
             "review_id": None,
             "document_content": document,
@@ -649,8 +769,7 @@ class IdeatorService:
                         reviewer="Pending human reviewer",
                         actor="agent:dridh/coordinator",
                     )
-                    for item in CHECKLIST:
-                        reviews.set_checklist(review_id, item, False, actor="agent:dridh/coordinator")
+                    reviews.open_checklist(review_id, checked_by_dridh=CHECKED_BY_DRIDH, for_person=CHECKLIST)
                     connection.execute(
                         "UPDATE document SET lifecycle_state='READY_FOR_REVIEW', updated_at=? WHERE id=?",
                         (_now(), str(metadata["id"])),
@@ -676,7 +795,7 @@ class IdeatorService:
             f"- **Review ID:** {review_id}",
             "",
         ]
-        checklist_lines.extend(f"- [ ] {item}" for item in CHECKLIST)
+        checklist_lines.extend([*(f"- [ ] {item}" for item in CHECKLIST), "", "## Checked by Dridh", "", *(f"- [x] {item}" for item in CHECKED_BY_DRIDH)])
         concerns = handoff.get("concerns", [])
         if concerns:
             checklist_lines.extend(["", "## Handoff concerns", ""])
@@ -685,6 +804,7 @@ class IdeatorService:
         _atomic_write(checklist_path, "\n".join(checklist_lines))
         payload["handoff"]["checklist_path"] = str(checklist_path.relative_to(self.project_root))
         self._save(payload)
+        steps.clear()
         return {
             "ok": True,
             "session_id": session_id,
@@ -759,9 +879,25 @@ class IdeatorService:
                     raise IdeatorError(f"flow in {case['title']!r} has an invalid priority")
         _validate_journey(proposal["journey"], cases, names)
 
+    def _earlier_version(self, rel: str) -> dict[str, Any] | None:
+        """What the current version of these use cases contains, by its numbers; ``None`` for a first version."""
+        path = self.project_root / rel
+        if not path.is_file():
+            return None
+        try:
+            model = validated_model(path.read_text(encoding="utf-8"), path.name)
+        except DridhError:
+            return None  # an older standard, or edited: its numbers stay reserved, nothing is matched
+        return {"actors": [{"id": item.actor_id, "name": item.actor_name} for item in model.actors],
+                "use_cases": [{"id": case.use_case_id, "title": case.title, "flows": [
+                    {"id": flow.flow_id, "type": flow.flow_type, "subject": flow.subject, "action": flow.action_text, "result": flow.result_text}
+                    for flow in model.flows if flow.parent_use_case_id == case.use_case_id]} for case in model.use_cases]}
+
     def _render_document(self, proposal: dict[str, Any], *, questions: list[dict[str, Any]] | None = None,
-                         source_document: str = "001-USE-CASES.md") -> tuple[str, dict[str, Any]]:
+                         source_document: str = "001-USE-CASES.md", earlier: dict[str, Any] | None = None,
+                         research: list[str] | None = None) -> tuple[str, dict[str, Any]]:
         self._validate_proposal(proposal)
+        kept = _continued(proposal, earlier) if earlier else _Continued({}, {}, {}, [])
         with StateStore(self.workspace.state_db, self.workspace.workspace_id) as store:
             with store.transaction() as connection:
                 allocator = CoordinatorIdAllocator(connection)
@@ -774,11 +910,11 @@ class IdeatorService:
                     )
                 actor_ids: dict[str, str] = {}
                 for actor in proposal["actors"]:
-                    actor_ids[actor["name"].casefold()] = allocator.allocate("actor", source_document=source_document)
+                    actor_ids[actor["name"].casefold()] = kept.actors.get(actor["name"].casefold()) or allocator.allocate("actor", source_document=source_document)
                 use_case_ids: list[str] = []
                 cases: list[dict[str, Any]] = []
-                for case in proposal["use_cases"]:
-                    uc_id = allocator.allocate("use_case", source_document=source_document)
+                for number, case in enumerate(proposal["use_cases"]):
+                    uc_id = kept.use_cases.get(number) or allocator.allocate("use_case", source_document=source_document)
                     use_case_ids.append(uc_id)
                     success_ids: list[str] = []
                     flows_out: list[dict[str, str]] = []
@@ -787,7 +923,7 @@ class IdeatorService:
                     for flow_type in ordered_types:
                         for position, flow in ((n, item) for n, item in enumerate(case["flows"], 1) if item["type"] == flow_type):
                             family = FLOW_TYPES[flow_type]
-                            flow_id = allocator.allocate(family, parent=uc_id, source_document=source_document)
+                            flow_id = kept.flows.get((number, position)) or allocator.allocate(family, parent=uc_id, source_document=source_document)
                             by_position[position] = flow_id
                             if flow_type == "SUCCESS":
                                 success_ids.append(flow_id)
@@ -875,6 +1011,8 @@ class IdeatorService:
             sections.append(f"- **Out of scope:** {_cell(item)}")
         if not proposal["assumptions"] and not proposal["constraints"] and not proposal["out_of_scope"]:
             sections.append("- N/A")
+        if research:
+            sections += ["", "Research behind these use cases (accepted findings only):", "", *research]
         if isinstance(proposal.get("phase2_boundary"), list) and proposal["phase2_boundary"]:
             sections += ["", "## Phase 2 Boundary (Where Applicable)", "", "| Boundary | Description | Status |", "|---|---|---|"]
             for item in proposal["phase2_boundary"]:
@@ -896,6 +1034,7 @@ class IdeatorService:
         return "\n".join(sections) + "\n", {
             "actor_ids": actor_ids,
             "use_case_ids": use_case_ids,
+            "removed": kept.removed,
         }
 
     def _render_notes(self, payload: dict[str, Any]) -> str:

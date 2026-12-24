@@ -2,8 +2,11 @@
 // in the panels and the CLI). Pure rules only, so they are tested without the host:
 //
 // * one form per decision, not per poll: its identity is the object, the revision and the hash;
-// * the choice is a multiselect capped at one, plus the form's own Submit: one click on an answer, one on Submit,
-//   no typing (there is no single-choice field type);
+// * the choice is a string field with options, OpenCode's own single choice (its question tool uses the same): alone in a
+//   form, choosing it with Enter or a click answers the form. A multiselect capped at one only toggles, and leaves the
+//   person looking for a Submit tab; it is kept for questions that really take several answers;
+// * a form does not scroll in the terminal: what does not fit pushes the choices off the screen. So text is kept to
+//   what the choices leave of FORM_ROWS, and the rest is read page by page;
 // * the revision and hash ride in the form's metadata, so an outdated reply can be refused;
 // * the Coordinator is woken only when the answer moves work on, with the same object ID.
 
@@ -28,11 +31,12 @@ export interface PendingDecision {
   readonly limit?: { readonly name?: string; readonly label?: string; readonly current: number; readonly suggested: number; readonly decimal?: boolean }  // research.budget: which limit, where it is, and a next one
   readonly inputs?: Record<string, readonly Record<string, unknown>[]>  // an action: what each answer still asks, in a follow-up form
   readonly offer?: boolean       // an action the person may choose at any time (/dridh-actions), not one that waits
+  readonly about?: string        // what it is about in the person's words ("the use cases of Orders"): a session's id says nothing
   readonly long?: readonly string[]  // an action's answers that run for minutes: a progress card, then the result
 }
 
 /** Answers that show something and decide nothing: the plugin answers them with a card, then posts the decision again. */
-export const SHOW_ANSWERS: readonly string[] = ["show-plan", "next-section", "show-sources", "write-report"]
+export const SHOW_ANSWERS: readonly string[] = ["show-plan", "next-section", "show-sources", "write-report", "show-all"]
 
 /** The answers that need a reason: Python refuses an empty one for these, and the form shows the field only for them. */
 export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes"]
@@ -40,6 +44,137 @@ export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes"]
 /** The answer that is no decision: the person gives another name, and Dridh posts the same decision again with it. */
 export const CHANGE_NAME = "change-name"
 export const TICK = "tick-checklist"
+
+/** The rows a form has for its text and its choices together, in a terminal of 80 by 24 (the rest is its title, blank lines
+ *  and the tab line). Neither the text nor the choices scroll there, and a choice that is not seen can still be chosen by its
+ *  number, so none may be pushed off: the text gets what the choices leave, and a long list of choices is shown in parts. */
+export const FORM_ROWS = 16
+export const PAGE_LINES = 12
+/** The rows of choices shown at once: a decision's (its text needs room too), and a list's own (a menu, a checklist). */
+export const CHOICE_ROWS = 9
+export const LIST_ROWS = 13
+const LINE_CHARS = 68
+
+/** The rows a text takes when it is wrapped. */
+export function rowsOf(text: string): number {
+  return text.split("\n").reduce((rows, line) => rows + Math.max(1, Math.ceil(line.trimEnd().length / LINE_CHARS)), 0)
+}
+
+/** A text as pages that each fit above the choices. It breaks between lines, and inside one only when that line alone is
+ *  more than a page. Nothing is left out. */
+export function pagesOf(text: string, rows = PAGE_LINES): string[] {
+  const pages: string[] = []
+  let page: string[] = []
+  const close = (): void => {
+    const body = page.join("\n").replace(/^\n+|\s+$/g, "")
+    if (body) pages.push(body)
+    page = []
+  }
+  const pieces = text.split("\n").flatMap((line) => {
+    if (rowsOf(line) <= rows) return [line]
+    const parts = [""]
+    for (const word of line.split(" ")) {
+      const last = parts[parts.length - 1]
+      if (last && last.length + word.length + 1 > rows * LINE_CHARS * 0.9) parts.push(word)
+      else parts[parts.length - 1] = last ? `${last} ${word}` : word
+    }
+    return parts
+  })
+  for (const line of pieces) {
+    if (page.length && rowsOf([...page, line].join("\n")) > rows) close()
+    page.push(line)
+  }
+  close()
+  return pages.length ? pages : [""]
+}
+
+/** Text without bold marks: the terminal's form shows them as they are written. */
+export const plain = (text: string): string => text.replace(/\*\*(.+?)\*\*/g, "$1")
+
+/** One choice of several: choosing it is the answer. */
+export function choiceField(title: string, description: string | undefined, options: readonly { value: string; label: string }[]): Record<string, unknown> {
+  return { key: "answer", type: "string", title, ...(description ? { description } : {}), required: true, options: [...options] }
+}
+
+export interface Choice { readonly value: string; readonly label: string }
+/** Which part of a long list of choices is shown: an area ("Research" of "Research · Token limit"), and from which one. */
+export interface View { readonly area: string; readonly from: number }
+const viewValue = (view: View): string => `view:${view.from}:${view.area}`
+
+/** The part a choice asks for ("More choices", an area), or null when the choice is an answer. */
+export function viewOf(answer: string | null): View | null {
+  const found = /^view:(\d+):(.*)$/s.exec(answer ?? "")
+  return found ? { from: Number(found[1]), area: found[2] } : null
+}
+
+const choiceRows = (choices: readonly Choice[]): number => choices.reduce((rows, choice) => rows + rowsOf(choice.label), 0)
+const areaOf = (choice: Choice): string => choice.label.includes(" · ") ? choice.label.split(" · ")[0] : ""
+
+/** The choices that fit on the screen. A short list is shown as it is. A long one whose labels name their area ("Research ·
+ *  Token limit") is chosen by area first; any other is shown in parts, with "More choices" as the last one. */
+export function choicesFor(all: readonly Choice[], rows: number, view: View = { area: "", from: 0 }): Choice[] {
+  if (choiceRows(all) <= rows) return [...all]
+  let list = [...all]
+  const back: Choice[] = []
+  const areas = [...new Set(all.map(areaOf).filter(Boolean))]
+  if (view.area) {
+    list = all.filter((choice) => areaOf(choice) === view.area).map((choice) => ({ ...choice, label: choice.label.slice(view.area.length + 3) }))
+    back.push({ value: viewValue({ area: "", from: 0 }), label: "Back to the areas" })
+  } else if (areas.length > 1) {
+    list = [...areas.map((area) => ({ value: viewValue({ area, from: 0 }), label: `${area} (${all.filter((choice) => areaOf(choice) === area).length})` })),
+      ...all.filter((choice) => !areaOf(choice))]
+  }
+  if (choiceRows([...list, ...back]) <= rows) return [...list, ...back]
+  const shown: Choice[] = []
+  for (const choice of list.slice(view.from)) {
+    if (shown.length && choiceRows([...shown, choice, ...back]) > rows - 1) break
+    shown.push(choice)
+  }
+  const end = view.from + shown.length
+  const more = end < list.length ? { value: viewValue({ area: view.area, from: end }), label: `More choices (${view.from + 1} to ${end} of ${list.length} shown)` }
+    : { value: viewValue({ area: view.area, from: 0 }), label: "The first choices again" }
+  return [...shown, more, ...back]
+}
+
+/** A list to tick, as one field, or as several (each a tab or page of its own) when it is longer than the screen. The parts'
+ *  keys are the field's own and "-2", "-3"; `joined` puts their answers together again. */
+export function tickFields(field: Record<string, unknown>): Record<string, unknown>[] {
+  const options = (field.options ?? []) as Choice[]
+  if (field.type !== "multiselect" || choiceRows(options) <= LIST_ROWS) return [{ ...field }]
+  const parts: Choice[][] = [[]]
+  for (const option of options) {
+    const last = parts[parts.length - 1]
+    if (last.length && choiceRows([...last, option]) > LIST_ROWS) parts.push([option])
+    else last.push(option)
+  }
+  // no part can be required: a person may have ticked only on another one. Dridh refuses an empty answer.
+  return parts.map((part, index) => ({ key: index ? `${field.key}-${index + 1}` : field.key, type: "multiselect",
+    title: `${field.title} (${index + 1} of ${parts.length})`, options: part }))
+}
+
+/** The answers of a form whose list was split by `tickFields`, under the field's own key. */
+export function joined(answer: Record<string, unknown>): Record<string, unknown> {
+  const whole: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(answer)) {
+    const base = key.replace(/-\d+$/, "")
+    whole[Array.isArray(value) ? base : key] = Array.isArray(value) ? [...((whole[base] as unknown[] | undefined) ?? []), ...value] : value
+  }
+  return whole
+}
+
+/** The choices with one that commits to nothing first: Enter chooses the first, and an Enter meant for something else must
+ *  never approve, start or merge. First comes what only shows or ticks, else "Not now", else what still asks for something
+ *  (a reason). A decision with none of these keeps its order. */
+export function carefulFirst(decision: PendingDecision, choices: readonly Choice[]): Choice[] {
+  const harmless = [(value: string) => SHOW_ANSWERS.includes(value) || value === TICK || viewOf(value) !== null,
+    (value: string) => value === "not-now" || value === "no", (value: string) => followupFor(decision, value) !== null && value !== CHANGE_NAME]
+  if (!choices.length || harmless.some((test) => test(choices[0].value))) return [...choices]
+  for (const test of harmless) {
+    const found = choices.find((choice) => test(choice.value))
+    if (found) return [found, ...choices.filter((choice) => choice !== found)]
+  }
+  return [...choices]
+}
 
 /** Who is deciding, said where the person reads the question. */
 export function decidingAs(reviewer: string): string {
@@ -53,24 +188,24 @@ export function decidingAs(reviewer: string): string {
  *  - the name is known: the choice alone, with the question and "Deciding as <name>." as its text, and "Change my name" as
  *    one more choice. A decision is the choice and Send;
  *  - the name is not known: the choice and the name, on a page of its own, asked this once. */
-export function formFields(decision: PendingDecision, reviewer = "", note = ""): Record<string, unknown>[] {
-  const options = decision.answers.map((answer) => ({ value: answer.value, label: answer.label }))
+export function formFields(decision: PendingDecision, reviewer = "", note = "", view?: View): Record<string, unknown>[] {
+  let options = choicesFor(decision.answers.map((answer) => ({ value: answer.value, label: answer.label })), CHOICE_ROWS, view)
+  const taken = choiceRows(options) + (reviewer ? 3 : 0) + (note ? rowsOf(note) + 1 : 0)  // "Change my name", and who is deciding
+  const whole = plain(decision.detail ?? "")
+  let detail = whole ? pagesOf(whole, FORM_ROWS - taken) : []
+  if (detail.length > 1) {  // the "…" takes a row, and so does the choice that shows the rest
+    const offered = decision.answers.some((answer) => answer.value === "show-plan")
+    detail = pagesOf(whole, Math.max(3, FORM_ROWS - taken - (offered ? 1 : 2)))
+    if (!offered) options.push({ value: "show-all", label: "Show all of it" })
+  }
+  options = carefulFirst(decision, options)
   if (reviewer) options.push({ value: CHANGE_NAME, label: "Change my name" })
   const asked = /[.?!]$/.test(decision.question) ? decision.question : `${decision.question}.`
   // the app shows a field's description in place of its title: so it is the whole text, as paragraphs. A note (an answer that
   // was not recorded) comes first; then what is being decided; then who is deciding.
-  const text = [note, decision.detail ? decision.detail : asked, reviewer ? decidingAs(reviewer) : ""]
+  const text = [note, decision.detail ? detail[0] + (detail.length > 1 ? "\n\u2026" : "") : asked, reviewer ? decidingAs(reviewer) : ""]
     .filter(Boolean).join("\n\n")
-  const fields: Record<string, unknown>[] = [{
-    key: "answer",
-    type: "multiselect",
-    title: decision.question,
-    ...(reviewer || decision.detail || note ? { description: text } : {}),
-    required: true,
-    minItems: 1,
-    maxItems: 1,
-    options,
-  }]
+  const fields: Record<string, unknown>[] = [choiceField(decision.question, reviewer || decision.detail || note ? text : undefined, options)]
   if (!reviewer) fields.push({ key: "name", type: "string", title: "Your name (asked once, then remembered)", placeholder: "Deciding as ...", required: true })
   return fields
 }
@@ -89,8 +224,14 @@ export function followupFor(decision: PendingDecision, answer: string): Followup
 }
 
 /** The follow-up form's one field. */
-export function followupFields(kind: Followup, decision: PendingDecision, answer: string): Record<string, unknown>[] {
-  if (kind === "input") return (decision.inputs?.[answer] ?? []).map((field) => ({ ...field }))
+export function followupFields(kind: Followup, decision: PendingDecision, answer: string, draft: Record<string, unknown> = {}): Record<string, unknown>[] {
+  // what they had written when an answer could not be recorded is in the field again
+  return emptyFollowup(kind, decision, answer).map((field) =>
+    draft[String(field.key)] === undefined || draft[String(field.key)] === "" ? field : { ...field, default: draft[String(field.key)] })
+}
+
+function emptyFollowup(kind: Followup, decision: PendingDecision, answer: string): Record<string, unknown>[] {
+  if (kind === "input") return (decision.inputs?.[answer] ?? []).flatMap((field) => tickFields(field))
   if (kind === "reason") {
     const ask = answer === "reject" ? "Why are you rejecting it?" : "What should change?"
     return [{ key: "reason", type: "string", title: `${ask} (a reason is needed)`, required: true }]
@@ -102,9 +243,9 @@ export function followupFields(kind: Followup, decision: PendingDecision, answer
         ? `New ${label} limit (now ${say(current)}; must be higher, e.g. ${say(suggested)})`
         : `New ${label} limit`, minimum: decimal ? current + 0.01 : current + 1, ...(suggested ? { default: suggested } : {}), required: true }]
   }
-  if (kind === "ticks") {  // one page: the open items, as a multiselect
-    return [{ key: "ticked", type: "multiselect", title: "Tick what you have read and checked", required: true, minItems: 1,
-      maxItems: (decision.checklist ?? []).length || 1, options: (decision.checklist ?? []).map((item) => ({ value: item, label: item })) }]
+  if (kind === "ticks") {  // the open items, to tick: on one page when they fit
+    return tickFields({ key: "ticked", type: "multiselect", title: "Tick what is true for you. All of them ticked approves it", required: true, minItems: 1,
+      maxItems: (decision.checklist ?? []).length || 1, options: (decision.checklist ?? []).map((item) => ({ value: item, label: item })) })
   }
   return [{ key: "name", type: "string", title: "Your name", required: true }]
 }
@@ -137,18 +278,20 @@ export function answerFrom(reply: unknown): string | null {
 /** What the Coordinator is told after the reply, or null: only when the answer moves work on. It reads as
  *  Dridh's own message, never as the person's, and the person sees it too ("Dridh: you answered "Approve the
  *  dossier" for RS-7 - continuing."), followed by what the Coordinator should do. */
-export function wakeText(decision: PendingDecision, chosen: string | null): string | null {
+export function wakeText(decision: PendingDecision, chosen: string | null, reason = ""): string | null {
   // an answer that stops or changes nothing never wakes the Coordinator to "continue"
   if (!chosen || !decision.continues || ["cancel", "not-now", "no", "comment"].includes(chosen)) return null
   const label = decision.answers.find((answer) => answer.value === chosen)?.label ?? chosen
-  return `Dridh: you answered "${label}" for ${decision.subject} \u2014 continuing. ${decision.continues}`
+  // what they wrote goes with it: the agent must never ask the person to write it again
+  const wrote = reason.trim() ? ` They wrote: "${reason.trim()}"` : ""
+  return `Dridh: you answered "${label}" for ${decision.about ? `${decision.about} (${decision.subject})` : decision.subject} \u2014 continuing.${wrote} ${decision.continues}`
 }
 
 /** The one line the chat shows for that message. OpenCode's app cuts a notice at the screen's width (about 45 characters on
  *  a phone) and its opened view repeats the same line, so the line carries what matters first: who is continuing, and for what. */
 export function wakeNotice(decision: PendingDecision, chosen: string | null): string | null {
   if (!wakeText(decision, chosen)) return null
-  return `Dridh: continuing ${decision.subject}`
+  return decision.about && decision.kind.startsWith("document.") ? `Dridh: continuing with ${decision.about}` : `Dridh: continuing ${decision.subject}`
 }
 
 /** What the card that replaces an outdated one says first, in the person's words. */
@@ -169,14 +312,23 @@ export function formSession(triggering: string | undefined, coordinator: string 
   return coordinator ?? triggering
 }
 
-/** The waiting form of a decision, if it was posted: matched by the metadata (object, revision, hash), never by
+/** The waiting form of a decision, if it was posted (never one of its follow-ups): matched by the metadata (object, revision, hash), never by
  *  position, so a form for an older revision is never answered. */
 export function findForm(forms: readonly { id?: string; metadata?: Record<string, unknown> }[] | undefined,
                          decision: PendingDecision): { id: string; metadata: Record<string, unknown> } | null {
   const wanted = formMetadata(decision)
   const found = (forms ?? []).find((form) => form && typeof form.id === "string"
-    && Object.entries(wanted).every(([key, value]) => String(form.metadata?.[key] ?? "") === value))
+    && !form.metadata?.followup && Object.entries(wanted).every(([key, value]) => String(form.metadata?.[key] ?? "") === value))
   return found ? { id: String(found.id), metadata: found.metadata ?? {} } : null
+}
+
+/** The open forms whose decision no longer waits: it was made somewhere else. Cards, menus and actions the person chose are
+ *  not decisions that wait, and stay. With `exact`, a form for an older revision or hash counts as settled too. */
+export function settledForms(open: ReadonlyMap<string, { decision: PendingDecision; card?: boolean; menu?: unknown }>,
+                             waiting: readonly PendingDecision[], exact = false): string[] {
+  const name = (decision: PendingDecision): string => exact ? formKey(decision) : `${decision.kind}|${decision.subject}`
+  const still = new Set(waiting.map(name))
+  return [...open].filter(([, entry]) => !entry.card && !entry.menu && !entry.decision.offer && !still.has(name(entry.decision))).map(([id]) => id)
 }
 
 /** Whether a reply is for the revision on screen: the form's metadata must still match the decision's. */
@@ -198,7 +350,7 @@ export function decisionFrom(detail: { id?: string; metadata?: Record<string, un
                                sha256?: string; answer: string; reviewer: string; reason?: string; limit?: number; ticked?: string[];
                                values?: Record<string, unknown> } | null {
   if (!detail || !detail.metadata || detail.state?.status !== "answered" || !detail.id) return null
-  const answered = detail.state.answer
+  const answered = detail.state.answer && joined(detail.state.answer)
   const metadata = detail.metadata
   const followup = typeof metadata.followup === "string" ? metadata.followup : ""
   const chosen = followup ? String(metadata.answer ?? "") : answerFrom({ answer: answered })
@@ -246,4 +398,9 @@ export function noticeFor(decision: PendingDecision): { title: string; body: str
     : decision.kind === "execute.run" ? "Ready to run"
     : decision.kind === "feature.complete" ? "Ready to complete" : "Waiting for you"
   return { title, body: `${decision.subject}: ${decision.title}` }
+}
+
+/** The decision without some of its answers: a choice that would start what is already running is not offered twice. */
+export function withoutAnswers(decision: PendingDecision, values: readonly string[]): PendingDecision {
+  return { ...decision, answers: decision.answers.filter((answer) => !values.includes(answer.value)) }
 }

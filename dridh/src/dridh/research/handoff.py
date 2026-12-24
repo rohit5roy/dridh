@@ -78,6 +78,23 @@ def link(connection: sqlite3.Connection, *, feature: str, session_id: str, actor
             "markdown_sha256": revision["markdown_sha256"], "path": revision["path"]}
 
 
+def research_references(workspace: Any, ideator_session_id: str) -> list[str]:
+    """The research behind a feature, for its documents: each approved dossier it links to, and the findings the person accepted."""
+    from dridh.state.store import StateStore
+
+    with StateStore(workspace.state_db, workspace.workspace_id) as store:
+        connection = store.read()
+        row = connection.execute("SELECT id FROM feature WHERE ideator_session_id=?", (ideator_session_id,)).fetchone()
+        links = connection.execute("SELECT session_id, dossier_revision FROM research_feature_link WHERE feature_id=? ORDER BY id", (row["id"],)).fetchall() if row else []
+        lines = []
+        for item in links:
+            lines.append(f"- Research {item['session_id']}, approved dossier revision {item['dossier_revision']}")
+            for finding in accepted(connection, item["session_id"]):
+                if finding["dossier_revision"] == item["dossier_revision"]:
+                    lines.append(f"  - {item['session_id']} {finding['finding_id']}: {' '.join(str(finding['claim']).split())[:300]}")
+    return lines
+
+
 def context(connection: sqlite3.Connection, feature: str) -> dict[str, Any]:
     """`research.handoff.context`: what the Ideator or Technical Designer may use for a feature: the accepted findings
     of each linked, approved dossier revision, as proposed context the person confirms answer by answer."""

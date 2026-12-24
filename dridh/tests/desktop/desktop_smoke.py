@@ -6,8 +6,8 @@ Runs the packaged app (an extracted AppImage) on a virtual screen (Xvfb), with a
 1. `dridh install` puts the plugin, including its desktop part, into the HOME's OpenCode configuration. Every model
    provider is switched off, so nothing typed can ever reach a model.
 2. A feature across two repositories is seeded (tests/e2e/multi_repo_fixture.py; the HOME itself is the anchor, so the
-   app's own sessions open in it): approved use cases, a technical design waiting for review with 8 of its 10
-   checklist items ticked, and `notifications`, listed but not on this computer. GitHub is a local stand-in.
+   app's own sessions open in it): approved use cases, a technical design waiting for review with one of its
+   three questions ticked, and `notifications`, listed but not on this computer. GitHub is a local stand-in.
 3. The app opens the session; the Dridh tab, the reading view, Request changes, the checklist, Approve with the typed
    confirmation, and the All documents tree are driven with the mouse and keyboard.
 4. Repositories: Clone… clones `notifications` into the folder typed in the dialog; Add a repository adds a folder.
@@ -262,8 +262,8 @@ def main() -> int:
         stub = subprocess.Popen([sys.executable, str(repo / "tests" / "e2e" / "stub_provider.py"), str(STUB_PORT),  # noqa: S603
                                  str(out / "stub-provider.log"), str(out / "stub-control.json")],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        # The feature across two repositories (tests/e2e/multi_repo_fixture.py): the design waits for review with 8 of
-        # its 10 checklist items ticked; `notifications` is listed but not on this computer; GitHub is a local stand-in.
+        # The feature across two repositories (tests/e2e/multi_repo_fixture.py): the design waits for review with one of
+        # its three questions ticked; `notifications` is listed but not on this computer; GitHub is a local stand-in.
         python = str(dridh.with_name("python"))
         fixture = str(repo / "tests" / "e2e" / "multi_repo_fixture.py")
         seed = run([python, fixture, "prepare", str(home), "--design-review", "--diagrams", "--missing"], env=env, timeout=300)
@@ -489,7 +489,7 @@ def main() -> int:
         for point in UNTICKED:
             click(point, 4)
         review = state()["documents"]["design"]["review"]
-        step("6-checklist-ticked", review["ticked"] == review["total"] == 10, f"{review['ticked']} of {review['total']} ticked")
+        step("6-checklist-ticked", review["ticked"] == review["total"] == 3, f"{review['ticked']} of {review['total']} ticked")
 
         click(APPROVE, 3)
         into_dialog("7-approve-name")

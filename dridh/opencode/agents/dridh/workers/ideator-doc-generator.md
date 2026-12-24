@@ -35,6 +35,7 @@ Return exactly one JSON object, without Markdown fences:
   "priority": "HIGH|MEDIUM|LOW",
   "actors": [{"name":"actor","type":"USER|SYSTEM|SERVICE","status":"EXISTING|NEW","description":"responsibility"}],
   "use_cases": [{
+    "id":"UC-01, only when it continues a use case of the current version",
     "title":"use case title",
     "primary_actor":"actor name",
     "trigger":"initiating event",
@@ -42,6 +43,7 @@ Return exactly one JSON object, without Markdown fences:
     "objective":"measurable objective",
     "priority":"HIGH|MEDIUM|LOW",
     "flows":[{
+      "id":"SF-01.1, only when it continues a flow of the current version",
       "type":"SUCCESS|ALTERNATIVE|EXCEPTION|BOUNDARY|BUSINESS_RULE",
       "subject":"who or what",
       "actor":"registered actor name",

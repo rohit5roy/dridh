@@ -194,6 +194,16 @@ def tmux(*args: str) -> str:
     return subprocess.run(["tmux", *args], check=True, capture_output=True, text=True).stdout  # noqa: S603, S607
 
 
+def opened_in_the_chat(smoke, step: str) -> None:
+    """A panel's button for a decision: the panel says so, its form comes up in the chat, and closing it decides nothing. The panel
+    has the keyboard again only when no form is left on the screen."""
+    if not until(lambda: "in your chat" in screen() or "esc dismiss" in screen(), 30):
+        raise StepFailed(f"{step}: the panel did not say that the form is in the chat; screen ends {screen()[-400:]!r}")
+    until(lambda: "esc dismiss" in screen(), 15)
+    smoke.save_plain(step)
+    smoke.steps.append({"step": step, "saw": "the form is in the chat"})
+
+
 def screen(ansi: bool = False) -> str:
     return tmux("capture-pane", "-t", SESSION, "-p", *(["-e"] if ansi else []))
 
@@ -261,7 +271,7 @@ class Smoke:
         if not PANEL_HEADER.search(text):
             excerpt = " / ".join(line.strip() for line in text.splitlines() if line.strip())[:500]
             raise StepFailed(f"{name}: refusing a screenshot without OpenCode on the left and the Dridh panel on the right; screen: {excerpt}")
-        if "Start this TUI screenshot session." not in text:
+        if "Start this TUI screenshot session." not in text and "esc dismiss" not in text:  # the chat, or a form that came up in it
             raise StepFailed(f"{name}: refusing a screenshot without the OpenCode conversation visible beside Dridh")
 
     def _write(self, name: str, text: str, ansi: str) -> None:
@@ -346,8 +356,21 @@ class Smoke:
         raise StepFailed(f"{name}: {needle!r} did not appear within {timeout:.0f} s\nLast screen:\n{text[-1500:]}{suffix}")
 
 
+def close_forms() -> None:
+    """A decision that waits shows as a form over the message box and has the keyboard: a person presses Esc to go on, and it
+    still waits. Each one waiting is closed; a closed one does not come back by itself."""
+    for _ in range(8):
+        if "esc dismiss" not in screen():
+            return
+        tmux("send-keys", "-t", SESSION, "Escape")
+        time.sleep(2.5)  # the next one, when several wait
+    raise StepFailed(f"a form does not close with Esc; screen ends {screen()[-600:]!r}")
+
+
 def keys(*sequence: str) -> None:
     for key in sequence:
+        if key.startswith("/"):  # a command is typed in the message box
+            close_forms()
         tmux("send-keys", "-t", SESSION, key)
         time.sleep(0.4)
 
@@ -660,8 +683,7 @@ def capture_multi_repository_merge(smoke: Smoke, project: Path, phrase: str, dri
     time.sleep(1)
     keys("Enter")
     # Merging is chosen in the chat (/dridh-actions, then its form): the panel says so and never hands the screen to a shell.
-    smoke.wait("18-merge-in-the-chat", "form in your chat", timeout=30, capture=False)
-    smoke.save_plain("18-merge-in-the-chat")
+    opened_in_the_chat(smoke, "18-merge-in-the-chat")
     if "OpenCode steps aside" in screen() or "Proceed? [y/N]" in screen():
         raise StepFailed("18-merge-in-the-chat: OpenCode stepped aside for a terminal confirmation; merging is a form in the chat")
     keys("Escape")
@@ -919,10 +941,10 @@ def capture_engineering(smoke: Smoke, project: Path, dridh: Path) -> None:
     keys("x")
     # Accepting a finding is a form in the chat (/dridh-actions): the panel says so before it asks anything, and never
     # hands the screen to a shell.
-    smoke.wait("41-engineering-in-the-chat", "form in your chat", timeout=30, capture=False)
-    smoke.save_plain("41-engineering-in-the-chat")
+    opened_in_the_chat(smoke, "41-engineering-in-the-chat")
     if "OpenCode steps aside" in screen() or f"Accept {finding}: reviewer" in screen():
         raise StepFailed("41-engineering-in-the-chat: the panel asked or stepped aside; accepting is a form in the chat")
+    close_forms()
     keys("Escape")
     # The exception itself, as the chat's form runs it (the same command; tests/integration covers the form path).
     from pty_confirm import run_with_typed_confirmation
@@ -1070,6 +1092,11 @@ def research_tab() -> None:
     def dridh_open() -> bool:
         text = screen()
         return PANEL_HEADER.search(text) is not None or ("Dridh" in text and "esc back" in text)
+    if not until(dridh_open, 15) and "esc dismiss" in screen():  # a form came up while the command was typed
+        close_forms()
+        keys("C-u", "/dridh")  # the message box kept what was typed before
+        time.sleep(1)
+        keys("Enter")
     if not until(dridh_open, 30):
         raise StepFailed(f"research tab: the Dridh panel did not open; screen ends {screen()[-600:]!r}")
     for _ in range(3):
@@ -1222,6 +1249,8 @@ def _live_stop(smoke: Smoke, database: Path, project: Path, dridh: Path) -> None
                                                                 "prompt": f"Investigate research session {live}. ROUTE:{json.dumps(researcher)}"}}],
                    "reply": f"{live} is with the Researcher."}
     keys("Escape")
+    close_forms()
+
     def agent() -> str:  # the agent line under the message box: "<agent> · <model>"
         lines = [line for line in screen().splitlines() if "· Scripted" in line]
         return lines[-1] if lines else ""
@@ -1300,8 +1329,7 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
         smoke.save_plain(f"{step}-reader")  # the dossier with its decision keys
         keys(key)
         # A decision is a form in the chat, the same on every app: the panel says so and never hands the screen to a shell.
-        smoke.wait(f"{step}-in-the-chat", "form in your chat", timeout=30, capture=False)
-        smoke.save_plain(f"{step}-in-the-chat")
+        opened_in_the_chat(smoke, f"{step}-in-the-chat")
         time.sleep(1)
         if "OpenCode steps aside" in screen() or "Proceed? [y/N]" in screen():
             raise StepFailed(f"{step}: OpenCode stepped aside for a terminal confirmation; a decision is a form in the chat")
@@ -1309,6 +1337,7 @@ def capture_research_decisions(smoke: Smoke, project: Path, dridh: Path) -> None
             raise StepFailed(f"{step}: pressing the key recorded a decision (the form in the chat records it)")
         smoke.save_plain(step)
         smoke.steps.append({"step": step, "saw": "in the chat, no terminal"})
+        close_forms()
         keys("Escape")
 
     decide(seeded["approve"], "a", "34-research-approved")

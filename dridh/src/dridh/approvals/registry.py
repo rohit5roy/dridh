@@ -30,8 +30,7 @@ ACTIONS: tuple[Action, ...] = (
     Action("research.plan", ("research agree", "research change"), CHAT, "Agree the research plan, or ask for a change"),
     Action("research.dossier", ("research approve", "research reject", "research request-changes"), CHAT, "Decide on a research dossier"),
     Action("research.budget", ("research budget", "research continue"), CHAT, "Raise a paused limit and continue"),
-    Action("research.comparison", ("research confirm",), CHAT, "Confirm a comparison (proposed with the plan: agreeing the plan confirms it)",
-           "a comparison defined later, apart from a plan, has no form yet"),
+    Action("research.comparison", ("research confirm",), CHAT, "Confirm a comparison (one proposed with the plan is confirmed by agreeing the plan)"),
     Action("research.cancel", ("research cancel",), CHAT, "Cancel research before it starts (on the plan's form)"),
     Action("research.stop", ("research stop", "research resume", "research close"), CHAT, "Stop, resume or close a session (/dridh-actions)"),
     Action("research.prune", ("research prune",), CHAT, "Remove old captures never cited (/dridh-actions, when there are any)"),
@@ -51,6 +50,8 @@ ACTIONS: tuple[Action, ...] = (
            "Start a run (it waits for you when the plan is approved); pause, resume or stop it from /dridh-actions"),
     Action("execute.lot", ("execute review", "execute discard"), CHAT,
            "Review a lot (it waits for you, with each story's evidence); discard a story's work from /dridh-actions"),
+    Action("execute.combine", ("execute combine",), CHAT, "Put the finished stories together and test them as one program (it waits for you when that failed)"),
+    Action("feature.handover", ("execute hand-over",), CHAT, "Put the finished program in your folder (it waits for you in delivery review)"),
     Action("deliver.run", ("deliver run", "deliver merge"), CHAT, "Deliver a run and merge its pull requests in order, from /dridh-actions"),
     Action("feature.complete", ("feature complete",), CHAT, "Complete a feature (it waits for you in delivery review)"),
     # ---- automation, ledger, quality

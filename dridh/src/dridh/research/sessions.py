@@ -766,7 +766,6 @@ def status(connection: sqlite3.Connection, session_id: str, workspace: Workspace
         # the person asked to continue and the Coordinator has not handed it back yet
         "continue_requested": continue_requested(connection, session_id),
         "brief": current_brief, "checkpoint": _brief.latest_checkpoint(connection, session_id),
-        "ask": _brief.ask(connection, session_id),  # put to the person with the question tool, exactly
         "title": (current_brief or {}).get("title"),
         "comparison": _comparison(connection, session_id),
         "conversation": bound[0] if bound else None, "created_at": row["created_at"], "closed_at": row["closed_at"],
@@ -896,7 +895,9 @@ def _report_state(connection: sqlite3.Connection, session_id: str, dossier: dict
     from dridh.research import report
 
     written = report.latest(connection, session_id, dossier["revision"])
-    return {"exists": written is not None, "dossier_revision": dossier["revision"],
+    writer = None if written else report.writing(connection, session_id, dossier["revision"])
+    return {"exists": written is not None, "being_written": writer is not None, "writing_since": (writer or {}).get("since"),
+            "dossier_revision": dossier["revision"],
             "revision": (written or {}).get("revision"), "path": (written or {}).get("path")}
 
 

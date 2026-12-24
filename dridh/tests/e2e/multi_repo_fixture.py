@@ -281,7 +281,7 @@ def automation(project: Path) -> dict[str, Any]:
 def main(argv: list[str]) -> int:
     command, project = argv[0], Path(argv[1])
     if command == "prepare":
-        result = prepare(project, design_approved="--design-review" not in argv, design_ticked=8 if "--design-review" in argv else 0,
+        result = prepare(project, design_approved="--design-review" not in argv, design_ticked=1 if "--design-review" in argv else 0,
                          diagrams="--diagrams" in argv, missing="--missing" in argv)
     elif command == "deliver":
         result = deliver(project)

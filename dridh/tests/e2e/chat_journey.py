@@ -349,13 +349,13 @@ def main() -> int:
 
         # Dridh's tools exist once the server has loaded the plugin and the plugin has started (it gives its bridge its secret):
         # wait for both, then start; nothing is retried.
-        secret_file = home / ".local/state/dridh/form-secret"
+        secret_files = home / ".local/state/dridh/form-secrets"
 
         def plugin_loaded() -> bool:
             status, listed = server.call("GET", "/api/plugin", expect=())  # 503 service_starting until the server is up
             if status != 200:
                 return False
-            return "dridh" in json.dumps(listed).lower() and secret_file.exists()
+            return "dridh" in json.dumps(listed).lower() and secret_files.is_dir() and any(secret_files.iterdir())
 
         step("0a-plugin-ready", bool(wait_until(plugin_loaded, 90)), "the server loaded Dridh's plugin, and it started")
 
@@ -365,16 +365,16 @@ def main() -> int:
         step("1-plan-form-posted", bool(posted), f"forms in the session: {[f.get('title') for f in posted or []]}", session)
         plan = server.form(session, posted[0]["id"])
         fields = {f["key"]: f for f in plan["fields"]}
-        step("1a-plan-form-shape", fields["answer"]["type"] == "multiselect" and fields["answer"]["maxItems"] == 1
+        step("1a-plan-form-shape", fields["answer"]["type"] == "string" and len(fields["answer"]["options"]) > 1
              and fields["name"].get("required") is True and "when" not in fields["name"] and list(fields) == ["answer", "name"],
              f"fields {list(fields)}; the name is asked the first time", session)
         said = fields["answer"].get("description", "")
         step("1a2-plan-says-what-is-approved", all(part in said for part in ("Which job queue libraries suit a small Python service?",
-             "Which libraries are maintained?", "In scope: app", "Out of scope: mobile", "Sources:", "Budget:",
+             "Which libraries are maintained?", "In scope: app", "Out of scope: mobile", "Budget:",
              "Compares: Library A, Library B, Build in house", "Weights (suggested): Maintenance 50, Fit 30, Latency 20"))
-             and [o["value"] for o in fields["answer"]["options"]][-2:] == ["show-plan", "cancel"],
-             "the form shows the question, sub-questions, scope in and out, sources and budget, and offers the whole plan", session)
-        server.reply(session, plan["id"], {"answer": ["start"], "name": "Rohit Roy"})
+             and [o["value"] for o in fields["answer"]["options"]][:2] == ["show-plan", "start"] and fields["answer"]["options"][-1]["value"] == "cancel",
+             "the form shows the question, sub-questions, scope in and out, comparison and budget; Enter alone only shows the whole plan", session)
+        server.reply(session, plan["id"], {"answer": "start", "name": "Rohit Roy"})
         agreed = wait_until(lambda: database(project).execute(
             "SELECT 1 FROM approval_form_use WHERE form_id=?", (plan["id"],)).fetchone(), 60)
         step("1b-plan-recorded", bool(agreed), "the answer was recorded once, under the name typed", session)
@@ -395,7 +395,7 @@ def main() -> int:
         step("1d-status-card", bool(status_card) and "Research sessions: 1" in text and "Waiting for you: 0" in text,
              f"/dridh-status shows: {text[:90]!r}", session)
         if status_card:
-            server.reply(session, status_card["id"], {"answer": ["ok"]})
+            server.reply(session, status_card["id"], {"answer": "ok"})
 
         # 1e · /dridh-research and /dridh-docs: the phone's other two cards
         research_card = card(session, "dridh-research", "card.research")
@@ -403,12 +403,12 @@ def main() -> int:
         step("1e-research-card", bool(research_card) and "RS-001" in text and "Research (" in text,
              f"/dridh-research lists the sessions: {text[:80]!r}", session)
         if research_card:
-            server.reply(session, research_card["id"], {"answer": ["ok"]})
+            server.reply(session, research_card["id"], {"answer": "ok"})
         docs_card = card(session, "dridh-docs", "card.docs")
         text = (docs_card or {}).get("fields", [{}])[0].get("description", "")
         step("1f-docs-card", bool(docs_card) and "Documents (" in text, f"/dridh-docs lists the documents: {text[:80]!r}", session)
         if docs_card:
-            server.reply(session, docs_card["id"], {"answer": ["ok"]})
+            server.reply(session, docs_card["id"], {"answer": "ok"})
 
         # 1g · the evaluator's key, on OpenCode's own key screen (the integration Dridh registers); never a chat form
         fake_key = "sk-" + secrets.token_hex(14)  # made for this run, against no real service
@@ -424,7 +424,7 @@ def main() -> int:
              "OpenCode's key screen holds the key; Dridh saved it for the person only, checked it, and posted a card without it"
              + f" [methods {methods}; card {bool(key_card)}; saved file {saved.exists()}]", session)
         if key_card:
-            server.reply(session, key_card[0]["id"], {"answer": ["ok"]})
+            server.reply(session, key_card[0]["id"], {"answer": "ok"})
 
         # 2 · an outdated form: the plan changes after the form was posted; the old form is refused and a fresh card is posted.
         # Dridh posts each decision's form once, to the session where the work started, else the latest Coordinator session.
@@ -456,7 +456,7 @@ def main() -> int:
              and again["answer"]["options"][-1]["value"] == "change-name",
              "the name typed once is not a page: the form says 'Deciding as Rohit Roy.' and offers Change my name", stale_chat)
         change_plan(project, "RS-002")
-        server.reply(stale_chat, stale["id"], {"answer": ["start"]})
+        server.reply(stale_chat, stale["id"], {"answer": "start"})
         note = "Your answer wasn't recorded: it changed."
         fresh_first = wait_until(lambda: waiting("RS-002", not_ids=(stale["id"],)), 60)
         said = server.form(fresh_first[0][0], fresh_first[0][1]["id"])["fields"][0].get("description", "") if fresh_first else ""
@@ -487,7 +487,7 @@ def main() -> int:
         said = server.form(budget_chat, raise_it["id"])["fields"][0].get("description", "")
         step("3a1-paused-card-says-which-limit", "Tokens: 4,000,000 of 4,000,000" in said and "Progress:" in said,
              f"the form shows the limit, used of allowed, and progress: {said[:120]!r}", budget_chat)
-        server.reply(budget_chat, raise_it["id"], {"answer": ["raise"]})
+        server.reply(budget_chat, raise_it["id"], {"answer": "raise"})
         limit_form = followup(budget_chat, budget, "limit")
         step("3a2-limit-asked-after-raising", bool(limit_form) and limit_form["fields"][0]["type"] == "integer",
              "raising it asks for the new limit in a short form of its own", budget_chat)
@@ -514,8 +514,8 @@ def main() -> int:
         approve_chat, approval = approve_form[0]
         fields = server.form(approve_chat, approval["id"])["fields"]
         step("4a0-no-approve-before-the-report", [o["value"] for o in fields[0]["options"]]
-             == ["write-report", "next-section", "show-sources", "request-changes", "reject", "change-name"]
-             and "Readable report: being written" in fields[0]["description"],
+             == ["write-report", "next-section", "show-sources", "request-changes", "reject", "show-all", "change-name"]
+             and "Readable report: not ready yet" in fields[0]["description"],
              "Dridh started the Report Writer; the form offers 'Write the readable report', not Approve", approve_chat)
         # the Report Writer runs (a session of its own); when its report exists the form is replaced by one with Approve
         ready = wait_until(lambda: waiting(approve_sid, not_ids=(approval["id"],)), PROMPT_TIMEOUT)
@@ -528,23 +528,21 @@ def main() -> int:
         approve_chat, approval = ready[0]
         fields = server.form(approve_chat, approval["id"])["fields"]
         step("4a-decision-form-is-the-choice-alone", [f["key"] for f in fields] == ["answer"]
-             and [o["value"] for o in fields[0]["options"]] == ["approve", "next-section", "show-sources", "request-changes", "reject", "change-name"]
-             and fields[0]["description"].index("Answer:") < fields[0]["description"].index("Top findings:") < fields[0]["description"].index("Revision 1")
-             and "(F-001; EV-001)" in fields[0]["description"] and "question answered" in fields[0]["description"]
-             and "Readable report: written" in fields[0]["description"],
-             "summary, Approve, Show next section, Show sources, Request changes, Reject, Change my name", approve_chat)
+             and [o["value"] for o in fields[0]["options"]] == ["next-section", "approve", "show-sources", "request-changes", "reject", "show-all", "change-name"]
+             and "Answer:" in fields[0]["description"] and "Readable report: written" in fields[0]["description"],
+             "the answer; Show next section first, so a stray Enter approves nothing; then Approve, Show sources, Request changes, Reject, Show all of it, Change my name", approve_chat)
 
         def reopen(kind: str, label: str, answer: str) -> dict:
             """Answer with a show: a card appears, then the same decision is posted again (a new form of the same revision)."""
             nonlocal approval, approve_chat
-            server.reply(approve_chat, approval["id"], {"answer": [answer]})
+            server.reply(approve_chat, approval["id"], {"answer": answer})
             shown = wait_until(lambda: [f for f in server.forms(approve_chat) if f["metadata"].get("kind") == kind], 60)
             card_form = server.form(approve_chat, shown[0]["id"]) if shown else {}
             # the app shows one form at a time: while the card is open the decision is not posted again
             hidden = not [f for f in waiting(approve_sid, not_ids=(approval["id"],))]
             step(label, bool(shown) and hidden, f"{answer} showed a card; the decision is posted again once it is read", approve_chat)
             if shown:
-                server.reply(approve_chat, shown[0]["id"], {"answer": ["ok"]})
+                server.reply(approve_chat, shown[0]["id"], {"answer": "ok"})
             fresh_decision = wait_until(lambda: waiting(approve_sid, not_ids=(approval["id"],)), 60)
             if not fresh_decision:
                 raise Failed(f"{label}: the decision was not posted again")
@@ -556,7 +554,25 @@ def main() -> int:
              "the first section, with its place in the dossier", approve_chat)
         sources = reopen("card.dossier-sources", "4d-sources-card", "show-sources")
         step("4d2-sources-text", "app/jobs.py" in sources["fields"][0]["description"], "the sources the findings rest on", approve_chat)
-        server.reply(approve_chat, approval["id"], {"answer": ["approve"]})
+        # the rest of the summary, which would push the choices off a terminal's screen, is read page by page
+        server.reply(approve_chat, approval["id"], {"answer": "show-all"})
+        pages, seen, choices = [], set(), ["next"]
+        while "next" in choices:
+            cards = wait_until(lambda: [f for f in server.forms(approve_chat) if f["metadata"].get("kind") == "card.detail" and f["id"] not in seen], 60)
+            if not cards:
+                break
+            seen.add(cards[0]["id"])
+            page = server.form(approve_chat, cards[0]["id"])["fields"][0]
+            pages.append(page["description"])
+            choices = [o["value"] for o in page["options"]]
+            server.reply(approve_chat, cards[0]["id"], {"answer": choices[0]})
+        whole = "\n".join(pages)
+        fresh_decision = wait_until(lambda: waiting(approve_sid, not_ids=(approval["id"],)), 60)
+        step("4e-all-of-it-page-by-page", len(pages) > 1 and bool(fresh_decision)
+             and all(part in whole for part in ("Answer:", "Top findings:", "(F-001; EV-001)", "Revision 1", "question answered")),
+             f"{len(pages)} pages, then the decision again", approve_chat)
+        approve_chat, approval = fresh_decision[0]
+        server.reply(approve_chat, approval["id"], {"answer": "approve"})
         approved = wait_until(lambda: database(project).execute(
             "SELECT 1 FROM approval_form_use WHERE form_id=?", (approval["id"],)).fetchone(), 60)
         said = [m for m in __import__("re").findall(r"Dridh did not record that: ([^\"]{0,300})", messages(server, approve_chat)[0])]
@@ -567,7 +583,7 @@ def main() -> int:
         turn("A turn ends")
         reject_form = wait_until(lambda: waiting(reject_sid), PROMPT_TIMEOUT)
         reject_chat, rejection = reject_form[0]
-        server.reply(reject_chat, rejection["id"], {"answer": ["reject"]})
+        server.reply(reject_chat, rejection["id"], {"answer": "reject"})
         reason_form = followup(reject_chat, reject_sid, "reason")
         step("5-reject-asks-for-its-reason", bool(reason_form) and not database(project).execute("SELECT 1 FROM human_decision").fetchall()[1:],
              "choosing Reject asks for the reason in a short form of its own; nothing is recorded yet", reject_chat)
@@ -584,7 +600,7 @@ def main() -> int:
         # 5b · Change my name: no decision, the name is kept, and the same decision is posted again saying who is deciding
         before = database(project).execute("SELECT count(*) FROM human_decision").fetchone()[0]
         rename = wait_until(lambda: waiting("RS-002"), 60)
-        server.reply(rename[0][0], rename[0][1]["id"], {"answer": ["change-name"]})
+        server.reply(rename[0][0], rename[0][1]["id"], {"answer": "change-name"})
         name_form = followup(rename[0][0], "RS-002", "name")
         server.reply(rename[0][0], name_form["id"], {"name": "R. Roy"})
         renamed = wait_until(lambda: waiting("RS-002", not_ids=(rename[0][1]["id"],)), 60)
@@ -608,7 +624,7 @@ def main() -> int:
 
         # 5d · a replayed form id is refused: the settled form answers 409, and nothing more is recorded
         recorded_before = database(project).execute("SELECT count(*) FROM approval_form_use").fetchone()[0]
-        status, replayed = server.reply(approve_chat, approval["id"], {"answer": ["approve"]}, expect=())
+        status, replayed = server.reply(approve_chat, approval["id"], {"answer": "approve"}, expect=())
         step("5d-a-replayed-form-is-refused", status == 409 and database(project).execute(
             "SELECT count(*) FROM approval_form_use").fetchone()[0] == recorded_before,
              f"the settled form answered {status} {json.dumps(replayed)[:80]}", approve_chat)
@@ -622,7 +638,7 @@ def main() -> int:
         step("5e-second-session-card", bool(decisions_card) and "RS-002" in text and "the form is in the chat" in text and not copies,
              f"the second session shows the card ({text[:60]!r}) and no form of a decision", other_chat)
         if decisions_card:
-            server.reply(other_chat, decisions_card["id"], {"answer": ["ok"]})
+            server.reply(other_chat, decisions_card["id"], {"answer": "ok"})
 
         # 5f · Use equal weights: one decision agrees the plan and confirms the comparison with the weights shared equally
         equal_sid = seed_plan_for(project, "Which job queue libraries have an official Python client?")
@@ -630,7 +646,7 @@ def main() -> int:
         equal_form = wait_until(lambda: waiting(equal_sid), PROMPT_TIMEOUT)
         equal_chat, equal_plan = equal_form[0]
         equal_options = [o["value"] for o in server.form(equal_chat, equal_plan["id"])["fields"][0]["options"]]
-        server.reply(equal_chat, equal_plan["id"], {"answer": ["weights"]})
+        server.reply(equal_chat, equal_plan["id"], {"answer": "weights"})
         equal_row = wait_until(lambda: database(project).execute(
             "SELECT p.plan_json, c.confirmed_by FROM research_confirmation c JOIN research_plan p ON p.session_id=c.session_id AND p.revision=c.plan_revision "
             "WHERE c.session_id=?", (equal_sid,)).fetchone(), 60)
@@ -657,7 +673,7 @@ def main() -> int:
         # the app shows one form at a time, the oldest first: the second plan, still open from step 2, is answered so the document is next
         leftover = wait_until(lambda: waiting("RS-002"), 60)
         if leftover:
-            server.reply(leftover[0][0], leftover[0][1]["id"], {"answer": ["start"]})
+            server.reply(leftover[0][0], leftover[0][1]["id"], {"answer": "start"})
             wait_until(lambda: not waiting("RS-002"), 60)
 
         seed_approved_baseline(project, feature="order-intake", design_approved=False)
@@ -668,22 +684,26 @@ def main() -> int:
         doc_fields = server.form(doc_chat, doc_decision["id"])["fields"]
         doc_text = doc_fields[0].get("description", "")
         step("5h-document-card", [o["value"] for o in doc_fields[0]["options"]][:3] == ["tick-checklist", "request-changes", "reject"]
-             and "002-TECHNICAL-DESIGN.md" in doc_text and "Checklist: 0 of" in doc_text and "Approve appears when every item is ticked" in doc_text,
-             "the document, its path, revision and checklist; Approve only when every item is ticked", doc_chat)
-        server.reply(doc_chat, doc_decision["id"], {"answer": ["tick-checklist"]})
+             and "3 questions left for you" in doc_text and "Ticking all of them approves it" in doc_text and "What it decides" in doc_text,
+             f"what the document decides, and the three questions only a person can answer: {' '.join(doc_text.split())[:300]}", doc_chat)
+        server.reply(doc_chat, doc_decision["id"], {"answer": "tick-checklist"})
         ticks = followup(doc_chat, doc_subject, "ticks")
-        tick_options = [o["value"] for o in ticks["fields"][0]["options"]] if ticks else []
-        step("5h2-checklist-on-one-page", len(tick_options) >= 3 and ticks["fields"][0]["type"] == "multiselect",
-             f"{len(tick_options)} open items, ticked on one page", doc_chat)
-        server.reply(doc_chat, ticks["id"], {"ticked": tick_options})
+        tick_pages = {field["key"]: [o["value"] for o in field["options"]] for field in ticks["fields"]} if ticks else {}
+        step("5h2-checklist-in-one-form", sum(map(len, tick_pages.values())) >= 3 and all(f["type"] == "multiselect" for f in ticks["fields"]),
+             f"{sum(map(len, tick_pages.values()))} open items in one form, {[len(v) for v in tick_pages.values()]} to a page", doc_chat)
+        # two of the three ticked: it is not approved, and the card comes back with the one that is left
+        first_key = next(iter(tick_pages))
+        server.reply(doc_chat, ticks["id"], {first_key: tick_pages[first_key][:2]})
         approvable = wait_until(lambda: [f for f in waiting(doc_subject, not_ids=(doc_decision["id"],))
-                                         if "approve" in [o["value"] for o in server.form(f[0], f[1]["id"])["fields"][0]["options"]]], 60)
+                                         if "1 question left for you" in server.form(f[0], f[1]["id"])["fields"][0].get("description", "")], 60)
         ticked_now = database(project).execute("SELECT sum(checked), count(*) FROM review_checklist_item").fetchone()
-        step("5h3-approve-after-ticking", bool(approvable),
-             "every item ticked: the card now offers Approve" if approvable else
+        step("5h3-not-approved-by-part", bool(approvable),
+             "two of three questions ticked: it still waits, with the last one" if approvable else
              f"checklist {tuple(ticked_now)}; forms {[(c[-4:], f['metadata'].get('subject'), f['metadata'].get('followup'), f['fields'][0].get('description', '')[:200]) for c in chats for f in [server.form(c, g['id']) for g in server.forms(c)]]}",
              approvable[0][0] if approvable else doc_chat)
-        server.reply(approvable[0][0], approvable[1 - 1][1]["id"], {"answer": ["approve"]})
+        server.reply(approvable[0][0], approvable[0][1]["id"], {"answer": "tick-checklist"})
+        last = followup(approvable[0][0], doc_subject, "ticks")
+        server.reply(approvable[0][0], last["id"], {field["key"]: [o["value"] for o in field["options"]] for field in last["fields"]})
         decided = wait_until(lambda: database(project).execute(
             "SELECT actor_name, source, content_sha256 FROM human_decision WHERE decision_type='HUMAN_APPROVAL' AND subject_kind='TECHNICAL_DESIGN'").fetchone(), 90)
         step("5h4-document-approved", bool(decided) and decided[1] == "CHAT" and bool(decided[2]),
@@ -726,17 +746,25 @@ def main() -> int:
         labels = [option["label"] for option in options]
         step("8-actions-menu", bool(menu) and "Change a setting" in labels and "Dridh's web search" in labels and labels[-1] == "Nothing now",
              f"/dridh-actions offers: {labels}", actions_chat)
-        server.reply(actions_chat, menu[0]["id"], {"answer": [next(o["value"] for o in options if o["label"] == "Change a setting")]})
+        server.reply(actions_chat, menu[0]["id"], {"answer": next(o["value"] for o in options if o["label"] == "Change a setting")})
         setting = wait_until(lambda: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "settings.edit"
                                       and "followup" not in f["metadata"]], 60)
         first = server.form(actions_chat, setting[0]["id"])["fields"][0] if setting else {}
-        said, choices = first.get("description", ""), [o["label"] for o in first.get("options", [])]
-        budget = next((o["value"] for o in first.get("options", []) if o["value"] == "research.budget.max_total_tokens"), None)
+        said, areas = first.get("description", ""), [o["label"] for o in first.get("options", [])]
+        budget, choices, part = None, [], next((o["value"] for o in first.get("options", []) if o["label"].startswith("Research (")), None)
+        while part and not budget:  # the settings are chosen by area, and a long area in parts: no list is longer than the screen
+            before = {f["id"] for f in server.forms(actions_chat)} | {setting[0]["id"]}
+            server.reply(actions_chat, setting[0]["id"], {"answer": part})
+            setting = wait_until(lambda seen=before: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "settings.edit" and f["id"] not in seen], 60)
+            options = server.form(actions_chat, setting[0]["id"])["fields"][0]["options"] if setting else []
+            choices += [o["label"] for o in options]
+            budget = next((o["value"] for o in options if o["value"] == "research.budget.max_total_tokens"), None)
+            part = next((o["value"] for o in options if o["label"].startswith("More choices")), None)
         step("8a-setting-form", bool(setting) and "never a setting" in said and budget is not None
-             and any(label.startswith("Research · Token limit for a new session (now ") for label in choices)
+             and any(label.startswith("Token limit for a new session (now ") for label in choices)
              and not any(label.split(" (now")[0].count(".") for label in choices),
-             f"each setting is chosen by what it is for, with its value now ({len(choices)} choices, no dotted key)", actions_chat)
-        server.reply(actions_chat, setting[0]["id"], {"answer": [budget]})
+             f"each setting is chosen by what it is for, with its value now (areas {areas}; no dotted key)", actions_chat)
+        server.reply(actions_chat, setting[0]["id"], {"answer": budget})
         asked = followup(actions_chat, "settings", "input")
         fields = {field["key"]: field for field in (asked or {}).get("fields", [])}
         value = fields.get("value", {})
@@ -744,7 +772,7 @@ def main() -> int:
              and value.get("title") == "Token limit for a new session" and "pauses and asks you" in value.get("description", "")
              and "Now: 4000000." in value.get("description", ""),
              "the setting's own question: a whole number with its range, what it does, its value now, and for which projects", actions_chat)
-        server.reply(actions_chat, asked["id"], {"value": 9000000, "scope": ["project"]})
+        server.reply(actions_chat, asked["id"], {"value": 9000000, "scope": "project"})
         done = wait_until(lambda: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "card.job"], 120)
         text = server.form(actions_chat, done[0]["id"])["fields"][0].get("description", "") if done else ""
         written = yaml.safe_load((project / ".opencode" / "dridh" / "dridh.yaml").read_text(encoding="utf-8")) or {}
@@ -753,7 +781,7 @@ def main() -> int:
              and (project / ".opencode" / "dridh" / "dridh.yaml.bak").is_file(),
              f"the card says {text[:90]!r}; the project's settings hold the new value, the previous file is kept as .bak", actions_chat)
         if done:
-            server.reply(actions_chat, done[0]["id"], {"answer": ["ok"]})
+            server.reply(actions_chat, done[0]["id"], {"answer": "ok"})
         code = 0
     except Failed as failure:
         print(f"FAILED: {failure}", file=sys.stderr)

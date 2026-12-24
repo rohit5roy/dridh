@@ -182,25 +182,69 @@ def test_a_decision_needs_the_persons_name(project) -> None:
                            "sha256": plan["sha256"], "answer": "start"}), "person's name")
 
 
-def test_after_a_bridge_restart_the_new_secret_replaces_the_old(project) -> None:
-    """The bridge runs one process per call, so the secret is kept in the person's state file (0600): a restart
-    still checks it, and the plugin gives the new one at startup before any form is served."""
+def _try(project, secret: str) -> dict:
+    """An answer the decision does not allow: it shows whether the secret was accepted, and records nothing."""
     from dridh.approvals import pending as approvals_module
 
-    ok(call(project, "approval.secret", {"secret": SECRET}))  # this app start's secret
+    approvals_module._FORM_SECRET = None  # the bridge runs one process per call: nothing is in memory
     plan = _plan(project)
-    payload = {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"],
-               "sha256": plan["sha256"], "answer": "not an allowed answer", "reviewer": "Rohit Roy"}
-    assert approvals_module.form_secret_path().stat().st_mode & 0o777 == 0o600
-    # a restart: no memory of it, the file remains - the same secret passes the secret check (and fails the next one)
+    return form(project, {"kind": plan["kind"], "subject": plan["subject"], "revision": plan["revision"], "sha256": plan["sha256"],
+                          "answer": "not an allowed answer", "reviewer": "Rohit Roy"}, secret=secret)
+
+
+def test_each_running_opencode_keeps_its_own_secret(project) -> None:
+    """The terminal, the desktop app and Dridh's own background agents are OpenCode processes of their own. One that starts
+    later never takes away the first one's right to record (0.19: every answer was refused until OpenCode was restarted)."""
+    from dridh.approvals import pending as approvals_module
+
+    ok(call(project, "approval.secret", {"secret": SECRET}))
     approvals_module._FORM_SECRET = None
-    refused(form(project, payload), "not one this decision allows")
-    # the next app start gives a new secret: the old one is refused from then on, the new one passes
-    fresh = "the-next-start-s-secret-0123456789abcdef"
-    ok(call(project, "approval.secret", {"secret": fresh}))
+    other = "the-desktop-app-s-own-secret-0123456789abcdef"
+    ok(call(project, "approval.secret", {"secret": other}))
+    for known in (SECRET, other):
+        refused(_try(project, known), "not one this decision allows")
+    refused(_try(project, "a-secret-nobody-registered-0123456789abcdef"), "needs the form handler's secret")
+    refused(_try(project, ""), "needs the form handler's secret")
+    kept = list(approvals_module.form_secrets_dir().iterdir())
+    assert len(kept) == 2 and all(path.stat().st_mode & 0o777 == 0o600 for path in kept)
+    assert not any(SECRET in path.name or SECRET in path.read_text() for path in kept)  # a hash only
+
+
+def test_the_secret_is_accepted_before_the_project_is_set_up(tmp_path: Path) -> None:
+    """OpenCode starts first, then the person sets the project up: their first answer must be recorded."""
+    from types import SimpleNamespace
+
+    from dridh.approvals import pending as approvals_module
+
+    root = tmp_path / "empty"
+    root.mkdir()
+    assert ok(call(SimpleNamespace(project_root=root), "approval.secret", {"secret": SECRET})) == {"stored": True}
     approvals_module._FORM_SECRET = None
-    refused(form(project, payload, secret=SECRET), "needs the form handler's secret")
-    refused(form(project, payload, secret=fresh), "not one this decision allows")
+    assert approvals_module.form_secret_known(SECRET)
+    refused(call(SimpleNamespace(project_root=root), "approval.pending"), "no Dridh workspace")
+
+
+def test_the_secret_of_an_opencode_started_before_an_update_still_works(project) -> None:
+    from dridh.approvals import pending as approvals_module
+
+    earlier = approvals_module.form_secret_path()  # one file for everyone: Dridh 0.19
+    earlier.parent.mkdir(parents=True, exist_ok=True)
+    earlier.write_text(SECRET)
+    refused(_try(project, SECRET), "not one this decision allows")
+
+
+def test_secrets_not_used_for_a_month_are_removed(project) -> None:
+    import os
+    import time
+
+    from dridh.approvals import pending as approvals_module
+
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    old = next(iter(approvals_module.form_secrets_dir().iterdir()))
+    os.utime(old, (time.time() - 31 * 86_400,) * 2)
+    approvals_module._FORM_SECRET = None
+    ok(call(project, "approval.secret", {"secret": "another-start-s-secret-0123456789abcdef"}))
+    assert not old.exists()
 
 
 def _budget_form(project) -> dict:
@@ -413,12 +457,11 @@ def test_the_plan_form_says_what_is_being_approved(project) -> None:
     text = plan["detail"]
     assert "Which job queue libraries suit a small Python service?" in text
     assert "Which libraries are maintained?" in text                      # the sub-questions
-    assert "In scope: app  \nOut of scope: mobile" in text                            # scope in and out
-    assert text.index("Budget: 4M tokens") < text.index("Sources:")                    # the budget before the sources: the app cuts a long form
-    assert "Sources:" in text                       # the sources and the budget
-    assert len(text) <= 900
+    assert "In scope: app; Out of scope: mobile" in text                  # scope in and out
+    assert "Budget: 4M tokens" in text
+    assert len(text.split("\n")) <= 11                                    # what leaves the choices on screen in 24 rows
     full = ok(call(project, "approval.card", {"which": "plan", "subject": "RS-001"}))
-    assert full["title"].startswith("The full plan") and "Method:" in full["text"] and "It will produce:" in full["text"]
+    assert full["title"].startswith("The full plan") and "Sources:" in full["text"] and "Method:" in full["text"] and "It will produce:" in full["text"]
     assert "In scope:" in full["text"] and "Out of scope:" in full["text"]
 
 
@@ -487,8 +530,8 @@ def test_the_plan_card_shows_the_proposed_comparison_one_line_per_fact(project) 
     with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
         brief.record(connection, project, "RS-001", {**BRIEF, "comparison": comparison}, "agent:dridh/researcher")
     plan = ok(call(project, "approval.pending", {}, source="plugin"))["decisions"][0]
-    assert "Compares: Library A, Library B  \nWeights (suggested): Fit 100" in plan["detail"]
-    assert "?**\n\n- Which libraries are maintained?\n- Which fit Python and AWS?" in plan["detail"]  # one sub-question per line
+    assert "Compares: Library A, Library B  \nWeights (suggested): Fit 100  \n" in plan["detail"]
+    assert "?\n\n- Which libraries are maintained?\n- Which fit Python and AWS?" in plan["detail"]  # one sub-question per line
     full = ok(call(project, "approval.card", {"which": "plan", "subject": "RS-001"}))["text"]
     assert "Comparison:" in full and "Options: Library A, Library B" in full  # the whole table is in the full plan
 
@@ -609,13 +652,13 @@ def test_approve_is_offered_only_once_the_readable_report_exists(project, monkey
     waiting = _dossier_decision(project, monkeypatch, report=False)
     values = [a["value"] for a in waiting["answers"]]
     assert "approve" not in values and values[0] == "write-report" and waiting["report"]["exists"] is False
-    assert "Readable report: being written" in waiting["detail"]
+    assert "Readable report: not ready yet" in waiting["detail"]
     refused = form(project, _dossier_payload(waiting, "approve"), form_id="frm_early")
     assert not refused["ok"]                                                  # not offered, and not accepted if sent anyway
     assert not form(project, _dossier_payload(waiting, "write-report"), form_id="frm_wr")["ok"]
     # the Coordinator reads the status before it starts a Report Writer: no report yet, none for this revision
     status = ok(call(project, "research.status", {"session_id": waiting["subject"]}, agent="dridh/coordinator"))
-    assert status["report"] == {"exists": False, "dossier_revision": 1, "revision": None, "path": None}
+    assert status["report"] == {"exists": False, "being_written": False, "writing_since": None, "dossier_revision": 1, "revision": None, "path": None}
     # the report is written (the Report Writer's own call): the same decision now offers Approve, and it records
     from dridh.research import report as reports
     from tests.e2e.report_fixture import report_synthesis
@@ -630,7 +673,7 @@ def test_approve_is_offered_only_once_the_readable_report_exists(project, monkey
     assert ok(form(project, _dossier_payload(now, "approve"), form_id="frm_ok"))["recorded"] is True
 
 
-def test_a_report_may_be_written_for_an_approved_dossier_and_the_context_is_paged(project, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_context_is_paged_and_the_report_a_person_approved_is_locked(project, monkeypatch: pytest.MonkeyPatch) -> None:
     waiting = _dossier_decision(project, monkeypatch, report=False)
     sid = waiting["subject"]
     context = ok(call(project, "research.report.context", {"session_id": sid}, agent="dridh/reporter"))
@@ -640,7 +683,7 @@ def test_a_report_may_be_written_for_an_approved_dossier_and_the_context_is_page
     assert page["page"] == 1 and page["pages"] == context["pages"] and page["content"]
     refused = call(project, "research.report.context", {"session_id": sid, "page": 99}, agent="dridh/reporter")
     assert not refused["ok"] and "no page 99" in refused["error"]["message"] and "1 to" in refused["error"]["recovery"]
-    # approve (a report first), then write another for the approved dossier
+    # approve (a report first): the report the person read is the one that stays
     from dridh.research import report as reports
     from tests.e2e.report_fixture import report_synthesis
 
@@ -651,10 +694,11 @@ def test_a_report_may_be_written_for_an_approved_dossier_and_the_context_is_page
     ok(form(project, _dossier_payload(now, "approve"), form_id="frm_appr"))
     with StateStore(project.state_db, project.workspace_id) as store:
         assert sessions.get(store.read(), sid)["state"] == "APPROVED"
-    again = ok(call(project, "research.report.context", {"session_id": sid}, agent="dridh/reporter"))
-    assert again["dossier_state"]["session"] == "APPROVED" and again["dossier_state"]["report"]
-    written = call(project, "research.report.write", {"session_id": sid, "synthesis": report_synthesis(project.project_root, sid)}, agent="dridh/reporter")
-    assert written["ok"], written
+    before = ok(call(project, "research.status", {"session_id": sid}, agent="dridh/coordinator"))["report"]
+    for operation, payload in (("research.report.context", {}), ("research.report.write", {"synthesis": report_synthesis(project.project_root, sid)})):
+        refused = call(project, operation, {"session_id": sid, **payload}, agent="dridh/reporter")
+        assert not refused["ok"] and "approved this report" in refused["error"]["message"]
+    assert ok(call(project, "research.status", {"session_id": sid}, agent="dridh/coordinator"))["report"] == before
 
 
 def test_a_refusal_for_a_session_that_is_not_in_review_names_the_next_step(project) -> None:
@@ -679,19 +723,16 @@ def test_a_document_in_review_is_one_decision_with_its_checklist_and_approve_onl
     ok(call(info, "approval.secret", {"secret": SECRET}))
     waiting = _document(info)
     assert [a["value"] for a in waiting["answers"]] == ["tick-checklist", "request-changes", "reject", "comment"]   # no Approve yet
-    assert "Checklist: 0 of" in waiting["detail"] and "002-TECHNICAL-DESIGN.md" in waiting["detail"] and waiting["checklist"]
+    assert "3 questions left for you" in waiting["detail"] and "002-TECHNICAL-DESIGN.md" in waiting["detail"] and waiting["checklist"]
     items = list(waiting["checklist"])
     base = {"kind": waiting["kind"], "subject": waiting["subject"], "revision": waiting["revision"], "sha256": waiting["sha256"], "reviewer": "Rohit Roy"}
     refused = form(info, {**base, "answer": "approve"}, form_id="frm_doc_early")
     assert not refused["ok"]                                                    # not offered, and refused if sent anyway
     ok(form(info, {**base, "answer": "tick-checklist", "ticked": items[:2]}, form_id="frm_doc_t1"))
     part = _document(info)
-    assert "Checklist: 2 of" in part["detail"] and [a["value"] for a in part["answers"]][0] == "tick-checklist"
-    ok(form(info, {**base, "answer": "tick-checklist", "ticked": part["checklist"]}, form_id="frm_doc_t2"))
-    done = _document(info)
-    assert [a["value"] for a in done["answers"]] == ["approve", "request-changes", "reject", "comment"] and not done["checklist"]
-    approved = ok(form(info, {**base, "answer": "approve"}, form_id="frm_doc_ok"))
-    assert approved["recorded"] is True
+    assert "1 question left for you" in part["detail"] and [a["value"] for a in part["answers"]][0] == "tick-checklist"
+    approved = ok(form(info, {**base, "answer": "tick-checklist", "ticked": part["checklist"]}, form_id="frm_doc_t2"))
+    assert approved["recorded"] is True and approved["approved"] is True        # the last question ticked approves it, as the form says
     with StateStore(info.state_db, info.workspace_id) as store:
         row = store.read().execute("SELECT decision, actor_name, source, content_sha256 FROM human_decision ORDER BY rowid DESC LIMIT 1").fetchone()
     assert (row["decision"], row["actor_name"], row["source"]) == ("APPROVED", "Rohit Roy", "CHAT") and row["content_sha256"]
@@ -708,6 +749,11 @@ def test_a_document_can_be_rejected_with_a_reason_and_only_with_one(tmp_path) ->
     with StateStore(info.state_db, info.workspace_id) as store:
         row = store.read().execute("SELECT decision, reason FROM human_decision ORDER BY rowid DESC LIMIT 1").fetchone()
     assert row["decision"] == "REJECTED" and row["reason"].startswith("Changes requested: Name the retention")
+    from dridh.designer.service import DesignerService
+
+    after = DesignerService(info).status(waiting["subject"])  # the same session is open again and carries the person's words
+    assert after["status"] == "INQUIRY" and after["changes_requested"][0]["wanted"] == "Name the retention rule."
+    assert not after["topics_missing"]
 
 
 KEYWORD = "sk-" + __import__("secrets").token_hex(12)  # made for each run, against no service
@@ -764,3 +810,54 @@ def test_clearing_needs_the_plugins_secret_like_storing(project) -> None:
     ok(call(project, "approval.secret", {"secret": SECRET}))
     refused(call(project, "approval.key", {"clear": True}, source="plugin-form"), "needs the server plugin's secret")
     refused(call(project, "approval.key", {"clear": True, "form_secret": SECRET}, agent=COORDINATOR), "not available")
+
+
+# ------------------------------------------------------------------------- a comparison proposed after the plan
+
+LATER_COMPARISON = {"options": [{"id": "a", "label": "Library A"}, {"id": "b", "label": "Library B"}],
+              "criteria": [{"id": "ease", "definition": "How easy it is to run", "direction": "higher", "kind": "categorical",
+                            "mapping": {"easy": 1, "hard": 0}, "evidence": "the library's own docs"},
+                           {"id": "price", "definition": "What it costs", "direction": "lower", "kind": "numeric", "unit": "USD/month",
+                            "evidence": "the price page"}],
+              "weights": {"ease": 60, "price": 40}, "assumptions": []}
+
+
+def _comparison_after_the_plan(project) -> dict | None:
+    from dridh.research import comparison
+
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        brief.decide(connection, "RS-001", "AGREED", actor="human:Rohit Roy", source="CLI")
+        sessions.record_plan(connection, "RS-001", {"questions": ["Which one is easier?"], "method": "Read the docs"}, "agent:dridh/researcher")
+        comparison.define(connection, "RS-001", LATER_COMPARISON, "agent:dridh/researcher")
+    return next((item for item in ok(call(project, "approval.pending"))["decisions"] if item["kind"] == "research.comparison"), None)
+
+
+def _answer(project, waiting: dict, answer: str, **more) -> dict:
+    ok(call(project, "approval.secret", {"secret": SECRET}))
+    return form(project, {"kind": waiting["kind"], "subject": waiting["subject"], "revision": waiting["revision"],
+                          "sha256": waiting["sha256"], "answer": answer, "reviewer": "Rohit Roy", **more})
+
+
+def test_a_comparison_proposed_after_the_plan_has_its_own_form(project) -> None:
+    """0.19: Dridh told the agent that a form would appear, and none did; the dossier could never be written."""
+    waiting = _comparison_after_the_plan(project)
+    assert waiting is not None
+    assert "Library A" in waiting["detail"] and "weight 60" in waiting["detail"]
+    assert [item["value"] for item in waiting["answers"]] == ["confirm", "request-changes"]
+    assert ok(_answer(project, waiting, "confirm"))["recorded"] is True
+    assert _confirmation(project) is not None
+    assert not any(item["kind"] == "research.comparison" for item in ok(call(project, "approval.pending"))["decisions"])
+
+
+def test_asking_for_another_comparison_keeps_what_the_person_wrote_and_waits_for_the_next_one(project) -> None:
+    waiting = _comparison_after_the_plan(project)
+    refused(_answer(project, waiting, "request-changes"), "Say what should change")
+    from dridh.approvals import pending as approvals_module
+
+    approvals_module._FORM_SECRET = None
+    ok(_answer(project, waiting, "request-changes", reason="Price matters most to me"))
+    assert not any(item["kind"] == "research.comparison" for item in ok(call(project, "approval.pending"))["decisions"])
+    with StateStore(project.state_db, project.workspace_id) as store:
+        note = store.read().execute("SELECT note FROM research_brief_decision ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+    assert "Price matters most to me" in note
+    assert _confirmation(project) is None

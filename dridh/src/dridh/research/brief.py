@@ -181,10 +181,9 @@ def record(connection: sqlite3.Connection, workspace: Any, session_id: str, brie
         result["state"] = "OPEN"
         result["next"] = "The project agrees briefs automatically (research.brief: auto): research can start."
     elif row["state"] == "BRIEFING":
-        result["ask"] = ask(connection, session_id)
-        result["next"] = ("Show the person this brief in the conversation in a few lines and stop. The Coordinator then "
-                          "puts `ask` to them with the question tool (Start research, Change the brief, Cancel research); "
-                          "research starts when they choose Start research, there or in the panel.")
+        # one plan, one question: the agents are given no question of their own to put (two gave one plan two answers)
+        result["next"] = ("Show the person this brief in the conversation in a few lines and stop. Dridh asks them itself, with a "
+                          "form in the chat; nobody asks it again with the question tool. Research starts when they choose it there.")
     else:
         result["next"] = ("The brief changed during the research. Say so in one line, with what changed, and continue; "
                           "the person sees the new revision in the panel and can step in.")
@@ -327,8 +326,8 @@ def waiting(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] |
 
 
 def ask(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
-    """The question to put to the person in the conversation, exactly (the `question` tool's input): three buttons, and
-    a typed answer for a change. Dridh records the answer the person gives (hook.brief_answer), never the agent."""
+    """The question to put to the person in the conversation, exactly: three buttons, and a typed
+    answer for a change. No agent is given it: Dridh asks with its own form. It is what an answer is matched against."""
     brief = waiting(connection, session_id)
     if brief is None:
         return None
@@ -377,6 +376,22 @@ def _brief_text(brief: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _session_state(connection: sqlite3.Connection, session_id: str) -> str:
+    row = connection.execute("SELECT state FROM research_session WHERE id=?", (session_id,)).fetchone()
+    return str(row[0]) if row else "UNKNOWN"
+
+
+def _why_not(state: str, label: str) -> str:
+    """Why an answer to a plan question was not recorded, in words the agent relays and acts on."""
+    if state == "BRIEFING":
+        return ("it was not Dridh's question for the plan waiting now (reworded, or an earlier revision); the plan waits "
+                "for the person as a form in the chat: do not ask it yourself")
+    if label == CANCEL:
+        return (f"the person chose Cancel research, but the research had already started ({state}); do not continue it, "
+                "and tell them they can stop or close it from /dridh-actions")
+    return f"the plan was already decided earlier (the session is {state}); nothing changed, do not ask again"
+
+
 def answer(connection: sqlite3.Connection, questions: Any, answers: Any, *, actor: str = "human:person") -> list[dict[str, Any]]:
     """The person's answers to brief questions asked in the conversation, as OpenCode's `question` tool returned them.
     Only a question whose text is exactly the one Dridh asks for that session's waiting revision counts; anything else is
@@ -388,14 +403,18 @@ def answer(connection: sqlite3.Connection, questions: Any, answers: Any, *, acto
         if not found:
             continue
         session_id, revision = found.group(1), int(found.group(2))
+        given = answers[index] if isinstance(answers, list) and index < len(answers) else []
+        chosen = [str(a).strip() for a in (given if isinstance(given, list) else [given]) if str(a).strip()]
         try:
             expected = ask(connection, session_id)
         except DridhError:
             continue
         if expected is None or expected["questions"][0]["question"] != text:
+            # Not recorded: say why, so the agent never guesses (and never asks the same question again)
+            state = _session_state(connection, session_id)
+            recorded.append({"session_id": session_id, "revision": revision, "decision": "NOT_RECORDED", "state": state,
+                             "answer": chosen[0] if chosen else "", "note": _why_not(state, chosen[0] if chosen else "")})
             continue
-        given = answers[index] if isinstance(answers, list) and index < len(answers) else []
-        chosen = [str(a).strip() for a in (given if isinstance(given, list) else [given]) if str(a).strip()]
         if not chosen:
             continue
         label = chosen[0]

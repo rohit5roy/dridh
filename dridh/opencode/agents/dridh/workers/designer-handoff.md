@@ -29,11 +29,13 @@ Return exactly one JSON object:
 {
   "summary": "What the design covers and what remains open",
   "concerns": ["Specific concern with evidence"],
-  "open_blockers": ["Blocking reviewer action or unresolved requirement"]
+  "open_blockers": ["Blocking reviewer action or unresolved requirement"],
+  "conflicts": ["BR-02.1 allows 50 items; the API Design section says 100"]
 }
 ```
 
 ## Review responsibilities
+- List in `conflicts` every place where the design contradicts an approved rule, an inquiry answer or itself, or leaves OPEN what an answer settled: one plain sentence with both sides and where they are. The person reads these first. Empty when there is none.
 - Confirm each approved UC and all its applicable flow IDs are mapped to canonical CMP-NN component definitions in Table 13.
 - Check DD-N decisions are feature-wide and CDD-N is not defined in the TDD.
 - Check API/event specifications where applicable, and data ownership, storage keys/indexes/retention.

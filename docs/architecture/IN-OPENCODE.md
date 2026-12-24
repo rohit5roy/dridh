@@ -29,6 +29,9 @@ fails when a command that needs a person has no entry, or has no way in OpenCode
 | Stop, resume or close a research session (`/dridh-actions`) | `dridh research stop`, `dridh research resume`, `dridh research close` |
 | Remove old captures never cited (`/dridh-actions`, when there are any) | `dridh research prune` |
 | Record who owns a web domain (`/dridh-actions`) | `dridh research owner` |
+| Start the run, making the project's first Git commit when there is none (it waits for you) | `dridh execute start --first-commit` |
+| Put the finished stories together and test them as one program (it waits for you when that failed) | `dridh execute combine` |
+| Put the finished program in your folder (it waits for you in delivery review) | `dridh execute hand-over` |
 | Accept findings of an approved dossier for a feature (`/dridh-actions`) | `dridh research accept` |
 | Comment on a review ("Add a comment" on the document's form) | `dridh reviews comment` |
 | Open the plan's review (it waits for you once the plan is generated) | `dridh planner review` |
@@ -42,6 +45,11 @@ fails when a command that needs a person has no entry, or has no way in OpenCode
 | Accept an engineering finding until a date (`/dridh-actions`) | `dridh quality accept` |
 | List another repository, or clone a missing one (`/dridh-actions`) | `dridh repo add`, `dridh repo clone` |
 | Rebuild or move the workspace, or finish an interrupted upgrade (it waits for you when the workspace cannot open) | `dridh workspace recreate`, `dridh workspace relocate`, `dridh recovery migration` |
+
+The first choice on a form that decides something commits to nothing (it shows more, asks, or says "Not now"), so a stray Enter never
+approves. A panel's button for one of these actions opens its form in the chat you are looking at. The status line, the desktop
+panel and `/dridh-status` show one line that Dridh writes once (`now` in `dridh ui state`): what waits for you, or the work under
+way with its step and the time passed.
 
 The evaluator's key is set on OpenCode's own key screen (Integrations, then "Dridh: Jev evaluator"). OpenCode stores it; Dridh
 saves a copy for the person only, checks it, and posts a card without the key. Disconnecting it on that screen deletes

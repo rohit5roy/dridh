@@ -6,6 +6,7 @@ approvals exist only in the interactive interfaces, and Dridh's own system decis
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
@@ -82,6 +83,7 @@ def dispatch_orchestration(request: BridgeRequest) -> dict[str, Any]:
                 answer=payload["answer"],
                 source=str(payload.get("source", "user")),
                 unresolved=payload.get("unresolved", False),
+                replace=payload.get("replace", False),
                 actor_refs=actor_refs,
                 flow_refs=flow_refs,
             )
@@ -133,6 +135,7 @@ def dispatch_orchestration(request: BridgeRequest) -> dict[str, Any]:
                 source=str(payload.get("source", "user")),
                 impact=payload.get("impact"),
                 unresolved=payload.get("unresolved", False),
+                replace=payload.get("replace", False),
                 **refs,
             )
         if operation in {"designer.status", "designer.parity"}:
@@ -176,7 +179,13 @@ def dispatch_orchestration(request: BridgeRequest) -> dict[str, Any]:
             model = payload.get("model")
             if not isinstance(session_id, str) or (model is not None and not isinstance(model, str)):
                 raise DridhError(ErrorCode.VALIDATION_FAILED, "planner.generate requires a session_id and optional model string.")
-            return planner.generate(session_id, model=model)
+            done = planner.generate(session_id, model=model)
+            from dridh.automation.settings import post_approval
+
+            if done.get("status") == "GENERATED" and not post_approval(info):
+                with contextlib.suppress(DridhError):  # its form comes up at once; opening a review decides nothing
+                    planner.open_review(session_id)
+            return done
         if operation == "planner.sync":
             session_id = payload.get("session_id")
             if not isinstance(session_id, str):

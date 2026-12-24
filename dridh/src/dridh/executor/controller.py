@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import subprocess
 import uuid
 from collections.abc import Iterator
@@ -27,7 +28,7 @@ from dridh.integrations.opencode import OpenCodeRunner
 from dridh.planner.service import PlannerService
 from dridh.state.runs import RunRepository
 from dridh.state.store import StateStore, utc_now
-from dridh.workspace.layout import WorkspaceInfo
+from dridh.workspace.layout import WorkspaceInfo, refresh_gitignore
 
 try:
     import fcntl
@@ -103,8 +104,62 @@ class ExecutionController:
             raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "Git cannot commit story work in this repository: " + " and ".join(missing) + " not set.",
                              recovery='Set them, for example: git config user.name "Your Name" && git config user.email you@example.com (in this repository or globally).')
 
+    def identify(self, person: str) -> None:
+        """When Git does not know who the person is, their commits in this repository carry the name they gave on the form.
+        Settings of their own are never changed."""
+        def git(*words: str) -> str:
+            return subprocess.run(["git", "config", *words], cwd=self.workspace.project_root, capture_output=True, text=True, check=False).stdout.strip()  # noqa: S603, S607
+
+        if person and not git("--get", "user.email"):
+            git("--get", "user.name") or git("user.name", person)
+            git("user.email", f"{re.sub(r'[^a-z0-9]+', '.', person.lower()).strip('.') or 'me'}@localhost")
+
+    def first_commit_missing(self) -> bool:
+        """Whether this repository has no commit yet: every story is built on one."""
+        return subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd=self.workspace.project_root,  # noqa: S603, S607
+                              capture_output=True, check=False).returncode != 0
+
+    def first_commit_plan(self) -> dict[str, list[str]]:
+        """What a first commit would hold (Dridh's approved documents, and a README and .gitignore when there are), and which of
+        the person's other files it leaves alone: they decide about those."""
+        listed = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"], cwd=self.workspace.project_root,  # noqa: S603, S607
+                                capture_output=True, text=True, check=False)
+        root = self.workspace.project_root
+        found = listed.stdout.splitlines() if listed.returncode == 0 else sorted(  # a folder without Git: nothing is ignored in it yet
+            path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+        mine = [name for name in found if name.startswith("docs/dridh/") or name in ("README.md", ".gitignore")]
+        return {"files": mine, "left_out": [name for name in found if name not in mine and not name.startswith(".opencode/")]}
+
+    def make_first_commit(self, person: str = "") -> dict[str, Any]:
+        """The repository's first commit, asked for by the person on the form that starts the run. A folder without Git gets a
+        repository, and when Git does not know who they are, their commits here carry the name they gave on the form."""
+        if not self.first_commit_missing():
+            return {"made": False}
+        root = self.workspace.project_root
+
+        def git(*words: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(["git", *words], cwd=root, capture_output=True, text=True, check=False)  # noqa: S603, S607
+
+        if git("rev-parse", "--git-dir").returncode != 0 and git("init", "-q", "-b", "main").returncode != 0:
+            raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "Git could not make a repository in this folder.")
+        self.identify(person)
+        self._require_git_identity()
+        plan = self.first_commit_plan()
+        for argv in (["git", "add", "--", *plan["files"]] if plan["files"] else None,
+                     ["git", "commit", "-q", "-m", "First commit: the approved documents", *([] if plan["files"] else ["--allow-empty"])]):
+            if argv is None:
+                continue
+            done = subprocess.run(argv, cwd=self.workspace.project_root, capture_output=True, text=True, check=False)  # noqa: S603
+            if done.returncode != 0:
+                raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "Git could not make the first commit.", details=(done.stderr.strip()[:300],),
+                                 recovery="Make a first commit yourself, then start the run again.")
+        return {"made": True, "files": plan["files"]}
+
     def challenge(self, feature_ref: str) -> dict[str, Any]:
         self._require_git_identity()
+        if self.first_commit_missing():
+            raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "This repository has no commit yet, and every story is built on one.",
+                             recovery="Start the run from its form in the chat: it makes the first commit with your approved documents.")
         feature, session_id = self._context(feature_ref)
         gate = self.planner.gate(session_id)
         if not gate.get("unlocked"):
@@ -131,6 +186,7 @@ class ExecutionController:
         if not confirmed_by:
             raise DridhError(ErrorCode.VALIDATION_FAILED, "confirmed_by is required.")
         feature, session_id = self._context(feature_ref)
+        refresh_gitignore(self.workspace.root)  # a workspace an older version made: Dridh's own files stay out of the person's Git
         from dridh.approvals.human_approval import record_human_decision
 
         with self._store() as store, store.transaction() as connection:
@@ -274,7 +330,22 @@ class ExecutionController:
         with self._driver_lock(run_id) as free:
             if not free:
                 raise DridhError(ErrorCode.CONFIGURATION_CONFLICT, "Another process is already driving this run.")
-            return await self._drive(run_id, run)
+            result = await self._drive(run_id, run)
+            if result["run"]["status"] == "COMPLETED":
+                return await self.finish(run_id, actor="executor")
+            return result
+
+    async def finish(self, run_id: str, *, actor: str) -> dict[str, Any]:
+        """Every story is approved: put them together, test the whole program, and move the feature on when it passes."""
+        from dridh.executor.combine import Combiner, delivery_enabled
+
+        if delivery_enabled(self.workspace):  # the pull requests are verified and merged one by one
+            return self.status(run_id)
+        combined = await Combiner(self).combine(run_id, actor=actor)
+        if combined["passed"]:
+            with contextlib.suppress(DridhError):  # a deviation may still wait for the person; the program is tested either way
+                FeatureLifecycle(self.workspace).sync(combined["feature"], actor=f"system:{actor}")
+        return {**self.status(run_id), "combined": combined}
 
     async def _drive(self, run_id: str, run: dict[str, Any]) -> dict[str, Any]:
         session_id, runner = run["planner_session_id"], self._story_runner_instance()
@@ -441,7 +512,8 @@ class ExecutionController:
             with self._store() as store, store.transaction() as connection:
                 RunRepository(connection, self.workspace.workspace_id).open_lot(
                     run_id=run_id, kind="STARVATION", story_ids=blocked, threshold_percent=None, actor="executor")
-            self._set_run(run_id, "PAUSED", "Blocked stories are starving the remaining stories; a human must send them back for rework, discard them or stop the run.", "executor")
+            self._set_run(run_id, "PAUSED", f"{len(blocked)} {'story' if len(blocked) == 1 else 'stories'} could not be built ({', '.join(blocked)[:200]}), "
+                          "and nothing else can start without them. Send them back with a note, or stop the run.", "executor")
         elif "IN_REVIEW" in states:
             self._set_run(run_id, "PAUSED", "Stories are awaiting human review before their dependents can start.", "executor")
         elif self.delivery is not None and any(s["status"] == "NOT_STARTED" and s["dependencies"] and all(

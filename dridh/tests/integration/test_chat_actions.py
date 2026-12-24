@@ -368,3 +368,34 @@ def test_a_moved_project_is_repaired_from_the_chat_without_opening_its_workspace
 
     assert workspace_repair.diagnose(moved)["verdict"] == "ok"
     assert "decisions" in ok(request("approval.pending", {}))  # the workspace opens again: the usual decisions
+
+
+def test_the_findings_of_an_approved_dossier_are_offered_for_a_feature(research, monkeypatch: pytest.MonkeyPatch) -> None:
+    """0.19 read each finding's "id", which a dossier calls "finding_id": the action was never offered."""
+    from dridh.approvals import actions
+    from dridh.research import dossier
+
+    monkeypatch.setattr(dossier, "dossier_json", lambda connection, session, revision: {"findings": [
+        {"finding_id": "F-001", "claim": "Library A keeps jobs in the database"},
+        {"finding_id": "F-002", "claim": "A claim that was taken back", "withdrawn": True}]})
+    state = {"research": {"sessions": [{"session_id": "RS-001", "dossier": {"status": "APPROVED", "revision": 1}}]}}
+    offered = actions._accept_offers(research, state)
+    assert [offer.title for offer in offered] == ["Accept findings of RS-001 for a feature"]
+    options = offered[0].extra["inputs"]["accept"][0]["options"]
+    assert [option["value"] for option in options] == ["F-001"]
+
+
+def test_a_panel_asks_the_chat_for_the_form_and_decides_nothing(tmp_path) -> None:
+    from typer.testing import CliRunner
+
+    from dridh.cli.main import app
+    from dridh.workspace.layout import init_workspace
+
+    root = tmp_path / "orders"
+    root.mkdir()
+    info, _ = init_workspace(root)
+    asked = CliRunner().invoke(app, ["ui", "ask", "--session", "ses_1", "--project", str(root)])
+    assert asked.exit_code == 0, asked.output
+    assert json.loads((info.root / "state" / "ask-forms.json").read_text())["session"] == "ses_1"
+    refused = CliRunner().invoke(app, ["ui", "ask", "--session", "../x", "--project", str(root)])
+    assert refused.exit_code != 0

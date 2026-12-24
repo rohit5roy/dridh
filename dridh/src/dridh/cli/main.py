@@ -14,6 +14,7 @@ import json
 import platform
 import re
 import sys
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -2505,10 +2506,14 @@ def execute_start(
     feature: str,
     confirmed_by: str = typer.Option(..., "--confirmed-by", help="Who is starting this run."),
     model: str = typer.Option("", "--model", help="Provider/model for the Executor agent."),
+    first_commit: bool = typer.Option(False, "--first-commit", help="In a repository without a commit, commit the approved documents first."),
     project: str = PROJECT_OPTION,
 ) -> None:
     """Start an execution run (confirmation) and drive it until it completes or pauses for review."""
     controller = _controller(project, model or None)
+    if first_commit:
+        controller.make_first_commit(confirmed_by)
+    controller.identify(confirmed_by)
     challenge = controller.challenge(feature)
     _confirm(
         challenge["confirmation"],
@@ -2534,6 +2539,9 @@ def execute_resume(
     import time
 
     controller = _controller(project, model or None)
+    if controller.status(run_id)["run"]["status"] == "COMPLETED":  # the last lot was approved: put the stories together
+        _emit(asyncio.run(controller.finish(run_id, actor=_operator())))
+        return
     deadline = time.monotonic() + max(0.0, wait_for_driver)
     while True:
         try:
@@ -2604,6 +2612,26 @@ def execute_review(
         "The verdict applies to the whole lot.",
     )
     _emit(controller.review_lot(run_id, lot, verdict=verdict, reviewer=reviewer, notes=notes, confirmation=challenge["confirmation"]))
+
+
+@execute_app.command("combine")
+def execute_combine(run_id: str, model: str = typer.Option("", "--model"), project: str = PROJECT_OPTION) -> None:
+    """Put the approved stories of a completed run together on one branch and run every test there (`resume` does it too)."""
+    result = asyncio.run(_controller(project, model or None).finish(run_id, actor=_operator()))
+    combined = result.get("combined") or {}
+    if combined and not combined["passed"]:
+        raise DridhError(ErrorCode.WORKER_FAILED, "The stories do not work together yet.", details=(str(combined.get("problem") or ""),),
+                         recovery="Choose it again to let an agent try once more; the branch " + str(combined.get("branch")) + " holds what there is.")
+    _emit(result)
+
+
+@execute_app.command("hand-over")
+def execute_hand_over(run_id: str, reviewer: str = typer.Option(..., "--reviewer"), project: str = PROJECT_OPTION) -> None:
+    """Merge the finished, tested program into the branch checked out in your folder. Your uncommitted work is never overwritten."""
+    from dridh.executor.combine import Combiner
+
+    _confirm(f"HAND OVER {run_id[:8]}", "Merge the finished program into the branch checked out in this folder. Nothing is pushed.")
+    _emit(Combiner(_controller(project)).hand_over(run_id, reviewer=reviewer))
 
 
 @execute_app.command("discard")
@@ -2886,6 +2914,20 @@ def ui_state(feature: str | None = typer.Option(None, "--feature"),
             raise
         document = workspace_problem_view(_project(project), exc)
     typer.echo(dump(document))
+
+
+@ui_app.command("ask")
+def ui_ask(session: str = typer.Option(..., "--session", help="The chat the person is looking at."), project: str = PROJECT_OPTION) -> None:
+    """A panel's button for a decision: Dridh's form opens in that chat. It decides nothing itself."""
+    info = _workspace(project)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "That is not a chat.")
+    target = info.root / "state" / "ask-forms.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"session": session, "at": time.time()}), encoding="utf-8")
+    temporary.replace(target)
+    _emit({"asked": True})
 
 
 @ui_app.command("document")

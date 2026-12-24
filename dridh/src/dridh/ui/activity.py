@@ -102,7 +102,8 @@ OPERATION_LABELS = {
     "jev.check": "Testing Jev with sample text",
     "jev.select": "Switching Jev's evaluator",
 }
-TOOL_LABELS = {"dridh_jev_decide": "Asking Jev for advice", "dridh_code": "Searching the code"}
+TOOL_LABELS = {"dridh_jev_decide": "Asking Jev for advice", "dridh_code": "Searching the code", "execute": "Working on your request", "question": "Asking you a question",
+               "subagent": "Handing work to another agent", "read": "Reading files", "write": "Writing files", "edit": "Changing files", "grep": "Searching files", "glob": "Searching files"}
 
 TOPIC_LABELS = {
     "problem": "The problem", "why_for_whom": "Why, and for whom", "solution": "The solution", "scope": "What is in scope",
