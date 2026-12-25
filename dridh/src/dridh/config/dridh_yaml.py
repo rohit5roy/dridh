@@ -575,10 +575,24 @@ def save_user_config(config: UserConfig) -> Path:
     return path
 
 
+# The settings each file held when it was last read, by its identity: one reading of Dridh's state asks for them dozens of times,
+# and parsing them was most of what it cost.
+_LOADED: dict[Path, tuple[tuple[int, int, int], DridhConfig]] = {}
+
+
 def load_config(path: Path) -> DridhConfig:
-    """Load and validate dridh.yaml from path."""
+    """Load and validate dridh.yaml from path. An unchanged file is not parsed again; each caller gets a copy of its own."""
     if not path.exists():
         raise FileNotFoundError(f"Config not found: {path}")
+    found = path.stat()
+    identity = (found.st_ino, found.st_mtime_ns, found.st_size)
+    known = _LOADED.get(path)
+    if known is None or known[0] != identity:
+        known = _LOADED[path] = (identity, _read_config(path))
+    return known[1].model_copy(deep=True)
+
+
+def _read_config(path: Path) -> DridhConfig:
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:

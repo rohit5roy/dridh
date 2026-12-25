@@ -21,6 +21,8 @@ import { execFile, spawn } from "node:child_process"
 import { readFile, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { createStateReader } from "../dist/state-reader.js"
+import { takeOver } from "../dist/instance.js"
+import { WarmBridge } from "../dist/warm-bridge.js"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, groupSummary, shownFindings } from "../dist/engineering-view.js"
 import { terminalArgs } from "../dist/terminal-commands.js"
@@ -85,6 +87,7 @@ function runGlow(markdown: string, width: number, mode: "dark" | "light"): Promi
     const { NO_COLOR: _ignored, ...env } = process.env
     const child = spawn(glowBin(), ["-s", mode, "-w", String(width), "-"], { env: { ...env, CLICOLOR_FORCE: "1", COLORTERM: "truecolor" } })
     let out = ""
+    child.stdout.setEncoding("utf8") // a character can arrive in two halves
     child.stdout.on("data", (chunk) => (out += chunk))
     child.on("error", reject)
     child.on("exit", (code) => (code === 0 ? resolve(out) : reject(new Error(`glow exited ${code}`))))
@@ -171,6 +174,11 @@ const RESEARCH_MODE_HELP: Record<string, string> = {
 export default Plugin.define({
   id: "dridh",
   setup(ctx) {
+    // OpenCode loads a replaced plugin without ending the copy before it: this one ends it, or both would go on reading.
+    const over = takeOver("dridh.tui")
+    let gone = false
+    const atEnd = (end: () => void): void => { onCleanup(end); over(end) }
+    atEnd(() => { gone = true })
     /** The next step once Dridh is set up. Works whether or not the Coordinator is already selected. */
     const START_FEATURE = "Select Dridh/Coordinator (Shift+Tab), then describe a feature or ask for research."
     /** The folder OpenCode is in now. It changes with /cd, so it is read every time, never kept from startup. */
@@ -195,11 +203,12 @@ export default Plugin.define({
     const stampOf = async (folder: string) => {
       const dir = join(folder, ".opencode", "dridh")
       const when = (path: string) => stat(path).then((f) => `${f.mtimeMs}:${f.size}`, () => "")
-      // the stamp file, OpenCode's live MCP state, and the database's own write time (a write that skipped the stamp still shows)
-      const [stamp, live, database, wal, now] = await Promise.all([readFile(join(dir, "stamp"), "utf8").catch(() => ""), when(join(dir, "mcp-live.json")),
-        when(join(dir, "state", "dridh.sqlite")), when(join(dir, "state", "dridh.sqlite-wal")), when(join(dir, "state", "now.json"))])
-      const composite = `${stamp.trim()}|${live}|${database}|${wal}|${now}`
-      return composite === "||||" ? undefined : composite
+      // Never the database or its WAL: reading the state opens them, so each read would look like a change and start the next.
+      // Python writes the stamp after every change of the database (state/store.py).
+      const [stamp, live, now] = await Promise.all([readFile(join(dir, "stamp"), "utf8").catch(() => ""), when(join(dir, "mcp-live.json")),
+        when(join(dir, "state", "now.json"))])
+      const composite = `${stamp.trim()}|${live}|${now}`
+      return composite === "||" ? undefined : composite
     }
     const mcpArgs = (): string[] => {
       try {
@@ -207,10 +216,25 @@ export default Plugin.define({
         return Array.isArray(live) ? ["--mcp-live", JSON.stringify(live.map((server: Json) => ({ name: server.name, status: server.status })))] : []
       } catch { return [] }
     }
+    // While work goes on the state changes every few seconds: one helper answers, and ends when it is quiet again.
+    let helper: { folder: string; warm: WarmBridge } | undefined
+    const stateOf = async (folder: string): Promise<Json> => {
+      const live = mcpArgs()
+      if (helper?.folder !== folder) {
+        helper?.warm.close()
+        helper = { folder, warm: new WarmBridge({ executable: bin(), cwd: folder, env: { DRIDH_OUTPUT: "json" }, idleMs: 15_000, maxOutputBytes: 8 << 20 }) }
+      }
+      const answer = await helper.warm.ask(JSON.stringify({ ui_state: { project: folder, ...(live[1] ? { mcp_live: live[1] } : {}) } }), 60_000).catch(() => undefined)
+      try {
+        const said = JSON.parse(answer?.line ?? "") as Json
+        if (said?.state) return said.state
+      } catch { /* the command itself says what is wrong */ }
+      return dridhJson(["ui", "state", ...live], folder)
+    }
     const readerFor = (folder: string) => {
       let reader = readers.get(folder)
       if (!reader) {
-        reader = createStateReader<Json>({ readState: () => dridhJson(["ui", "state", ...mcpArgs()], folder), readStamp: () => stampOf(folder) })
+        reader = createStateReader<Json>({ readState: () => stateOf(folder), readStamp: () => stampOf(folder) })
         readers.set(folder, reader)
       }
       return reader
@@ -311,7 +335,7 @@ export default Plugin.define({
     }
     follow()
     const followTimer = setInterval(follow, 3000)  // a file-free check of the folder name, nothing else
-    onCleanup(() => { clearInterval(followTimer); unsubscribe?.(); for (const reader of readers.values()) reader.dispose(); readers.clear() })
+    atEnd(() => { clearInterval(followTimer); unsubscribe?.(); for (const reader of readers.values()) reader.dispose(); readers.clear() })
     const [researchStamp] = createSignal("")
     void researchStamp
     // A form a server plugin posts comes with an event that names no location, and OpenCode's terminal drops such an event: the
@@ -324,7 +348,7 @@ export default Plugin.define({
     const formWaits = new Map<string, ReturnType<typeof setTimeout>>()
     const typed = (): void => { lastKey = Date.now() }
     ctx.renderer.keyInput.on("keypress", typed)  // not useKeyboard: this runs while the plugin starts, outside any view
-    onCleanup(() => ctx.renderer.keyInput.off("keypress", typed))
+    atEnd(() => ctx.renderer.keyInput.off("keypress", typed))
     const showForms = (sessionID: string): void => {
       clearTimeout(formWaits.get(sessionID))
       formWaits.delete(sessionID)
@@ -333,11 +357,11 @@ export default Plugin.define({
       ctx.data.session.form.invalidate(sessionID)
       void ctx.data.session.form.sync(sessionID).catch(() => undefined)
     }
-    onCleanup(ctx.data.on("form.created", (event) => {
+    atEnd(ctx.data.on("form.created", (event) => {
       if (!(event as { location?: unknown }).location) showForms(event.data.form.sessionID)
     }))
-    onCleanup(ctx.data.on("form.replied", () => { lastKey = 0 }))
-    onCleanup(() => { for (const timer of formWaits.values()) clearTimeout(timer) })
+    atEnd(ctx.data.on("form.replied", () => { lastKey = 0 }))
+    atEnd(() => { for (const timer of formWaits.values()) clearTimeout(timer) })
     // What waits for the person, a progress note and a ready dossier are announced once each, in either panel's words.
     const announced = new Map<string, string>()
     createEffect(on(() => state()?.research?.sessions, (sessions?: Json[]) => {
@@ -430,12 +454,12 @@ export default Plugin.define({
     async function firstRunJev(folder: string) {
       // OpenCode shows one notice at a time: a project being indexed says when it is done first, and these follow it
       let waited = false
-      for (let i = 0; i < 600 && indexing(); i++) {
+      for (let i = 0; i < 600 && indexing() && !gone; i++) {
         waited = true
         await new Promise((done) => setTimeout(done, 1000))
       }
       if (waited) await new Promise((done) => setTimeout(done, 10_000))
-      if (folder !== root()) return
+      if (gone || folder !== root()) return
       const result = await dridhJson(["jev", "first-run"], folder).catch(() => undefined)
       if (!result || folder !== root()) return
       if (result.status === "set_up") {
@@ -475,10 +499,11 @@ export default Plugin.define({
       if (busy && !spinTimer) spinTimer = setInterval(() => setFrame((f) => (f + 1) % SPINNER.length), 100)
       if (!busy && spinTimer) { clearInterval(spinTimer); spinTimer = undefined }
     })
+    atEnd(() => { if (spinTimer) clearInterval(spinTimer) })
     // What Dridh is doing now, in Dridh's own words (the desktop panel and /dridh-status say the same), with the minutes passed.
     const [minute, setMinute] = createSignal(Date.now())
     const minuteTimer = setInterval(() => setMinute(Date.now()), 30_000)
-    onCleanup(() => clearInterval(minuteTimer))
+    atEnd(() => clearInterval(minuteTimer))
     const doing = () => nowLine(state()?.now, minute()) || working() || ""
     const spin = () => (working() !== undefined ? `${SPINNER[frame()]} ` : "")
 
@@ -574,6 +599,8 @@ export default Plugin.define({
       let stdout = ""
       let stderr = ""
       let partial = ""
+      child.stdout.setEncoding("utf8")
+      child.stderr.setEncoding("utf8")
       child.stdout.on("data", (chunk) => { stdout += chunk })
       child.stderr.on("data", (chunk) => {
         partial += chunk
@@ -2861,9 +2888,11 @@ export default Plugin.define({
       ],
     } }
 
-    return () => {
-      if (spinTimer) clearInterval(spinTimer)
-      for (const stop of stopListening) stop()
+    const end = () => {
+      for (const stop of stopListening.splice(0)) stop()
+      helper?.warm.close()
     }
+    over(end)
+    return end
   },
 })

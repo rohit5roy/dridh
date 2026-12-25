@@ -9,6 +9,7 @@ import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync, statSync } from "node:fs"
 import { resolveDridhExecutable } from "./executable.js"
+import { WARM_OPERATIONS, WarmBridge } from "./warm-bridge.js"
 
 export const RUNTIME_OPERATIONS = ["runtime.health", "runtime.info", "runtime.ping"] as const
 
@@ -196,6 +197,8 @@ export interface BridgeClientOptions {
   env?: Record<string, string>
   maxOutputBytes?: number
   killGraceMs?: number
+  /** Short questions share one helper process while they keep coming (warm-bridge.ts); call `close()` at the end. */
+  warm?: boolean
 }
 
 export interface CallOptions {
@@ -231,6 +234,7 @@ export class BridgeClient {
   private readonly env: Record<string, string>
   private readonly maxOutputBytes: number
   private readonly killGraceMs: number
+  private readonly warm: WarmBridge | undefined
 
   constructor(options: BridgeClientOptions) {
     this.executable = options.executable ?? resolveDridhExecutable()
@@ -251,7 +255,11 @@ export class BridgeClient {
         details: [`workspace_root: ${this.workspaceRoot}`],
       })
     }
+    if (options.warm) this.warm = new WarmBridge({ executable: this.executable, cwd: this.workspaceRoot, env: this.env, maxOutputBytes: this.maxOutputBytes })
   }
+
+  /** Ends the helper process, if one runs. Calls still work: each starts its own. */
+  close(): void { this.warm?.close() }
 
   async call(
     operation: BridgeOperation | string,
@@ -273,7 +281,8 @@ export class BridgeClient {
       ...(options.caller ? { caller: options.caller } : {}),
     }
 
-    const transport = await this.invoke(JSON.stringify(request), timeoutMs, options.signal)
+    const warm = this.warm && WARM_OPERATIONS.has(operation) ? await this.warm.ask(JSON.stringify(request), timeoutMs, options.signal) : undefined
+    const transport = warm ? { ...warm, stdout: warm.line, stderr: "" } : await this.invoke(JSON.stringify(request), timeoutMs, options.signal)
     if (transport.timedOut) {
       throw new BridgeError("BRIDGE_TIMEOUT", `bridge timed out after ${timeoutMs}ms`, {
         retryable: true,
@@ -448,15 +457,17 @@ export class BridgeClient {
         }
       }
 
-      child.stdout?.on("data", (chunk: Buffer) => {
-        stdout += chunk.toString("utf8")
+      child.stdout?.setEncoding("utf8") // a character can arrive in two halves
+      child.stderr?.setEncoding("utf8")
+      child.stdout?.on("data", (chunk: string) => {
+        stdout += chunk
         if (stdout.length > this.maxOutputBytes) {
           stdout = stdout.slice(0, this.maxOutputBytes)
           terminate()
         }
       })
-      child.stderr?.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString("utf8")
+      child.stderr?.on("data", (chunk: string) => {
+        stderr += chunk
         if (stderr.length > this.maxOutputBytes) {
           stderr = stderr.slice(0, this.maxOutputBytes)
           terminate()

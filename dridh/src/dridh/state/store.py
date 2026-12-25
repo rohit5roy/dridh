@@ -827,6 +827,22 @@ def schema_statement(table: str) -> str:
     raise DridhError(ErrorCode.STATE_CORRUPT, f"No base schema statement defines {table}.")
 
 
+# The database files this process has checked, by their identity and the schema it checked them for: a file nobody has changed
+# since is not checked again. One reading of Dridh's state opens the store dozens of times.
+_CHECKED: dict[Path, tuple[int, int, int, int]] = {}
+
+
+def _identity(path: Path) -> tuple[int, int, int, int] | None:
+    """The file as it is now; None while changes wait beside it in the WAL, which it does not show."""
+    try:
+        found = path.stat()
+        wal = path.with_name(path.name + "-wal")
+        return None if wal.exists() and wal.stat().st_size else (
+            found.st_ino, found.st_mtime_ns, found.st_size, STATE_SCHEMA_VERSION)
+    except OSError:
+        return None
+
+
 class StateStore:
     """One connection to one workspace database. Use as a context manager."""
 
@@ -834,6 +850,7 @@ class StateStore:
         self.path = path
         self.workspace_id = workspace_id
         self.connection: sqlite3.Connection | None = None
+        self._told = 0  # the connection's changed rows the stamp already covers
         self._lock: Any = None
 
     def __enter__(self) -> StateStore:
@@ -864,7 +881,12 @@ class StateStore:
         if not is_new:
             from dridh.state import migrations
 
+            checked = _CHECKED.get(self.path)
+            if checked is not None and checked == _identity(self.path) and migrations.read_intent(self.path) is None:
+                self._lock = WorkspaceLock(workspace_dir, "shared", timeout=busy_timeout_ms() / 1000)
+                return
             if migrations.read_intent(self.path) is not None or migrations.classify(schema_version(self.path)) == "migratable":
+                self._told = -1  # an upgrade is a change too
                 with WorkspaceLock(workspace_dir, "exclusive"):
                     if migrations.read_intent(self.path) is not None:
                         migrations.recover(self.path, self.workspace_id)
@@ -930,6 +952,8 @@ class StateStore:
 
     def close(self) -> None:
         if self.connection is not None:
+            if not self.connection.in_transaction:
+                self._tell()  # what was written outside transaction()
             self.connection.close()
             self.connection = None
         self._release_lock()
@@ -978,8 +1002,9 @@ class StateStore:
             raise DridhError(ErrorCode.STATE_CORRUPT, "The state database could not be created.") from None
 
     def _check(self, connection: sqlite3.Connection) -> None:
+        identity = _identity(self.path)
         try:
-            verdict = connection.execute("PRAGMA quick_check").fetchone()[0]
+            verdict = "ok" if identity is not None and _CHECKED.get(self.path) == identity else connection.execute("PRAGMA quick_check").fetchone()[0]
             meta = {row["key"]: row["value"] for row in connection.execute("SELECT key, value FROM meta")}
         except sqlite3.DatabaseError:
             raise DridhError(
@@ -998,9 +1023,12 @@ class StateStore:
                 "The state database belongs to a different workspace.",
                 recovery="Do not copy state between projects. Initialise a workspace for this project.",
             )
+        if identity is not None:
+            _CHECKED[self.path] = identity
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
+    def transaction(self, *, audit: bool = False) -> Iterator[sqlite3.Connection]:
+        """``audit``: it only records that somebody asked something. Nobody watching needs to look again because of it."""
         if self.connection is None:
             raise DridhError(ErrorCode.INTERNAL_ERROR, "The state store is not open.")
         try:
@@ -1009,21 +1037,34 @@ class StateStore:
             if _is_busy(exc):
                 raise busy_error(busy_timeout_ms()) from None
             raise
+        before = self.connection.total_changes
         try:
             yield self.connection
         except RecordedRefusal:
             self.connection.execute("COMMIT")  # the refusal's own record (a pause, a settled outcome) stays
+            self._tell()
             raise
         except BaseException:
             self.connection.execute("ROLLBACK")
+            self._told += self.connection.total_changes - before  # SQLite counts rows it took back as well
             raise
         else:
             self.connection.execute("COMMIT")
-            workspace_dir = self._workspace_dir()
-            if workspace_dir is not None:  # tell the panels something changed: a file they read, not a process they start
-                from dridh.state import stamp as _stamp
+            if audit:
+                self._told += self.connection.total_changes - before
+            else:
+                self._tell()
 
-                _stamp.write(workspace_dir, self.connection)
+    def _tell(self) -> None:
+        """Tell the panels something changed, when a row did: a file they read, not a process they start."""
+        if self.connection is None or self.connection.total_changes == self._told:
+            return
+        self._told = self.connection.total_changes
+        workspace_dir = self._workspace_dir()
+        if workspace_dir is not None:
+            from dridh.state import stamp as _stamp
+
+            _stamp.write(workspace_dir, self.connection)
 
     def read(self) -> sqlite3.Connection:
         if self.connection is None:

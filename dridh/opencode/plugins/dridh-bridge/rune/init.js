@@ -66,7 +66,8 @@ module.exports = plugin.defineWindow((ctx) => {
     function keepTicking() {
         if (ticking) return;
         ticking = true;
-        const tick = async () => { for (const reader of readers.values()) await reader.tick().catch(() => undefined); };
+        // only the project on screen: one that was open earlier is read again when the person comes back to it
+        const tick = async () => { const reader = readers.get(directoryOf()); if (reader) await reader.tick().catch(() => undefined); };
         try {
             const strategy = model.tickStrategy(ctx);
             if (strategy === "task") {

@@ -48,7 +48,7 @@ dev = [
 ]
 
 [project.scripts]
-dridh = "dridh.cli.main:main"
+dridh = "dridh.__main__:main"
 
 [tool.hatch.version]
 path = "src/dridh/__init__.py"

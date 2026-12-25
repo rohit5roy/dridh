@@ -25,7 +25,7 @@ import { spawn } from "node:child_process"
 import { appendFileSync, watch } from "node:fs"
 
 const JEV_INTEGRATION = "dridh-jev"
-import { mkdir, rm, readFile, stat, writeFile } from "node:fs/promises"
+import { mkdir, rm, readFile, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
@@ -34,7 +34,7 @@ import { MIN_SUPPORTED_OPENCODE, ResearchEvents, subscriptionLoop, supported, tu
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
-import { PROTECTED_REASON, protectedPaths, protects } from "./agent-guard.js"
+import { PROTECTED_REASON, protects } from "./agent-guard.js"
 import { fit } from "./cards.js"
 import { askedChat } from "./now.js"
 import { CHANGE_NAME, TICK, answerFrom, choiceField, choicesFor, viewOf, LIST_ROWS, findForm, settledForms, pagesOf, plain, withoutAnswers, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision, type View } from "./decision-forms.js"
@@ -146,6 +146,20 @@ function positiveNumberFromEnvironment(name: string, fallback: number): number {
   return Number.isFinite(raw) && raw > 0 ? raw : fallback
 }
 
+/** The promise's result, or a refusal after five seconds; the clock stops with either. */
+export function within5s<T>(work: Promise<T>): Promise<T> {
+  let clock: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([work, new Promise<never>((_, reject) => { clock = setTimeout(() => reject(new Error("timeout")), 5_000) })])
+    .finally(() => clearTimeout(clock))
+}
+
+/** Sets a key as the newest and forgets the oldest beyond `max`: other agents' conversations must not fill the place of Dridh's. */
+export function keepNewest<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key)
+  map.set(key, value)
+  for (const oldest of map.keys()) { if (map.size <= max) break; map.delete(oldest) }
+}
+
 /**
  * Once per OpenCode start, Dridh checks for a newer release in the background (`dridh update --auto`: at most once a
  * day; a release that opens the same projects installs itself when no Dridh work is running, any other waits for the
@@ -187,7 +201,21 @@ export default Plugin.define({
       // every bridge call comes from an agent: Dridh refuses decisions in it. An action the person answers in a chat form
       // (start a run, resume after a lot) drives agents through the OpenCode this server runs in, which need not be on PATH.
       env: { DRIDH_AGENT_SESSION: "1", ...serverOpencode() },
+      warm: true,
     })
+    let ended = false  // OpenCode is closing, or a new copy of this plugin took over: nothing may go on asking
+    // Dridh writes this small file after every change of its records: what waits for the person is asked again only when it moved,
+    // or when half a minute passed. Asking costs a process or a turn of the helper; reading the file costs nothing.
+    const stampFile = join(workspaceRoot(ctx), ".opencode", "dridh", "stamp")
+    const readStamp = (): Promise<string | undefined> => readFile(stampFile, "utf8").catch(() => undefined)
+    let lastWaiting: { stamp: string; at: number; text: string } | undefined
+    async function whatWaits(): Promise<Record<string, unknown>> {
+      const stamp = await readStamp()
+      if (lastWaiting && stamp === lastWaiting.stamp && Date.now() - lastWaiting.at < 30_000) return JSON.parse(lastWaiting.text) as Record<string, unknown>
+      const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+      lastWaiting = stamp === undefined ? undefined : { stamp, at: Date.now(), text: JSON.stringify(reply) }
+      return reply
+    }
     const workflowTimeoutMs = positiveNumberFromEnvironment("DRIDH_WORKFLOW_TIMEOUT_MS", DEFAULT_WORKFLOW_TIMEOUT_MS)
     startUpdateCheck(client.executable)
     // An OpenCode that Dridh itself started for one of its agents (DRIDH_WORKER): it has no person to ask, so it holds no
@@ -209,7 +237,7 @@ export default Plugin.define({
       }
     }
     // OpenCode's live MCP state (is Browse connected?) for Dridh's read-only status view: names and states only.
-    if (!worker) startLiveWriter(async () => (ctx as unknown as { mcp?: { list?: () => Promise<unknown> } }).mcp?.list?.(), workspaceRoot(ctx))
+    const stopLiveWriter = worker ? undefined : startLiveWriter(async () => (ctx as unknown as { mcp?: { list?: () => Promise<unknown> } }).mcp?.list?.(), workspaceRoot(ctx))
 
     const registration = await ctx.tool.transform((editor) => {
       editor.namespace({ name: "dridh", description: "Dridh runtime bridge tools" })
@@ -313,8 +341,7 @@ export default Plugin.define({
           if (sessionID && context.agent === "dridh/researcher") {
             markDridh(sessionID, context.agent)
             try {
-              const info = await Promise.race([ctx.session.get({ sessionID } as never),
-                new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 5_000))])
+              const info = await within5s(Promise.resolve(ctx.session.get({ sessionID } as never)))
               observation = research.classify(sessionID, { ok: true, version: ctx.app?.version, info })
             } catch {
               observation = research.classify(sessionID, { ok: false })
@@ -477,10 +504,7 @@ export default Plugin.define({
     const research = new ResearchEvents()
     const pendingDurable = new Map<string, unknown[]>() // durable events of sessions not yet known, replayed on binding
     const forwarding = new Map<string, Promise<unknown>>() // the last event of each conversation still on its way to Dridh
-    const readSession = (sessionID: string) => Promise.race([
-      ctx.session.get({ sessionID } as never),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 5_000)),
-    ])
+    const readSession = (sessionID: string) => within5s(Promise.resolve(ctx.session.get({ sessionID } as never)))
     const forwardResearch = (raw: unknown) => {
       const { forward, gap } = research.onEvent(raw)
       if (forward) {
@@ -774,8 +798,9 @@ export default Plugin.define({
       const every = Number(process.env.DRIDH_REPORT_POLL_MS) || 5000
       const until = Date.now() + 20 * 60_000
       const tick = async (): Promise<void> => {
-        const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+        const reply = await whatWaits()
           .catch(() => undefined) as { decisions?: PendingDecision[] } | undefined
+        if (ended) return
         const now = reply?.decisions?.find((item) => formKey(item) === key)
         if (!now) { reportWatch.delete(key); return }  // decided elsewhere
         if (now.report?.exists) {
@@ -802,7 +827,7 @@ export default Plugin.define({
         // One session for every form of the project: where the work started (the Coordinator's), never several.
         const sessionID = formSession(triggering, coordinatorSession, dridhSessions.get(triggering))
         if (!sessionID) return
-        const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+        const reply = await whatWaits()
             .catch((error) => { console.warn(`dridh: could not read what waits for you (${(error as Error).message})`); return undefined }) as
             { decisions?: PendingDecision[]; reviewer?: string } | undefined
         const reviewer = String(reply?.reviewer ?? "")
@@ -854,16 +879,16 @@ export default Plugin.define({
 
     // A decision made somewhere else (the command line, a panel) must take its form out of the chat: an open form has the
     // terminal's keyboard. Dridh's records are read only when their files changed, and only while a form is open.
-    const stateFiles = ["", "-wal"].map((suffix) => protectedPaths(workspaceRoot(ctx), homedir())[1] + suffix)
+    // Dridh's stamp says when: never the database itself, which the answer to this very question would touch.
     let stateSeen = ""
     const settledTimer = setInterval(() => {
       if (![...formDecisions.values()].some((entry) => !entry.card && !entry.menu && !entry.decision.offer)) return
       void (async () => {
-        const now = (await Promise.all(stateFiles.map((file) => stat(file).then((s) => `${s.mtimeMs}:${s.size}`, () => "-")))).join("|")
+        const now = await readStamp() ?? "-"
         if (now === stateSeen) return
         stateSeen = now
         posting = posting.then(async () => {
-          const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
+          const reply = await whatWaits()
             .catch(() => undefined) as { decisions?: PendingDecision[] } | undefined
           if (reply?.decisions) await withdrawForms(settledForms(formDecisions, reply.decisions))
         }).catch(() => undefined)
@@ -938,8 +963,15 @@ export default Plugin.define({
       const startedCard = !long ? "" : await postCard(sessionID, "Started", `${decision.title}: started. The result comes here when it is done.`, "card.job")
       const every = Number(process.env.DRIDH_JOB_POLL_MS) || 2000
       const until = Date.now() + 6 * 60 * 60_000
-      for (;;) {
+      let seen: string | undefined
+      let askedAt = 0
+      while (!ended) {
         await new Promise((resolve) => setTimeout(resolve, every))
+        if (ended) return
+        const stamp = await readStamp()  // the job's end is a change like any other
+        if (stamp !== undefined && stamp === seen && Date.now() - askedAt < 30_000) continue
+        seen = stamp
+        askedAt = Date.now()
         const status = await client.call("approval.job", { job }, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
           .catch(() => undefined) as { status?: string; title?: string; result?: { ok?: boolean; said?: string; error?: { message?: string; recovery?: string } } } | undefined
         if (status?.status === "DONE" || status?.status === "FAILED") {
@@ -1256,8 +1288,8 @@ export default Plugin.define({
         const raw = event as { type: string; durable?: { aggregateID?: string }; data?: { sessionID?: string; id?: string } }
         const aggregate = raw.durable?.aggregateID
         if (aggregate && research.bound.has(aggregate)) forwardResearch(raw)
-        else if (aggregate && !dridhSessions.has(aggregate) && pendingDurable.size < 100) {
-          pendingDurable.set(aggregate, [...(pendingDurable.get(aggregate) ?? []), raw].slice(-200))
+        else if (aggregate && !dridhSessions.has(aggregate)) {
+          keepNewest(pendingDurable, aggregate, [...(pendingDurable.get(aggregate) ?? []), raw].slice(-200), 20)
         }
         // A decision form settles through the handler only; Dridh's own work settling may have posted new ones.
         if (["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"].includes(raw.type)) void reportWriterEnded(String(raw.data?.sessionID ?? aggregate ?? ""))
@@ -1269,7 +1301,7 @@ export default Plugin.define({
         if (!sessionID) return
         const agent = dridhSessions.get(sessionID)
         if (agent) recordEvent(agent, sessionID, raw.type)
-        else if (pendingEvents.size < 100) pendingEvents.set(sessionID, [...(pendingEvents.get(sessionID) ?? []), raw.type].slice(-5))
+        else keepNewest(pendingEvents, sessionID, [...(pendingEvents.get(sessionID) ?? []), raw.type].slice(-5), 100)
       },
     }))
 
@@ -1289,7 +1321,7 @@ export default Plugin.define({
         const here = await Promise.resolve((ctx.session as unknown as { get?: (input: unknown) => Promise<unknown> }).get?.({ sessionID: asked.session })).catch(() => undefined)
         if (!here) return  // another OpenCode's chat: that one answers
         if (asked.only) { await showAction(asked.session, asked.only); return }
-        const reply = await client.call("approval.pending", {}, { caller: { source: "plugin" } as never, timeoutMs: 20_000 }).catch(() => undefined) as { decisions?: unknown[] } | undefined
+        const reply = await whatWaits().catch(() => undefined) as { decisions?: unknown[] } | undefined
         if (reply?.decisions?.length) await showCard(asked.session, "decisions"); else await showActions(asked.session)
       }).catch(() => undefined)
     }, 1000)
@@ -1341,12 +1373,19 @@ export default Plugin.define({
     })()
 
     return async () => {
+      ended = true
       for (const watcher of watchers) watcher.close()
       clearTimeout(reloadTimer)
       clearInterval(askTimer)
+      clearInterval(settledTimer)
+      clearInterval(keyTimer)
+      stopLiveWriter?.()
+      for (const timer of formTimers.values()) clearTimeout(timer)
+      for (const timer of reportWatch.values()) clearTimeout(timer)
       events.abort()
       // Let pending audit records finish (bounded), so a short `opencode run` does not drop its last events.
       await Promise.race([Promise.allSettled([...inFlight]), new Promise((resolve) => setTimeout(resolve, 3_000))])
+      client.close()
       for (const hook of hooks) await hook.dispose()
       await registration.dispose()
     }

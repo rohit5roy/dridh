@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -168,3 +169,36 @@ def test_health_shows_web_research_through_dridhs_searxng_and_otherwise_how_to_g
     monkeypatch.setattr(sx, "status", lambda run=None: {"how": "docker", "prepared": True, "running": False})
     check = health._research(project, live=False)  # noqa: SLF001
     assert check["state"] == "ok" and "Dridh's own SearXNG (docker; starts when a search needs it)" in check["detail"]
+
+
+def _asleep(*words: str) -> subprocess.Popen[bytes]:
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *words], start_new_session=True)
+
+
+def test_a_native_service_that_stopped_answering_is_ended_before_another_starts(project, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    old = _asleep("searx.webapp:app")
+    try:
+        sx._write_state({"how": "native", "url": "http://127.0.0.1:9", "pid": old.pid})
+        started: list[int] = []
+        watched: list[bool] = []
+        monkeypatch.setattr(sx, "docker_usable", lambda run=None: False)
+        monkeypatch.setattr(sx, "native_installed", lambda: True)
+        monkeypatch.setattr(sx, "_healthy", lambda url, timeout=0: False)
+        monkeypatch.setattr(sx, "_start_native", lambda port, settings: started.append(port) or 4_000_000)
+        monkeypatch.setattr(sx, "_start_watcher", lambda: watched.append(True))
+        with pytest.raises(DridhError):
+            sx.ensure_running(timeout=0.1)
+        assert old.wait(timeout=10) != 0 and len(started) == 1
+        assert watched, "one that never answered is still stopped later"
+    finally:
+        old.kill()
+
+
+def test_a_process_number_that_belongs_to_another_program_is_left_alone(project) -> None:  # type: ignore[no-untyped-def]
+    other = _asleep("somebody-elses")
+    try:
+        sx._write_state({"how": "native", "url": "http://127.0.0.1:9", "pid": other.pid})
+        assert sx._stop_native(other.pid) is False and other.poll() is None
+        assert not sx._runs(other.pid, "searxng watch")
+    finally:
+        other.kill()

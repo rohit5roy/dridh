@@ -249,7 +249,7 @@ def _audit_invocation(request: BridgeRequest, ok: bool, error_code: str | None, 
         from dridh.workspace.layout import open_workspace
 
         info = open_workspace(validate_workspace_root(request.workspace_root))
-        with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        with StateStore(info.state_db, info.workspace_id) as store, store.transaction(audit=True) as connection:
             InvocationRepository(connection, info.workspace_id).record(
                 request_id=request.request_id, operation=request.operation, caller=request.caller, payload=request.payload,
                 ok=ok, error_code=error_code, started=started)

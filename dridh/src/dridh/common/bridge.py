@@ -1,16 +1,19 @@
-"""One-request-per-process JSON bridge runner.
+"""JSON bridge runner: one request per process, or one per line while a burst of short ones lasts (``serve_bridge``).
 
-Exactly one response envelope is written to stdout. All diagnostics go to
+Exactly one response envelope is written to stdout for each request. All diagnostics go to
 stderr so adapters can treat stdout as a machine-readable protocol stream.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
 import signal
 import sys
 from types import FrameType
-from typing import TextIO
+from typing import Any, BinaryIO, TextIO
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.common.logging import StructuredLogger, configure_logging
@@ -63,8 +66,6 @@ def run_bridge(
     operation = _request_operation(raw)
     # Start a parent watchdog: if the OpenCode process that spawned this bridge dies,
     # terminate all worker process groups. This handles the SIGKILL residual (SF-01).
-    import os
-
     from dridh.common.watchdog import start_parent_watchdog
 
     parent_pid = os.getppid()
@@ -108,6 +109,58 @@ def run_bridge(
             operation=operation,
         )
     # Exit status 0 means one envelope was written. Callers decide success from `ok`.
+    return 0
+
+
+def _installed() -> tuple[int, int] | None:
+    """This Dridh's own files as they are now: other ones after an update."""
+    import dridh
+
+    try:
+        found = os.stat(dridh.__file__)
+    except (OSError, TypeError):
+        return None
+    return found.st_ino, found.st_mtime_ns
+
+
+def _state_line(asked: dict[str, Any]) -> str:
+    """The project's state as the command line prints it, for the terminal panel; "again" when it must run the command itself to say why not."""
+    from dridh.cli.main import ui_state
+
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said):
+            ui_state(feature=None, mcp_live=asked.get("mcp_live"), project=str(asked["project"]))
+        return json.dumps({"state": json.loads(said.getvalue())}, separators=(",", ":"))
+    except Exception:  # noqa: BLE001 - the command itself gives the error in its usual words
+        return json.dumps({"again": True})
+
+
+def serve_bridge(*, stdin: BinaryIO | None = None, stdout: TextIO | None = None) -> int:
+    """Answer one request per line until the input ends, so a burst of short questions starts one
+    process. The plugin decides which questions come here, closes the input when nothing was asked for a while, and the input
+    closes by itself when OpenCode ends. After an update the next request is handed back: the new Dridh answers it."""
+    requests = stdin if stdin is not None else sys.stdin.buffer
+    answers = stdout if stdout is not None else sys.stdout
+    started_with = _installed()
+    with contextlib.redirect_stdout(sys.stderr):  # nothing but answers on the protocol's stream
+        for raw in requests:
+            stale = _installed() != started_with
+            if stale:
+                line = '{"stale":true}'
+            else:
+                asked = None
+                with contextlib.suppress(ValueError):
+                    asked = json.loads(raw)
+                view = asked.get("ui_state") if isinstance(asked, dict) else None
+                line = _state_line(view) if isinstance(view, dict) else serialise_response(handle_request(raw))
+            try:
+                answers.write(line + "\n")
+                answers.flush()
+            except BrokenPipeError:
+                return 0
+            if stale:
+                return 0
     return 0
 
 

@@ -48,7 +48,7 @@ METADATA_REQUIRED = (
     "Requires-Dist: typer==0.27.3",
 )
 REQUIRES_PYTHON = frozenset({">=3.13", "<3.14"})
-ENTRY_POINT = "dridh = dridh.cli.main:main"
+ENTRY_POINT = "dridh = dridh.__main__:main"
 
 
 def inspect(wheel: Path) -> dict:

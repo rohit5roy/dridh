@@ -108,9 +108,13 @@ def _cached_fingerprint(workspace: WorkspaceInfo, folder: Path, indexed: str | N
         return fingerprint, now, newest
     try:
         descriptor, temporary = tempfile.mkstemp(prefix=".freshness.", suffix=".tmp", dir=path.parent)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump({"folder": str(folder), "indexed": indexed, "at": now, "fingerprint": fingerprint, "newest": newest}, handle)
-        os.replace(temporary, path)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump({"folder": str(folder), "indexed": indexed, "at": now, "fingerprint": fingerprint, "newest": newest}, handle)
+            os.replace(temporary, path)
+        except BaseException:
+            os.unlink(temporary)
+            raise
     except OSError:
         pass  # without the cache the next call walks again: slower, never wrong
     return fingerprint, now, newest

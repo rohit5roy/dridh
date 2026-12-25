@@ -273,7 +273,8 @@ def busy(ps_output: str | None = None, prefix: str | None = None, pid: int | Non
     for process, (_parent, args) in rows.items():
         if process in ancestors or root not in args:
             continue
-        if re.search(r"\bdridh\s+update\b", args):
+        # the plugin's helper only answers short questions, and hands them back once Dridh's files are new (common/bridge.py)
+        if re.search(r"\bdridh\s+(update|bridge\s+--serve)\b", args):
             continue
         found.append(args[:160])
     return found
@@ -297,9 +298,9 @@ def prepare_searxng(prefix: str) -> bool:
     if not found:
         return False
     try:
-        log = (searxng_local.home() / "after-update.log").open("ab")
-        subprocess.Popen([found, "searxng", "install"], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,  # noqa: S603
-                         start_new_session=True)
+        with (searxng_local.home() / "after-update.log").open("ab") as log:
+            subprocess.Popen([found, "searxng", "install"], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,  # noqa: S603
+                             start_new_session=True)
     except OSError:
         return False
     return True

@@ -403,6 +403,7 @@ def test_busy_counts_other_processes_of_this_install_only() -> None:
         " 20    10 /opt/dridh-tool/bin/python /home/u/.local/bin/dridh update --auto",  # this process
         " 30    10 /opt/dridh-tool/bin/python /home/u/.local/bin/dridh update --auto",  # another updater
         " 40     1 /opt/dridh-tool/bin/python /home/u/.local/bin/dridh bridge",
+        " 45     1 /opt/dridh-tool/bin/python /home/u/.local/bin/dridh bridge --serve",  # hands its questions back after the update
         " 50     1 /usr/bin/python3 something else",
     ])
     assert updates.busy(ps, prefix="/opt/dridh-tool", pid=20) == ["/opt/dridh-tool/bin/python /home/u/.local/bin/dridh bridge"]
