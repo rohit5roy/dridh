@@ -86,7 +86,7 @@ const SMALL_VS_BIG = [ // [measure, gte-small share, gte-modernbert-base share, 
 ];
 const ACCURACY_STATS = [
   { value: 87.5, decimals: 1, suffix: "%", label: "right function first in code search (Python)" },
-  { value: 26, label: "failure recoveries, each with a test" },
+  { value: 27, label: "failure recoveries, each with a test" },
   { value: 6, label: "pilot scenarios before Dridh may approve anything itself" },
 ];
 const VALUE_STATS = [

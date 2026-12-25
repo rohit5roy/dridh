@@ -10,7 +10,7 @@
 curl -fsSL https://github.com/rohit5roy/dridh/releases/latest/download/install.sh | bash
 ```
 
-![Dridh inside an OpenCode session: the conversation on the left, and the Dridh panel beside it with the stages, documents, a run paused by the person, automation, and the next step](docs/site/assets/img/opencode-session-sidebar.png)
+![Dridh in an OpenCode session: /dridh-actions lists what you can do now, and the sidebar shows the feature's stage, its documents and the next step](docs/site/assets/img/opencode-session-sidebar.png)
 
 ## The problem
 
@@ -211,20 +211,20 @@ The plugin adds Dridh to OpenCode's terminal interface without modifying OpenCod
   stored source.
 - `/dridh-evaluator` chooses which provider and model give Jev's advice: pick, test, save. The overview warns when the first choice has stopped answering.
 - `/dridh-health` shows what is wrong and how to fix it. `/dridh-feature` starts a feature or its discovery on purpose: nothing starts by itself, and the panel says what Dridh is doing and how far discovery is.
-- `/dridh-next` does the next human step. Approvals still use the typed confirmation, in Dridh's own terminal prompt.
+- `/dridh-next` does the next human step, and `/dridh-actions` lists everything you can do now. Approvals wait for you in the chat; only you can give them.
 
-![The document reviewer in OpenCode's session panel, rendered by glow](docs/site/assets/img/opencode-panel-reviewer.png)
+![The document reviewer: a technical design with its outline and its architecture diagram drawn as text](docs/site/assets/img/panel-design.png)
 
-**In the OpenCode desktop app** (2.4 or later; 2.6 and later use the native app's own plugin folder, which `dridh install` picks for you), the same plugin adds a *Dridh* tab to each session's side panel: the
-feature's stages and documents, a reading view with an outline and real Mermaid diagrams, the review checklist, and
-*Approve* and *Request changes*. Approving still needs the typed confirmation, typed by you in a dialog. The panel
-follows the app's light and dark themes. OpenCode's browser version does not load plugin screens yet.
+**In the OpenCode desktop app** (2.6 or later), the same plugin adds tabs to each session's side panel. *Dridh* shows
+where the feature stands, what waits for your approval, the health of each part, and Pause, Resume and Stop for a run.
+*Dridh - Research* holds research sessions and their reports, and *Dridh - Settings* the project's settings. Documents
+open in the app itself, with Mermaid drawn as diagrams. The tabs follow the app's light and dark themes.
 
-![Dridh in the OpenCode desktop app: the feature overview beside the conversation](docs/site/assets/img/desktop-overview-window.png)
+![Dridh in the OpenCode desktop app: the technical design waits for a decision, in the chat and in the panel beside it](docs/site/assets/img/desktop-overview-window.png)
 
-![Approving the technical design: Dridh shows what is approved and the phrase you type](docs/site/assets/img/desktop-approve-window.png)
+![Approving the technical design: tick what is true for you, with the document open beside the chat](docs/site/assets/img/desktop-approve-window.png)
 
-![The Coverage view: every approved flow with its story, state, the test that proves it and its code, and the selected flow's details above](docs/site/assets/img/opencode-coverage-ledger.png)
+![The Coverage view: every approved flow with its story, state, the test that proves it and its code, and the selected flow's details above](docs/site/assets/img/panel-coverage.png)
 
 ![The Metrics view: stories and runs, and the Models by agent table showing which model each agent uses and why](docs/site/assets/img/opencode-metrics-models.png)
 

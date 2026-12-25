@@ -25,7 +25,7 @@ Design notes and reference for the parts of Dridh that are not obvious from the 
 - [Dridh from an Android phone](architecture/PHONE-CHECKLIST.md): the manual checklist for the chat forms on the OpenCode phone app, one screenshot per step of the journey the CI test walks.
 - [Release process](RELEASE-PROCESS.md): how a release moves main to the next version with a commit GitHub signs.
 - [Updates](architecture/UPDATES.md): how Dridh keeps itself up to date: safe releases install by themselves, one that cannot open your current projects waits for you, the off switch and rollback.
-- [Recovery scenarios](architecture/RECOVERY-SCENARIOS.md): seventeen failure scenarios, how Dridh recovers from each, and the tests that cover them.
+- [Recovery scenarios](architecture/RECOVERY-SCENARIOS.md): 28 failure scenarios, how Dridh recovers from each, and the tests that cover them.
 
 ## Benchmarks
 

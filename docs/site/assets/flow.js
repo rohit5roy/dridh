@@ -114,7 +114,7 @@ const RESEARCH = [
     ["B", "L1", "A number does not match its record, so the sentence is fixed…"],
     ["D1", "BD1", "…and checked again."],
     ["C", "D1C", "The report and the dossier wait for you."],
-    ["D2", "CD2", "You approve it, by typed confirmation."],
+    ["D2", "CD2", "You approve it."],
     [null, "X", "Approved."],
   ] },
 ];
