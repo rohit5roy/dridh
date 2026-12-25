@@ -266,7 +266,8 @@ outline (Browse's `snapshot` with `mode: "aria"`), and most searches and next pa
 
 **Page actions, when you allow them.** Some pages show the rest only after a click, hide behind a cookie notice, or have a search
 without an address. The brief then says "In your browser it may expand pages, close cookie notices and use search boxes"
-(`page_actions: true` on its browser source), and you agree it with the plan. Dridh then allows:
+(`page_actions: true` on its browser source). You agree it with the first plan. When the Researcher adds it by changing the plan
+during the research, it applies at once and the changed plan is shown to you, like any other change of course. Dridh then allows:
 
 | Allowed | Refused |
 |---|---|
