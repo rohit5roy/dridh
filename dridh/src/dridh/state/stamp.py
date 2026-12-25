@@ -29,7 +29,7 @@ def current(connection: sqlite3.Connection) -> str:
 def write(workspace_dir: Path, connection: sqlite3.Connection) -> bool:
     """Say that the database changed. The panels and the plugin watch only this file, never the database: reading Dridh's
     state opens the database, which touches its files, so a watcher of those would take its own read for a change. Never
-    raises: a stamp that cannot be written costs the panels one wait of a minute."""
+    raises: a stamp that cannot be written costs the panels one 30-second wait."""
     try:
         value = current(connection)
         path = stamp_path(workspace_dir)

@@ -197,7 +197,7 @@ export default Plugin.define({
     const quiet = () => { quietUntil = Date.now() + 15_000 }
     let lastAction: string | undefined
 
-    /** One shared reader per folder: `ui state` runs when Dridh's stamp file changed, after an action (refresh), or every minute;
+    /** One shared reader per folder: `ui state` runs when Dridh's stamp file changed, after an action (refresh), or every 30 s;
      *  the stamp is a file read, never a process. OpenCode's live MCP state (is Browse connected?) rides along. */
     const readers = new Map<string, ReturnType<typeof createStateReader<Json>>>()
     const stampOf = async (folder: string) => {
@@ -234,7 +234,7 @@ export default Plugin.define({
     const readerFor = (folder: string) => {
       let reader = readers.get(folder)
       if (!reader) {
-        reader = createStateReader<Json>({ readState: () => stateOf(folder), readStamp: () => stampOf(folder), fallbackEveryMs: 60_000 })
+        reader = createStateReader<Json>({ readState: () => stateOf(folder), readStamp: () => stampOf(folder) })
         readers.set(folder, reader)
       }
       return reader
@@ -309,7 +309,7 @@ export default Plugin.define({
       }
     }
     void refresh()
-    // The reader polls Dridh's stamp FILE (no process) and re-reads state only when it moved or every minute; each result
+    // The reader polls Dridh's stamp FILE (no process) and re-reads state only when it moved or every 30 s; each result
     // is applied here. It follows OpenCode when it moves to another folder (/cd).
     let unsubscribe: (() => void) | undefined
     let subscribedTo: string | undefined
