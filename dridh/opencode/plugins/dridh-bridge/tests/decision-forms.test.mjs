@@ -333,3 +333,14 @@ test("requesting changes suggests what to ask for when Dridh knows it; rejecting
   assert.equal(forms.followupFields("reason", blocked, "request-changes")[0].default, "Read the changed source again.")
   assert.equal(forms.followupFields("reason", blocked, "reject")[0].default, undefined)
 })
+
+test("a line that introduces the next ones is never the last of a page: the findings go with their heading", () => {
+  const text = ["Answer: Pilot Queue A.", "", "Readable report: written (revision 1). 8 findings, 8 verified.", "", "Top findings:", "- Queue A delivers exactly once (F-001; EV-001)", "- A vendor maintains it (F-008; EV-004)"].join("\n")
+  const pages = forms.pagesOf(text, 5)
+  assert.ok(!pages[0].includes("Top findings"), pages[0])
+  assert.ok(pages[0].endsWith("8 findings, 8 verified."))
+  assert.ok(pages[1].startsWith("Top findings:\n- Queue A"))
+  for (const page of pages) assert.ok(forms.rowsOf(page) <= 5)
+  assert.equal(pages.join("\n").replace(/\n+/g, "\n"), text.replace(/\n+/g, "\n"))  // nothing is left out
+  assert.deepEqual(forms.pagesOf("One:\n" + "x".repeat(130), 2).map(forms.rowsOf), [1, 2])  // a lead alone on its page is not moved for ever
+})

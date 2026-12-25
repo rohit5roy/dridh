@@ -571,8 +571,8 @@ def stage_document(info: WorkspaceInfo, stage_key: str, feature_ref: str | None 
     return state, doc, path
 
 
-def document_view(info: WorkspaceInfo, stage_key: str, feature_ref: str | None = None) -> dict[str, Any]:
-    """One reviewable document: its text, outline, validation, concerns, Jev and checklist."""
+def document_view(info: WorkspaceInfo, stage_key: str, feature_ref: str | None = None, width: int | None = None) -> dict[str, Any]:
+    """One reviewable document: its text, outline, validation, concerns, Jev and checklist. ``width``: the columns a diagram may take."""
     from dridh.document_contracts.validator import validate_file
 
     state, doc, path = stage_document(info, stage_key, feature_ref)
@@ -584,7 +584,7 @@ def document_view(info: WorkspaceInfo, stage_key: str, feature_ref: str | None =
         validation = {"ok": None, "errors": [f"Could not validate: {type(exc).__name__}"], "warnings": []}
     from dridh.ui.mermaid import render_markdown
 
-    display, drawn, kept = render_markdown(text)
+    display, drawn, kept = render_markdown(text, width)
     return {"feature": state["feature"], "stage_key": stage_key, "display": display, "diagrams": {"drawn": drawn, "source_only": kept}, "label": doc["label"], "path": doc["document"], "sha256": doc.get("sha256"),
             "session_id": doc["session_id"], "status": doc["status"], "text": text, "sections": _sections(text), "validation": validation,
             "concerns": doc.get("concerns") or [], "jev": doc.get("jev"), "review": doc.get("review"), "approve": doc["approve"]}

@@ -396,8 +396,19 @@ def _draw_er(lines: list[str]) -> str | None:
 
 # --------------------------------------------------------------------------- entry points
 
-def render(source: str) -> str | None:
-    """Text drawing of one Mermaid diagram, or ``None`` when its type or syntax is not supported."""
+def _fits(text: str, width: int | None) -> bool:
+    return width is None or all(len(line) <= width for line in text.splitlines())
+
+
+def render(source: str, width: int | None = None) -> str | None:
+    """Text drawing of one Mermaid diagram, or ``None`` when its type or syntax is not supported. With ``width``, a drawing
+    never has a longer line (a wrapped one cannot be read): a flowchart that is too wide is drawn in the other direction,
+    and a diagram that fits in neither is ``None``, so its source is shown."""
+    text = _draw(source, width)
+    return text if text is not None and _fits(text, width) else None
+
+
+def _draw(source: str, width: int | None) -> str | None:
     lines = [line for line in source.strip().splitlines() if line.strip() and not line.strip().startswith("%%")]
     if not lines:
         return None
@@ -407,7 +418,9 @@ def render(source: str) -> str | None:
             graph = _parse_flowchart(lines)
             if graph is None:
                 return None
-            return _draw_left_right(graph) if graph.direction in ("LR", "RL") else _draw_top_down(graph)
+            draw, other = (_draw_left_right, _draw_top_down) if graph.direction in ("LR", "RL") else (_draw_top_down, _draw_left_right)
+            text = draw(graph)
+            return text if _fits(text, width) else other(graph)
         if kind == "sequenceDiagram":
             return _draw_sequence(lines)
         if kind == "erDiagram":
@@ -424,13 +437,13 @@ def render(source: str) -> str | None:
 _FENCE = re.compile(r"^```mermaid[ \t]*\n(.*?)^```[ \t]*$", re.DOTALL | re.MULTILINE)
 
 
-def render_markdown(markdown: str) -> tuple[str, int, int]:
-    """Replace each Mermaid block with its text drawing. Returns (markdown, drawn, kept_as_source)."""
+def render_markdown(markdown: str, width: int | None = None) -> tuple[str, int, int]:
+    """Replace each Mermaid block with its text drawing, at most ``width`` columns wide. Returns (markdown, drawn, kept_as_source)."""
     drawn = kept = 0
 
     def swap(match: re.Match[str]) -> str:
         nonlocal drawn, kept
-        picture = render(match.group(1))
+        picture = render(match.group(1), width)
         if picture is None:
             kept += 1
             return match.group(0)

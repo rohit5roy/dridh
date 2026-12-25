@@ -62,7 +62,7 @@ export function rowsOf(text: string): number {
 }
 
 /** A text as pages that each fit above the choices. It breaks between lines, and inside one only when that line alone is
- *  more than a page. Nothing is left out. */
+ *  more than a page. A line that introduces the next ones ("Top findings:") goes with them. Nothing is left out. */
 export function pagesOf(text: string, rows = PAGE_LINES): string[] {
   const pages: string[] = []
   let page: string[] = []
@@ -82,7 +82,13 @@ export function pagesOf(text: string, rows = PAGE_LINES): string[] {
     return parts
   })
   for (const line of pieces) {
-    if (page.length && rowsOf([...page, line].join("\n")) > rows) close()
+    if (page.length && rowsOf([...page, line].join("\n")) > rows) {
+      const last = page.map((one) => one.trim() !== "").lastIndexOf(true)
+      const lead = last > 0 && page[last].trimEnd().endsWith(":") ? page.splice(last) : []
+      close()
+      page.push(...lead)
+      if (lead.length && rowsOf([...page, line].join("\n")) > rows) close()
+    }
     page.push(line)
   }
   close()

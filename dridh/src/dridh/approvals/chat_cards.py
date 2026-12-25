@@ -186,7 +186,9 @@ def dossier_summary(session: dict[str, Any], body: dict[str, Any] | None = None,
     lines.append(f"**Answer:** {_cut(answer, 260)}" if answer else "Answer: the dossier writes no conclusion yet.")
     if report_written is not None:  # right after the answer: the app cuts a long form, and this decides whether Approve is there
         written = session.get("report") or {}
-        lines.append(f"Readable report: written (revision {written.get('revision')})" if report_written
+        # the counts belong here too: a form with many choices has no room for the findings under it
+        checked_of = f". {_n(counts['findings'], 'finding')}, {counts.get('verified', 0)} verified." if counts.get("findings") else ""
+        lines.append(f"Readable report: written (revision {written.get('revision')}){checked_of}" if report_written
                      else "Readable report: not ready yet." + ("" if blocked else " Approve appears when it is ready."))
     findings = sorted((f for f in body.get("findings") or [] if not f.get("withdrawn")),
                       key=lambda f: (_RANK.get(str(f.get("classification")), 9), str(f.get("finding_id"))))

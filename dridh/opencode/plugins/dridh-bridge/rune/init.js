@@ -258,7 +258,7 @@ module.exports = plugin.defineWindow((ctx) => {
             nodes.push(ui.row({ gap: 8, align: "center", w: "full" }, [
                 ui.text(d.noun, { size: 13, weight: "semibold" }),
                 muted(doc.stale ? "changed since approval" : String(doc.status || "").toLowerCase().replace(/_/g, " ")),
-                ...(doc.path ? [button("Open", ctxHandler(() => openFile(doc.path)))] : []),
+                ...(doc.document ? [button("Open", ctxHandler(() => openFile(doc.document)))] : []),
                 ...(!approved && Array.isArray(doc.approve) ? [button("Approve", ctxHandler(() => approveDocument(project, doc, d.noun)), { variant: "primary" })] : []),
             ]));
         }
@@ -447,7 +447,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     ui.text(r.title || r.session_id, { size: 13, weight: "semibold", wrap: true, minW: 0, shrink: true }),
                     ui.pill({ text: r.badge || r.shown_as || r.state, tone: RESEARCH_TONE[r.state] || "status-warning" }),
                 ]),
-                muted([r.session_id, r.state, r.shown_as].filter(Boolean).join(" · ")),
+                muted(r.session_id),  // where it stands is the badge beside its title
                 ...(r.next ? [para(r.next)] : []),
                 ...(r.continue_requested ? [para("The person asked to continue: the Coordinator hands it back.")] : []),
                 ui.row({ gap: 6 }, [button("Open", ctxHandler(() => openResearch(project, r.session_id))),
@@ -459,7 +459,7 @@ module.exports = plugin.defineWindow((ctx) => {
             nodes.push(heading("Closed"));
             const closed = research.closed;
             nodes.push(line(closed.title || closed.session_id, { size: 13, weight: "semibold" }));
-            nodes.push(para([closed.session_id, closed.state, closed.shown_as].filter(Boolean).join(" · ")));
+            nodes.push(para([closed.session_id, closed.shown_as || "Closed"].filter(Boolean).join(" · ")));
             nodes.push(ui.row({ gap: 6 }, [button("Open", ctxHandler(() => openResearch(project, closed.session_id)))]));
         }
         return page("research", nodes, 10);

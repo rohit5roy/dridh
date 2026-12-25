@@ -234,3 +234,10 @@ test("a form Dridh posts shows in an open terminal: its event names no location,
   assert.match(source, /ctx\.data\.session\.form\.sync\(sessionID\)[\s\S]{0,200}ctx\.data\.on\("form\.created"[\s\S]{0,200}showForms\(event\.data\.form\.sessionID\)/)
   assert.match(source, /lastKey \+ FORM_QUIET_MS - Date\.now\(\)/)  // never in the middle of typing: Enter would answer it
 })
+
+test("the reader tells Python the room a diagram has, in the panel and in the home screen's dialog", () => {
+  assert.match(source, /\["ui", "document", props\.stage, \.\.\.drawingRoom\(width\)\]/)
+  assert.match(source, /\["ui", "research-dossier", props\.session, \.\.\.drawingRoom\(textWidth\(\)\)\]/)
+  assert.match(source, /Math\.min\(116, \(ctx\.renderer\.width \?\? 160\) - 2\) - 4/)  // the dialog never grows past 116 columns
+  assert.doesNotMatch(source, /decision\.toLowerCase\(\)/)  // Jev's codes are said in words
+})

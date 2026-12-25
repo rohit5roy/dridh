@@ -43,7 +43,7 @@ STUB_LOG = EVIDENCE / "stub-requests.jsonl"
 STUB_PORT = 18090
 DRIDH = os.environ["DRIDH_BIN"]
 OPENCODE = os.environ["DRIDH_OPENCODE_BIN"]
-OPENCODE_MINIMUM = (2, 2, 5)  # the image has the newest CLI on npm (.github/scripts/opencode-cli); Dridh supports >= 2.2.5
+OPENCODE_MINIMUM = (2, 6, 0)  # the image has the newest CLI on npm (.github/scripts/opencode-cli); Dridh supports >= 2.6
 DRIDH_BRIDGE_PATTERN = "/opt/dridh/venv/bin/dridh bridge"
 
 RESULTS: list[dict[str, Any]] = []
@@ -244,7 +244,7 @@ def main() -> int:
         found = re.fullmatch(r"opencode v(\d+)\.(\d+)\.(\d+)", text)
         return bool(found) and tuple(map(int, found.groups())) >= OPENCODE_MINIMUM, text
 
-    check("E2E-03", "OpenCode CLI is the newest release (2.2.5 or later)", opencode_version)
+    check("E2E-03", "OpenCode CLI is the newest release (2.6 or later)", opencode_version)
     versions = {
         "python": run(["python3", "--version"], env=env).stdout.strip(),
         "node": run(["node", "--version"], env=env).stdout.strip(),

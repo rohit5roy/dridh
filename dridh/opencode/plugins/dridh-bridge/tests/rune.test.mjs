@@ -204,3 +204,13 @@ test("every page of the desktop panels scrolls and wraps, and the research page 
   assert.match(source, /button\("Open report", ctxHandler\(\(\) => openReport\(project, view\.session_id, view\.report\.path\)\)/)
   assert.match(source, /ui\.markdown\(\{ source: report\.text/)  // drawn as a page, not as Markdown code
 })
+
+test("the desktop panel opens a document by the field Dridh sends, and shows no internal state code", async () => {
+  const { readFileSync } = await import("node:fs")
+  const source = readFileSync(new URL("../rune/init.js", import.meta.url), "utf8")
+  const state = readFileSync(new URL("../../../../src/dridh/ui/state.py", import.meta.url), "utf8")
+  assert.match(state, /"document": generated\.get\("path"\)/)
+  assert.match(source, /doc\.document \? \[button\("Open", ctxHandler\(\(\) => openFile\(doc\.document\)\)\)\]/)
+  assert.doesNotMatch(source, /doc\.path/)
+  assert.doesNotMatch(source, /\[(r|closed)\.session_id, \1\.state/)
+})

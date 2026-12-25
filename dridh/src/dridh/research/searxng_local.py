@@ -214,7 +214,7 @@ def available(run: Runner = _run) -> tuple[bool, str]:
     if docker_usable(run) or native_installed():
         return True, ""
     return False, ("Dridh's own SearXNG needs Docker running, or a native install: start Docker, or choose "
-                   "“Prepare it without Docker” in /dridh-actions.")
+                   "“Prepare it without Docker” in /dridh-actions")  # no full stop: the callers end the sentence
 
 
 # --- installing -----------------------------------------------------------------------------------------------------------

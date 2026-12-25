@@ -56,7 +56,7 @@ def test_missing_opencode_stops_before_anything_changes(tmp_path: Path) -> None:
 
 
 def test_everything_missing_is_planned_in_order(tmp_path: Path) -> None:
-    result = _check(tmp_path, _bin(tmp_path, opencode="opencode v2.2.5", git="git version 2.43.0", curl="curl"))
+    result = _check(tmp_path, _bin(tmp_path, opencode="opencode v2.6.0", git="git version 2.43.0", curl="curl"))
     assert result.returncode == 0, result.stderr
     assert "uv        missing" in result.stdout and "python    missing" in result.stdout and "glow      missing" in result.stdout
     assert "will install: uv python glow" in result.stdout
@@ -65,17 +65,17 @@ def test_everything_missing_is_planned_in_order(tmp_path: Path) -> None:
 
 
 def test_present_tools_are_not_reinstalled_and_skips_are_honoured(tmp_path: Path) -> None:
-    path = _bin(tmp_path, opencode="opencode v2.2.6", git="git version 2.43.0", curl="curl", uv="uv 0.11.32",
+    path = _bin(tmp_path, opencode="opencode v2.6.7", git="git version 2.43.0", curl="curl", uv="uv 0.11.32",
                 python3_13="Python 3.13.1", glow="glow version 2.1.1")
     result = _check(tmp_path, path, "--no-embeddings")
     assert result.returncode == 0, result.stderr
-    assert "opencode  ok       2.2.6" in result.stdout
+    assert "opencode  ok       2.6.7" in result.stdout
     assert "fastembed skip" in result.stdout
     assert "nothing extra to install" in result.stdout
 
 
 def test_missing_git_is_planned_and_no_downloader_is_reported(tmp_path: Path) -> None:
-    result = _check(tmp_path, _bin(tmp_path, opencode="opencode v2.2.5"), "--no-glow")
+    result = _check(tmp_path, _bin(tmp_path, opencode="opencode v2.6.0"), "--no-glow")
     assert result.returncode == 0, result.stderr
     assert "git       missing" in result.stdout and "download  missing" in result.stdout
     assert "glow      skip" in result.stdout
@@ -90,23 +90,24 @@ def test_help_lists_the_new_options() -> None:
         assert option in result.stdout
 
 
-@pytest.mark.parametrize("version", ["2.2.5", "2.2.6", "2.3.0", "2.10.0"])
-def test_opencode_2_2_5_or_later_is_accepted(tmp_path: Path, version: str) -> None:
+@pytest.mark.parametrize("version", ["2.6.0", "2.6.7", "2.10.0"])
+def test_opencode_2_6_or_later_is_accepted(tmp_path: Path, version: str) -> None:
     result = _check(tmp_path, _bin(tmp_path, opencode=f"opencode v{version}", git="git version 2.43.0", curl="curl"), "--no-glow")
     assert result.returncode == 0, result.stderr
     assert f"opencode  ok       {version}" in result.stdout
 
 
-def test_opencode_older_than_2_2_5_stops_before_anything_changes(tmp_path: Path) -> None:
-    result = _check(tmp_path, _bin(tmp_path, opencode="opencode v2.2.4", git="git version 2.43.0", curl="curl"))
+@pytest.mark.parametrize("version", ["2.2.5", "2.5.9"])  # what `dridh doctor` refuses, the installer refuses first
+def test_opencode_older_than_2_6_stops_before_anything_changes(tmp_path: Path, version: str) -> None:
+    result = _check(tmp_path, _bin(tmp_path, opencode=f"opencode v{version}", git="git version 2.43.0", curl="curl"))
     assert result.returncode == 1
-    assert "opencode  OLD      2.2.4 (Dridh needs 2.2.5 or later)" in result.stdout
-    assert "older than 2.2.5, so nothing was changed" in result.stderr
+    assert f"opencode  OLD      {version} (Dridh needs 2.6.0 or later)" in result.stdout
+    assert "older than 2.6.0, so nothing was changed" in result.stderr
     assert not (tmp_path / "home" / ".local").exists()
 
 
 def test_inside_a_checkout_it_builds_from_the_checkout(tmp_path: Path) -> None:
-    result = _check(tmp_path, _bin(tmp_path, opencode="opencode v2.2.6", git="git version 2.43.0", curl="curl"), "--no-glow")
+    result = _check(tmp_path, _bin(tmp_path, opencode="opencode v2.6.7", git="git version 2.43.0", curl="curl"), "--no-glow")
     assert "source    ok       build from the checkout at" in result.stdout
 
 
@@ -114,7 +115,7 @@ def test_piped_without_a_checkout_it_installs_the_latest_release(tmp_path: Path)
     """curl ... | bash: no script file, so the newest release is the source."""
     home = tmp_path / "home"
     home.mkdir()
-    path = _bin(tmp_path, opencode="opencode v2.2.6", git="git version 2.43.0", curl="curl")
+    path = _bin(tmp_path, opencode="opencode v2.6.7", git="git version 2.43.0", curl="curl")
     result = subprocess.run(["bash", "-s", "--", "--check", "--no-glow"], input=SCRIPT.read_text(encoding="utf-8"),  # noqa: S603, S607
                             env={"PATH": str(path), "HOME": str(home)}, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode == 0, result.stderr
@@ -231,7 +232,7 @@ def test_the_model_cache_is_where_dridh_looks(tmp_path: Path) -> None:
 
 
 def test_the_plan_names_where_the_model_comes_from(tmp_path: Path) -> None:
-    path = _bin(tmp_path, opencode="opencode v2.2.6", git="git version 2.43.0", curl="curl")
+    path = _bin(tmp_path, opencode="opencode v2.6.7", git="git version 2.43.0", curl="curl")
     release = _check(tmp_path, path, "--no-glow", "--release", "v1.2.3")
     assert "model     install  from the release (dridh-embedding-model.tar.gz, checksum-verified) into " in release.stdout
     assert f"{tmp_path / 'home'}/.cache/dridh/fastembed" in release.stdout
@@ -251,3 +252,9 @@ def test_the_installer_brings_the_web_research_packages_at_the_projects_versions
     assert re.findall(r'"([^"]+)"', pinned) == project["project"]["optional-dependencies"]["research-web"]
     path = _bin(tmp_path, opencode="opencode v2.6.7", git="git version 2.43.0", curl="curl")
     assert "research  install" in _check(tmp_path, path, "--no-glow", "--no-embeddings").stdout  # with or without embeddings
+
+
+def test_the_installer_and_the_health_check_want_the_same_opencode() -> None:
+    from dridh.diagnostics import OPENCODE_MINIMUM
+
+    assert f'OPENCODE_MINIMUM="{".".join(map(str, OPENCODE_MINIMUM))}"' in SCRIPT.read_text(encoding="utf-8")

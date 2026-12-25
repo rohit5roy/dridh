@@ -2936,11 +2936,12 @@ def ui_ask(session: str = typer.Option(..., "--session", help="The chat the pers
 
 @ui_app.command("document")
 def ui_document(stage: str = typer.Argument(..., help="use_cases, design or plan"), feature: str | None = typer.Option(None, "--feature"),
+                width: int | None = typer.Option(None, "--width", min=20, help="columns a diagram drawn as text may take"),
                 project: str = PROJECT_OPTION) -> None:
     """One reviewable document with its outline, validation, concerns, Jev and checklist."""
     from dridh.ui.state import document_view, dump
 
-    typer.echo(dump(document_view(_workspace(project), stage, feature)))
+    typer.echo(dump(document_view(_workspace(project), stage, feature, width)))
 
 
 @ui_app.command("documents")
@@ -3860,7 +3861,9 @@ def ui_stamp(project: str = PROJECT_OPTION) -> None:
 
 
 @ui_app.command("research-dossier")
-def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJECT_OPTION) -> None:
+def ui_research_dossier(session: str = typer.Argument(...),
+                        width: int | None = typer.Option(None, "--width", min=20, help="columns a diagram drawn as text may take"),
+                        project: str = PROJECT_OPTION) -> None:
     """A session's latest dossier for the panels' reader: its text, status, staleness and the decision commands."""
     from dridh.research import dossier as dossiers
     from dridh.research import sessions
@@ -3892,14 +3895,14 @@ def ui_research_dossier(session: str = typer.Argument(...), project: str = PROJE
                 if latest and latest["status"] == "IN_REVIEW" else [])
     from dridh.ui.mermaid import render_markdown
 
-    display, drawn, kept = render_markdown(text)  # the terminal reader: Mermaid drawn as text, as for feature documents
+    display, drawn, kept = render_markdown(text, width)  # the terminal reader: Mermaid drawn as text, as for feature documents
     report_text = ""
     if written is not None and (info.project_root / written["path"]).is_file():
         report_text = (info.project_root / written["path"]).read_text(encoding="utf-8")
     from dridh.research.report import for_readers
 
     report_reader = for_readers(report_text) if report_text else ""  # the panels draw no footnotes
-    report_display, _, _ = render_markdown(report_reader) if report_text else ("", 0, 0)
+    report_display, _, _ = render_markdown(report_reader, width) if report_text else ("", 0, 0)
     report_sections = [{"title": line.lstrip("#").strip(), "level": len(line) - len(line.lstrip("#")), "line": number}
                        for number, line in enumerate(report_reader.splitlines(), start=1) if line.startswith("#")]
     typer.echo(dump({"session": status, "dossier": latest, "text": text, "display": display,
