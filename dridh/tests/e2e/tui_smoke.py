@@ -362,11 +362,13 @@ class Smoke:
 def close_forms() -> None:
     """A decision that waits shows as a form over the message box and has the keyboard: a person presses Esc to go on, and it
     still waits. Each one waiting is closed; a closed one does not come back by itself."""
-    for _ in range(8):
+    for _ in range(16):  # four dossiers can each ask twice: before their report is written, and when it is
         if "esc dismiss" not in screen():
             return
         tmux("send-keys", "-t", SESSION, "Escape")
         time.sleep(2.5)  # the next one, when several wait
+    if "esc dismiss" not in screen():
+        return
     raise StepFailed(f"a form does not close with Esc; screen ends {screen()[-600:]!r}")
 
 

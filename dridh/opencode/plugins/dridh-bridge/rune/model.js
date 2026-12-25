@@ -168,17 +168,16 @@ function parseHelperLine(line) {
 const WATCHED = {
     stamp: ".opencode/dridh/stamp",
     mcp: ".opencode/dridh/mcp-live.json",
-    database: ".opencode/dridh/state/dridh.sqlite",
-    wal: ".opencode/dridh/state/dridh.sqlite-wal",
     now: ".opencode/dridh/state/now.json",
 };
 
-/** One value that changes when any watched file does. `readText(path)` gives {text}, `stat(path)` gives {modified} or throws. */
+/** One value that changes when any watched file does. The database and its WAL are not among them: reading the state opens them,
+ *  so each read would look like a change and start the next. Python writes the stamp after every change of the database. `readText(path)` gives {text}, `stat(path)` gives {modified} or throws. */
 async function compositeStamp(project, readText, stat) {
     const when = async (relative) => { try { return (await stat(`${project}/${relative}`)).modified; } catch (_e) { return ""; } };
     const stamp = await readText(`${project}/${WATCHED.stamp}`).catch(() => ({ text: "" }));
-    const [mcp, database, wal, now] = await Promise.all([when(WATCHED.mcp), when(WATCHED.database), when(WATCHED.wal), when(WATCHED.now)]);
-    return [String((stamp && stamp.text) || "").trim(), mcp, database, wal, now].join("|");
+    const [mcp, now] = await Promise.all([when(WATCHED.mcp), when(WATCHED.now)]);
+    return [String((stamp && stamp.text) || "").trim(), mcp, now].join("|");
 }
 
 /** How the panel keeps ticking: the host's own scheduler when it provides one, a timer otherwise, or "none"

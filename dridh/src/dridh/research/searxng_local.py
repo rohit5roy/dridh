@@ -127,7 +127,8 @@ def docker_usable(run: Runner = _run) -> bool:
     if run is _run:
         try:
             cached = json.loads(cache.read_text(encoding="utf-8"))
-            if time.time() - float(cached["at"]) < DOCKER_CACHE_SECONDS:
+            # Asking starts Docker's own command and its helpers. "Not running" is asked again sooner: the person may just start it.
+            if time.time() - float(cached["at"]) < (DOCKER_CACHE_SECONDS * 5 if cached["usable"] else DOCKER_CACHE_SECONDS):
                 return bool(cached["usable"])
         except (OSError, ValueError, KeyError, TypeError):
             pass

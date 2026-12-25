@@ -25,7 +25,7 @@ import { spawn } from "node:child_process"
 import { appendFileSync, watch } from "node:fs"
 
 const JEV_INTEGRATION = "dridh-jev"
-import { mkdir, rm, readFile, stat, writeFile } from "node:fs/promises"
+import { mkdir, rm, readFile, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
@@ -34,7 +34,7 @@ import { MIN_SUPPORTED_OPENCODE, ResearchEvents, subscriptionLoop, supported, tu
 import { RESEARCH_OPERATIONS } from "./bridge-client.js"
 import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
 import { refuseFromTools } from "./tool-operations.js"
-import { PROTECTED_REASON, protectedPaths, protects } from "./agent-guard.js"
+import { PROTECTED_REASON, protects } from "./agent-guard.js"
 import { fit } from "./cards.js"
 import { askedChat } from "./now.js"
 import { CHANGE_NAME, TICK, answerFrom, choiceField, choicesFor, viewOf, LIST_ROWS, findForm, settledForms, pagesOf, plain, withoutAnswers, decisionFrom, followupFields, followupMetadata, formFields, formKey, formMetadata, formSession, isCurrent, noticeFor, settledAnswer, wakeText, wakeNotice, refusalNotice, type PendingDecision, type View } from "./decision-forms.js"
@@ -209,7 +209,7 @@ export default Plugin.define({
       }
     }
     // OpenCode's live MCP state (is Browse connected?) for Dridh's read-only status view: names and states only.
-    if (!worker) startLiveWriter(async () => (ctx as unknown as { mcp?: { list?: () => Promise<unknown> } }).mcp?.list?.(), workspaceRoot(ctx))
+    const stopLiveWriter = worker ? undefined : startLiveWriter(async () => (ctx as unknown as { mcp?: { list?: () => Promise<unknown> } }).mcp?.list?.(), workspaceRoot(ctx))
 
     const registration = await ctx.tool.transform((editor) => {
       editor.namespace({ name: "dridh", description: "Dridh runtime bridge tools" })
@@ -854,12 +854,13 @@ export default Plugin.define({
 
     // A decision made somewhere else (the command line, a panel) must take its form out of the chat: an open form has the
     // terminal's keyboard. Dridh's records are read only when their files changed, and only while a form is open.
-    const stateFiles = ["", "-wal"].map((suffix) => protectedPaths(workspaceRoot(ctx), homedir())[1] + suffix)
+    // Dridh's stamp says when: never the database itself, which the answer to this very question would touch.
+    const stampFile = join(workspaceRoot(ctx), ".opencode", "dridh", "stamp")
     let stateSeen = ""
     const settledTimer = setInterval(() => {
       if (![...formDecisions.values()].some((entry) => !entry.card && !entry.menu && !entry.decision.offer)) return
       void (async () => {
-        const now = (await Promise.all(stateFiles.map((file) => stat(file).then((s) => `${s.mtimeMs}:${s.size}`, () => "-")))).join("|")
+        const now = await readFile(stampFile, "utf8").catch(() => "-")
         if (now === stateSeen) return
         stateSeen = now
         posting = posting.then(async () => {
@@ -1344,6 +1345,11 @@ export default Plugin.define({
       for (const watcher of watchers) watcher.close()
       clearTimeout(reloadTimer)
       clearInterval(askTimer)
+      clearInterval(settledTimer)
+      clearInterval(keyTimer)
+      stopLiveWriter?.()
+      for (const timer of formTimers.values()) clearTimeout(timer)
+      for (const timer of reportWatch.values()) clearTimeout(timer)
       events.abort()
       // Let pending audit records finish (bounded), so a short `opencode run` does not drop its last events.
       await Promise.race([Promise.allSettled([...inFlight]), new Promise((resolve) => setTimeout(resolve, 3_000))])
