@@ -102,6 +102,16 @@ def main() -> int:
         def session(stage: str) -> str:
             return str(((state().get("documents") or {}).get(stage) or {}).get("session_id") or "")
 
+        def start(stage: str, calls: list[dict]) -> str:
+            """Say it, and once more when it did not start: Dridh's own "you answered ..." message can arrive within the turn, and the
+            scripted model follows only the newest message (a real one has both)."""
+            for _ in range(3):
+                say(calls)
+                started = journey.wait_until(lambda: session(stage), 45)
+                if started:
+                    return str(started)
+            return ""
+
         def refused() -> str:
             """The last refusal an agent got, for a failure's message."""
             for entry in reversed(journey.stub_entries(out / "stub.jsonl")):
@@ -161,8 +171,7 @@ def main() -> int:
         step("6-numbers-kept", '"UC-01"' in prompts and '"UC-02"' not in prompts, "the second version kept UC-01")
 
         # ---- the design
-        say([{"operation": "coordinator.sync"}, {"operation": "designer.start", "payload": {"ideator_session_id": ideator, "feature": "order-intake"}}])
-        designer = journey.wait_until(lambda: session("design"), 120)
+        designer = start("design", [{"operation": "coordinator.sync"}, {"operation": "designer.start", "payload": {"ideator_session_id": ideator, "feature": "order-intake"}}])
         step("7-design-started", designer, designer or refused())
         from dridh.designer.service import TOPICS
 
@@ -174,8 +183,7 @@ def main() -> int:
         # ---- the plan, while a second OpenCode opens the same project
         second = serve("second-server")
         journey.open_coordinator(second, "Another window")
-        say([{"operation": "coordinator.sync"}, {"operation": "planner.start", "payload": {"designer_session_id": designer}}])
-        planner = journey.wait_until(lambda: session("plan"), 180)
+        planner = start("plan", [{"operation": "coordinator.sync"}, {"operation": "planner.start", "payload": {"designer_session_id": designer}}])
         step("9-plan-started", planner, planner or refused())
         journey.wait_until(lambda: ((state().get("documents") or {}).get("plan") or {}).get("status") == "INQUIRY", 120)
         say([{"operation": "planner.generate", "payload": {"session_id": planner}}, {"operation": "coordinator.sync"}])
