@@ -210,7 +210,9 @@ test("the desktop panel opens a document by the field Dridh sends, and shows no 
   const source = readFileSync(new URL("../rune/init.js", import.meta.url), "utf8")
   const state = readFileSync(new URL("../../../../src/dridh/ui/state.py", import.meta.url), "utf8")
   assert.match(state, /"document": generated\.get\("path"\)/)
-  assert.match(source, /doc\.document \? \[button\("Open", ctxHandler\(\(\) => openFile\(doc\.document\)\)\)\]/)
+  assert.match(source, /doc\.document \? \[button\("Open", ctxHandler\(\(\) => openDocument\(project, d\)\)\)\]/)
+  assert.match(source, /run\(project, \["ui", "document", d\.key\]\)/)
+  assert.match(source, /ui\.markdown\(\{ source: reading\.text/)  // drawn as a page with its diagrams, not as Markdown code
   assert.doesNotMatch(source, /doc\.path/)
   assert.doesNotMatch(source, /\[(r|closed)\.session_id, \1\.state/)
 })

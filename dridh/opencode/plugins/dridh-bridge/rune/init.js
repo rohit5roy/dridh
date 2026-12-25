@@ -225,8 +225,36 @@ module.exports = plugin.defineWindow((ctx) => {
     let currentView;
     const ctxHandler = (fn) => (currentView ? currentView.Handler(fn) : fn);
 
+    let reading = null;  // the feature document shown in the tab: { project, key, noun, path, sha, text } or { ..., error }
+
+    /** A feature document, drawn as a page of this tab with its diagrams: OpenCode's own file tab shows the Markdown source. */
+    async function openDocument(project, d) {
+        const asked = { project, key: d.key, noun: d.noun };
+        reading = asked;
+        changed.Fire();
+        const reply = await run(project, ["ui", "document", d.key]);
+        if (reading !== asked) return;  // the person went back, or opened another
+        const got = reply.ok ? reply.data || {} : {};
+        reading = Object.assign({}, asked, { path: got.path, sha: got.sha256, text: String(got.text || ""), error: reply.ok ? undefined : reply.error.message });
+        changed.Fire();
+    }
+
+    function documentPage(project, state) {
+        const doc = (state.documents || {})[reading.key] || {};
+        const d = { key: reading.key, noun: reading.noun };
+        const newer = Boolean(reading.sha && doc.sha256 && reading.sha !== doc.sha256);
+        const nodes = [ui.row({ gap: 6, align: "center" }, [button("← Back", ctxHandler(() => { reading = null; changed.Fire(); })),
+            ...(reading.path ? [button("Open the file", ctxHandler(() => openFile(reading.path)))] : []),
+            ...(newer ? [button("It changed: read it again", ctxHandler(() => openDocument(project, d)))] : []),
+            ...(!newer && reading.text && doc.status !== "APPROVED" && Array.isArray(doc.approve) ? [button("Approve", ctxHandler(() => approveDocument(project, doc, d.noun)), { variant: "primary" })] : [])])];
+        if (reading.text) nodes.push(ui.markdown({ source: reading.text, w: "full" }));
+        else nodes.push(para(reading.error ? `Dridh could not open the ${reading.noun}: ${reading.error}` : `Opening the ${reading.noun}…`));
+        return page(`document-${reading.key}`, nodes, 12);
+    }
+
     function overview(project, snap) {
         const state = snap.state;
+        if (state && reading && reading.project === project) return documentPage(project, state);
         if (!state) {
             return ui.col({ w: "full", pad: 16, gap: 8 }, [
                 ui.text("Dridh", { size: 15, weight: "semibold" }),
@@ -259,7 +287,7 @@ module.exports = plugin.defineWindow((ctx) => {
             nodes.push(ui.row({ gap: 8, align: "center", w: "full" }, [
                 ui.text(d.noun, { size: 13, weight: "semibold" }),
                 muted(doc.stale ? "changed since approval" : String(doc.status || "").toLowerCase().replace(/_/g, " ")),
-                ...(doc.document ? [button("Open", ctxHandler(() => openFile(doc.document)))] : []),
+                ...(doc.document ? [button("Open", ctxHandler(() => openDocument(project, d)))] : []),
                 ...(!approved && Array.isArray(doc.approve) ? [button("Approve", ctxHandler(() => approveDocument(project, doc, d.noun)), { variant: "primary" })] : []),
             ]));
         }

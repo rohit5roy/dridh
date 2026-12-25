@@ -38,6 +38,7 @@ LAUNCHER_DRIDH = (606, 152)
 PLUS_WITH_TAB = (664, 118)  # beside the Dridh panel's own tab
 LAUNCHER_RESEARCH = (740, 152)
 OPEN_SESSION = (573, 252)
+DOCUMENT_BACK = (580, 171)  # "← Back" above a document: OCR reads the arrow and the word as one
 OPEN_REPORT = (594, 271)
 
 
@@ -354,15 +355,13 @@ def main() -> int:
             time.sleep(1)
         step("08-closed-again", back, "closing the dialogs leaves the panel as it was")
 
-        # A document opens in OpenCode's own viewer, in a tab beside the panel; closing that brings the panel back.
+        # A document opens as a page of the panel, drawn and not as Markdown source; Back returns to the overview.
         row = word_at("technical", left_of=700)
         click((row[0] + 170, row[1]), 4)
-        shown = wait_for(("TECHNICAL-DESIGN.md", "Document Control"), 20)
-        step("08a-document-opens", "Document Control" in shown, "Open beside a document shows it in the app")
-        tab = min(words_at("002-TECHNICAL-DESIGN.md"), key=lambda point: point[1])
-        run(["xdotool", "mousemove", str(tab[0]), str(tab[1]), "click", "2"], env=env)  # a middle click closes a tab
-        time.sleep(3)
-        step("08b-panel-again", "Workspace" in wait_for(("Workspace",), 20) and "Document Control" not in text(), "closing it brings the panel back")
+        shown = wait_for(("Document Control", "Open the file"), 20)
+        step("08a-document-opens", "Document Control" in shown and "## Document" not in shown, "Open beside a document draws it in the panel")
+        click(DOCUMENT_BACK, 3)
+        step("08b-panel-again", "Workspace" in wait_for(("Workspace",), 20) and "Document Control" not in text(), "Back returns to the overview")
 
         # --- approvals: the technical design, from the panel, with a typed confirmation -------------------------------------
         def design() -> dict:
