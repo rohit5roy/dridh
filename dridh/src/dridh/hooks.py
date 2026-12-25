@@ -228,7 +228,7 @@ def _mcp(request: Any, payload: dict[str, Any], agent: str, session_id: str | No
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
         if request.operation == "hook.mcp_check":
             try:
-                return mcp.check(connection, info, opencode_session=session_id, tool=tool)
+                return mcp.check(connection, info, opencode_session=session_id, tool=tool, arguments=payload.get("arguments"), about_to_run=True)
             except DridhError as refused:
                 return {"allowed": False, "reason": refused.message, "details": list(refused.details), "recovery": refused.recovery}
         record = mcp.capture(connection, info, opencode_session=session_id, tool=tool, arguments=payload.get("arguments"),

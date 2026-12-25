@@ -132,6 +132,10 @@ export const RESEARCH_INPUT_SCHEMA = {
                       "name": {
                         "type": "string"
                       },
+                      "page_actions": {
+                        "description": "Only for kind browser: the pages need a click to show everything (Load more, Show replies), hide behind a cookie notice, or have a search without its own address.",
+                        "type": "boolean"
+                      },
                       "why": {
                         "minLength": 1,
                         "type": "string"

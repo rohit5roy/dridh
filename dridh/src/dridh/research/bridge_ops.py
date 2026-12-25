@@ -218,6 +218,12 @@ def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]
 
             return handoff.evidence_view(connection, workspace, session_id)
         if operation == "research.status":
+            # A Researcher handed an open session reads it first. From here its conversation is that session's, so its next
+            # call may be the browser: nothing it would have to write comes before that.
+            if agent == RESEARCHER and opencode_session and not dry and executions.bound_session(connection, opencode_session) is None \
+                    and sessions.get(connection, session_id)["state"] == "OPEN":
+                executions.on_operation(connection, session_id=session_id, opencode_session_id=opencode_session,
+                                        agent=agent, idle=observation if isinstance(observation, dict) else None)
             return sessions.status(connection, session_id, workspace)
         if operation == "research.review.respond":
             from dridh.research import review

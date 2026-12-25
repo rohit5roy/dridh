@@ -375,15 +375,15 @@ def _update_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
     else:
         answers.append(Answer("on", "Turn automatic updates back on"))
         argv["on"] = ["update", "on"]
-    if now.get("previous"):
+    if now.get("previous") and now["previous"] != now.get("version"):
         answers.append(Answer("rollback", f"Go back to {now['previous']}"))
         argv["rollback"] = ["update", "rollback", "--yes"]
     # an older release than this one is no update (a release candidate is ahead of the last release)
     latest = f" The last check found {now['latest']}." if now.get("latest") and updates.newer(str(now["latest"]), str(now.get("version"))) else ""
     return [Decision("update.run", "dridh", f"Dridh {now.get('version')}: updates",
                      detail=f"**Dridh {now.get('version')}**\n\nUpdates are {'automatic' if now.get('automatic') else 'off'}.{latest} An update "
-                            "replaces Dridh's own program; your projects are migrated only after a verified backup. After it, /reload "
-                            "(or restart OpenCode) uses the new panel.",
+                            "replaces Dridh's own program; your projects are migrated only after a verified backup. Open "
+                            "OpenCode windows switch to it within a few seconds.",
                      answers=(*answers, Answer(NOT_NOW, "Not now")), extra={"argv": argv, "long": ["update", "update-anyway", "rollback"]})]
 
 

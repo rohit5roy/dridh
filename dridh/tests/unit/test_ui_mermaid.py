@@ -50,3 +50,24 @@ def test_markdown_blocks_are_replaced_in_place() -> None:
     out, drawn, kept = render_markdown("# T\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nafter\n")
     assert (drawn, kept) == (1, 0)
     assert out.startswith("# T\n\n```text\n") and "```mermaid" not in out and out.endswith("\nafter\n")
+
+
+_WIDE = ("flowchart LR\n  U[Customer] -->|places order| A[Order API]\n  A --> O[CMP-01 Order Service]\n  O --> D[Orders DB]\n"
+         "  O -->|order.created| B[Event bus]\n  B --> N[CMP-02 Notification Service]\n")
+
+
+def test_a_flowchart_wider_than_the_window_is_drawn_top_to_bottom_so_no_line_wraps() -> None:
+    free = render(_WIDE)
+    assert free is not None and max(map(len, free.splitlines())) > 100
+    drawn = render(_WIDE, 70)
+    assert drawn is not None and max(map(len, drawn.splitlines())) <= 70
+    assert all(label in drawn for label in ("Customer", "Order API", "CMP-01 Order Service", "Orders DB", "Event bus", "CMP-02 Notification Service"))
+    assert "▼" in drawn and "►" not in drawn
+    assert render(_WIDE, 200) == free  # with room it keeps the direction it was written in
+
+
+def test_a_diagram_that_fits_in_neither_direction_shows_its_source() -> None:
+    markdown = f"```mermaid\n{_WIDE}```\n"
+    assert render(_WIDE, 20) is None
+    assert render_markdown(markdown, 20) == (markdown, 0, 1)
+    assert render_markdown(markdown, 70)[1:] == (1, 0)

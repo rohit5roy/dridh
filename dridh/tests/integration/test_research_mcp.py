@@ -83,8 +83,8 @@ def test_only_named_servers_and_only_tools_that_read(agreed) -> None:
         brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
     assert check(project, "team_notes_search")["allowed"] is True  # named, and listed as read-only
     assert check(project, "browse_navigate")["allowed"] is True and check(project, "browse_snapshot")["allowed"] is True
-    for tool, reason in (("team_notes_delete_note", "not known to only read"), ("browse_click", "not known to only read"),
-                         ("browse_fill", "not known to only read"), ("browse_screenshot", "research.mcp.deny"),
+    for tool, reason in (("team_notes_delete_note", "not known to only read"), ("browse_click", "does not allow actions on a page"),
+                         ("browse_fill", "does not allow actions on a page"), ("browse_eval", "not known to only read"), ("browse_screenshot", "research.mcp.deny"),
                          ("tickets_search", "does not name the MCP server tickets"), ("unknown_tool", "no MCP server")):
         verdict = check(project, tool)
         assert verdict["allowed"] is False and reason in verdict["reason"], (tool, verdict)
@@ -159,19 +159,162 @@ def test_a_another_servers_tool_needs_its_name_in_the_brief_and_a_read_only_list
     assert check(other_server, "docs-search_click")["allowed"] is False
 
 
-def test_a_nested_block_is_not_a_server_named_servers(project) -> None:
-    """A config with "mcp": {"servers": {...}} must not list a server called "servers": only entries with type,
-    command or url are servers, and the rest is reported once."""
+def test_servers_are_read_where_opencode_writes_them_and_where_it_used_to(project) -> None:
+    """`opencode mcp add` and Browse's installer write "mcp": {"servers": {...}}; older configs have them directly under "mcp"."""
     from dridh.research import mcp
 
     config = project.project_root / "opencode.json"
     config.write_text(json.dumps({"mcp": {
-        "servers": {"inner": {"type": "remote", "url": "https://inner.example/mcp"}},
-        "browse": {"type": "local", "command": ["browse", "mcp"]}}}))
+        "servers": {"browse": {"type": "local", "command": ["browse", "mcp"]}, "off": {"type": "remote", "url": "https://off.example/mcp", "disabled": True}},
+        "older": {"type": "remote", "url": "https://older.example/mcp"}, "timeout": {"startup": 1000}}}))
     notices: list[str] = []
-    found = mcp.servers(project.project_root, notices)
-    assert [server["name"] for server in found] == ["browse"]
-    assert notices == ["not an MCP server entry: servers"]
-    again: list[str] = []
-    mcp.servers(project.project_root, again)
-    assert again == ["not an MCP server entry: servers"]  # told once per read, never listed as a server
+    found = {server["name"]: server for server in mcp.servers(project.project_root, notices)}
+    assert sorted(found) == ["browse", "off", "older"]
+    assert found["browse"]["browser"] is True and found["browse"]["enabled"] is True and found["off"]["enabled"] is False
+    assert notices == ["not an MCP server entry: timeout"]
+    config.write_text(json.dumps({"mcp": {"servers": {"type": "remote", "url": "https://named-servers.example/mcp"}}}))
+    assert [server["name"] for server in mcp.servers(project.project_root)] == ["servers"]  # an old entry that has this name
+
+
+def test_browse_added_the_way_opencode_does_it_reads_pages_for_research(agreed) -> None:
+    info, session = agreed
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
+    (info.project_root / "opencode.json").write_text(json.dumps({"mcp": {"servers": {"browse": {"type": "local", "command": ["browse", "mcp"]}}}}))
+    assert check(info, "browse_navigate")["allowed"] is True
+    assert check(info, "browse_snapshot")["allowed"] is True
+    for acts in ("browse_click", "browse_fill", "browse_eval", "browse_handoff", "browse_upload"):  # Browse's real tools that act
+        assert check(info, acts)["allowed"] is False, acts
+
+
+def test_a_server_opencode_reports_connected_counts_even_when_no_file_here_names_it(agreed) -> None:
+    import os
+    import time
+
+    from dridh.research import mcp
+
+    info, session = agreed
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
+    (info.project_root / "opencode.json").write_text("{}")
+    refused = check(info, "browse_navigate")
+    assert refused["allowed"] is False and "no MCP server" in refused["reason"]
+    folder = info.project_root / ".opencode" / "dridh"
+    (folder / "mcp-live.json").write_text(json.dumps([{"name": "browse", "status": {"status": "connected"}}, {"name": "x", "status": {"status": "failed"}}]))
+    (folder / "mcp-live.alive").write_text("1")
+    assert [s["name"] for s in mcp.servers(info.project_root)] == ["browse"]
+    assert check(info, "browse_navigate")["allowed"] is True
+    assert check(info, "browse_click")["allowed"] is False
+    old = time.time() - 600
+    os.utime(folder / "mcp-live.alive", (old, old))
+    assert mcp.servers(info.project_root) == []  # a stale list says nothing about now
+
+
+def test_a_new_researcher_conversation_may_read_its_session_and_then_open_the_browser(agreed, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Research that is continued gets a new conversation. "Try the browser first" must work there too."""
+    info, session = agreed
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
+    monkeypatch.setitem(globals(), "OPENCODE_SESSION", "ses_researcher_0002")
+    refused = check(info, "browse_navigate")
+    assert refused["allowed"] is False and "research.status" in refused["recovery"]
+    ok(call(info, "research.status", {"session_id": session}, agent="dridh/coordinator"))
+    assert check(info, "browse_navigate")["allowed"] is False  # another agent's look ties nothing
+    ok(call(info, "research.status", {"session_id": session}))
+    assert check(info, "browse_navigate")["allowed"] is True
+
+
+PAGE = ('- dialog "Cookies"\n  - p "We use cookies."\n  - button "Reject all" [ref=e1]\n  - button "Accept all" [ref=e2]\n- searchbox "Search reviews" [ref=e3]\n'
+        '- textbox "Message" [ref=e4]\n- button "Load more" [ref=e6]\n- button "Delete account" [ref=e7]')
+
+
+@pytest.fixture
+def acting(project):
+    """An agreed brief that allows page actions, and what the plugin sends before and after a browser call."""
+    session = ok(call(project, "research.start", {"question": "What do reviews say?", "mode": "technology", "sources": ["provided"]}))["session_id"]
+    ok(call(project, "research.brief", {"session_id": session, "brief": {
+        "title": "Reviews", "restated": "What do reviews say?", "questions": ["What do they say?"],
+        "sources": [{"kind": "browser", "why": "review pages", "page_actions": True}], "deliverables": ["a list"], "method": "Read them."}}))
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
+
+    def ask(tool: str, **arguments) -> dict:
+        return ok(call(project, "hook.mcp_check", {"agent": "dridh/researcher", "session_id": OPENCODE_SESSION, "tool": f"browse_{tool}", "arguments": arguments}))
+
+    def outline(tab: int = 5, text: str = PAGE) -> dict:
+        assert ask("snapshot", tab=tab)["allowed"]
+        return result("snapshot", text, tab=tab)
+
+    def result(tool: str, text: str, **arguments) -> dict:
+        return ok(call(project, "hook.mcp_capture", {"agent": "dridh/researcher", "session_id": OPENCODE_SESSION, "tool": f"browse_{tool}",
+                                                     "arguments": arguments, "output": text}))
+    return project, session, ask, outline, result
+
+
+def test_a_page_is_expanded_searched_and_cleared_of_cookies_and_nothing_else(acting) -> None:
+    project, session, ask, outline, result = acting
+    assert "new snapshot" in ask("click", tab=5, ref="e6")["recovery"]  # no outline yet
+    outline()
+    for ref, why in (("e7", "Delete account"), ("e2", "Accept all"), ("e4", "Message"), ("e99", "no named control")):
+        refused = ask("click", tab=5, ref=ref)
+        assert refused["allowed"] is False and why in refused["reason"], refused
+    assert ask("click", tab=6, ref="e6")["allowed"] is False  # another tab has no outline
+    pressed = ask("click", tab=5, ref="e6")
+    assert pressed["allowed"] is True
+    assert result("click", '{"clicked": true}', tab=5, ref="e6")["captured"] is False  # an action is no evidence
+    assert "may have changed" in ask("click", tab=5, ref="e6")["reason"]  # each action needs a fresh outline
+    outline()  # the very same text again: it still counts as new
+    assert ask("click", tab=5, ref="e1")["allowed"] is True
+    outline()
+    assert ask("fill", tab=5, ref="e4", value="hello")["allowed"] is False
+    assert ask("fill", tab=5, ref="e3", value="a\nb")["allowed"] is False
+    assert ask("fill", tab=5, ref="e3", value="delivery", submit=True)["allowed"] is True
+
+    from dridh.research import view
+
+    with StateStore(project.state_db, project.workspace_id) as store:
+        said = [item["text"] for item in view._activity(store.read(), session)]
+    assert 'Pressed button "Load more" on a page' in said and 'Searched on a page: "delivery"' in said
+    assert not any("Browser page" in text for text in said)
+
+
+def test_a_control_is_named_only_by_its_ref_and_other_tools_stay_refused(acting) -> None:
+    _project, _session, ask, outline, _result = acting
+    outline()
+    for extra in ({"selector": "button"}, {"x": 1, "y": 2}, {"button": "right"}, {"force": True}, {"modifiers": ["Shift"]}):
+        assert ask("click", tab=5, ref="e6", **extra)["allowed"] is False, extra
+    assert ask("fill", tab=5, fields=[{"ref": "e4", "value": "x"}])["allowed"] is False
+    for tool in ("type", "press", "eval", "upload", "handoff", "dialog", "select", "drag"):
+        assert ask(tool, tab=5, ref="e6")["allowed"] is False, tool
+    assert ask("click", tab=5, ref="e6")["allowed"] is True
+
+
+def test_an_outline_from_before_the_tab_moved_on_never_counts(acting) -> None:
+    _project, _session, ask, outline, result = acting
+    outline()
+    assert ask("navigate", tab=5, url="https://example.com/other")["allowed"] is True
+    assert "may have changed" in ask("click", tab=5, ref="e6")["reason"]
+    assert ask("snapshot", tab=5)["allowed"] is True  # asked for...
+    assert ask("navigate", tab=5, url="https://example.com/third")["allowed"] is True  # ...and the tab moves on before it is back
+    result("snapshot", PAGE, tab=5)
+    assert "may have changed" in ask("click", tab=5, ref="e6")["reason"]
+
+
+def test_the_plan_the_person_agrees_says_what_may_be_pressed() -> None:
+    from dridh.approvals import chat_cards
+
+    summary, full = chat_cards.plan_texts({"session_id": "RS-009", "brief": {"restated": "What do reviews say?", "questions": ["Q"],
+                                           "sources": [{"kind": "browser", "why": "reviews", "page_actions": True}]}}, "")
+    assert "In your browser it may expand pages, close cookie notices and use search boxes." in summary
+    assert "Nothing else is pressed or typed" in full
+
+
+def test_a_brief_without_page_actions_allows_no_click(agreed) -> None:
+    project, session = agreed
+    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
+        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
+    refused = ok(call(project, "hook.mcp_check", {"agent": "dridh/researcher", "session_id": OPENCODE_SESSION, "tool": "browse_click", "arguments": {"tab": 5, "ref": "e6"}}))
+    assert refused["allowed"] is False and "page_actions" in refused["recovery"] and "aria" in refused["recovery"]
+    wrong = call(project, "research.brief", {"session_id": session, "brief": {"title": "T", "restated": "R", "questions": ["Q"], "deliverables": ["d"], "method": "m",
+                                             "sources": [{"kind": "web", "why": "w", "page_actions": True}]}})
+    assert not wrong["ok"]

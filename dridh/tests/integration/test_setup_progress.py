@@ -35,7 +35,7 @@ def test_a_new_codebase_has_two_steps_and_starts_with_a_feature(tmp_path: Path) 
     state = workspace_state(info)
     assert _steps(state) == [("workspace", "done"), ("feature", "current")]
     assert (state["setup"]["step"], state["setup"]["total"]) == (2, 2)
-    assert state["human_action"] == {"kind": "create", "text": "Select Dridh/Coordinator (Shift+Tab) and describe a feature."}
+    assert state["human_action"] == {"kind": "create", "text": "Select Dridh/Coordinator (Shift+Tab), then describe a feature or ask for research."}
 
 
 def test_an_existing_codebase_is_indexed_before_the_first_feature(tmp_path: Path) -> None:

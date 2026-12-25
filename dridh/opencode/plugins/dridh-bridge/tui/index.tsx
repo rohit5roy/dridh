@@ -28,7 +28,7 @@ import { actionFor, inOpenCodeRoute, isKey } from "../dist/in-opencode.js"
 import { inboxText, offerFor } from "../dist/research-offer.js"
 import { findForm } from "../dist/decision-forms.js"
 import { nowLine, priceLabel, untestedChoices } from "../dist/now.js"
-import { checkedLine, firstAction, statusAttention, statusEntries, statusRow, statusSymbol, statusTone } from "../dist/status-view.js"
+import { checkedLine, firstAction, jevSays, statusAttention, statusEntries, statusRow, statusSymbol, statusTone } from "../dist/status-view.js"
 import { missingExecutableMessage, panelOpencode, resolveDridhExecutable, resolveGlow } from "../dist/executable.js"
 import { readCliResult, WORKSPACE_NOT_FOUND } from "../dist/cli-result.js"
 
@@ -64,6 +64,19 @@ function dridhJson(args: string[], cwd: string, timeout = 60_000, extraEnv: Reco
 /** Glow (https://github.com/charmbracelet/glow) renders markdown: DRIDH_GLOW, the path `dridh install` recorded
  *  (it installs glow when missing), or PATH. */
 const glowBin = () => resolveGlow()
+
+/** Python draws a document's diagrams as text, so it is told the columns there are: glow's margins take six. */
+const drawingRoom = (width: number): string[] => ["--width", String(width - 6)]
+
+/** Runs `read` with the width now, and again when the window was resized and holds still. */
+function whenWidthSettles(width: () => number, read: (width: number) => void): void {
+  let first = true
+  createEffect(on(createMemo(width), (now) => {
+    if (first) { first = false; return read(now) }
+    const wait = setTimeout(() => read(now), 300)
+    onCleanup(() => clearTimeout(wait))
+  }))
+}
 
 function runGlow(markdown: string, width: number, mode: "dark" | "light"): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -159,7 +172,7 @@ export default Plugin.define({
   id: "dridh",
   setup(ctx) {
     /** The next step once Dridh is set up. Works whether or not the Coordinator is already selected. */
-    const START_FEATURE = "Select Dridh/Coordinator (Shift+Tab) and describe a feature."
+    const START_FEATURE = "Select Dridh/Coordinator (Shift+Tab), then describe a feature or ask for research."
     /** The folder OpenCode is in now. It changes with /cd, so it is read every time, never kept from startup. */
     const root = () => ctx.location?.directory ?? process.cwd()
     let shownRoot: string | undefined
@@ -1043,7 +1056,7 @@ export default Plugin.define({
         ...(doc.sha256 ? [`SHA-256    ${String(doc.sha256).slice(0, 16)}…`] : []),
         ...(doc.stories ? [`Stories    ${doc.stories}   Test phases ${doc.test_phases}`] : []),
         `Checklist  ${review.ticked}/${review.total} ticked`,
-        ...(doc.jev ? [`Jev        ${doc.jev.decision ?? "–"} (advisory)`] : []),
+        ...(doc.jev ? [`Jev        ${jevSays(doc.jev.decision)} (advisory)`] : []),
         `Reviewer   ${name}`,
         "",
         "If the document changes after approval, the approval goes stale.",
@@ -1192,6 +1205,7 @@ export default Plugin.define({
           <Show when={researchSummary()}><text fg={c.muted}>{researchSummary()}</text></Show>
           <Show when={state()?.trigger?.text}><text fg={c.muted}>{state().trigger.text}</text></Show>
           <Show when={state()?.trigger?.start?.available}><text fg={c.accent}>{state().trigger.start.kind === "feature" ? "/dridh-feature starts a feature now." : "/dridh-feature starts discovery now."}</text></Show>
+          <Show when={!feature()}><text fg={c.accent}>/dridh-research researches a question, with or without a feature.</text></Show>
           <Show when={state()?.trigger?.start && !state().trigger.start.available && state().trigger.start.blocked}><text fg={c.warn}>{state().trigger.start.blocked}</text></Show>
         </box>
       </Show>
@@ -1224,7 +1238,7 @@ export default Plugin.define({
               {(r: Json, i) => <ResearchLines session={r} number={i() + 1} />}
             </For>
           </Show>
-          <text fg={c.muted}>{`${sessions().length ? `1-${Math.min(9, sessions().length)} open a session · ` : ""}/dridh-research starts research · /dridh-files lists every document`}</text>
+          <text fg={c.muted}>{`${sessions().length ? `${sessions().length > 1 ? `1-${Math.min(9, sessions().length)} open` : "1 opens"} a session · ` : ""}/dridh-research starts research · /dridh-files lists every document`}</text>
         </box>
       )
     }
@@ -1585,7 +1599,7 @@ export default Plugin.define({
       })
       return (
         <Show when={feature()} fallback={<SetupSteps />}>
-          <Show when={state()?.reload_needed}><text fg={c.warn}>Dridh was updated: /reload (or restart OpenCode) to use the new panel.</text></Show>
+          <Show when={state()?.reload_needed}><text fg={c.warn}>Dridh was updated, and this panel is still the old one: type /reload, or restart OpenCode.</text></Show>
           <box flexDirection={props.narrow ? "column" : "row"} gap={props.narrow ? 1 : 4} flexGrow={1}>
             <box flexDirection="column" width={props.narrow ? undefined : 30} flexShrink={0}>
               <text fg={c.muted}>STAGES</text>
@@ -1605,9 +1619,9 @@ export default Plugin.define({
                         return (
                           <Show when={doc()}>
                             <text><span style={{ fg: c.accent }}>{n}</span>{" " + doc().label.padEnd(18)}
-                              <Show when={!props.narrow}><span style={{ fg: c.muted }}>{String(doc().document ?? "").split("/").at(-1).padEnd(24)}</span></Show>
+                              <Show when={!props.narrow}><span style={{ fg: c.muted }}>{String(doc().document ?? "").split("/").at(-1).padEnd(25) + " "}</span></Show>
                               <span style={{ fg: reviewColour(doc()) }}>{reviewText(doc())}</span>
-                              <Show when={doc().jev?.decision && !props.narrow}><span style={{ fg: c.muted }}>{` · Jev ${doc().jev.decision.toLowerCase()} (advisory)`}</span></Show>
+                              <Show when={doc().jev?.decision && !props.narrow}><span style={{ fg: c.muted }}>{` · Jev ${jevSays(doc().jev.decision)}`}</span></Show>
                             </text>
                           </Show>
                         )
@@ -1810,13 +1824,15 @@ export default Plugin.define({
     function DocumentBody(props: { stage: string; active: () => boolean; width: () => number; fullscreen?: () => void }) {
       const [view, setView] = createSignal<Json>(undefined)
       const [problem, setProblem] = createSignal<string>()
-      dridhJson(["ui", "document", props.stage], root()).then(setView).catch((e) => setProblem((e as Error).message))
       let scroll: Json
       const [raw, setRaw] = createSignal(false)
       const [rendered, setRendered] = createSignal<Seg[][]>()
       const [renderNote, setRenderNote] = createSignal("raw source")
       const outline = () => props.width() >= 120
       const textWidth = () => Math.max(40, props.width() - (outline() ? 44 : 6))
+      whenWidthSettles(textWidth, (width) => {
+        dridhJson(["ui", "document", props.stage, ...drawingRoom(width)], root()).then(setView).catch((e) => setProblem((e as Error).message))
+      })
       createEffect(() => {
         const v = view()
         const width = textWidth()
@@ -1853,7 +1869,7 @@ export default Plugin.define({
         <Show when={view()} fallback={<text fg={problem() ? c.bad : c.muted}>{problem() ?? "Loading…"}</text>}>
           <box flexDirection="column" flexGrow={1}>
             <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
-              <text><b>{view().label}</b>{"  " + String(view().path).split("/").at(-1) + " "}<span style={{ fg: c.muted }}>{view().sha256 ? `· sha ${view().sha256.slice(0, 8)} ` : ""}</span><span style={{ fg: view().stale ? c.bad : c.muted }}>{view().stale ? "· changed after approval" : `· ${view().status.toLowerCase()}`}</span></text>
+              <text><b>{view().label}</b>{"  " + String(view().path).split("/").at(-1) + " "}<span style={{ fg: c.muted }}>{view().sha256 ? `· sha ${view().sha256.slice(0, 8)} ` : ""}</span><span style={{ fg: view().stale ? c.bad : c.muted }}>{view().stale ? "· changed after approval" : `· ${view().status.toLowerCase().replace(/_/g, " ")}`}</span></text>
               <text fg={c.muted}>{showRendered() ? "glow" : raw() ? "raw source" : renderNote()}</text>
             </box>
             <box flexDirection="row" flexGrow={1} gap={2}>
@@ -1870,7 +1886,7 @@ export default Plugin.define({
                   </text>
                   <Show when={view().jev}>
                     <text fg={c.muted}>JEV (advisory)</text>
-                    <text>{String(view().jev.decision ?? "–").toLowerCase()}<span style={{ fg: c.muted }}>{` · ${String(view().jev.detail ?? "").slice(0, 26)}`}</span></text>
+                    <text>{jevSays(view().jev.decision)}<span style={{ fg: c.muted }}>{` · ${String(view().jev.detail ?? "").slice(0, 26)}`}</span></text>
                   </Show>
                   <Show when={view().concerns.length}>
                     <text fg={c.muted}>CONCERNS ({view().concerns.length})</text>
@@ -2121,7 +2137,7 @@ export default Plugin.define({
           : underWay.continue_requested ? "waiting for the Coordinator to continue" : "nobody is working on it; /dridh-actions continues it"}`
       }
       const agent = sessionID ? (ctx.data.session.get(sessionID) as { agent?: string } | undefined)?.agent : undefined
-      return `dridh · ${step} · ${agent === "dridh/coordinator" ? "describe a feature to start" : "Shift+Tab: Dridh/Coordinator, describe a feature"}`
+      return `dridh · ${step} · ${agent === "dridh/coordinator" ? "describe a feature, or ask for research" : "Shift+Tab: Dridh/Coordinator, for a feature or research"}`
     }
     const statusLine = (short = false, sessionID?: string) => (
       <Show when={feature()} fallback={
@@ -2544,9 +2560,10 @@ export default Plugin.define({
       const [glowFailed, setGlowFailed] = createSignal(false)
       const mode = () => (rendered() ? "glow" : glowFailed() ? "raw source: glow unavailable (run dridh install)" : "rendering…")
       let scroll: Json
-      const load = () => dridhJson(["ui", "research-dossier", props.session], root()).then((v) => { setView(v); setProblem(undefined) })
+      const textWidth = () => Math.max(40, props.width() - 6)
+      const load = () => dridhJson(["ui", "research-dossier", props.session, ...drawingRoom(textWidth())], root()).then((v) => { setView(v); setProblem(undefined) })
         .catch((e) => setProblem((e as Error).message))
-      void load()
+      whenWidthSettles(textWidth, () => void load())
       // The readable report first, when it was written; t shows the dossier (the record) instead, and back.
       const [showDossier, setShowDossier] = createSignal(false)
       const reading = () => (view()?.report_text && !showDossier() ? "report" : "dossier")
@@ -2556,7 +2573,7 @@ export default Plugin.define({
         if (!v?.text) return
         const source = reading() === "report" ? (v.report_display || v.report_text) : (v.display ?? v.text)
         setRendered(undefined)
-        runGlow(source, Math.max(40, props.width() - 6), ctx.themeMode).then((out) => { setGlowFailed(false); setRendered(parseAnsi(out)) })
+        runGlow(source, textWidth(), ctx.themeMode).then((out) => { setGlowFailed(false); setRendered(parseAnsi(out)) })
           .catch(() => { setRendered(undefined); setGlowFailed(true) })
       })
       const inReview = () => view()?.dossier?.status === "IN_REVIEW"
@@ -2742,7 +2759,8 @@ export default Plugin.define({
     /** A view in the home-screen dialog: the same bodies as the pages, closed with esc or q. */
     function homeView(view: View): Json {
       const close = () => ctx.ui.dialog.clear()
-      const width = () => Math.max(60, Math.floor((ctx.renderer.width ?? 160) * 0.8) - 8)
+      // OpenCode's xlarge dialog is 116 columns at most, however wide the terminal is; the page's own margins take four
+      const width = () => Math.max(60, Math.min(116, (ctx.renderer.width ?? 160) - 2) - 4)
       if (view.name === "checklist") return <Page title="checklist" close={close}><ChecklistBody stage={view.data?.stage} active={always} /></Page>
       if (view.name === "document") return <Page title="document" close={close}><DocumentBody stage={view.data?.stage ?? "use_cases"} active={always} width={width} /></Page>
       if (view.name === "lot") return <Page title="execution" close={close}><LotBody run={view.data?.run} lot={view.data?.lot} active={always} /></Page>

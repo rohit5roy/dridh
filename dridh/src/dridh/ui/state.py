@@ -264,7 +264,7 @@ def _setup(info: WorkspaceInfo) -> dict[str, Any]:
         count = index["files"]
         label = f"Index the code ({count} file{'' if count == 1 else 's'})" if index["indexed"] else "Index the code"
         steps.append({"id": "index", "label": label, "done": index["indexed"]})
-    steps.append({"id": "feature", "label": "Start your first feature", "done": False})
+    steps.append({"id": "feature", "label": "Start a feature, or research a question first", "done": False})
     current = next(i for i, step in enumerate(steps) if not step["done"])
     for i, step in enumerate(steps):
         step["state"] = "done" if step.pop("done") else "current" if i == current else "todo"
@@ -344,7 +344,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_liv
     # One status calculation for both paths: the setup state (no feature yet) shows the same row as later ones.
     # (Not named `status`: the feature path uses that name for the lifecycle status.)
     status_row = _guarded(lambda: status_view(info, mcp_live))
-    # The plugin wrote this when an update replaced its own code under the running one: only /reload applies that.
+    # The plugin wrote this when an update replaced its own code under the running one: it has not loaded the new one yet.
     reload_needed = (info.root / "state" / "panel-reload-needed").is_file()
     # Who is deciding, remembered once in the person's own settings (the panels show "Deciding as <name>").
     from dridh.approvals import decisions
@@ -354,7 +354,7 @@ def workspace_state(info: WorkspaceInfo, feature_ref: str | None = None, mcp_liv
         setup = _setup(info)
         current = next((step for step in setup["steps"] if step["state"] == "current"), None)
         action = ({"kind": "index", "text": "Index the code: /dridh-index."} if current and current["id"] == "index"
-                  else {"kind": "create", "text": "Select Dridh/Coordinator (Shift+Tab) and describe a feature."})
+                  else {"kind": "create", "text": "Select Dridh/Coordinator (Shift+Tab), then describe a feature or ask for research."})
         return _with_now(info, {"workspace": str(info.project_root), "mode": info.mode, "feature": None, "features": [],
                 "setup": setup, "human_action": action, "code_index": _code_index(info), "metrics": _metrics_summary(info), "models": _models_headline(info),
                 "repositories": _repositories_summary(info), "automation": _automation_summary(info), "jev": _jev_summary(info),
@@ -571,8 +571,8 @@ def stage_document(info: WorkspaceInfo, stage_key: str, feature_ref: str | None 
     return state, doc, path
 
 
-def document_view(info: WorkspaceInfo, stage_key: str, feature_ref: str | None = None) -> dict[str, Any]:
-    """One reviewable document: its text, outline, validation, concerns, Jev and checklist."""
+def document_view(info: WorkspaceInfo, stage_key: str, feature_ref: str | None = None, width: int | None = None) -> dict[str, Any]:
+    """One reviewable document: its text, outline, validation, concerns, Jev and checklist. ``width``: the columns a diagram may take."""
     from dridh.document_contracts.validator import validate_file
 
     state, doc, path = stage_document(info, stage_key, feature_ref)
@@ -584,7 +584,7 @@ def document_view(info: WorkspaceInfo, stage_key: str, feature_ref: str | None =
         validation = {"ok": None, "errors": [f"Could not validate: {type(exc).__name__}"], "warnings": []}
     from dridh.ui.mermaid import render_markdown
 
-    display, drawn, kept = render_markdown(text)
+    display, drawn, kept = render_markdown(text, width)
     return {"feature": state["feature"], "stage_key": stage_key, "display": display, "diagrams": {"drawn": drawn, "source_only": kept}, "label": doc["label"], "path": doc["document"], "sha256": doc.get("sha256"),
             "session_id": doc["session_id"], "status": doc["status"], "text": text, "sections": _sections(text), "validation": validation,
             "concerns": doc.get("concerns") or [], "jev": doc.get("jev"), "review": doc.get("review"), "approve": doc["approve"]}

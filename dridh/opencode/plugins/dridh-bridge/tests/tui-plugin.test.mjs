@@ -146,8 +146,9 @@ test("the overview says which model the agents use; the Metrics tab has each age
 test("before the first feature the TUI shows the setup steps and one next action", () => {
   assert.ok(source.includes("Setup · step"), "the overview shows which step setup is at")
   assert.match(source, /`dridh · \$\{step\} · /, "the status line shows the setup step")
-  assert.ok(source.includes('const START_FEATURE = "Select Dridh/Coordinator (Shift+Tab) and describe a feature."'))
-  assert.ok(source.includes('agent === "dridh/coordinator" ? "describe a feature to start"'), "inside a Coordinator session it does not ask for Shift+Tab")
+  assert.ok(source.includes('const START_FEATURE = "Select Dridh/Coordinator (Shift+Tab), then describe a feature or ask for research."'))
+  assert.ok(source.includes('agent === "dridh/coordinator" ? "describe a feature, or ask for research"'), "inside a Coordinator session it does not ask for Shift+Tab")
+  assert.ok(source.includes("/dridh-research researches a question, with or without a feature."), "research is offered beside a feature")
   assert.ok(!source.includes("Press Shift+Tab for the Dridh Coordinator and tell it what you want to build"), "the long message is gone")
 })
 
@@ -233,4 +234,11 @@ test("a run driven in the background, from the panel or a chat form, is told whi
 test("a form Dridh posts shows in an open terminal: its event names no location, so the terminal is asked to read the forms", () => {
   assert.match(source, /ctx\.data\.session\.form\.sync\(sessionID\)[\s\S]{0,200}ctx\.data\.on\("form\.created"[\s\S]{0,200}showForms\(event\.data\.form\.sessionID\)/)
   assert.match(source, /lastKey \+ FORM_QUIET_MS - Date\.now\(\)/)  // never in the middle of typing: Enter would answer it
+})
+
+test("the reader tells Python the room a diagram has, in the panel and in the home screen's dialog", () => {
+  assert.match(source, /\["ui", "document", props\.stage, \.\.\.drawingRoom\(width\)\]/)
+  assert.match(source, /\["ui", "research-dossier", props\.session, \.\.\.drawingRoom\(textWidth\(\)\)\]/)
+  assert.match(source, /Math\.min\(116, \(ctx\.renderer\.width \?\? 160\) - 2\) - 4/)  // the dialog never grows past 116 columns
+  assert.doesNotMatch(source, /decision\.toLowerCase\(\)/)  // Jev's codes are said in words
 })

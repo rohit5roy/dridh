@@ -90,6 +90,10 @@ def check(brief: dict[str, Any]) -> dict[str, Any]:
         entry = {"kind": item["kind"], "why": str(item["why"]).strip()}
         if item.get("name"):
             entry["name"] = str(item["name"]).strip()
+        if item.get("page_actions") is True:
+            if item["kind"] != "browser":
+                raise _error("Page actions belong to the browser: page_actions is only for a source of kind browser.")
+            entry["page_actions"] = True
         sources.append(entry)
     if not sources:
         raise _error("The brief says where the evidence will come from (sources).")
@@ -342,6 +346,12 @@ def ask(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | Non
         "multiple": False}]}
 
 
+def _page_actions(source: dict[str, Any]) -> str:
+    from dridh.research.browser_actions import MAY
+
+    return f" (it may {MAY})" if source.get("page_actions") else ""
+
+
 def _brief_text(brief: dict[str, Any]) -> str:
     """The brief itself, as the person reads it before agreeing: what it answers, the sub-questions, where the
     evidence comes from, what it produces, what is out of scope and how it will work. Bounded, never truncated
@@ -354,7 +364,7 @@ def _brief_text(brief: dict[str, Any]) -> str:
         return shown
 
     questions = brief.get("questions") or []
-    sources = [f"- {s.get('kind')}{' (' + str(s.get('name')) + ')' if s.get('name') else ''}: {s.get('why', '')}" for s in brief.get("sources") or []]
+    sources = [f"- {s.get('kind')}{' (' + str(s.get('name')) + ')' if s.get('name') else ''}: {s.get('why', '')}{_page_actions(s)}" for s in brief.get("sources") or []]
     lines = [f"What it will answer: {brief.get('restated') or brief.get('title')}", "", f"Sub-questions ({len(questions)}):"]
     lines += [f"{number}. {q.get('text')}" for number, q in enumerate(questions[:12], start=1)]
     if len(questions) > 12:

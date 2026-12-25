@@ -225,8 +225,36 @@ module.exports = plugin.defineWindow((ctx) => {
     let currentView;
     const ctxHandler = (fn) => (currentView ? currentView.Handler(fn) : fn);
 
+    let reading = null;  // the feature document shown in the tab: { project, key, noun, path, sha, text } or { ..., error }
+
+    /** A feature document, drawn as a page of this tab with its diagrams: OpenCode's own file tab shows the Markdown source. */
+    async function openDocument(project, d) {
+        const asked = { project, key: d.key, noun: d.noun };
+        reading = asked;
+        changed.Fire();
+        const reply = await run(project, ["ui", "document", d.key]);
+        if (reading !== asked) return;  // the person went back, or opened another
+        const got = reply.ok ? reply.data || {} : {};
+        reading = Object.assign({}, asked, { path: got.path, sha: got.sha256, text: String(got.text || ""), error: reply.ok ? undefined : reply.error.message });
+        changed.Fire();
+    }
+
+    function documentPage(project, state) {
+        const doc = (state.documents || {})[reading.key] || {};
+        const d = { key: reading.key, noun: reading.noun };
+        const newer = Boolean(reading.sha && doc.sha256 && reading.sha !== doc.sha256);
+        const nodes = [ui.row({ gap: 6, align: "center" }, [button("← Back", ctxHandler(() => { reading = null; changed.Fire(); })),
+            ...(reading.path ? [button("Open the file", ctxHandler(() => openFile(reading.path)))] : []),
+            ...(newer ? [button("It changed: read it again", ctxHandler(() => openDocument(project, d)))] : []),
+            ...(!newer && reading.text && doc.status !== "APPROVED" && Array.isArray(doc.approve) ? [button("Approve", ctxHandler(() => approveDocument(project, doc, d.noun)), { variant: "primary" })] : [])])];
+        if (reading.text) nodes.push(ui.markdown({ source: reading.text, w: "full" }));
+        else nodes.push(para(reading.error ? `Dridh could not open the ${reading.noun}: ${reading.error}` : `Opening the ${reading.noun}…`));
+        return page(`document-${reading.key}`, nodes, 12);
+    }
+
     function overview(project, snap) {
         const state = snap.state;
+        if (state && reading && reading.project === project) return documentPage(project, state);
         if (!state) {
             return ui.col({ w: "full", pad: 16, gap: 8 }, [
                 ui.text("Dridh", { size: 15, weight: "semibold" }),
@@ -247,6 +275,7 @@ module.exports = plugin.defineWindow((ctx) => {
             nodes.push(ui.divider());
             nodes.push(heading("Next step"));
             nodes.push(line(state.human_action.text, { size: 13 }));
+            if (!feature) nodes.push(para("Research needs no feature: /dridh-research in the chat, or ask the Coordinator."));
         }
         const docs = DOCUMENTS.filter((d) => state.documents && state.documents[d.key]);
         nodes.push(ui.divider());
@@ -258,7 +287,7 @@ module.exports = plugin.defineWindow((ctx) => {
             nodes.push(ui.row({ gap: 8, align: "center", w: "full" }, [
                 ui.text(d.noun, { size: 13, weight: "semibold" }),
                 muted(doc.stale ? "changed since approval" : String(doc.status || "").toLowerCase().replace(/_/g, " ")),
-                ...(doc.path ? [button("Open", ctxHandler(() => openFile(doc.path)))] : []),
+                ...(doc.document ? [button("Open", ctxHandler(() => openDocument(project, d)))] : []),
                 ...(!approved && Array.isArray(doc.approve) ? [button("Approve", ctxHandler(() => approveDocument(project, doc, d.noun)), { variant: "primary" })] : []),
             ]));
         }
@@ -447,7 +476,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     ui.text(r.title || r.session_id, { size: 13, weight: "semibold", wrap: true, minW: 0, shrink: true }),
                     ui.pill({ text: r.badge || r.shown_as || r.state, tone: RESEARCH_TONE[r.state] || "status-warning" }),
                 ]),
-                muted([r.session_id, r.state, r.shown_as].filter(Boolean).join(" · ")),
+                muted(r.session_id),  // where it stands is the badge beside its title
                 ...(r.next ? [para(r.next)] : []),
                 ...(r.continue_requested ? [para("The person asked to continue: the Coordinator hands it back.")] : []),
                 ui.row({ gap: 6 }, [button("Open", ctxHandler(() => openResearch(project, r.session_id))),
@@ -459,7 +488,7 @@ module.exports = plugin.defineWindow((ctx) => {
             nodes.push(heading("Closed"));
             const closed = research.closed;
             nodes.push(line(closed.title || closed.session_id, { size: 13, weight: "semibold" }));
-            nodes.push(para([closed.session_id, closed.state, closed.shown_as].filter(Boolean).join(" · ")));
+            nodes.push(para([closed.session_id, closed.shown_as || "Closed"].filter(Boolean).join(" · ")));
             nodes.push(ui.row({ gap: 6 }, [button("Open", ctxHandler(() => openResearch(project, closed.session_id)))]));
         }
         return page("research", nodes, 10);
@@ -522,7 +551,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const withProject = (fn) => () => { const project = directoryOf(); if (project) return fn(project); toast("Open a session in a project first."); return undefined; };
     ctx.AddCommand({ id: "open", title: "Dridh: Open panel", description: "Show the feature's progress and status", keywords: "dridh status", slash: { name: "dridh" }, run: () => Layout.TogglePanel("main") });
     ctx.AddCommand({ id: "research", title: "Dridh: Open research", description: "Research sessions", keywords: "dridh research", run: () => Layout.TogglePanel("research") });
-    ctx.AddCommand({ id: "update", title: "Dridh: Update", description: "Update Dridh, then /reload to use the new plugin",
+    ctx.AddCommand({ id: "update", title: "Dridh: Update", description: "Update Dridh",
         keywords: "dridh update upgrade",
         run: async () => {
             const project = directoryOf() || ".";

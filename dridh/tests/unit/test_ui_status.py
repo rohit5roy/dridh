@@ -157,3 +157,13 @@ def test_a_replaced_plugin_is_announced_not_claimed_reloaded(tmp_path: Path) -> 
     assert workspace_state(info)["reload_needed"] is True
     FeatureLifecycle(info).create_feature("Add farewell", actor="test")
     assert workspace_state(info)["reload_needed"] is True
+
+
+def test_a_missing_search_provider_is_one_sentence_with_one_full_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dridh.research import searxng_local
+
+    monkeypatch.delenv("DRIDH_SEARXNG", raising=False)
+    monkeypatch.setattr(searxng_local, "docker_usable", lambda run=None: False)
+    monkeypatch.setattr(searxng_local, "native_installed", lambda: False)
+    ok, why = searxng_local.available()
+    assert not ok and why.endswith("/dridh-actions")  # its callers write "...: {why}."

@@ -36,7 +36,7 @@ fails when a command that needs a person has no entry, or has no way in OpenCode
 | Comment on a review ("Add a comment" on the document's form) | `dridh reviews comment` |
 | Open the plan's review (it waits for you once the plan is generated) | `dridh planner review` |
 | Prepare, start or stop Dridh's web search (`/dridh-actions`) | `dridh searxng install`, `dridh searxng start`, `dridh searxng stop` |
-| Update Dridh, switch automatic updates off or on, or roll back (`/dridh-actions`; then `/reload`) | `dridh update`, `dridh update off`, `dridh update on`, `dridh update rollback` |
+| Update Dridh, switch automatic updates off or on, or roll back (`/dridh-update`) | `dridh update`, `dridh update off`, `dridh update on`, `dridh update rollback` |
 | Change a setting, checked by the same rules as the file (`/dridh-actions`; never a key) | `dridh config edit`, `dridh config set` |
 | Add, switch or remove the evaluator (`/dridh-actions`; its key on OpenCode's key screen) | `dridh jev setup`, `dridh jev add`, `dridh jev use`, `dridh jev remove` |
 | Approve or reject a deviation from the approved use cases (each waits for you) | `dridh ledger approve`, `dridh ledger reject` |

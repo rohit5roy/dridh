@@ -22,10 +22,12 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -33,7 +35,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import dridh
 
@@ -42,6 +44,10 @@ MANIFEST = "release.json"
 CHECK_EVERY_SECONDS = 24 * 3600
 BUSY_RETRIES = 10
 BUSY_WAIT_SECONDS = 30.0
+# An update a person waits for: OpenCode's panels ask Dridh something every few seconds, and such a check ends within
+# a second or two. Only what is still running after this long is work.
+QUICK_RETRIES = 40
+QUICK_WAIT_SECONDS = 0.5
 FETCH_TIMEOUT_SECONDS = 10.0
 INSTALL_TIMEOUT_SECONDS = 1800
 
@@ -299,6 +305,60 @@ def prepare_searxng(prefix: str) -> bool:
     return True
 
 
+class Progress(Protocol):
+    """Someone watching the update."""
+
+    def step(self, text: str) -> None: ...
+    def tick(self, detail: str = "") -> None: ...
+
+
+def _step(runtime: Runtime, text: str) -> None:
+    if runtime.progress is not None:
+        runtime.progress.step(text)
+
+
+_QUIET = ("prerequisites", "nothing extra to install", "note:", "done.")  # said by install.sh for a first installation
+
+
+def _follow(args: list[str], progress: Progress, *, timeout: float, cwd: str) -> subprocess.CompletedProcess[str]:
+    """Run install.sh and pass on each step as it says it, with a tick every second so a long download is seen to be alive."""
+    process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=cwd)  # noqa: S603
+    assert process.stdout is not None
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def read() -> None:
+        for raw in process.stdout or ():
+            lines.put(raw.decode("utf-8", errors="replace"))
+        lines.put(None)
+
+    threading.Thread(target=read, daemon=True).start()
+    said: list[str] = []
+    ends = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                text = lines.get(timeout=1.0)
+            except queue.Empty:
+                if time.monotonic() > ends:
+                    raise subprocess.TimeoutExpired(args, timeout) from None
+                progress.tick()
+                continue
+            if text is None:
+                return subprocess.CompletedProcess(args, process.wait(timeout=30), "".join(said), "")
+            said.append(text)
+            line = text.strip()
+            if line.startswith("==> "):
+                step = line[4:].strip()
+                if not step.startswith(_QUIET):
+                    progress.step(step[:1].upper() + step[1:])
+            elif line.startswith("Downloading "):  # uv, one per package
+                progress.tick(line)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
 @dataclass
 class Runtime:
     """What the updater touches outside itself; tests replace these."""
@@ -312,6 +372,7 @@ class Runtime:
     latest: Callable[[], str | None] = latest_version
     prefix: str = field(default_factory=lambda: sys.prefix)
     prepare: Callable[[str], bool] = prepare_searxng  # after a successful update, in the background
+    progress: Progress | None = None  # who is told each step while a person waits; None: nobody
 
 
 def fetch_manifest(tag: str, runtime: Runtime) -> dict[str, Any] | None:
@@ -355,12 +416,16 @@ def install_release(version: str, base: Path, runtime: Runtime) -> dict[str, Any
         if b"--no-searxng" in script:  # SearXNG is prepared after the update, in the background; an older script lacks the flag
             args.append("--no-searxng")
         try:
-            result = runtime.run(args, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS, check=False,
-                                 stdin=subprocess.DEVNULL, cwd=work)
+            if runtime.progress is not None:
+                result = _follow(args, runtime.progress, timeout=INSTALL_TIMEOUT_SECONDS, cwd=work)
+            else:
+                result = runtime.run(args, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS, check=False,
+                                     stdin=subprocess.DEVNULL, cwd=work)
         except (OSError, subprocess.SubprocessError) as exc:
             log.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
             return {"ok": False, "error": f"install.sh could not run ({type(exc).__name__})"}
         log.write_text(f"$ {' '.join(args)}\n{result.stdout}{result.stderr}\nexit {result.returncode}\n", encoding="utf-8")
+    _step(runtime, "Checking the new version")
     command = Path(runtime.prefix) / "bin" / "dridh"
     check = runtime.run([str(command), "--version"], capture_output=True, text=True, timeout=60, check=False)
     first = (check.stdout or "").splitlines()[:1]
@@ -388,13 +453,20 @@ def _record(state: dict[str, Any], base: Path, **values: Any) -> dict[str, Any]:
     return state
 
 
-def _wait_until_idle(runtime: Runtime, retries: int) -> list[str]:
+def _named(process: str) -> str:
+    """A process as a person recognises it: from the word dridh on, without the paths."""
+    words = process.split()
+    at = next((i for i, word in enumerate(words) if Path(word).name == "dridh"), None)
+    return " ".join(["dridh", *words[at + 1:]])[:80] if at is not None else process[:80]
+
+
+def _wait_until_idle(runtime: Runtime, retries: int, seconds: float = BUSY_WAIT_SECONDS) -> list[str]:
     for attempt in range(retries + 1):
         running = runtime.processes()
         if not running:
             return []
         if attempt < retries:
-            runtime.sleep(BUSY_WAIT_SECONDS)
+            runtime.sleep(seconds)
     return running
 
 
@@ -465,6 +537,7 @@ def update_now(base: Path | None = None, runtime: Runtime | None = None, *,
     with exclusive(base) as mine:
         if not mine:
             return {"ok": False, "action": "skipped", "version": current, "reason": "another update is running"}
+        _step(runtime, "Checking for a newer release")
         manifest = fetch_manifest("latest", runtime)
         if manifest is None:
             return {"ok": False, "action": "offline", "version": current, "reason": "GitHub could not be reached"}
@@ -478,8 +551,12 @@ def update_now(base: Path | None = None, runtime: Runtime | None = None, *,
             return {"ok": False, "action": "waiting_for_you", "version": current, "latest": latest, "reason": why}
         running = runtime.processes()
         if running:
+            _step(runtime, "Waiting for Dridh to be idle")
+            running = _wait_until_idle(runtime, QUICK_RETRIES, QUICK_WAIT_SECONDS)
+        if running:
             return {"ok": False, "action": "busy", "version": current, "latest": latest,
-                    "reason": "Dridh work is running; try again when it finishes", "running": running}
+                    "reason": f"Dridh work is running ({_named(running[0])}); try again when it finishes", "running": running}
+        _step(runtime, f"Getting Dridh {latest} (you have {current})")
         outcome = install_release(latest, base, runtime)
         if not outcome["ok"]:
             _record(state, base, last_error={"version": latest, "error": outcome["error"], "at": _now()})

@@ -399,3 +399,17 @@ def test_a_panel_asks_the_chat_for_the_form_and_decides_nothing(tmp_path) -> Non
     assert json.loads((info.root / "state" / "ask-forms.json").read_text())["session"] == "ses_1"
     refused = CliRunner().invoke(app, ["ui", "ask", "--session", "../x", "--project", str(root)])
     assert refused.exit_code != 0
+
+
+@pytest.mark.parametrize(("answer", "exits", "ok", "words"), [
+    ({"ok": True, "action": "updated", "from": "0.20.0", "version": "0.21.0"}, False, True, "Updated Dridh 0.20.0 → 0.21.0."),
+    ({"ok": True, "action": "up_to_date", "version": "0.21.0"}, False, True, "Dridh 0.21.0 is the newest release."),
+    ({"ok": False, "action": "busy", "version": "0.20.0", "reason": "Dridh work is running (dridh execute run); try again when it finishes"}, True, False, "Not now: Dridh work is running"),
+    ({"ok": False, "action": "waiting_for_you", "version": "0.20.0", "latest": "0.21.0", "reason": "it cannot open your projects"}, False, False, "Nothing was installed"),
+])
+def test_an_update_from_the_chat_says_what_happened(delivery_review, monkeypatch: pytest.MonkeyPatch, answer, exits, ok, words) -> None:
+    from dridh import updates
+
+    monkeypatch.setattr(updates, "update_now", lambda **_kwargs: answer)
+    result = jobs.run_command(delivery_review, ["update"])
+    assert result["ok"] is ok and words in (result["said"] if ok else result["error"]["message"])

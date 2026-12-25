@@ -71,7 +71,7 @@ ACTIONS: tuple[Action, ...] = (
     Action("jev.key", ("jev key",), CHAT, "Set the evaluator's key, on OpenCode's own key screen (never a chat form)"),
     Action("search.setup", ("searxng install", "searxng start", "searxng stop"), CHAT, "Prepare, start or stop web search (/dridh-actions)"),
     Action("update.run", ("update", "update off", "update on", "update rollback"), CHAT,
-           "Update Dridh, switch automatic updates off or on, or roll back (/dridh-actions; then /reload)"),
+           "Update Dridh, switch automatic updates off or on, or roll back (/dridh-update)"),
     Action("settings.edit", ("config edit", "config set"), CHAT,
            "Change a setting (/dridh-actions: checked by the same rules as the file; never a key)"),
 )

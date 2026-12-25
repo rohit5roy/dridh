@@ -417,13 +417,15 @@ class ResearchModelDeclaration(BaseModel):
 
 class ResearchMcpConfig(BaseModel):
     """MCP servers and the browser for research (research/mcp.py). ``read_only`` lists tools, as ``server.tool``, the
-    person knows only read; ``deny`` refuses tools even when they read."""
+    person knows only read; ``deny`` refuses tools even when they read. ``accept_cookies``: where a brief allows page
+    actions, a cookie notice may also be accepted, not only refused or closed."""
 
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
     read_only: list[str] = Field(default_factory=list)
     deny: list[str] = Field(default_factory=list)
+    accept_cookies: bool = False
 
 
 class ResearchConfig(BaseModel):

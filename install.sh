@@ -37,7 +37,7 @@
 set -euo pipefail
 
 REPO="rohit5roy/dridh"
-OPENCODE_MINIMUM="2.2.5"   # oldest supported OpenCode V2 release; any later V2 release is accepted
+OPENCODE_MINIMUM="2.6.0"   # oldest supported OpenCode V2 release; any later V2 release is accepted
 PYTHON_VERSION="3.13"
 FASTEMBED_VERSION="0.9.1"
 RESEARCH_PACKAGES=("trafilatura==2.4.0" "pypdf==7.2.0" "tldextract==5.4.0" "rapidfuzz==3.14.7")  # pyproject's research-web extra
@@ -356,7 +356,7 @@ if [ "$want_embeddings" -eq 1 ]; then
   if [ -n "$model_dir" ]; then
     if model_is_current "$model_dir" "$cache"; then
       say "embedding model already in $cache"
-    elif [ -n "$model_archive" ] || release_fetch "$source_value" "$model_dir" "$MODEL_ARCHIVE"; then
+    elif [ -n "$model_archive" ] || { say "downloading the embedding model"; release_fetch "$source_value" "$model_dir" "$MODEL_ARCHIVE"; }; then
       say "unpacking the embedding model into $cache"
       unpack_model "$model_dir" "$cache"
     else

@@ -1,6 +1,7 @@
 """MCP servers and the browser as research sources (RESEARCH-GAPS.md items 2 and 7).
 
-* Dridh reuses the MCP servers OpenCode has (the ``mcp`` section of the project's and the person's OpenCode config); it
+* Dridh reuses the MCP servers OpenCode has (``mcp.servers`` of the project's and the person's OpenCode config, and
+  what OpenCode itself lists as connected); it
   never configures, starts or calls one itself. OpenCode Browse is an MCP server too (its tools are the browser).
 * The Researcher chooses which servers a session uses, in the brief (sources of kind ``mcp`` with the server's name, or
   ``browser``). Agreeing the brief allows them for that session; a server not named there is refused.
@@ -27,7 +28,8 @@ from dridh.workspace.layout import WorkspaceInfo
 
 BUILTIN_TOOLS = frozenset({"dridh_research", "dridh_code", "read", "glob", "grep", "question"})
 # OpenCode Browse's tools that only read (a new background tab, the page outline, scrolling, waiting, screenshots, the
-# tab list, status). Clicking, typing, filling, uploading, running scripts, dialogs and hand-offs are refused.
+# tab list, status). A few clicks and searches can be allowed by the brief (browser_actions.py); typing elsewhere,
+# uploading, running scripts, dialogs and hand-offs are refused.
 BROWSE_READ_ONLY = frozenset({"navigate", "snapshot", "screenshot", "scroll", "wait_for", "tabs", "status"})
 MAX_CAPTURE_CHARS = 400_000
 
@@ -153,9 +155,12 @@ def browse_capability(project_root: Path, now: float | None = None) -> dict[str,
 def servers(project_root: Path, notices: list[str] | None = None) -> list[dict[str, Any]]:
     """The MCP servers OpenCode has for this project: the person's config, then the project's (which wins by name).
 
-    Only a real server entry counts: one with ``type``, ``command`` or ``url``. A nested block (for example
-    ``"mcp": {"servers": {...}}``) is not a server named ``servers``; it is reported once in ``notices`` as
-    "not an MCP server entry: <name>" instead of being shown as one."""
+    OpenCode 2 keeps them under ``mcp.servers`` (``opencode mcp add`` and Browse's own installer write them there); a config
+    from before names them directly under ``mcp``. Both are read. Only a real server entry counts: one with ``type``,
+    ``command`` or ``url``; anything else is reported once in ``notices`` as "not an MCP server entry: <name>".
+
+    A server OpenCode reports as connected now but that no file here names (another config file, a managed one) is one too:
+    OpenCode is right about its own servers. What research may do with it is still decided by the brief and the read-only list."""
     from dridh.observability.models import _config_dir
 
     found: dict[str, dict[str, Any]] = {}
@@ -163,7 +168,12 @@ def servers(project_root: Path, notices: list[str] | None = None) -> list[dict[s
     for directory, where in ((_config_dir(), "user"), (project_root, "project"), (project_root / ".opencode", "project")):
         for name in ("opencode.json", "opencode.jsonc"):
             config = _jsonc(Path(directory) / name)
-            for server, entry in (config.get("mcp") or {}).items():
+            section = config.get("mcp")
+            section = section if isinstance(section, dict) else {}
+            inner = section.get("servers")
+            nested = isinstance(inner, dict) and not any(isinstance(inner.get(key), str | list) for key in ("type", "command", "url"))
+            entries = {**{k: v for k, v in section.items() if not (nested and k == "servers")}, **(inner if nested else {})}
+            for server, entry in entries.items():
                 if not isinstance(entry, dict):
                     continue
                 if not any(key in entry for key in ("type", "command", "url")):
@@ -175,17 +185,23 @@ def servers(project_root: Path, notices: list[str] | None = None) -> list[dict[s
                                  "type": entry.get("type", "local" if entry.get("command") else "remote"),
                                  "enabled": not entry.get("disabled", False) and entry.get("enabled", True) is not False,
                                  "browser": is_browse(server, entry)}
+    raw, age = live_snapshot(project_root)
+    if age is not None and age <= LIVE_FRESH_SECONDS:
+        for server, live in live_states(raw).items():
+            if server not in found and live["state"] == "connected":
+                found[server] = {"name": server, "tool_prefix": normalise(server) + "_", "where": "opencode", "type": "unknown",
+                                 "enabled": True, "browser": is_browse(server, {})}
     return sorted(found.values(), key=lambda s: s["name"])
 
 
-def _settings(workspace: WorkspaceInfo) -> tuple[set[str], set[str], bool]:
+def _settings(workspace: WorkspaceInfo) -> tuple[set[str], set[str], bool, bool]:
     try:
         from dridh.research.sessions import research_config
 
         config = research_config(workspace).mcp
-        return set(config.read_only), set(config.deny), config.enabled
+        return set(config.read_only), set(config.deny), config.enabled, config.accept_cookies
     except Exception:  # noqa: BLE001 - unreadable settings: nothing extra is allowed
-        return set(), set(), True
+        return set(), set(), True, False
 
 
 def _session_for(connection: sqlite3.Connection, opencode_session: str) -> str | None:
@@ -202,19 +218,23 @@ def _split(tool: str, known: list[dict[str, Any]]) -> tuple[dict[str, Any] | Non
     return None, tool
 
 
-def check(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencode_session: str, tool: str) -> dict[str, Any]:
-    """Before an MCP call from the Researcher: allowed only for a server the agreed brief names, and a read-only tool."""
+def check(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencode_session: str, tool: str,
+          arguments: Any = None, about_to_run: bool = False) -> dict[str, Any]:
+    """Before an MCP call from the Researcher: allowed only for a server the agreed brief names, and a read-only tool; in the
+    browser also the few page actions the brief may allow (browser_actions.py), judged by what is really pressed.
+    ``about_to_run``: the call follows, so what it does to the page's outline is noted (not when its result is captured)."""
     from dridh.research import brief as briefs
-    from dridh.research import sessions
+    from dridh.research import browser_actions, sessions
 
     if tool in BUILTIN_TOOLS:
         return {"allowed": True, "builtin": True}
-    read_only, deny, enabled = _settings(workspace)
+    read_only, deny, enabled, accept_cookies = _settings(workspace)
     if not enabled:
         raise _error("MCP servers are switched off for research in this project (research.mcp.enabled: false).", tool)
     session_id = _session_for(connection, opencode_session)
     if session_id is None:
-        raise _error("This tool is not a research tool, and no research session is bound to this conversation.", tool)
+        raise _error("This tool is not a research tool, and no research session is bound to this conversation.", tool,
+                     recovery="Read your session first: research.status with its session_id. Then try again.")
     row = sessions.get(connection, session_id)
     if row["state"] != "OPEN":
         raise _error("MCP tools are used only while the research is open (after the brief is agreed).", f"{session_id} is {row['state']}")
@@ -222,6 +242,7 @@ def check(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencode_
     server, name = _split(tool, known)
     if server is None:
         raise _error("This tool belongs to no MCP server OpenCode has for this project, so research cannot use it.", tool,
+                     f"OpenCode's servers here: {', '.join(s['name'] for s in known) or 'none'}",
                      recovery="Use dridh_research, dridh_code, read, glob or grep.")
     brief = briefs.current(connection, session_id) or {}
     named = {s.get("name") for s in brief.get("sources") or [] if s.get("kind") == "mcp"}
@@ -233,11 +254,21 @@ def check(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencode_
     full = f"{server['name']}.{name}"
     if full in deny:
         raise _error(f"{full} is refused for research in this project (research.mcp.deny).", tool)
-    if not ((server["browser"] and name in BROWSE_READ_ONLY) or full in read_only):
+    given = arguments if isinstance(arguments, dict) else {}
+    acts = server["browser"] and name in browser_actions.ACTIONS and full not in read_only
+    if acts and not any(s.get("kind") == "browser" and s.get("page_actions") is True for s in brief.get("sources") or []):
+        raise _error(f"The agreed brief does not allow actions on a page ({full}).", tool,
+                     recovery="A link: take the snapshot with mode \"aria\", which gives its address (/url), and navigate to that. To "
+                              f"{browser_actions.MAY}, propose a brief revision whose browser source has page_actions: true.")
+    if acts and about_to_run:
+        browser_actions.verify(connection, workspace, session_id, opencode_session, name, given, accept_cookies=accept_cookies)
+    if server["browser"] and about_to_run:
+        browser_actions.before(connection, session_id, opencode_session, name, given)
+    if not (acts or (server["browser"] and name in BROWSE_READ_ONLY) or full in read_only):
         raise _error(f"{full} is not known to only read, so research cannot run it.", tool,
                      recovery="Research uses read-only tools only. The person can list a tool that only reads in "
                               "research.mcp.read_only (server.tool) in dridh.yaml.")
-    return {"allowed": True, "session_id": session_id, "server": server["name"], "tool": name, "browser": server["browser"]}
+    return {"allowed": True, "session_id": session_id, "server": server["name"], "tool": name, "browser": server["browser"], "acts": acts}
 
 
 def capture(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencode_session: str, tool: str,
@@ -250,8 +281,8 @@ def capture(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencod
         allowed = check(connection, workspace, opencode_session=opencode_session, tool=tool)
     except DridhError:
         return None
-    if allowed.get("builtin") or not str(output or "").strip():
-        return None
+    if allowed.get("builtin") or allowed["acts"] or not str(output or "").strip():
+        return None  # what was pressed or searched is in the session's record; the page it led to is captured by the next snapshot
     text = str(output)[:MAX_CAPTURE_CHARS]
     kind = "BROWSER" if allowed["browser"] else "MCP"
     args = arguments if isinstance(arguments, dict) else {}
@@ -265,6 +296,7 @@ def capture(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencod
     if existing is not None:
         latest = get(connection, workspace, existing["id"], verify=False)
         if latest["content_sha256"] == digest:
+            _outlined(connection, allowed, opencode_session, args, digest)
             return {**latest, "unchanged": True}
         evidence_id, revision = existing["id"], latest["revision"] + 1
     else:
@@ -273,6 +305,7 @@ def capture(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencod
         connection.execute("INSERT INTO research_evidence (id, workspace_id, number, type, source_key, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                            (evidence_id, workspace.workspace_id, number, kind, source_key, utc_now()))
     write_blob(workspace, text)
+    _outlined(connection, allowed, opencode_session, args, digest)
     connection.execute("INSERT INTO research_evidence_revision (evidence_id, revision, type, session_id, source_json, content_sha256, "
                        "byte_size, uncommitted, captured_by, captured_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
                        (evidence_id, revision, kind, allowed["session_id"], canonical_json(source), digest,
@@ -281,6 +314,13 @@ def capture(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencod
                                                                      "session_id": allowed["session_id"], "content_sha256": digest,
                                                                      "source": {"kind": kind, "server": allowed["server"], "tool": allowed["tool"]}})
     return get(connection, workspace, evidence_id, revision, verify=False)
+
+
+def _outlined(connection: sqlite3.Connection, allowed: dict[str, Any], chat: str, args: dict[str, Any], digest: str) -> None:
+    if allowed["browser"] and allowed["tool"] == "snapshot":
+        from dridh.research import browser_actions
+
+        browser_actions.outlined(connection, allowed["session_id"], chat, args, digest)
 
 
 def add_excerpts(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id: str, evidence_id: str,

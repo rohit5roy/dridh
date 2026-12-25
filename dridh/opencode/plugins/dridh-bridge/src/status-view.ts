@@ -3,6 +3,14 @@
 // module only decides how they read: the row, each item's tone and text, and the first action.
 // `tests/status-view.test.mjs` covers each state and the empty and partial cases.
 
+/** What Jev said about a document, in words a person reads (Dridh's own record keeps the code). */
+const JEV_WORDS: Record<string, string> = {
+  READY_FOR_REVIEW: "says it is ready for review", REPAIR: "suggests changes", HUMAN_REQUIRED: "asks for your judgement",
+  FALLBACK_DETERMINISTIC: "gave no advice", ADVICE_ONLY: "gave advice only",
+}
+export const jevSays = (decision?: string | null): string =>
+  decision ? JEV_WORDS[decision] ?? String(decision).toLowerCase().replace(/_/g, " ") : "gave no advice"
+
 export type StatusState = "ok" | "attention" | "off" | "unknown"
 
 export interface StatusItem {

@@ -58,3 +58,10 @@ test("the other MCP servers are lines under the Browse row, each with its own st
   assert.equal(entry.state, "ok")
   assert.deepEqual(entry.details, ["docs-search: failed — spawn npx ENOENT"])
 })
+
+test("what Jev said is words, never its code", () => {
+  assert.equal(view.jevSays("FALLBACK_DETERMINISTIC"), "gave no advice")
+  assert.equal(view.jevSays("READY_FOR_REVIEW"), "says it is ready for review")
+  assert.equal(view.jevSays("SOMETHING_NEW"), "something new")
+  assert.equal(view.jevSays(undefined), "gave no advice")
+})
