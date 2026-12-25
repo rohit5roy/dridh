@@ -183,8 +183,8 @@ def discovery(info: WorkspaceInfo, feature: dict[str, Any]) -> dict[str, Any] | 
 def trigger(info: WorkspaceInfo, feature: dict[str, Any] | None, found: dict[str, Any] | None, ready: bool, why_not: str | None) -> dict[str, Any]:
     """When does discovery (the Ideator) start, and can it start now? ``start`` drives the panels' button."""
     if feature is None:
-        text = ("Discovery (the Ideator) starts when a feature is started. Tell the Coordinator what you want to build, or press Start a feature. "
-                "Questions you ask in the meantime stay questions: nothing starts by itself.")
+        text = ("Tell the Coordinator what you want to build, or what you want researched first. "
+                "Questions stay questions: nothing starts by itself.")
         return {"text": text, "start": {"available": ready, "kind": "feature", "feature": None, "blocked": None if ready else why_not}}
     if found is not None:
         if found["ready_to_generate"]:

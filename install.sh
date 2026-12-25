@@ -356,7 +356,7 @@ if [ "$want_embeddings" -eq 1 ]; then
   if [ -n "$model_dir" ]; then
     if model_is_current "$model_dir" "$cache"; then
       say "embedding model already in $cache"
-    elif [ -n "$model_archive" ] || release_fetch "$source_value" "$model_dir" "$MODEL_ARCHIVE"; then
+    elif [ -n "$model_archive" ] || { say "downloading the embedding model"; release_fetch "$source_value" "$model_dir" "$MODEL_ARCHIVE"; }; then
       say "unpacking the embedding model into $cache"
       unpack_model "$model_dir" "$cache"
     else

@@ -146,8 +146,9 @@ test("the overview says which model the agents use; the Metrics tab has each age
 test("before the first feature the TUI shows the setup steps and one next action", () => {
   assert.ok(source.includes("Setup · step"), "the overview shows which step setup is at")
   assert.match(source, /`dridh · \$\{step\} · /, "the status line shows the setup step")
-  assert.ok(source.includes('const START_FEATURE = "Select Dridh/Coordinator (Shift+Tab) and describe a feature."'))
-  assert.ok(source.includes('agent === "dridh/coordinator" ? "describe a feature to start"'), "inside a Coordinator session it does not ask for Shift+Tab")
+  assert.ok(source.includes('const START_FEATURE = "Select Dridh/Coordinator (Shift+Tab), then describe a feature or ask for research."'))
+  assert.ok(source.includes('agent === "dridh/coordinator" ? "describe a feature, or ask for research"'), "inside a Coordinator session it does not ask for Shift+Tab")
+  assert.ok(source.includes("/dridh-research researches a question, with or without a feature."), "research is offered beside a feature")
   assert.ok(!source.includes("Press Shift+Tab for the Dridh Coordinator and tell it what you want to build"), "the long message is gone")
 })
 

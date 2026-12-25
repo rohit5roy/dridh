@@ -231,11 +231,18 @@ def _runtime_info(workspace_root: Path) -> dict[str, Any]:
     }
 
 
+# What the plugin asks again and again to know what waits. These change nothing, and their own audit row would change the
+# database the plugin watches: it would then ask again, every three seconds, for as long as a form is open.
+PLUGIN_READS = frozenset({"approval.pending", "approval.job"})
+
+
 def _audit_invocation(request: BridgeRequest, ok: bool, error_code: str | None, started: float) -> None:
     """Best-effort audit row. The record never changes the outcome of the request it describes."""
 
     if request.operation.startswith(("runtime.", "hook.")):  # hook.* records its own, more precise rows
         return
+    if ok and request.operation in PLUGIN_READS and request.caller.source == "plugin" and not request.caller.agent:
+        return  # an agent's question is recorded like every other
     try:
         from dridh.state.invocations import InvocationRepository
         from dridh.state.store import StateStore

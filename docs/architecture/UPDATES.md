@@ -21,7 +21,8 @@ you.
 | Dridh work is running (a run, an agent turn, a bridge call) | Waits up to five minutes; if it is still running, tries again at the next OpenCode start. |
 | Offline | Nothing. |
 
-The new version is used by the `dridh` command at once and by OpenCode's plugin from its next start.
+The new version is used by the `dridh` command at once. An open OpenCode notices that Dridh's files changed and loads the new
+plugin and terminal panel within seconds; if a panel still looks old, type `/reload` or restart OpenCode.
 
 ## How a release says whether it is safe
 
@@ -93,7 +94,7 @@ several OpenCode windows starting together do not collide.
 
 | Command | What it does |
 |---|---|
-| `dridh update` | Check now and install the newest release. For one that cannot open your current projects it asks first (`--yes` skips the question). Refused while Dridh work is running. |
+| `dridh update` | Check now and install the newest release. For one that cannot open your current projects it asks first (`--yes` skips the question). Shows each step as it happens. Waits up to 20 seconds for Dridh's own quick checks to end, and is refused while Dridh work is running. |
 | `dridh update status` | The version here, whether updates are automatic, the last check and update, and anything waiting. No network. |
 | `dridh update off` / `on` | Stop or restart automatic updates. `dridh update` still works when you run it. |
 | `dridh update rollback` | Put back the version the last update replaced. The newer one is then not installed again automatically; `dridh update` installs it when you want it. Projects that version upgraded are restored too (below). |

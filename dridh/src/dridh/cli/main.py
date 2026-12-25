@@ -561,7 +561,23 @@ def update_command(
             return False  # a chat form never answers this one: "Install it anyway" is its own answer (--yes)
         return typer.confirm(question, default=False)
 
-    _update_result(updates.update_now(confirm=confirm))
+    from dridh.cli.progress import for_person
+
+    steps = for_person()
+
+    def ask(question: str) -> bool:
+        if steps:
+            steps.close()
+        return confirm(question)
+
+    ok = False
+    try:
+        result = updates.update_now(runtime=updates.Runtime(progress=steps), confirm=ask)
+        ok = result.get("ok") is not False
+    finally:
+        if steps:
+            steps.close(ok)
+    _update_result(result)
 
 
 @update_app.command("status")

@@ -172,7 +172,7 @@ export default Plugin.define({
   id: "dridh",
   setup(ctx) {
     /** The next step once Dridh is set up. Works whether or not the Coordinator is already selected. */
-    const START_FEATURE = "Select Dridh/Coordinator (Shift+Tab) and describe a feature."
+    const START_FEATURE = "Select Dridh/Coordinator (Shift+Tab), then describe a feature or ask for research."
     /** The folder OpenCode is in now. It changes with /cd, so it is read every time, never kept from startup. */
     const root = () => ctx.location?.directory ?? process.cwd()
     let shownRoot: string | undefined
@@ -1205,6 +1205,7 @@ export default Plugin.define({
           <Show when={researchSummary()}><text fg={c.muted}>{researchSummary()}</text></Show>
           <Show when={state()?.trigger?.text}><text fg={c.muted}>{state().trigger.text}</text></Show>
           <Show when={state()?.trigger?.start?.available}><text fg={c.accent}>{state().trigger.start.kind === "feature" ? "/dridh-feature starts a feature now." : "/dridh-feature starts discovery now."}</text></Show>
+          <Show when={!feature()}><text fg={c.accent}>/dridh-research researches a question, with or without a feature.</text></Show>
           <Show when={state()?.trigger?.start && !state().trigger.start.available && state().trigger.start.blocked}><text fg={c.warn}>{state().trigger.start.blocked}</text></Show>
         </box>
       </Show>
@@ -1598,7 +1599,7 @@ export default Plugin.define({
       })
       return (
         <Show when={feature()} fallback={<SetupSteps />}>
-          <Show when={state()?.reload_needed}><text fg={c.warn}>Dridh was updated: /reload (or restart OpenCode) to use the new panel.</text></Show>
+          <Show when={state()?.reload_needed}><text fg={c.warn}>Dridh was updated, and this panel is still the old one: type /reload, or restart OpenCode.</text></Show>
           <box flexDirection={props.narrow ? "column" : "row"} gap={props.narrow ? 1 : 4} flexGrow={1}>
             <box flexDirection="column" width={props.narrow ? undefined : 30} flexShrink={0}>
               <text fg={c.muted}>STAGES</text>
@@ -2136,7 +2137,7 @@ export default Plugin.define({
           : underWay.continue_requested ? "waiting for the Coordinator to continue" : "nobody is working on it; /dridh-actions continues it"}`
       }
       const agent = sessionID ? (ctx.data.session.get(sessionID) as { agent?: string } | undefined)?.agent : undefined
-      return `dridh · ${step} · ${agent === "dridh/coordinator" ? "describe a feature to start" : "Shift+Tab: Dridh/Coordinator, describe a feature"}`
+      return `dridh · ${step} · ${agent === "dridh/coordinator" ? "describe a feature, or ask for research" : "Shift+Tab: Dridh/Coordinator, for a feature or research"}`
     }
     const statusLine = (short = false, sessionID?: string) => (
       <Show when={feature()} fallback={

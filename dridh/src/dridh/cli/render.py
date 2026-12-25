@@ -265,7 +265,7 @@ def _jev_first_run(doc: dict[str, Any]) -> list[str]:
 
 
 _UPDATE_TEXT = {
-    "updated": "Updated Dridh {from} → {version}. OpenCode uses the new plugin from its next start.",
+    "updated": "Updated Dridh {from} → {version}. OpenCode switches to it within a few seconds. If a panel still looks old, type /reload or restart OpenCode.",
     "rolled_back": "Put back Dridh {version} (was {from}). {reason}.",
     "up_to_date": "Dridh {version} is the newest release.",
     "waiting_for_you": "Dridh {latest} is out, but {reason}. Nothing was installed; run `dridh update` when your current work is done.",

@@ -247,6 +247,7 @@ module.exports = plugin.defineWindow((ctx) => {
             nodes.push(ui.divider());
             nodes.push(heading("Next step"));
             nodes.push(line(state.human_action.text, { size: 13 }));
+            if (!feature) nodes.push(para("Research needs no feature: /dridh-research in the chat, or ask the Coordinator."));
         }
         const docs = DOCUMENTS.filter((d) => state.documents && state.documents[d.key]);
         nodes.push(ui.divider());
@@ -522,7 +523,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const withProject = (fn) => () => { const project = directoryOf(); if (project) return fn(project); toast("Open a session in a project first."); return undefined; };
     ctx.AddCommand({ id: "open", title: "Dridh: Open panel", description: "Show the feature's progress and status", keywords: "dridh status", slash: { name: "dridh" }, run: () => Layout.TogglePanel("main") });
     ctx.AddCommand({ id: "research", title: "Dridh: Open research", description: "Research sessions", keywords: "dridh research", run: () => Layout.TogglePanel("research") });
-    ctx.AddCommand({ id: "update", title: "Dridh: Update", description: "Update Dridh, then /reload to use the new plugin",
+    ctx.AddCommand({ id: "update", title: "Dridh: Update", description: "Update Dridh",
         keywords: "dridh update upgrade",
         run: async () => {
             const project = directoryOf() || ".";

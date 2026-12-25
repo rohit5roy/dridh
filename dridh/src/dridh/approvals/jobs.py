@@ -80,6 +80,19 @@ def _finish(info: WorkspaceInfo, job_id: str, status_value: str, result: dict[st
                            (status_value, json.dumps(result)[:200_000], utc_now(), job_id))
 
 
+def _update_said(data: Any) -> dict[str, Any]:
+    """What an update answered, with the sentence a person reads. Nothing installed is never "done": not newer, work
+    running, offline and failed each say so."""
+    from dridh.cli.render import _update
+
+    if not isinstance(data, dict) or not data.get("action"):  # switching updates on or off answers with the settings
+        return {"ok": True, "data": data}
+    said = " ".join(_update(data))
+    if data.get("ok") is False:
+        return {"ok": False, "data": data, "error": {"code": "EXIT", "message": said}}
+    return {"ok": True, "data": data, "said": said}
+
+
 def run_command(info: WorkspaceInfo, argv: list[str]) -> dict[str, Any]:
     """Run one `dridh` command in this process, inside the form's scope, and return what it printed (JSON) or its error."""
     from typer._click.exceptions import ClickException  # Typer bundles its own click
@@ -101,7 +114,8 @@ def run_command(info: WorkspaceInfo, argv: list[str]) -> dict[str, Any]:
             app(args=args, prog_name="dridh", standalone_mode=False)
         text = out.getvalue().strip()
         try:
-            return {"ok": True, "data": json.loads(text) if text else None}
+            data = json.loads(text) if text else None
+            return _update_said(data) if argv[:1] == ["update"] else {"ok": True, "data": data}
         except ValueError:
             return {"ok": True, "text": text[-RESULT_CHARS:]}
     except DridhError as error:
@@ -113,6 +127,9 @@ def run_command(info: WorkspaceInfo, argv: list[str]) -> dict[str, Any]:
         text = out.getvalue().strip()
         if not exit_.code:
             return {"ok": True, "text": text[-RESULT_CHARS:]}
+        if argv[:1] == ["update"]:
+            with contextlib.suppress(ValueError):
+                return _update_said(json.loads(text))
         try:
             parsed = json.loads(text.splitlines()[-1]) if text else None
         except ValueError:

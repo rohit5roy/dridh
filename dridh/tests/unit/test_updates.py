@@ -1,6 +1,7 @@
 """Dridh updates itself: safe releases install without asking, breaking ones wait for the person (dridh.updates)."""
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 from pathlib import Path
@@ -317,9 +318,64 @@ def test_dridh_update_asks_before_a_breaking_release(base: Path) -> None:
     assert result["action"] == "updated" and accepted.install_runs and "cannot open projects" in asked[0]
 
 
-def test_dridh_update_refuses_while_work_is_running(base: Path) -> None:
-    fake = Fake(release_files("0.13.1"), installs="0.13.1", running=[["dridh execute run"]])
-    assert updates.update_now(base, fake.runtime())["action"] == "busy" and not fake.install_runs
+def test_dridh_update_refuses_while_work_is_running_and_names_it(base: Path) -> None:
+    run = "/opt/dridh-tool/bin/python /home/u/.local/bin/dridh execute run order-intake"
+    fake = Fake(release_files("0.13.1"), installs="0.13.1", running=[[run]] * 100)
+    result = updates.update_now(base, fake.runtime())
+    assert result["action"] == "busy" and not fake.install_runs
+    assert "(dridh execute run order-intake)" in result["reason"]
+    assert fake.slept == updates.QUICK_RETRIES  # it waited, so a panel's quick check is not mistaken for work
+
+
+def test_a_panels_quick_check_does_not_stop_an_update(base: Path) -> None:
+    fake = Fake(release_files("0.13.1"), installs="0.13.1", running=[["dridh ui state"], ["dridh ui state"]])
+    assert updates.update_now(base, fake.runtime())["action"] == "updated" and fake.slept == 1
+
+
+class Seen:
+    def __init__(self) -> None:
+        self.steps: list[str] = []
+        self.ticks: list[str] = []
+
+    def step(self, text: str) -> None:
+        self.steps.append(text)
+
+    def tick(self, detail: str = "") -> None:
+        self.ticks.append(detail)
+
+
+def test_the_installers_steps_are_passed_on_as_they_happen(tmp_path: Path) -> None:
+    script = tmp_path / "install.sh"
+    script.write_text('echo "==> prerequisites"; echo "==> installing Dridh v1"; echo "Downloading a-package (16.6MiB)" >&2; sleep 1.3\n'
+                      'echo "==> note: x"; echo "==> checking the installation"; exit 3\n')
+    seen = Seen()
+    result = updates._follow(["bash", str(script)], seen, timeout=30, cwd=str(tmp_path))
+    assert seen.steps == ["Installing Dridh v1", "Checking the installation"]
+    assert seen.ticks[0] == "Downloading a-package (16.6MiB)" and "" in seen.ticks  # and alive while nothing is said
+    assert result.returncode == 3 and "note: x" in result.stdout  # the log keeps everything
+
+
+def test_an_installer_that_never_ends_is_stopped(tmp_path: Path) -> None:
+    script = tmp_path / "install.sh"
+    script.write_text("exec sleep 60\n")
+    with pytest.raises(subprocess.TimeoutExpired):
+        updates._follow(["bash", str(script)], Seen(), timeout=0.1, cwd=str(tmp_path))
+
+
+def test_the_steps_are_one_line_each_with_a_mark_when_done() -> None:
+    from dridh.cli.progress import StepLines
+
+    out = io.StringIO()
+    steps = StepLines(out)
+    steps.step("Checking for a newer release")
+    steps.step("Installing Dridh v1")
+    steps.tick("Downloading a-package (16.6MiB)")
+    steps.close(ok=False)
+    text = out.getvalue()
+    assert "✓ Checking for a newer release\n" in text and "… Installing Dridh v1  Downloading a-package (16.6MiB)" in text
+    assert text.endswith("✗ Installing Dridh v1\n")
+    steps.close()
+    assert out.getvalue() == text  # nothing is open any more
 
 
 def test_rollback_puts_the_previous_version_back_and_holds_the_newer_one(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:

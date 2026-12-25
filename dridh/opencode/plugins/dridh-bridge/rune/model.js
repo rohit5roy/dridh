@@ -219,7 +219,7 @@ function toastVariant(variant) {
 function updateOutcome(data) {
     const action = String((data && data.action) || "");
     const reason = String((data && data.reason) || "").slice(0, 200);
-    if (action === "updated") return { title: "Dridh updated", text: `${data.from ? `${data.from} → ` : ""}${data.version || ""}. /reload (or restart OpenCode) to use the new plugin.`, variant: "success" };
+    if (action === "updated") return { title: "Dridh updated", text: `${data.from ? `${data.from} → ` : ""}${data.version || ""}. OpenCode switches to it within a few seconds. If a panel still looks old, type /reload or restart OpenCode.`, variant: "success" };
     if (action === "up_to_date") return { title: "Dridh is up to date", text: `Version ${(data && data.version) || ""}.`, variant: "default" };
     return { title: "Dridh was not updated", text: reason || `The update said: ${action || "nothing"}.`, variant: "error" };
 }

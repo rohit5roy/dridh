@@ -993,3 +993,18 @@ def test_an_older_release_is_not_offered_as_an_update(monkeypatch: pytest.Monkey
     for latest, said in (("0.20.0", False), ("0.21.0", True)):
         monkeypatch.setattr(updates, "status", lambda latest=latest: {"version": "0.21.0rc1", "automatic": True, "latest": latest})
         assert ("The last check found" in actions._update_offers(None, {})[0].detail) is said
+
+
+def test_asking_what_waits_leaves_the_database_files_as_they_were(project) -> None:
+    """The plugin asks again when these files change: if asking changed them, it would ask every three seconds for ever."""
+    files = [project.state_db, project.state_db.with_name(project.state_db.name + "-wal")]
+    look = lambda: [(f.stat().st_mtime_ns, f.stat().st_size) if f.exists() else None for f in files]  # noqa: E731
+    ok(call(project, "approval.pending"))  # the first one may settle what an earlier writer left
+    before = look()
+    for _ in range(3):
+        ok(call(project, "approval.pending"))
+    assert look() == before
+    ok(call(project, "approval.pending", agent="dridh/coordinator"))  # an agent's question is still recorded
+    with StateStore(project.state_db, project.workspace_id) as store:
+        rows = store.read().execute("SELECT caller_agent FROM tool_invocation WHERE operation='approval.pending'").fetchall()
+    assert [row[0] for row in rows] == ["dridh/coordinator"]

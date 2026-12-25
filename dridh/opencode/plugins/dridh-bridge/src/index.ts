@@ -25,7 +25,7 @@ import { spawn } from "node:child_process"
 import { appendFileSync, watch } from "node:fs"
 
 const JEV_INTEGRATION = "dridh-jev"
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
+import { mkdir, rm, readFile, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
@@ -941,7 +941,7 @@ export default Plugin.define({
       for (;;) {
         await new Promise((resolve) => setTimeout(resolve, every))
         const status = await client.call("approval.job", { job }, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
-          .catch(() => undefined) as { status?: string; title?: string; result?: { ok?: boolean; error?: { message?: string; recovery?: string } } } | undefined
+          .catch(() => undefined) as { status?: string; title?: string; result?: { ok?: boolean; said?: string; error?: { message?: string; recovery?: string } } } | undefined
         if (status?.status === "DONE" || status?.status === "FAILED") {
           const failed = status.status === "FAILED"
           const why = failed ? `\n\n${String(status.result?.error?.message ?? "It did not finish.")}${status.result?.error?.recovery ? `\n\n${status.result.error.recovery}` : ""}` : ""
@@ -951,7 +951,7 @@ export default Plugin.define({
             ? "not set" : Array.isArray(value) ? (value.join(", ") || "none") : String(value)
           const changed = !failed && data?.key ? `\n\n${data.name ?? data.key} is now ${said(data.to)}.` : ""
           if (startedCard) await forms?.cancel({ sessionID, formID: startedCard } as never).catch(() => undefined)
-          if (failed) await postCard(sessionID, "Not done", `${status.title ?? decision.title}: it did not finish.${why}`, "card.job")
+          if (failed) await postCard(sessionID, "Not done", decision.kind === "update.run" ? why.trim() : `${status.title ?? decision.title}: it did not finish.${why}`, "card.job")
           else {
             doneNote = fit(`Done: ${status.title ?? decision.title}.`, 120)
             await postDecisionForms(sessionID)  // what waits now (a lot after a run starts, a merge after a delivery)
@@ -960,7 +960,7 @@ export default Plugin.define({
             if (wake) {
               doneNote = ""
               await ctx.session.synthetic({ sessionID, text: wake, description: wakeNotice(decision, answer) ?? undefined }).catch(() => undefined)
-            } else if (doneNote) { doneNote = ""; await postCard(sessionID, "Done", `${status.title ?? decision.title}: done.${changed}`, "card.job") }
+            } else if (doneNote) { doneNote = ""; await postCard(sessionID, "Done", status.result?.said || `${status.title ?? decision.title}: done.${changed}`, "card.job") }
           }
           if (long) {
             const id = `dridh:job:${job}`
@@ -1103,10 +1103,11 @@ export default Plugin.define({
         postedForms.delete(formKey(known.decision))
         const job = String((recorded as { job?: string }).job ?? "")
         if (job) void watchJob(job, sessionID, known.decision, fields.answer)
-        const ran = (recorded as { result?: { ok?: boolean; error?: { message?: string; recovery?: string } } }).result
+        const ran = (recorded as { result?: { ok?: boolean; said?: string; error?: { message?: string; recovery?: string } } }).result
         if (ran) {  // a repair runs at once (the workspace could not hold a job): its result is the answer
           const why = ran.ok === false ? `\n\n${String(ran.error?.message ?? "It did not finish.")}${ran.error?.recovery ? `\n\n${ran.error.recovery}` : ""}` : ""
-          await postCard(sessionID, ran.ok === false ? "Not done" : "Done", `${known.decision.title}: ${ran.ok === false ? "it did not finish." : "done."}${why}`, "card.job")
+          await postCard(sessionID, ran.ok === false ? "Not done" : "Done", known.decision.kind === "update.run" && (ran.said || why)
+            ? ran.said || why.trim() : `${known.decision.title}: ${ran.ok === false ? "it did not finish." : "done."}${why}`, "card.job")
         }
         // every question ticked approves the document, as its form says; some of them ticked keeps it waiting
         const decided = fields.answer === TICK && (recorded as { approved?: boolean }).approved ? "approve" : fields.answer
@@ -1275,8 +1276,8 @@ export default Plugin.define({
     // Dridh's own files change when `dridh install` or an update runs: watch exactly the folders holding its agents,
     // commands and skills, and reload only the registry whose folder changed - never MCP servers or tools (a Dridh
     // change must not reconnect them mid-session). Runtime state (the database and its WAL, the stamp, logs) is never
-    // watched. The plugin's own code cannot reload; when it was replaced on disk, a marker tells the panels to say
-    // "/reload (or restart OpenCode)", and nothing claims it was reloaded.
+    // watched. OpenCode itself loads the plugin's new code when its files change; should the code that runs still differ from
+    // the installed one, a marker tells the panels to say so.
     // A panel's button for a decision (Approve, Continue, ...) opens its form in the chat the person is looking at: the panel
     // names the chat in a small file, and this shows what waits there, or what can be done now when nothing waits.
     let lastAsked = Date.now() / 1000
@@ -1333,6 +1334,8 @@ export default Plugin.define({
           // Where the panels read it: the project workspace's state folder (the terminal and desktop panel both do).
           await mkdir(join(workspaceRoot(ctx), ".opencode", "dridh", "state"), { recursive: true }).catch(() => undefined)
           await writeFile(join(workspaceRoot(ctx), ".opencode", "dridh", RELOAD_NEEDED), new Date().toISOString() + "\n").catch(() => undefined)
+        } else if (!worker) {  // this plugin is the installed one: an earlier note no longer holds
+          await rm(join(workspaceRoot(ctx), ".opencode", "dridh", RELOAD_NEEDED), { force: true }).catch(() => undefined)
         }
       } catch { /* no manifest: nothing recorded, nothing to compare */ }
     })()
