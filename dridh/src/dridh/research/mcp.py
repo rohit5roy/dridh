@@ -1,6 +1,7 @@
 """MCP servers and the browser as research sources (RESEARCH-GAPS.md items 2 and 7).
 
-* Dridh reuses the MCP servers OpenCode has (the ``mcp`` section of the project's and the person's OpenCode config); it
+* Dridh reuses the MCP servers OpenCode has (``mcp.servers`` of the project's and the person's OpenCode config, and
+  what OpenCode itself lists as connected); it
   never configures, starts or calls one itself. OpenCode Browse is an MCP server too (its tools are the browser).
 * The Researcher chooses which servers a session uses, in the brief (sources of kind ``mcp`` with the server's name, or
   ``browser``). Agreeing the brief allows them for that session; a server not named there is refused.
@@ -153,9 +154,12 @@ def browse_capability(project_root: Path, now: float | None = None) -> dict[str,
 def servers(project_root: Path, notices: list[str] | None = None) -> list[dict[str, Any]]:
     """The MCP servers OpenCode has for this project: the person's config, then the project's (which wins by name).
 
-    Only a real server entry counts: one with ``type``, ``command`` or ``url``. A nested block (for example
-    ``"mcp": {"servers": {...}}``) is not a server named ``servers``; it is reported once in ``notices`` as
-    "not an MCP server entry: <name>" instead of being shown as one."""
+    OpenCode 2 keeps them under ``mcp.servers`` (``opencode mcp add`` and Browse's own installer write them there); a config
+    from before names them directly under ``mcp``. Both are read. Only a real server entry counts: one with ``type``,
+    ``command`` or ``url``; anything else is reported once in ``notices`` as "not an MCP server entry: <name>".
+
+    A server OpenCode reports as connected now but that no file here names (another config file, a managed one) is one too:
+    OpenCode is right about its own servers. What research may do with it is still decided by the brief and the read-only list."""
     from dridh.observability.models import _config_dir
 
     found: dict[str, dict[str, Any]] = {}
@@ -163,7 +167,12 @@ def servers(project_root: Path, notices: list[str] | None = None) -> list[dict[s
     for directory, where in ((_config_dir(), "user"), (project_root, "project"), (project_root / ".opencode", "project")):
         for name in ("opencode.json", "opencode.jsonc"):
             config = _jsonc(Path(directory) / name)
-            for server, entry in (config.get("mcp") or {}).items():
+            section = config.get("mcp")
+            section = section if isinstance(section, dict) else {}
+            inner = section.get("servers")
+            nested = isinstance(inner, dict) and not any(isinstance(inner.get(key), str | list) for key in ("type", "command", "url"))
+            entries = {**{k: v for k, v in section.items() if not (nested and k == "servers")}, **(inner if nested else {})}
+            for server, entry in entries.items():
                 if not isinstance(entry, dict):
                     continue
                 if not any(key in entry for key in ("type", "command", "url")):
@@ -175,6 +184,12 @@ def servers(project_root: Path, notices: list[str] | None = None) -> list[dict[s
                                  "type": entry.get("type", "local" if entry.get("command") else "remote"),
                                  "enabled": not entry.get("disabled", False) and entry.get("enabled", True) is not False,
                                  "browser": is_browse(server, entry)}
+    raw, age = live_snapshot(project_root)
+    if age is not None and age <= LIVE_FRESH_SECONDS:
+        for server, live in live_states(raw).items():
+            if server not in found and live["state"] == "connected":
+                found[server] = {"name": server, "tool_prefix": normalise(server) + "_", "where": "opencode", "type": "unknown",
+                                 "enabled": True, "browser": is_browse(server, {})}
     return sorted(found.values(), key=lambda s: s["name"])
 
 
@@ -214,7 +229,8 @@ def check(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencode_
         raise _error("MCP servers are switched off for research in this project (research.mcp.enabled: false).", tool)
     session_id = _session_for(connection, opencode_session)
     if session_id is None:
-        raise _error("This tool is not a research tool, and no research session is bound to this conversation.", tool)
+        raise _error("This tool is not a research tool, and no research session is bound to this conversation.", tool,
+                     recovery="Read your session first: research.status with its session_id. Then try again.")
     row = sessions.get(connection, session_id)
     if row["state"] != "OPEN":
         raise _error("MCP tools are used only while the research is open (after the brief is agreed).", f"{session_id} is {row['state']}")
@@ -222,6 +238,7 @@ def check(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencode_
     server, name = _split(tool, known)
     if server is None:
         raise _error("This tool belongs to no MCP server OpenCode has for this project, so research cannot use it.", tool,
+                     f"OpenCode's servers here: {', '.join(s['name'] for s in known) or 'none'}",
                      recovery="Use dridh_research, dridh_code, read, glob or grep.")
     brief = briefs.current(connection, session_id) or {}
     named = {s.get("name") for s in brief.get("sources") or [] if s.get("kind") == "mcp"}

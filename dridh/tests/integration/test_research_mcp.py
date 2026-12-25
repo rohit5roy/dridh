@@ -159,19 +159,66 @@ def test_a_another_servers_tool_needs_its_name_in_the_brief_and_a_read_only_list
     assert check(other_server, "docs-search_click")["allowed"] is False
 
 
-def test_a_nested_block_is_not_a_server_named_servers(project) -> None:
-    """A config with "mcp": {"servers": {...}} must not list a server called "servers": only entries with type,
-    command or url are servers, and the rest is reported once."""
+def test_servers_are_read_where_opencode_writes_them_and_where_it_used_to(project) -> None:
+    """`opencode mcp add` and Browse's installer write "mcp": {"servers": {...}}; older configs have them directly under "mcp"."""
     from dridh.research import mcp
 
     config = project.project_root / "opencode.json"
     config.write_text(json.dumps({"mcp": {
-        "servers": {"inner": {"type": "remote", "url": "https://inner.example/mcp"}},
-        "browse": {"type": "local", "command": ["browse", "mcp"]}}}))
+        "servers": {"browse": {"type": "local", "command": ["browse", "mcp"]}, "off": {"type": "remote", "url": "https://off.example/mcp", "disabled": True}},
+        "older": {"type": "remote", "url": "https://older.example/mcp"}, "timeout": {"startup": 1000}}}))
     notices: list[str] = []
-    found = mcp.servers(project.project_root, notices)
-    assert [server["name"] for server in found] == ["browse"]
-    assert notices == ["not an MCP server entry: servers"]
-    again: list[str] = []
-    mcp.servers(project.project_root, again)
-    assert again == ["not an MCP server entry: servers"]  # told once per read, never listed as a server
+    found = {server["name"]: server for server in mcp.servers(project.project_root, notices)}
+    assert sorted(found) == ["browse", "off", "older"]
+    assert found["browse"]["browser"] is True and found["browse"]["enabled"] is True and found["off"]["enabled"] is False
+    assert notices == ["not an MCP server entry: timeout"]
+    config.write_text(json.dumps({"mcp": {"servers": {"type": "remote", "url": "https://named-servers.example/mcp"}}}))
+    assert [server["name"] for server in mcp.servers(project.project_root)] == ["servers"]  # an old entry that has this name
+
+
+def test_browse_added_the_way_opencode_does_it_reads_pages_for_research(agreed) -> None:
+    info, session = agreed
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
+    (info.project_root / "opencode.json").write_text(json.dumps({"mcp": {"servers": {"browse": {"type": "local", "command": ["browse", "mcp"]}}}}))
+    assert check(info, "browse_navigate")["allowed"] is True
+    assert check(info, "browse_snapshot")["allowed"] is True
+    for acts in ("browse_click", "browse_fill", "browse_eval", "browse_handoff", "browse_upload"):  # Browse's real tools that act
+        assert check(info, acts)["allowed"] is False, acts
+
+
+def test_a_server_opencode_reports_connected_counts_even_when_no_file_here_names_it(agreed) -> None:
+    import os
+    import time
+
+    from dridh.research import mcp
+
+    info, session = agreed
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
+    (info.project_root / "opencode.json").write_text("{}")
+    refused = check(info, "browse_navigate")
+    assert refused["allowed"] is False and "no MCP server" in refused["reason"]
+    folder = info.project_root / ".opencode" / "dridh"
+    (folder / "mcp-live.json").write_text(json.dumps([{"name": "browse", "status": {"status": "connected"}}, {"name": "x", "status": {"status": "failed"}}]))
+    (folder / "mcp-live.alive").write_text("1")
+    assert [s["name"] for s in mcp.servers(info.project_root)] == ["browse"]
+    assert check(info, "browse_navigate")["allowed"] is True
+    assert check(info, "browse_click")["allowed"] is False
+    old = time.time() - 600
+    os.utime(folder / "mcp-live.alive", (old, old))
+    assert mcp.servers(info.project_root) == []  # a stale list says nothing about now
+
+
+def test_a_new_researcher_conversation_may_read_its_session_and_then_open_the_browser(agreed, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Research that is continued gets a new conversation. "Try the browser first" must work there too."""
+    info, session = agreed
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
+    monkeypatch.setitem(globals(), "OPENCODE_SESSION", "ses_researcher_0002")
+    refused = check(info, "browse_navigate")
+    assert refused["allowed"] is False and "research.status" in refused["recovery"]
+    ok(call(info, "research.status", {"session_id": session}, agent="dridh/coordinator"))
+    assert check(info, "browse_navigate")["allowed"] is False  # another agent's look ties nothing
+    ok(call(info, "research.status", {"session_id": session}))
+    assert check(info, "browse_navigate")["allowed"] is True

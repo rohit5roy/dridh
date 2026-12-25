@@ -252,7 +252,8 @@ much a source can be trusted (`research.source.tier`).
 
 ## MCP servers and the browser as sources
 
-Dridh reuses the MCP servers already set up in OpenCode (`mcp` in `opencode.json`); it adds none of its own.
+Dridh reuses the MCP servers already set up in OpenCode (`mcp.servers` in `opencode.json`, for this project or for you, or
+directly under `mcp` in an older one); it adds none of its own. A server OpenCode reports as connected counts too.
 `research.capabilities` lists them. The Researcher may use one only when the agreed brief names it as a source
 (`{kind: "mcp", name: "<server>"}`, or `{kind: "browser"}` for OpenCode's browser), and only its tools that read. Dridh
 checks every call before it runs (the plugin asks Dridh first) and refuses anything that writes, sends, clicks, types or
