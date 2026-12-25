@@ -46,6 +46,7 @@ module.exports = plugin.defineWindow((ctx) => {
         let reader = readers.get(project);
         if (!reader) {
             reader = createReader({
+                fallbackMs: 60000,
                 changed: () => changed.Fire(),
                 readState: async () => {
                     const reply = await run(project, ["ui", "state"]);

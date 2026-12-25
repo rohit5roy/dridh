@@ -205,12 +205,12 @@ def bootstrap(
 
 
 @app.command("bridge")
-def bridge_command() -> None:
+def bridge_command(serve: bool = typer.Option(False, "--serve", help="Answer one request per line until the input ends.")) -> None:
     """Read one JSON request from stdin and write exactly one JSON response (used by the OpenCode plugin)."""
 
-    from dridh.common.bridge import run_bridge
+    from dridh.common.bridge import run_bridge, serve_bridge
 
-    raise typer.Exit(code=run_bridge())
+    raise typer.Exit(code=serve_bridge() if serve else run_bridge())
 
 
 MODE_OPTION = typer.Option(

@@ -29,14 +29,18 @@ def current(connection: sqlite3.Connection) -> str:
 def write(workspace_dir: Path, connection: sqlite3.Connection) -> bool:
     """Say that the database changed. The panels and the plugin watch only this file, never the database: reading Dridh's
     state opens the database, which touches its files, so a watcher of those would take its own read for a change. Never
-    raises: a stamp that cannot be written costs the panels one 30-second wait."""
+    raises: a stamp that cannot be written costs the panels one wait of a minute."""
     try:
         value = current(connection)
         path = stamp_path(workspace_dir)
         descriptor, temporary = tempfile.mkstemp(prefix=".stamp.", suffix=".tmp", dir=path.parent)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({"stamp": value, "change": time.time_ns()}))
-        os.replace(temporary, path)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps({"stamp": value, "change": time.time_ns()}))
+            os.replace(temporary, path)
+        except BaseException:
+            os.unlink(temporary)
+            raise
         return True
     except Exception:  # noqa: BLE001 - see above
         return False

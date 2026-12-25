@@ -12,6 +12,7 @@ Nothing here is a person's choice being made for them: a provider listed in drid
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -325,21 +326,38 @@ def _start_docker(port: int, settings: Path, run: Runner) -> None:
 
 def _start_native(port: int, settings: Path) -> int:
     paths = _native()
-    log = (home() / "searxng.log").open("ab")
     env = {**os.environ, "PYTHONPATH": str(paths["src"]), "SEARXNG_SETTINGS_PATH": str(settings)}
-    process = subprocess.Popen([str(paths["granian"]), "--interface", "wsgi", "--host", "127.0.0.1", "--port", str(port),  # noqa: S603
-                                "searx.webapp:app"], cwd=paths["src"], env=env, stdout=log, stderr=subprocess.STDOUT,
-                               stdin=subprocess.DEVNULL, start_new_session=True)
+    with (home() / "searxng.log").open("ab") as log:
+        process = subprocess.Popen([str(paths["granian"]), "--interface", "wsgi", "--host", "127.0.0.1", "--port", str(port),  # noqa: S603
+                                    "searx.webapp:app"], cwd=paths["src"], env=env, stdout=log, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, start_new_session=True)
     return process.pid
+
+
+def _runs(pid: object, words: str) -> bool:
+    """Whether that process still runs and is the one meant: its number may belong to another program by now."""
+    try:
+        shown = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(int(str(pid)))], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return words in shown.stdout
+
+
+def _stop_native(pid: object) -> bool:
+    if not _runs(pid, "searx.webapp"):
+        return False
+    try:
+        os.killpg(int(str(pid)), 15)
+    except OSError:
+        return False
+    return True
 
 
 def _start_watcher() -> None:
     pid_file = home() / "watcher.pid"
-    try:
-        os.kill(int(pid_file.read_text()), 0)
-        return  # one watcher is enough
-    except (OSError, ValueError):
-        pass
+    with contextlib.suppress(OSError):
+        if _runs(pid_file.read_text().strip(), "searxng watch"):
+            return  # one watcher is enough
     process = subprocess.Popen([sys.executable, "-m", "dridh", "searxng", "watch"], stdin=subprocess.DEVNULL,  # noqa: S603
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     pid_file.write_text(str(process.pid))
@@ -353,6 +371,7 @@ def ensure_running(*, run: Runner = _run, timeout: float = START_TIMEOUT_SECONDS
         touch()
         return url
     settings = ensure_settings()
+    _stop_native(state.get("pid"))  # one that no longer answers: a second beside it would never be stopped
     port = _free_port(state.get("port"))
     if docker_usable(run):
         _start_docker(port, settings, run)
@@ -373,6 +392,9 @@ def ensure_running(*, run: Runner = _run, timeout: float = START_TIMEOUT_SECONDS
                 _start_watcher()
             return url
         time.sleep(1.0)
+    if watcher:  # it may only be slow: the watcher stops it when no search uses it
+        touch()
+        _start_watcher()
     raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, f"Dridh's SearXNG did not answer within {timeout:g} seconds.",
                      recovery=("Look at `docker logs dridh-searxng`" if how == "docker" else f"Look at {home() / 'searxng.log'}")
                      + ", then try again; stopping it in /dridh-actions and a new search start it afresh.")
@@ -383,12 +405,7 @@ def stop(run: Runner = _run) -> dict[str, Any]:
     stopped = False
     if state.get("how") == "docker" or docker_usable(run):
         stopped = run(["docker", "rm", "-f", CONTAINER], timeout=60).returncode == 0 or stopped
-    if state.get("pid"):
-        try:
-            os.killpg(int(state["pid"]), 15)
-            stopped = True
-        except (OSError, ValueError):
-            pass
+    stopped = _stop_native(state.get("pid")) or stopped
     _write_state({k: v for k, v in state.items() if k in ("port", "version", "image")})
     return {"stopped": stopped}
 

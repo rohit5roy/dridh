@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { appendFileSync, readFileSync } from "node:fs"
 
+if (process.argv.includes("--serve")) process.exit(2)  // as a dridh that has no helper: each question gets its own process
+
 const raw = readFileSync(0, "utf8")
 let request = {}
 try {

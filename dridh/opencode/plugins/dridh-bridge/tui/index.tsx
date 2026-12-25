@@ -22,6 +22,7 @@ import { readFile, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { createStateReader } from "../dist/state-reader.js"
 import { takeOver } from "../dist/instance.js"
+import { WarmBridge } from "../dist/warm-bridge.js"
 // Shared with the server bridge; the installer places dist/ beside tui/ (see src/executable.ts).
 import { GROUP_ORDER, blockingFirst, checkLabel, emptyState, groupSummary, shownFindings } from "../dist/engineering-view.js"
 import { terminalArgs } from "../dist/terminal-commands.js"
@@ -86,6 +87,7 @@ function runGlow(markdown: string, width: number, mode: "dark" | "light"): Promi
     const { NO_COLOR: _ignored, ...env } = process.env
     const child = spawn(glowBin(), ["-s", mode, "-w", String(width), "-"], { env: { ...env, CLICOLOR_FORCE: "1", COLORTERM: "truecolor" } })
     let out = ""
+    child.stdout.setEncoding("utf8") // a character can arrive in two halves
     child.stdout.on("data", (chunk) => (out += chunk))
     child.on("error", reject)
     child.on("exit", (code) => (code === 0 ? resolve(out) : reject(new Error(`glow exited ${code}`))))
@@ -174,7 +176,9 @@ export default Plugin.define({
   setup(ctx) {
     // OpenCode loads a replaced plugin without ending the copy before it: this one ends it, or both would go on reading.
     const over = takeOver("dridh.tui")
+    let gone = false
     const atEnd = (end: () => void): void => { onCleanup(end); over(end) }
+    atEnd(() => { gone = true })
     /** The next step once Dridh is set up. Works whether or not the Coordinator is already selected. */
     const START_FEATURE = "Select Dridh/Coordinator (Shift+Tab), then describe a feature or ask for research."
     /** The folder OpenCode is in now. It changes with /cd, so it is read every time, never kept from startup. */
@@ -193,7 +197,7 @@ export default Plugin.define({
     const quiet = () => { quietUntil = Date.now() + 15_000 }
     let lastAction: string | undefined
 
-    /** One shared reader per folder: `ui state` runs when Dridh's stamp file changed, after an action (refresh), or every 30 s;
+    /** One shared reader per folder: `ui state` runs when Dridh's stamp file changed, after an action (refresh), or every minute;
      *  the stamp is a file read, never a process. OpenCode's live MCP state (is Browse connected?) rides along. */
     const readers = new Map<string, ReturnType<typeof createStateReader<Json>>>()
     const stampOf = async (folder: string) => {
@@ -212,10 +216,25 @@ export default Plugin.define({
         return Array.isArray(live) ? ["--mcp-live", JSON.stringify(live.map((server: Json) => ({ name: server.name, status: server.status })))] : []
       } catch { return [] }
     }
+    // While work goes on the state changes every few seconds: one helper answers, and ends when it is quiet again.
+    let helper: { folder: string; warm: WarmBridge } | undefined
+    const stateOf = async (folder: string): Promise<Json> => {
+      const live = mcpArgs()
+      if (helper?.folder !== folder) {
+        helper?.warm.close()
+        helper = { folder, warm: new WarmBridge({ executable: bin(), cwd: folder, env: { DRIDH_OUTPUT: "json" }, idleMs: 15_000, maxOutputBytes: 8 << 20 }) }
+      }
+      const answer = await helper.warm.ask(JSON.stringify({ ui_state: { project: folder, ...(live[1] ? { mcp_live: live[1] } : {}) } }), 60_000).catch(() => undefined)
+      try {
+        const said = JSON.parse(answer?.line ?? "") as Json
+        if (said?.state) return said.state
+      } catch { /* the command itself says what is wrong */ }
+      return dridhJson(["ui", "state", ...live], folder)
+    }
     const readerFor = (folder: string) => {
       let reader = readers.get(folder)
       if (!reader) {
-        reader = createStateReader<Json>({ readState: () => dridhJson(["ui", "state", ...mcpArgs()], folder), readStamp: () => stampOf(folder) })
+        reader = createStateReader<Json>({ readState: () => stateOf(folder), readStamp: () => stampOf(folder), fallbackEveryMs: 60_000 })
         readers.set(folder, reader)
       }
       return reader
@@ -290,7 +309,7 @@ export default Plugin.define({
       }
     }
     void refresh()
-    // The reader polls Dridh's stamp FILE (no process) and re-reads state only when it moved or every 30 s; each result
+    // The reader polls Dridh's stamp FILE (no process) and re-reads state only when it moved or every minute; each result
     // is applied here. It follows OpenCode when it moves to another folder (/cd).
     let unsubscribe: (() => void) | undefined
     let subscribedTo: string | undefined
@@ -435,12 +454,12 @@ export default Plugin.define({
     async function firstRunJev(folder: string) {
       // OpenCode shows one notice at a time: a project being indexed says when it is done first, and these follow it
       let waited = false
-      for (let i = 0; i < 600 && indexing(); i++) {
+      for (let i = 0; i < 600 && indexing() && !gone; i++) {
         waited = true
         await new Promise((done) => setTimeout(done, 1000))
       }
       if (waited) await new Promise((done) => setTimeout(done, 10_000))
-      if (folder !== root()) return
+      if (gone || folder !== root()) return
       const result = await dridhJson(["jev", "first-run"], folder).catch(() => undefined)
       if (!result || folder !== root()) return
       if (result.status === "set_up") {
@@ -580,6 +599,8 @@ export default Plugin.define({
       let stdout = ""
       let stderr = ""
       let partial = ""
+      child.stdout.setEncoding("utf8")
+      child.stderr.setEncoding("utf8")
       child.stdout.on("data", (chunk) => { stdout += chunk })
       child.stderr.on("data", (chunk) => {
         partial += chunk
@@ -2867,9 +2888,11 @@ export default Plugin.define({
       ],
     } }
 
-    return () => {
-      if (spinTimer) clearInterval(spinTimer)
-      for (const stop of stopListening) stop()
+    const end = () => {
+      for (const stop of stopListening.splice(0)) stop()
+      helper?.warm.close()
     }
+    over(end)
+    return end
   },
 })

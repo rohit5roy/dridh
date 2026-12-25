@@ -4,6 +4,8 @@
 import { readFileSync } from "node:fs"
 import { changeState } from "./fake-state.mjs"
 
+if (process.argv.includes("--serve")) process.exit(2)  // as a dridh that has no helper: each question gets its own process
+
 const request = JSON.parse(readFileSync(0, "utf8"))
 const { operation, payload = {} } = request
 let data = {}

@@ -162,7 +162,9 @@ test("a spinner shows in the status line while Dridh is working, and only then",
   assert.ok(source.includes("const WorkingLine = () =>") && (source.match(/<WorkingLine \/>/g) ?? []).length === 2,
     "the panel shows it too, below the setup steps and below the feature overview")
   assert.ok(source.includes('indexing the code · ${job.phase === "files" ? "reading files" : "embedding"} ${Math.floor((100 * job.done) / job.total)}%'), "indexing shows how far it is")
-  assert.match(source, /if \(spinTimer\) clearInterval\(spinTimer\)\s*\n\s*for \(const stop of stopListening\) stop\(\)/, "unloading stops the timer and the listeners")
+  assert.ok(source.includes("atEnd(() => { if (spinTimer) clearInterval(spinTimer) })"), "unloading stops the timer")
+  assert.match(source, /for \(const stop of stopListening\.splice\(0\)\) stop\(\)\s*\n\s*helper\?\.warm\.close\(\)\s*\n\s*\}\s*\n\s*over\(end\)\s*\n\s*return end/,
+    "unloading, or a new copy taking over, stops the listeners and the helper")
 })
 
 test("in the side panel, t in the research reader turns to the dossier and does not open the Files tab", () => {
