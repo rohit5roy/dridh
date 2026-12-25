@@ -257,9 +257,26 @@ directly under `mcp` in an older one); it adds none of its own. A server OpenCod
 `research.capabilities` lists them. The Researcher may use one only when the agreed brief names it as a source
 (`{kind: "mcp", name: "<server>"}`, or `{kind: "browser"}` for OpenCode's browser), and only its tools that read. Dridh
 checks every call before it runs (the plugin asks Dridh first) and refuses anything that writes, sends, clicks, types or
-deletes, saying why. Each answer is captured as evidence (MCP or BROWSER), and the Researcher quotes from it with
+deletes, saying why (a few page actions can be allowed, below). Each answer is captured as evidence (MCP or BROWSER), and the Researcher quotes from it with
 `research.excerpt` like any page. A browser signed in as you may show private pages: the brief says so, and the
 evidence is marked private.
+
+**Moving around in the browser.** The Researcher opens addresses; it does not click links. A link's address is in the page's
+outline (Browse's `snapshot` with `mode: "aria"`), and most searches and next pages have an address of their own.
+
+**Page actions, when you allow them.** Some pages show the rest only after a click, hide behind a cookie notice, or have a search
+without an address. The brief then says "In your browser it may expand pages, close cookie notices and use search boxes"
+(`page_actions: true` on its browser source), and you agree it with the plan. Dridh then allows:
+
+| Allowed | Refused |
+|---|---|
+| Buttons and links such as Load more, Show more, Show 3 more replies, Read more, Expand, Next | Any other name, also in another language |
+| On a page about cookies: Reject all, Only necessary, Close. Accept only with `research.mcp.accept_cookies: true` | "Decline" or "Reject all" on any other page |
+| One line of text in a field the page marks as a search, then Enter | Any other field; a password field, whatever it is called |
+
+A control is named by its ref, and Dridh looks its name up in the outline it captured itself, never in what the model says. After
+the tab went to another address or something was pressed, a new outline is needed first. Each action is in the research's
+activity. What Dridh cannot see is a page that gives a harmful button a harmless name. Logins and human checks stay yours.
 
 **Which server is OpenCode Browse.** Only the OpenCode team's own Browse (its MCP server and extension): the server called
 `browse`, or one whose command runs the `browse` program or the `@opencode/browse` package (or whose address is

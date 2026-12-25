@@ -100,7 +100,9 @@ OPERATIONS: dict[str, dict[str, Any]] = {
                           "description": "The sub-questions; Dridh numbers them Q1, Q2, ..."},
             "scope": {"type": "object", "properties": {"in": STRINGS, "out": STRINGS}},
             "sources": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["kind", "why"], "properties": {
-                "kind": {"enum": ["code", "web", "mcp", "browser", "provided"]}, "name": {"type": "string"}, "why": TEXT}}},
+                "kind": {"enum": ["code", "web", "mcp", "browser", "provided"]}, "name": {"type": "string"}, "why": TEXT,
+                "page_actions": {"type": "boolean", "description": "Only for kind browser: the pages need a click to show everything "
+                                 "(Load more, Show replies), hide behind a cookie notice, or have a search without its own address."}}}},
             "deliverables": {"type": "array", "minItems": 1, "items": TEXT,
                              "description": "What the research will produce: a recommendation, a design, a list of corrections..."},
             "method": TEXT, "assumptions": STRINGS,

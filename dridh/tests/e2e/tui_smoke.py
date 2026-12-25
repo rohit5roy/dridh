@@ -1433,19 +1433,26 @@ def capture_research_report(smoke: Smoke, project: Path, dridh: Path) -> None:
     smoke.wait("38c-research-dossier-beside-the-report", f"Research {session} · dossier revision 1", timeout=30, forbid=raw_json)
     keys("Escape")
     # The evaluator: a decision model's path is asked after its address (SystemOne's offered).
-    keys("Escape")
-    close_forms()  # a decision that waits has the keyboard: the command would be typed into it
-    tmux("send-keys", "-t", SESSION, "-l", "/dridh-evaluator")
-    time.sleep(1)
-    keys("Enter")
-    if not until(lambda: "Jev evaluator" in screen() or "Where should Jev's advice come from?" in screen(), 30):
-        keys("Enter")
-    if "Jev evaluator" in screen():
-        # with nothing chosen yet the first entry is the free model; the providers are behind "Add or change a provider…"
-        tmux("send-keys", "-t", SESSION, "-l", "Add or change")
+    def providers_offered() -> bool:
+        """Open the evaluator and its list of providers. A form that opens or closes just then takes the typed command, so the
+        step is tried again from a clear screen."""
+        keys("Escape")
+        close_forms()  # a decision that waits has the keyboard: the command would be typed into it
+        tmux("send-keys", "-t", SESSION, "-l", "/dridh-evaluator")
         time.sleep(1)
         keys("Enter")
-    if not until(lambda: "Where should Jev's advice come from?" in screen(), 30):
+        if not until(lambda: "Jev evaluator" in screen() or "Where should Jev's advice come from?" in screen(), 20):
+            keys("Enter")
+            until(lambda: "Jev evaluator" in screen() or "Where should Jev's advice come from?" in screen(), 10)
+        if "Jev evaluator" in screen():
+            # with nothing chosen yet the first entry is the free model; the providers are behind "Add or change a provider…"
+            tmux("send-keys", "-t", SESSION, "-l", "Add or change")
+            time.sleep(1)
+            keys("Enter")
+        return until(lambda: "Where should Jev's advice come from?" in screen(), 20)
+
+    if not any(providers_offered() for _ in range(3)):
+        smoke.save_failure("39-jev-decision-path-FAILED", screen())
         raise StepFailed(f"39-jev-decision-path: the providers were not offered; screen ends {screen()[-600:]!r}")
     keys("Enter")  # OpenCode SystemOne, the first preset
     smoke.wait("39a-jev-address", "OpenCode SystemOne: address", timeout=30, capture=False)

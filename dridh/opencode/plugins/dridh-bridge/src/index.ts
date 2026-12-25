@@ -583,7 +583,7 @@ export default Plugin.define({
           return (async () => {  // only an MCP call waits for Dridh; every other check stays synchronous
             let verdict: { allowed?: boolean; reason?: string; recovery?: string } = {}
             try {
-              verdict = await client.call("hook.mcp_check", { agent: input.agent, session_id: input.sessionID, tool: input.tool },
+              verdict = await client.call("hook.mcp_check", { agent: input.agent, session_id: input.sessionID, tool: input.tool, arguments: input.input },
                 { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 15_000 })
             } catch (error) {
               throw new Error(`Dridh could not check this tool, so it is refused: ${(error as Error).message}`)

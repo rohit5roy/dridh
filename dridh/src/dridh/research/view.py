@@ -119,9 +119,11 @@ def _activity(connection: sqlite3.Connection, session_id: str) -> list[dict[str,
              "dossier_generated": "Dossier written", "report_written": "Report written",
              "resumed": "Resumed", "closed": "Closed", "disclosed": "Recipients shown"}
     for row in connection.execute("SELECT event, detail_json, created_at FROM research_session_event WHERE session_id=? "
-                                  "ORDER BY id DESC LIMIT 40", (session_id,)):
+                                  "AND (event != 'browser_page' OR json_extract(detail_json,'$.did') IS NOT NULL) ORDER BY id DESC LIMIT 40", (session_id,)):
         detail = json.loads(row["detail_json"] or "{}")
         text = words.get(row["event"], row["event"].replace("_", " ").capitalize())
+        if row["event"] == "browser_page":
+            text = f"Searched on a page: \"{detail.get('value', '')}\"" if detail["did"] == "search" else f"Pressed {detail.get('control', '')} on a page"
         if row["event"] == "checkpoint":
             text += f": {detail.get('found', '')}"
         if row["event"] == "brief_changes_asked" and detail.get("note"):

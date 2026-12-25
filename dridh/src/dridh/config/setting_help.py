@@ -130,6 +130,8 @@ HELP: dict[str, Help] = {
         "Names of MCP tools you confirm only read, so research may use them, for example [docs_search]."),
     "research.mcp.deny": Help("Research", "MCP tools never used",
         "Names of MCP tools research must never use, even if they look read-only."),
+    "research.mcp.accept_cookies": Help("Research", "Accept cookies in your browser",
+        "Off: research may only refuse or close a cookie notice. On: it may also press Accept. Only where a research plan you agreed allows page actions."),
     # ---- engineering standards
     "standards.style": Help("Engineering checks", "Code style the checks expect",
         "object_oriented, functional or mixed: what the design and the engineering checks treat as normal for this project."),

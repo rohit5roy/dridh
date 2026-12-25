@@ -71,7 +71,17 @@ reviews and decides on. **Evidence first. Decisions second. Execution third.**
 `sources: [{kind: "mcp", name: "<server>", why}]`; for the person's browser (OpenCode Browse), `{kind: "browser", why}`
 (their real browser, signed in as them: say so in the brief). Only those, and only after the brief is agreed. Dridh
 refuses any tool that is not known to only read: for the browser, opening a page in a new tab (`navigate`), the page
-outline (`snapshot`), `scroll`, `wait_for`, `screenshot`, `tabs`. Use the browser when a plain capture fails (a page
+outline (`snapshot`), `scroll`, `wait_for`, `screenshot`, `tabs`.
+- **To follow a link, do not click it.** Take the outline with `mode: "aria"`: under each link it gives the address
+  (`/url: /reviews/queue-b`). Open that address with `navigate`. Reach a search or a next page the same way, by its address
+  (`https://example.com/search?q=...`, `?page=2`), whenever the site has one.
+- **When a page needs more than that** ("Load more" or "Show replies" without an address, a cookie notice over the page, a
+  search box without an address), the brief's browser source must have `page_actions: true`. Propose it with the brief when
+  you expect it, or as a revision. Then: `snapshot` the tab, `click {tab, ref}` or `fill {tab, ref, value, submit: true}` with
+  the ref from that outline, and `snapshot` again to read the result. Each action needs a fresh outline. Dridh allows only
+  controls that expand a page, refuse or close a cookie notice, or search; it refuses everything else, so do not try another
+  way round. A login, a human check or anything else is the person's: say what you need and go on without it.
+Use the browser when a plain capture fails (a page
 needs JavaScript, a login or a consent click); otherwise `research.capture` is enough. Dridh captures each MCP or
 browser result as evidence and tells you its ID; quote from it with
 `research.excerpt {session_id, evidence_id, excerpts: ["exact sentence", ...]}` and cite those excerpts.

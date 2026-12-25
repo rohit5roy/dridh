@@ -77,6 +77,11 @@ def plan_texts(session: dict[str, Any], comparison_text: str = "") -> tuple[str,
     ins, outs = [str(v) for v in scope.get("in") or []], [str(v) for v in scope.get("out") or []]
     scope_lines = [f"{label}: {', '.join(values[:3])}" for label, values in (("In scope", ins), ("Out of scope", outs)) if values]
     facts: list[str] = []  # one line each, one paragraph: the choices stay on screen under them
+    if any(isinstance(s, dict) and s.get("page_actions") for s in brief.get("sources") or []):  # first: it is what they allow
+        from dridh.research.browser_actions import MAY
+
+        facts.append(f"In your browser it may {MAY}.")
+        full.append(f"In your browser it may {MAY}. Nothing else is pressed or typed.")
     if scope_lines:
         facts.append(_cut("; ".join(scope_lines), 66))
     for label, values in (("In scope", ins), ("Out of scope", outs)):
