@@ -218,7 +218,7 @@ The plugin adds Dridh to OpenCode's terminal interface without modifying OpenCod
 **In the OpenCode desktop app** (2.6 or later), the same plugin adds tabs to each session's side panel. *Dridh* shows
 where the feature stands, what waits for your approval, the health of each part, and Pause, Resume and Stop for a run.
 *Dridh - Research* holds research sessions and their reports, and *Dridh - Settings* the project's settings. Documents
-open in the app itself, with Mermaid drawn as diagrams. The tabs follow the app's light and dark themes.
+open in the panel, formatted, with Mermaid drawn as diagrams. The tabs follow the app's light and dark themes.
 
 ![Dridh in the OpenCode desktop app: the technical design waits for a decision, in the chat and in the panel beside it](docs/site/assets/img/desktop-overview-window.png)
 
