@@ -16,8 +16,6 @@ export interface RunnerHost {
   create(input: Record<string, unknown>): Promise<string>
   prompt(sessionID: string, text: string): Promise<unknown>
   interrupt(sessionID: string): Promise<unknown>
-  /** Out of the person's list of sessions; it can still be read there. */
-  archive(sessionID: string): Promise<unknown>
   info(sessionID: string): Promise<unknown>
   /** One line about the research in the person's chat. No model is started for it. */
   note(sessionID: string, line: string): Promise<unknown>
@@ -30,6 +28,9 @@ export const SILENCE_MS = 5 * 60_000
 
 /** An ended conversation says so within this time; one that does not (OpenCode could not even save that) is taken as ended. */
 export const END_MS = 30_000
+
+/** A chat woken this soon after one of its research agents ended was woken by that. */
+export const WOKEN_MS = 20_000
 
 /** The agents Dridh starts for research. */
 export const RESEARCH_AGENTS: ReadonlySet<string> = new Set(["dridh/researcher", "dridh/investigator", "dridh/reviewer", "dridh/reporter"])
@@ -61,6 +62,8 @@ export class ResearchRunner {
   private readonly hung = new Map<string, string>()  // conversation ended for its silence -> why
   private readonly endedAt = new Map<string, number>()  // the same conversation -> when it was ended
   private readonly noted = new Map<string, string>()  // the person's chat -> the last line written there
+  private readonly parents = new Map<string, { chat: string; ended?: number }>()  // conversation -> the person's chat it belongs to
+  private readonly spoken = new Set<string>()  // chats where the person, or a decision of theirs, asked for the next turn
   private readonly refused = new Map<string, string>()  // conversation -> what its provider said
   private busy: Promise<void> = Promise.resolve()
   private stopped = false
@@ -68,6 +71,20 @@ export class ResearchRunner {
   active = false
 
   constructor(private readonly host: RunnerHost, private readonly now: () => number = Date.now) {}
+
+  /** The person wrote in this chat, or Dridh passes on what they decided: its next turn is wanted. */
+  asked(chat: string): void {
+    this.spoken.add(chat)
+  }
+
+  /** Asked before the first step of a turn. OpenCode wakes a chat each time one of its subagents ends; who works next is Dridh's to say, so
+   *  such a turn would only cost and add lines nobody asked for. True when that is all that woke it, and it is being stopped. */
+  wokenForNothing(chat: string): boolean {
+    if (this.spoken.delete(chat)) return false
+    const recent = [...this.parents.values()].some((one) => one.chat === chat && (one.ended === undefined || this.now() - one.ended < WOKEN_MS))
+    if (recent) void this.host.interrupt(chat).catch(() => undefined)
+    return recent
+  }
 
   /** Something came from this conversation: a word, a thought, a tool's result. */
   heard(sessionID: string): void {
@@ -92,7 +109,7 @@ export class ResearchRunner {
     const next = await this.host.next([...this.refused].map(([chat, why]) => ({ chat, why })))
     if (!next) return
     this.active = next.working + next.waiting > 0
-    for (const sessionID of next.interrupt) { this.mine.delete(sessionID); await this.host.interrupt(sessionID).catch(() => undefined); await this.host.archive(sessionID).catch(() => undefined) }
+    for (const sessionID of next.interrupt) { this.mine.delete(sessionID); await this.host.interrupt(sessionID).catch(() => undefined) }
     await this.tell(next.progress ?? [])
     await this.endHung(next.running ?? [])
     await Promise.all(next.start.map((task) => this.open(task)))
@@ -134,10 +151,13 @@ export class ResearchRunner {
     let sessionID = ""
     try {
       const model = modelRef(task.model) ?? modelOf(task.chat ? await this.host.info(task.chat).catch(() => undefined) : undefined)  // none chosen yet: the chat's own
-      // Not a child of the person's chat: OpenCode wakes a parent with a model turn each time a child ends, and nobody needs that turn.
-      sessionID = await this.host.create({ title: task.title, agent: task.agent, ...(model ? { model } : {}) })
+      // A subagent of the person's chat: counted and opened there, and not one more entry in their list of sessions.
+      const input = { title: task.title, agent: task.agent, ...(model ? { model } : {}) }
+      sessionID = task.chat ? await this.host.create({ ...input, parentID: task.chat }).catch(() => "") : ""
+      if (!sessionID) sessionID = await this.host.create(input)  // their chat is gone: the research goes on all the same
       if (!sessionID) throw new Error("OpenCode opened no conversation")
       this.mine.set(sessionID, task.agent)
+      if (task.chat) this.parents.set(sessionID, { chat: task.chat })
       await this.host.began(task.agent, sessionID, task.task)
       await this.host.prompt(sessionID, task.prompt)
     } catch (error) {
@@ -160,7 +180,9 @@ export class ResearchRunner {
     const reply = await this.host.ended(who, sessionID, outcome, why, totals).catch(() => undefined)
     if (reply?.go_on) { await this.host.prompt(sessionID, reply.go_on).catch(() => undefined); return }
     this.mine.delete(sessionID)
-    await this.host.archive(sessionID).catch(() => undefined)
+    const place = this.parents.get(sessionID)
+    if (place) place.ended = this.now()
+    for (const [id, one] of this.parents) if (one.ended !== undefined && this.now() - one.ended > 60_000) this.parents.delete(id)
     this.active = true
     await this.tick()
     this.host.changed()

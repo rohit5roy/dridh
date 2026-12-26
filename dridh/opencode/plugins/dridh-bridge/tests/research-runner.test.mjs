@@ -17,16 +17,16 @@ function host(tasks, over = {}) {
   return { did, next: async () => { const start = given; given = []; return { start, interrupt: [], working: start.length, waiting: 0 } },
     began: async (agent, id, task) => did.push(["began", agent, id, task]), ended: async (agent, id, outcome, detail, totals) => { did.push(["ended", id, outcome, detail, totals]); return {} },
     create: async (input) => { did.push(["create", input]); return `ses_${input.title}` }, prompt: async (id, text) => did.push(["prompt", id, text]),
-    interrupt: async (id) => did.push(["interrupt", id]), archive: async (id) => did.push(["archive", id]), note: async (id, line) => did.push(["note", id, line]), info: async () => ({ data: { tokens: { input: 10, output: 5, reasoning: 1, cache: { read: 7 } }, cost: 0.5 } }), changed: () => {}, ...over }
+    interrupt: async (id) => did.push(["interrupt", id]), note: async (id, line) => did.push(["note", id, line]), info: async () => ({ data: { tokens: { input: 10, output: 5, reasoning: 1, cache: { read: 7 } }, cost: 0.5 } }), changed: () => {}, ...over }
 }
 const task = (n, more = {}) => ({ task: n, session_id: "RS-001", agent: "dridh/investigator", model: "p/some/model", title: `T${n}`, prompt: `Do ${n}`, chat: "ses_chat", ...more })
 
-test("each task gets a conversation of its own, on the model the person chose, and is no child of the chat", async () => {
+test("each task gets a conversation of its own, on the model the person chose, as a subagent of their chat", async () => {
   const h = host([task(1), task(2, { model: "", chat: null })])
   await new ResearchRunner(h).tick()
-  const made = h.did.filter(([what]) => what === "create").map(([, input]) => input)
-  assert.deepEqual(made, [{ title: "T1", agent: "dridh/investigator", model: { providerID: "p", id: "some/model" } }, { title: "T2", agent: "dridh/investigator" }])
-  assert.deepEqual(h.did.filter(([what]) => what === "began").map(([, , id, n]) => [id, n]), [["ses_T1", 1], ["ses_T2", 2]])
+  const made = h.did.filter(([what]) => what === "create").map(([, input]) => input).sort((a, b) => a.title.localeCompare(b.title))
+  assert.deepEqual(made, [{ title: "T1", agent: "dridh/investigator", model: { providerID: "p", id: "some/model" }, parentID: "ses_chat" }, { title: "T2", agent: "dridh/investigator" }])
+  assert.deepEqual(h.did.filter(([what]) => what === "began").map(([, , id, n]) => [id, n]).sort(), [["ses_T1", 1], ["ses_T2", 2]])
   for (const n of ["ses_T1", "ses_T2"]) assert.ok(h.did.findIndex(([w, , id]) => w === "began" && id === n) < h.did.findIndex(([w, id]) => w === "prompt" && id === n), "Dridh knows it before the agent speaks")
 })
 
@@ -34,6 +34,33 @@ test("before the person chose a model, the plan is written on the one of their c
   const h = host([task(1, { model: "" })], { info: async (id) => (id === "ses_chat" ? { data: { model: { providerID: "p", id: "chat/model" } } } : undefined) })
   await new ResearchRunner(h).tick()
   assert.deepEqual(h.did.find(([w]) => w === "create")[1].model, { providerID: "p", id: "chat/model" })
+})
+
+test("a chat that only a finished subagent woke is stopped; what the person asked for never is", async () => {
+  let now = 0
+  const h = host([task(1), task(2, { chat: "ses_other" })])
+  const runner = new ResearchRunner(h, () => now)
+  const stopped = () => h.did.filter(([w]) => w === "interrupt").map(([, id]) => id)
+  assert.equal(runner.wokenForNothing("ses_chat"), false, "no research agent belongs to it yet")
+  await runner.tick()
+  assert.equal(runner.wokenForNothing("ses_chat"), true, "an agent may end just before Dridh hears of it")
+  assert.deepEqual(stopped(), ["ses_chat"])
+  runner.asked("ses_chat")
+  assert.equal(runner.wokenForNothing("ses_chat"), false, "the person wrote something")
+  await runner.ended("ses_T1", "succeeded")
+  now = 10_000
+  assert.equal(runner.wokenForNothing("ses_chat"), true)
+  now = 40_000
+  assert.equal(runner.wokenForNothing("ses_chat"), false, "long after the last agent something else woke it")
+  assert.equal(runner.wokenForNothing("ses_unknown"), false)
+})
+
+test("when the person's chat is gone the agent gets a conversation without it", async () => {
+  const h = host([task(1)])
+  h.create = async (input) => { h.did.push(["create", input]); if (input.parentID) throw new Error("Session not found"); return "ses_T1" }
+  await new ResearchRunner(h).tick()
+  assert.deepEqual(h.did.filter(([w]) => w === "create").map(([, i]) => i.parentID), ["ses_chat", undefined])
+  assert.ok(h.did.some(([w, id]) => w === "prompt" && id === "ses_T1"))
 })
 
 test("a conversation that cannot be opened is reported as failed, so the same try begins again", async () => {
@@ -53,9 +80,7 @@ test("when a turn ends Dridh is told with what it used, and says whether the age
   await runner.ended("ses_T1", "succeeded")
   assert.deepEqual(h.did.at(-1), ["prompt", "ses_T1", "Go on."])
   assert.deepEqual(h.did.find(([w]) => w === "ended")[3], { tokens: 16, cost_usd: 0.5, cache_read_tokens: 7 })
-  assert.equal(h.did.filter(([w]) => w === "archive").length, 0, "it goes on, so it stays")
   await runner.ended("ses_T1", "succeeded")
-  assert.deepEqual(h.did.filter(([w]) => w === "archive"), [["archive", "ses_T1"]], "done: out of the person's list")
   await runner.ended("ses_other", "succeeded", "", "dridh/coordinator")
   assert.equal(h.did.filter(([w]) => w === "ended").length, 2, "other conversations are none of its business")
 })
@@ -137,7 +162,7 @@ test("what the person stopped is interrupted", async () => {
   const h = host([], { next: async () => ({ start: [], interrupt: ["ses_a"], working: 0, waiting: 0 }) })
   const runner = new ResearchRunner(h)
   await runner.tick()
-  assert.deepEqual(h.did, [["interrupt", "ses_a"], ["archive", "ses_a"]])
+  assert.deepEqual(h.did, [["interrupt", "ses_a"]])
   assert.equal(runner.active, false)
 })
 

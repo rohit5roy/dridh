@@ -518,7 +518,11 @@ export default Plugin.define({
           .catch(() => undefined) as { allowed?: boolean; message?: string } | undefined
         if (reply?.allowed !== true) throw new Error(reply?.message ?? `Dridh could not check the model ${model}, so nothing was sent.`)
       }),
-      await ctx.session.hook("prompt", (input) => { words.heard(String(input.sessionID), String((input.prompt as { text?: unknown }).text ?? "")) }),
+      await ctx.session.hook("experimental.step", async (input) => {
+        if (!input.first || !runner?.wokenForNothing(String(input.sessionID))) return
+        await new Promise((resolve) => setTimeout(resolve, 10_000))  // it is stopped while it waits here
+      }),
+      await ctx.session.hook("prompt", (input) => { runner?.asked(String(input.sessionID)); words.heard(String(input.sessionID), String((input.prompt as { text?: unknown }).text ?? "")) }),
       // Agents may never read or edit the form handler's secret or Dridh's state database (agent-guard.ts): denied
       // for every tool, on any path at or under them, whatever the tool is.
       await ctx.permission.hook("evaluate", (evaluation) => {
@@ -850,6 +854,7 @@ export default Plugin.define({
             const wake = wakeText(decision, answer)
             if (wake) {
               doneNote = ""
+              runner?.asked(String(sessionID))
               await ctx.session.synthetic({ sessionID, text: wake, description: wakeNotice(decision, answer) ?? undefined }).catch(() => undefined)
             } else if (doneNote) { doneNote = ""; await postCard(sessionID, "Done", status.result?.said || `${status.title ?? decision.title}: done.${changed}`, "card.job") }
           }
@@ -995,6 +1000,7 @@ export default Plugin.define({
         void runner?.tick()
         const wake = job ? null : wakeText(known.decision, decided, fields.reason)  // a job wakes it when it is done
         // As Dridh's own message (synthetic), never as the person's - and only when work goes on.
+        if (wake) runner?.asked(String(sessionID))
         if (wake) await ctx.session.synthetic({ sessionID, text: wake, description: wakeNotice(known.decision, decided) ?? undefined }).catch(() => undefined)
     }
 
@@ -1152,7 +1158,6 @@ export default Plugin.define({
       },
       prompt: (sessionID, text) => ctx.session.prompt({ sessionID, text } as never) as Promise<unknown>,
       interrupt: (sessionID) => ctx.session.interrupt({ sessionID } as never) as Promise<unknown>,
-      archive: (sessionID) => ctx.session.update({ sessionID, archived: true } as never) as Promise<unknown>,
       info: readSession,
       // `resume: false`: the line stands in the chat and no model is started for it.
       note: (sessionID, line) => ctx.session.synthetic({ sessionID, text: line, description: line, metadata: { dridh: "progress" }, resume: false } as never) as Promise<unknown>,

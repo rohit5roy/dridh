@@ -414,9 +414,9 @@ def main() -> int:
              and ("dridh/reviewer", "strong") in seen and ("dridh/reviewer", "small") not in seen, f"what the provider really got: {sorted(seen)}", chat)
         folder = next((project / "docs" / "dridh" / "research").iterdir())
         _, sessions = server.call("GET", "/api/session?limit=50")
-        listed_now = [x.get("title") for x in (sessions or {}).get("data", []) if not (x.get("time") or {}).get("archived")]  # type: ignore[union-attr]
+        agents = {str(x.get("title")): x.get("parentID") for x in (sessions or {}).get("data", []) if str(x.get("title")).startswith("RS-001")}  # type: ignore[union-attr]
         woken = [e for e in stub_entries(stub_log) if "background-result" in str(e.get("user_head"))]
-        step("4a2-the-chat-is-left-alone", not woken and not any(str(t).startswith("RS-001") for t in listed_now), f"no model turn is spent on an agent that ended, and the list of sessions stays the person's: {listed_now}", chat)
+        step("4a2-the-chat-is-left-alone", not woken and len(agents) > 3 and set(agents.values()) == {chat}, f"no model turn is spent on an agent that ended ({len(woken)}), and every agent is a subagent of the chat: {agents}", chat)
         step("4b-two-files", {"001-RESEARCH-DOSSIER.md", "002-RESEARCH-REPORT.md"} <= {f.name for f in folder.iterdir()} and QUESTION in (folder / "001-RESEARCH-DOSSIER.md").read_text(),
              f"{sorted(f.name for f in folder.iterdir())}", chat)
 
