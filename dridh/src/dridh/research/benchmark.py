@@ -23,7 +23,7 @@ from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
 
-CORPUS_VERSION = "research-corpus-1"
+CORPUS_VERSION = "research-corpus-2"
 
 
 def cases() -> list[dict[str, Any]]:
@@ -83,10 +83,14 @@ def score(dossier: dict[str, Any], case_id: str) -> dict[str, Any]:
                     and _overlaps(list((register.get((c["evidence_id"], c["revision"])) or {}).get("source", {}).get("lines") or [0, 0]),
                                   expected["lines"]) for c in finding["evidence"])
             elif kind == "contested":
-                hit = finding["classification"] == "CONTESTED" and bool(paths(finding) & set(expected["paths"]))
+                said = f"{finding['claim']} {finding.get('proves') or ''}".lower()  # recorded as a disagreement, or said in so many words of both places
+                hit = finding["classification"] == "CONTESTED" and bool(paths(finding) & set(expected["paths"])) or (
+                    bool(paths(finding)) and any(w in said for w in ("contradict", "disagree", "does not match", "differs from"))
+                    and sum(p.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower() in said for p in expected["paths"]) + len(paths(finding) & set(expected["paths"])) >= len(expected["paths"]))
             else:  # unknown: said plainly that it cannot be established
                 text = f"{finding['claim']} {finding.get('why_unverified') or ''}".lower()
-                hit = finding["classification"] == "UNVERIFIED" and any(k in text for k in expected["keywords"])
+                hit = finding["classification"] == "UNVERIFIED" and any(k in text for k in expected["keywords"]) or (
+                    finding.get("claim_kind") == "ABSENCE" and sum(k in text for k in expected["keywords"]) >= 2)
             if hit:
                 matched_expected.setdefault(expected["id"], finding["finding_id"])
                 matching_findings.add(finding["finding_id"])

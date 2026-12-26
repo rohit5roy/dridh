@@ -9,7 +9,7 @@ const { ResearchRunner, modelRef, totalsOf } = await load("research-runner")
 const { offeredModels, writeModels } = await load("models-live")
 const { PersonWords } = await load("person-words")
 const { subscriptionLoop, backoff, supported } = await load("event-loop")
-const { researchToolFor, MODEL_AGENTS, payloadOf } = await load("index")
+const { researchToolFor, MODEL_AGENTS, payloadOf, patiently } = await load("index")
 
 function host(tasks, over = {}) {
   const did = []
@@ -149,6 +149,21 @@ test("a provider that refuses for now is named to Dridh, and its conversation is
   assert.deepEqual(asked.at(-1), [], "it answers again")
 })
 
+test("how long a provider refuses is counted over its new attempts, until the model answers", async () => {
+  const minute = 60_000
+  let now = 0
+  const asked = []
+  const h = host([])
+  h.next = async (busy) => { asked.push(busy.map((one) => one.minutes)); return { start: [], interrupt: [], running: [{ chat: "ses_a", starts: 1 }], working: 1, waiting: 0 } }
+  const runner = new ResearchRunner(h, () => now)
+  await runner.tick()
+  for (now = minute; now <= 16 * minute; now += minute) { runner.heard("ses_a", false); runner.retrying("ses_a", "Rate limit exceeded.", now + minute) }
+  await runner.tick()
+  assert.deepEqual(asked.at(-1), [16], "that a new attempt starts is no answer")
+  runner.heard("ses_a"); await runner.tick()
+  assert.deepEqual(asked.at(-1), [])
+})
+
 test("one line in the person's chat says how far it is; a new one only when that changed", async () => {
   const h = host([])
   const lines = ["1 of 3", "1 of 3", "2 of 3", undefined, undefined]
@@ -219,4 +234,16 @@ test("a payload sent as one JSON text is read, and other text is refused in one 
   assert.deepEqual(payloadOf(undefined), {})
   assert.deepEqual(payloadOf(" "), {})
   for (const wrong of ["query: a", "[1]", ["a"], 3]) assert.throws(() => payloadOf(wrong), /payload/)
+})
+
+test("a busy moment does not end an agent; a clear no does at once", async () => {
+  let asked = 0
+  const late = await patiently(async () => { if (++asked < 3) throw new Error("timed out after 15000 ms"); return { allowed: true } }, 1)
+  assert.deepEqual([late.reply, asked], [{ allowed: true }, 3])
+  asked = 0
+  const no = await patiently(async () => { asked++; return { allowed: false, message: "Another model was chosen." } }, 1)
+  assert.deepEqual([no.reply.allowed, asked], [false, 1])
+  asked = 0
+  const never = await patiently(async () => { asked++; throw new Error("timed out") }, 1)
+  assert.deepEqual([never.reply, never.why, asked], [undefined, "timed out", 4])
 })

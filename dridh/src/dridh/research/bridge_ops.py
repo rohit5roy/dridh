@@ -153,6 +153,10 @@ def _from_the_chat(connection: sqlite3.Connection, workspace: WorkspaceInfo, ope
 def _work(store: Any, workspace: WorkspaceInfo, operation: str, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
     outside = {"research.search": _search, "research.open": _open, "research.official": _official, "research.finding": _finding, "research.plan": _plan,
                "research.review": _review}.get(operation)
+    if operation == "research.code.calls":
+        from dridh.code_reacher.indexer import ensure_index
+
+        ensure_index(workspace)
     if outside is not None:
         result = outside(store, workspace, payload, task, actor)
     else:

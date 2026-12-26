@@ -103,9 +103,7 @@ def capture_commit(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
 def history(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id: str, repository: str, root: Path,
             path: str | None = None, text: str | None = None, change: str | None = None, limit: int = 10,
             actor: str) -> dict[str, Any]:
-    """Search Git history (by path, message text or a changed string) and capture each commit found."""
-    if not (path or text or change):
-        raise DridhError(ErrorCode.VALIDATION_FAILED, "Search history by path, message text or changed string.")
+    """Search Git history (by path, message text or a changed string; without any of them, the latest commits) and capture each commit found."""
     args = ["log", "--format=%H", f"-n{max(1, min(int(limit), MAX_COMMITS))}"]
     if text:
         args += ["-i", f"--grep={text}"]

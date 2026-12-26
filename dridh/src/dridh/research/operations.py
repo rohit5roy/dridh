@@ -121,7 +121,7 @@ OPERATIONS: dict[str, dict[str, Any]] = {
     "research.code.calls": _op(LOOKS, "Save a function and who calls it, or what it calls.",
                                {"symbol": TEXT, "direction": {"enum": ["callers", "callees", "both"]}, "depth": {"type": "integer", "minimum": 1, "maximum": 4}, "repository": {"type": "string"}},
                                ["symbol"], {"symbol": "deliver", "direction": "callers", "depth": 2}),
-    "research.code.history": _op(LOOKS, "Find and save commits by file, message or a changed string.",
+    "research.code.history": _op(LOOKS, "Find and save commits by file, message or a changed string; without any of them, the latest ones.",
                                  {"path": {"type": "string"}, "text": {"type": "string"}, "change": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50},
                                   "repository": {"type": "string"}}, [], {"path": "orders/queue.py", "limit": 10}),
     "research.finding": _op(

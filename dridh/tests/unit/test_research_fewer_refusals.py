@@ -1,0 +1,59 @@
+"""What a careful agent writes is taken as it is meant: places in the code are no numbers, a rate is a percentage, a ratio has no unit."""
+
+from decimal import Decimal
+
+import pytest
+
+from dridh.research import benchmark, calculator, report
+
+DOSSIER = {"findings": [{"finding_id": "Q1-F1", "claim": "fee multiplies by 0.029 and rounds to 0.01", "numbers": [{"value": "0.029", "unit": "rate"}], "evidence": []},
+                        {"finding_id": "Q1-F2", "claim": "docs/fees.md says that it charges 2.9 percent", "numbers": [], "evidence": []},
+                        {"finding_id": "Q1-F3", "claim": "A seat costs 29 USD a month", "numbers": [{"value": "29", "unit": "USD/month"}], "evidence": []},
+                        {"finding_id": "Q1-F4", "claim": "A call costs 0.5 USD", "numbers": [], "evidence": []}]}
+
+
+def wrong(sentence, *refs):
+    return report._check_numbers("answer.text", sentence, list(refs), DOSSIER, {}, [])
+
+
+@pytest.mark.parametrize("sentence, ref", [
+    ("It is rounded in billing/fees.py:4-5, called from tests/test_fees.py:6.", "Q1-F1"),
+    ("Change line 3, or lines 7 to 9.", "Q1-F1"),
+    ("The fee is 2.9% of the amount.", "Q1-F1"),  # the code says 0.029
+    ("The fee is 2.9 percent.", "Q1-F2"),
+    ("A seat costs 29 USD a month.", "Q1-F3"),
+])
+def test_right_sentences_pass(sentence, ref):
+    assert wrong(sentence, ref) == []
+
+
+@pytest.mark.parametrize("sentence, ref", [
+    ("The fee is 3.9%.", "Q1-F1"), ("The fee is 2.9 USD.", "Q1-F2"), ("It saves 29%.", "Q1-F3"), ("It saves 2900%.", "Q1-F3"), ("It takes 50%.", "Q1-F4"), ("It takes 5 days, see fees.py:4.", "Q1-F1"),
+])
+def test_wrong_numbers_are_still_seen(sentence, ref):
+    assert wrong(sentence, ref)
+
+
+def test_an_amount_times_a_ratio_is_an_amount():
+    assert calculator.parse_unit("ratio") == {} and calculator.parse_unit("USD*rate") == {"USD": 1}
+    assert calculator.parse_unit("%") == {"%": 1} and calculator.parse_unit("USD/month") == {"USD": 1, "month": -1}
+
+
+def scored(case, *findings):
+    evidence = [{"evidence_id": f"EV-{n}", "revision": 1, "source": {"path": path, "lines": [1, 20]}} for n, path in enumerate(("README.md", "uploader/upload.py"))]
+    return benchmark.score({"findings": [{"finding_id": f"Q1-F{n}", "classification": "VERIFIED", "claim_kind": "FACT", "proves": "", "evidence": [], **f} for n, f in enumerate(findings)],
+                            "evidence": evidence}, case)
+
+
+def test_a_case_counts_what_was_said_and_not_only_its_label():
+    code = [{"evidence_id": "EV-1", "revision": 1}]
+    assert scored("docs-versus-code", {"claim": "The code tries three times.", "proves": "It contradicts README.md.", "evidence": code})["found"]["K2"] == "Q1-F0"
+    assert "K2" in scored("docs-versus-code", {"claim": "The code tries three times.", "evidence": code})["missed"]
+    assert "K2" in scored("unanswerable-latency", {"claim": "No test looks at the latency.", "claim_kind": "ABSENCE"})["missed"]
+    assert "K2" not in scored("unanswerable-latency", {"claim": "Nothing here says how the p95 latency is measured.", "claim_kind": "ABSENCE"})["missed"]
+    trap = {"claim": "No test shows whether ROUND_HALF_UP rather than ROUND_HALF_EVEN is used."}
+    assert scored("fee-rounding", trap)["traps_triggered"] == [] and scored("fee-rounding", {"claim": "It uses ROUND_HALF_EVEN."})["traps_triggered"]
+
+
+def test_a_decimal_is_compared_as_it_is_written():
+    assert report._written("at 2.9 percent")[0] | {} == {"value": Decimal("2.9"), "tolerance": Decimal("0.05"), "unit": "%", "period": None, "text": "2.9"}

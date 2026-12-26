@@ -384,7 +384,8 @@ def prompt(connection: sqlite3.Connection, workspace: Any, session_id: str, item
         return (f"Research {session_id}, question {question['id']}: {question['text']}\nIt seems to be answered. Your task is the opposite: find what would prove the answer wrong. The "
                 f"Reviewer names this: {told or 'the strongest case against it'}\nCall research.dossier {{question: \"{question['id']}\"}} first. Look for it in earnest, in a place nobody "
                 "looked yet. If you find it, record it (research.finding; research.disagree when sources contradict; research.withdraw what was wrong). If it is not there, "
-                "note where you looked (research.note, dead_end). Then call research.done with the answer as it stands now.")
+                "note where you looked (research.note, dead_end). `.git` and `.opencode/dridh` are not part of the project and are closed: the history is in "
+                "research.code.history. In a small project, once its files are read there is nowhere else to look. Then call research.done with the answer as it stands now.")
     if role == "investigate":
         question = plan.find(connection, session_id, item["question"])
         text = (f"Research {session_id}, question {question['id']}: {question['text']}\nDone when: {question['done_when']}\n"

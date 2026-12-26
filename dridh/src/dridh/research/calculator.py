@@ -59,6 +59,9 @@ def _error(message: str, *details: str) -> DridhError:
 _UNIT_TOKEN = re.compile(r"^([A-Za-z%][A-Za-z0-9_%]*)(?:\^(-?\d+))?$")
 
 
+_NO_UNIT = frozenset({"ratio", "rate", "fraction", "share", "factor", "multiple", "times"})  # said of a bare number: USD times a ratio is USD
+
+
 def parse_unit(text: str) -> Unit:
     """``INR/person/year`` → ``{INR: 1, person: -1, year: -1}``; ``m^2`` → ``{m: 2}``; ``1`` → ``{}``."""
     # As people write it: "USD per month", "% delivered", "score (1-5)", "jobs a day".
@@ -80,7 +83,7 @@ def parse_unit(text: str) -> Unit:
             if not match:
                 raise _error("A unit is symbols with optional integer exponents, joined by * and /.", text)
             unit[match.group(1)] = unit.get(match.group(1), 0) + sign * int(match.group(2) or 1)
-    return {symbol: power for symbol, power in sorted(unit.items()) if power != 0}
+    return {symbol: power for symbol, power in sorted(unit.items()) if power != 0 and symbol.lower() not in _NO_UNIT}
 
 
 def format_unit(unit: Unit) -> str:

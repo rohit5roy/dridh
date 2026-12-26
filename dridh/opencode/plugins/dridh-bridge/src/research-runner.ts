@@ -86,9 +86,10 @@ export class ResearchRunner {
     return recent
   }
 
-  /** Something came from this conversation: a word, a thought, a tool's result. */
-  heard(sessionID: string): void {
-    this.refused.delete(sessionID)
+  /** Something came from this conversation. `answered`: from the model itself, a word, a thought or a tool call. Before each new attempt OpenCode
+   *  says that a step starts; that is no answer yet, so the provider still counts as refusing. */
+  heard(sessionID: string, answered = true): void {
+    if (answered) this.refused.delete(sessionID)
     if (this.lastHeard.has(sessionID)) this.lastHeard.set(sessionID, this.now())
   }
 

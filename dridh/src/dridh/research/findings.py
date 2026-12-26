@@ -129,12 +129,15 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
                        "reader knows how far the absence is established.")
     if claim_kind != "ABSENCE" and classification != "UNVERIFIED" and _ABSENT.search(claim):
         raise _invalid("This says that something is not there. No quote can prove that: say where you looked.", claim.strip()[:200],
-                       recovery='Send it again with claim_kind "ABSENCE" and `scope`: the files, pages or searches you went through. Quote what is there instead, if anything.')
+                       recovery='Send it again with claim_kind "ABSENCE" and `scope`: the files, pages or searches you went through. Quote the place where it would stand (the file or page you read), so that anyone can check.')
     cited: list[dict[str, Any]] = []
     for item in quotes:
         found = evidence_store.quote(connection, workspace, str(item.get("source") or ""), str(item.get("words") or ""))
         if found["ref"] not in {c["ref"] for c in cited}:
             cited.append(found)
+    if claim_kind == "ABSENCE" and not cited and classification != "UNVERIFIED":
+        raise _invalid("Quote the place where it would stand if it were there: the file or page you read.", 'quotes: [{"source": "EV-012", "words": "..."}]',
+                       recovery="Send it again with some of its words (research.read shows them). The claim, claim_kind and scope can stay as they are.")
     if classification in ("VERIFIED", "INFERRED", "CORROBORATED") and not cited:
         raise _invalid("No claim without a quote: give the source and its exact words.", 'quotes: [{"source": "EV-012", "words": "..."}]')
     analysis = None

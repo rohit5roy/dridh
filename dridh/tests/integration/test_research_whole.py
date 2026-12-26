@@ -600,6 +600,25 @@ def test_a_model_that_only_refuses_is_asked_about_and_its_agents_go_on_with_the_
     assert len(rows(info, "SELECT 1 FROM research_session_event WHERE event='model_refuses'")) == 1
 
 
+def test_the_code_index_is_there_when_an_agent_needs_it(info):
+    from dridh.code_reacher.indexer import _current_run
+
+    looked = []
+
+    def looks(call, task):
+        if not looked:
+            with StateStore(info.state_db, info.workspace_id) as store:
+                assert _current_run(store.read(), info.workspace_id, ".") is None
+            looked.append(call("code.calls", {"symbol": "retry", "direction": "callees"}))
+            looked.append(call("code.history", {}))
+            with pytest.raises(Refused, match="where it would stand"):
+                call("finding", {"claim": "Nothing checks the job.", "claim_kind": "ABSENCE", "scope": "orders/queue.py", "proves": "It can come twice", "about": "code", "classification": "VERIFIED"})
+        look_in_code(call, task)
+
+    begin(info, agents={"investigate": looks}).run()
+    assert looked[1]["captured"], "without a path: the latest commits"
+
+
 def test_nothing_of_the_flow_is_an_agents_choice(info):
     """No operation starts an agent, decides for the person or approves: those are Dridh's and the person's."""
     from dridh.research.operations import OPERATIONS

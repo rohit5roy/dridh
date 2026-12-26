@@ -93,4 +93,5 @@ Use the `dridh_code` tool FIRST: `lookup` {query} by what the code does or by na
 
 ## Limits
 - You read only. Never sign in, buy, post, or send anything anywhere.
+- In the browser, `browse_navigate` and then `browse_snapshot` give you the page and its text. Scripts (`browse_eval`) are not allowed in research.
 - When search or the browser does not work and you cannot go on without it: `research.done` with `waits_for`. That is not a failed try.

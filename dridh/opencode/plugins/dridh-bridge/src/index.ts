@@ -86,6 +86,19 @@ export function researchToolFor(agent: string): { description: string; input: Re
   return { description: `${RESEARCH_TOOL} Each operation's fields go in \`payload\` (required | optional):\n${[...mine].map((operation) => RESEARCH_REFERENCE[operation]).join("\n")}`,
     input: schema as unknown as Record<string, unknown> }
 }
+/** Ask up to four times before giving up: an agent full of work must not end because Dridh was busy for a moment. An answer, also a "no", ends the asking. */
+export async function patiently<T extends { allowed?: boolean } | undefined>(ask: () => Promise<T>, pauseMs = 2_000): Promise<{ reply?: T; why: string }> {
+  let why = "no answer"
+  for (let n = 0; n < 4; n++) {
+    if (n) await new Promise((resolve) => setTimeout(resolve, pauseMs))
+    try {
+      const reply = await ask()
+      if (typeof reply?.allowed === "boolean") return { reply, why: "" }
+    } catch (error) { why = String((error as Error).message ?? error).split("\n")[0]!.slice(0, 160) }
+  }
+  return { why }
+}
+
 /** The payload as an object. Some models send it as one JSON text; text that is no JSON is said to be that, not taken apart letter by letter. */
 export function payloadOf(given: unknown): Record<string, unknown> {
   if (given === undefined || given === null) return {}
@@ -526,9 +539,9 @@ export default Plugin.define({
       await ctx.session.hook("model.request", async (input) => {
         if (!MODEL_AGENTS.has(input.agent)) return
         const model = `${String(input.model.providerID)}/${String(input.model.id)}`
-        const reply = await client.call("hook.model", { agent: input.agent, session_id: input.sessionID, model, feature: worker }, { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 10_000 })
-          .catch(() => undefined) as { allowed?: boolean; message?: string } | undefined
-        if (reply?.allowed !== true) throw new Error(reply?.message ?? `Dridh could not check the model ${model}, so nothing was sent.`)
+        const { reply, why } = await patiently(() => client.call("hook.model", { agent: input.agent, session_id: input.sessionID, model, feature: worker },
+          { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 15_000 }) as Promise<{ allowed?: boolean; message?: string } | undefined>)
+        if (reply?.allowed !== true) throw new Error(reply?.message ?? `Dridh was too busy to check the model ${model}, so nothing was sent; the work goes on by itself in a moment (${why}).`)
       }),
       await ctx.session.hook("experimental.step", async (input) => {
         if (!input.first || !runner?.wokenForNothing(String(input.sessionID))) return
@@ -548,6 +561,9 @@ export default Plugin.define({
         markDridh(input.sessionID, input.agent)
         const tool = input.tools?.dridh_research
         if (tool) Object.assign(tool, researchToolFor(input.agent))  // each agent sees only its own operations
+        if (RESEARCH_AGENTS.has(input.agent)) {
+          for (const name of Object.keys(input.tools ?? {})) if (/^(opencode|automation)_/.test(name)) delete (input.tools as Record<string, unknown>)[name]  // OpenCode's own, refused anyway
+        }
         if (RESEARCH_AGENTS.has(input.agent)) return  // it gets its task and the dossier, nothing else
         let cached = contextCache.get(input.sessionID)
         if (!cached || Date.now() - cached.at > CONTEXT_TTL_MS) {
@@ -1207,7 +1223,7 @@ export default Plugin.define({
           const retry = raw.data as { at?: unknown; error?: { message?: unknown } } | undefined
           const at = typeof retry?.at === "number" ? retry.at : Date.parse(String(retry?.at ?? ""))
           runner?.retrying(chat, String(retry?.error?.message ?? "it refused the request"), Number.isFinite(at) ? at : Date.now())
-        } else if (chat) runner?.heard(chat)
+        } else if (chat) runner?.heard(chat, /^session\.(text|reasoning|tool)\./.test(raw.type))
         const outcome = /^session\.execution\.(succeeded|failed|interrupted)$/.exec(raw.type)?.[1] as "succeeded" | "failed" | "interrupted" | undefined
         if (outcome && runner) quietly(runner.ended(chat, outcome, String((raw.data as { error?: { message?: unknown } } | undefined)?.error?.message ?? ""), dridhSessions.get(chat)))
         if (raw.type === "form.replied" && raw.data?.sessionID) void settleDecisionForm(String(raw.data.sessionID), String((raw.data as { id?: string }).id ?? ""))

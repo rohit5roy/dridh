@@ -337,9 +337,13 @@ def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z\[])|\n+", text) if s.strip()]
 
 
+_PLACES = re.compile(r"[\w./-]+\.\w+:\d+(?:\s?[-\u2013]\s?\d+)?(?:,\s?\d+(?:[-\u2013]\d+)?)*|\blines?\s+\d+(?:\s?(?:[-\u2013]|to|and)\s?\d+)?", re.IGNORECASE)
+
+
 def _blank(text: str) -> str:
     """References and question ids blanked out, keeping every other character where it was."""
     blank = lambda m: " " * len(m.group(0))  # noqa: E731
+    text = _PLACES.sub(blank, text)  # billing/fees.py:4-5, line 3: where something stands, no quantity
     return re.sub(r"\bQ\d+\b", blank, REF_TOKEN.sub(blank, text))
 
 
@@ -418,9 +422,10 @@ def _recorded(dossier: dict[str, Any], structure: dict[str, Any], refs: list[str
                     calc = calculations[number["calculation"]]
                     add(ref, calc["output"]["value"], calc["output"].get("unit"), calc.get("metric"))
             if not typed_only:
-                for value, _ in _numbers(finding["claim"]):
-                    out.append({"ref": ref, "value": value, "shown": f"{value.normalize():f}", "unit": None, "metric": None,
-                                "label": None, "plain": True})
+                for written in _written(finding["claim"]):
+                    value = written["value"]
+                    out.append({"ref": ref, "value": value, "shown": f"{value.normalize():f}", "unit": "%" if written["unit"] == "%" else None, "metric": None,
+                                "label": None, "plain": True, "beside": written["unit"]})
         elif ref in calculations:
             calc = calculations[ref]
             add(ref, calc["output"]["value"], calc["output"].get("unit"), calc.get("metric"))
@@ -438,7 +443,7 @@ def _close(value: Decimal, tolerance: Decimal, recorded: Decimal) -> bool:
 def _fits(said: dict[str, Any], record: dict[str, Any]) -> bool:
     """The unit and period said beside a number agree with the record's."""
     if record.get("plain"):
-        return said["unit"] is None  # a claim's own words carry no unit Dridh can check: only a bare number matches them
+        return said["unit"] in (None, record["unit"])  # of a claim's own words Dridh can check a % only: else a bare number matches them
     currency, period = _unit_parts(record.get("unit"))
     if said["unit"] and said["unit"] != currency:
         return False
@@ -454,6 +459,9 @@ def _check_numbers(where: str, sentence: str, refs: list[str], dossier: dict[str
     records = _recorded(dossier, structure, refs) if written else []
     for said in written:
         same = [r for r in records if _close(said["value"], said["tolerance"], r["value"])]
+        if said["unit"] == "%" and any(_unit_parts(r.get("unit"))[0] is None and not r.get("beside") and abs(r["value"]) <= 1 and _close(said["value"], said["tolerance"], r["value"] * 100) for r in records):
+            supported.append(said["value"])  # 0.029 in the code is 2.9%
+            continue
         if not same:
             problems.append(f"{where}: {said['value'].normalize():f} is not a number in {', '.join(refs)}")
         elif not any(_fits(said, r) for r in same):

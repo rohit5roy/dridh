@@ -283,7 +283,7 @@ export const RESEARCH_INPUT_SCHEMA = {
     },
     {
      "additionalProperties": false,
-     "description": "Find and save commits by file, message or a changed string.",
+     "description": "Find and save commits by file, message or a changed string; without any of them, the latest ones.",
      "properties": {
       "change": {
        "type": "string"
@@ -2155,7 +2155,7 @@ export const RESEARCH_REFERENCE: Record<string, string> = {
  "research.cell": "research.cell {option, criterion | value, unit, finding, calculation, why}: One cell of the comparison: a value with the finding that proves it, or why there is none.",
  "research.code": "research.code {path | lines, repository}: Save lines of code you will quote.",
  "research.code.calls": "research.code.calls {symbol | direction, depth, repository}: Save a function and who calls it, or what it calls.",
- "research.code.history": "research.code.history { | path, text, change, limit, repository}: Find and save commits by file, message or a changed string.",
+ "research.code.history": "research.code.history { | path, text, change, limit, repository}: Find and save commits by file, message or a changed string; without any of them, the latest ones.",
  "research.decide": "research.decide {name, stage, why, finding | misses}: An option is out, in, or on the short list, with the reason and the finding that proves it.",
  "research.disagree": "research.disagree {description, sides}: Sources disagree: record both sides with their words, then a CONTESTED finding, and look for what settles it.",
  "research.done": "research.done {answer | missing, waits_for}: Your question is answered, or there is nowhere new to look: say the answer so far and what is missing. This ends your try.",
