@@ -115,6 +115,25 @@ _ABOUT_WORK = re.compile(r"\b(?:stale )?reviewer(?:'s)? (?:note|concern|point|co
                          r"|\b(?:my|the) (?:\w+[ -]){0,3}assigned (?:[\w-]+ )?options?\b|\b(?:current )?dossier (?:state|now|already)\b|\bin this (?:pass|try)\b", re.IGNORECASE)
 
 
+_INSIDE = re.compile(r"\bQ\d+[- ](?:F\d+|dossier|findings?|must-haves?|list|review|claims?|cells?|scores?|evidence|section|results?|pass(?:ed|ers)?)\b"
+                     r"|\b(?:the|this|these|our|recorded) (?:research )?(?:dossier|records)\b|\brecorded (?:scores?|cells?|evidence|findings?)\b|\b(?:comparison|research) cells?\b"
+                     r"|\breviewer(?:'s)? (?:note|concern|point|comment|request|flag)\w*\b|\b(?:is|are) not missing\b|\bnow uses? the same\b|\bto claim\b.{0,20}\bmatch(?:es)?\b", re.IGNORECASE)
+
+
+def from_inside(text: str) -> str:
+    """Words that only those who worked on the research understand ("the Q2 dossier", "a reviewer note"); empty when there are none."""
+    found = _INSIDE.search(re.sub(r"\[[^\]]*\]|`[^`]*`|\"[^\"]*\"|“[^”]*”", " ", str(text)))
+    return found.group(0) if found else ""
+
+
+def plain_reason(text: str) -> str:
+    """A reason an Investigator wrote for the records, as a reader sees it: without the numbers of findings, addresses and checks."""
+    out = re.sub(r"\((?:[^()]*\b(?:Q\d+-F\d+|CAL-\d+|EV-\d+|https?://)[^()]*|misses M\d+)\)", "", str(text))
+    out = re.sub(r"\b(?:per|see|from|at) https?://\S+|https?://\S+|\bQ\d+-F\d+\b", "", out)
+    out = re.sub(r"\b(?:all )?Q\d+ must-haves", "all must-haves", out)
+    return re.sub(r"\s+([,.;:)])", r"\1", flat(out)).replace("()", "").strip()
+
+
 def about_the_work(text: str) -> str:
     """Where an answer tells what the agent did, or what the Reviewer said, instead of answering; empty when it does not."""
     found = _ABOUT_WORK.search(re.sub(r"`[^`]*`|\"[^\"]*\"|“[^”]*”", " ", str(text)))

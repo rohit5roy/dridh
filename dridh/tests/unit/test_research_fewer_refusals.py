@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 
 from dridh.common.errors import DridhError
-from dridh.research import benchmark, calculator, findings, report
+from dridh.research import benchmark, calculator, findings, question, report
 
 DOSSIER = {"findings": [{"finding_id": "Q1-F1", "claim": "fee multiplies by 0.029 and rounds to 0.01", "numbers": [{"value": "0.029", "unit": "rate"}], "evidence": []},
                         {"finding_id": "Q1-F2", "claim": "docs/fees.md says that it charges 2.9 percent", "numbers": [], "evidence": []},
@@ -67,3 +67,21 @@ def test_prices_without_a_gap_between_them_are_no_fault():
     findings._stated("The fee is 2.9 percent", quote, [])
     with pytest.raises(DridhError, match="not in its quotes"):
         findings._stated("Germany costs 0.99 USD", quote, [])
+
+
+@pytest.mark.parametrize("text", ["The Q1 dossier lists forty options.", "All have Q3 findings.", "A reviewer note flags one name.", "Dated evidence is not missing: it is there.",
+                                  "It has no findings in these records.", "They tie at the top of the recorded scores."])
+def test_words_only_an_insider_understands_are_seen(text):
+    assert question.from_inside(text)
+
+
+@pytest.mark.parametrize("text", ["Revenue grew in Q3 2026.", "Q3 was the best quarter.", "It keeps records of each job [Q2-F1].", "The option \u201cRecords\u201d fits.", "Nothing is missing.",
+                                  "It scores 90 of 100.", "Evidence for this is weak."])
+def test_ordinary_words_pass(text):
+    assert question.from_inside(text) == ""
+
+
+def test_a_reason_is_shown_without_its_inner_numbers():
+    given = "Meets all Q2 must-haves: retries (Q2-F1, https://a.example/x), MIT licence per https://a.example/licence (Q2-F3), and v3.1 (2026-12-10). (misses M1)"
+    assert question.plain_reason(given) == "Meets all must-haves: retries, MIT licence, and v3.1 (2026-12-10)."
+

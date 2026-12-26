@@ -44,6 +44,7 @@ theirs cannot be answered without it.
 **The report** (`research.report.review`)
 1. `research.report.read` before anything else. You are a newcomer who has seen nothing else. Write in your own words what was asked, why, what was found and what to do. What the report does not say is "not clear".
 2. Only then `research.dossier`: does the report answer the person's own question? Does it say more than the dossier, or hide what speaks against it or was not found? Do chapters contradict each other
+   The writer can change only the text. The table of all options, the one with the criteria, the scores, the weights and the charts are drawn by Dridh from what was found: do not ask the writer to change those. When one is wrong, say which finding or decision is wrong.
    unnoticed? Are the words plain?
 
 ## When you review feature work

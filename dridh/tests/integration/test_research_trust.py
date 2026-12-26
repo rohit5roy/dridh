@@ -557,6 +557,31 @@ def test_a_field_no_report_has_is_named_once_and_never_stands_in_the_way(info):
     assert seen == [1] and written(info)["revision"] == 1
 
 
+def test_an_option_is_judged_in_one_place_only(info):
+    """Two tables judged the same options and said different things; the writer could change only one of them."""
+    seen = []
+
+    def writes(call, task):
+        def with_all(operation, payload=None):
+            if operation == "report.write":
+                with store(info) as kept:
+                    listed = comparison.candidates(kept.read(), "RS-001")
+                short, others = [c["name"] for c in listed if c["stage"] == "short"], [c["name"] for c in listed if c["stage"] != "short"]
+                assert short and others
+                every = [{"id": n, "verdict": "unknown", "facts": ""} for n in (*short, *others)]
+                with pytest.raises(Refused, match="options: only what was looked at closely") as refused:
+                    call(operation, {"synthesis": {**payload["synthesis"], "options": every}})
+                assert all(n in str(refused.value) for n in others)
+                seen.append(True)
+                return call(operation, {"synthesis": {"options": every[:len(short)]}})
+            return call(operation, payload)
+
+        AGENTS["write"](with_all, task)
+
+    begin(info, agents={"write": writes}).run()
+    assert seen and written(info)["revision"] == 1
+
+
 def test_a_field_sent_as_null_is_removed(info):
     begin(info)
     task = {"session_id": "RS-001", "id": 99}

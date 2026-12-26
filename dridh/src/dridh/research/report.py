@@ -273,7 +273,7 @@ def context(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
             "actions": [{"text": "what to do", "who": "optional", "when": "optional"}],
             "key_numbers": [{"label": "...", "value": "...", "unit": "...", "ref": "Q1-F1 | CAL-001 | EST-001", "metric": "optional"}],
             "parts": {**{pid: {"paragraphs": ["... [Q1-F1]"]} for pid, _, _, who in parts_of(kinds) if who == "agent"}, "<a part with nothing to show>": {"state": "not_applicable | not_available", "why": "..."}},
-            "options": [{"id": "option's name", "verdict": "fits|fits_with_conditions|does_not_fit|unknown", "facts": "... [Q2-F2]"}],
+            "options": [{"id": "name of an option on the short list", "verdict": "fits|fits_with_conditions|does_not_fit|unknown", "facts": "... [Q2-F2]"}],
             "risks": [{"text": "... [Q3-F1]", "likelihood": "low|medium|high", "reduce": "..."}],
             **({"together": {"text": "... [Q1-F1]", "disagree": "optional"}} if len(kinds) > 1 else {}),
             "open_points": [{"question": "Q2", "text": "what is missing", "why": "...", "who": "who could tell"}], "words": [{"word": "...", "means": "..."}],
@@ -672,6 +672,8 @@ def check(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[st
     for where, kind, text in fields:
         if note := questions.own_notes(text):
             problems.append(f"{where}: \"{note}\" reads like a note to yourself. The person reads every word: write the finished text")
+        if inside := questions.from_inside(text):
+            problems.append(f"{where}: \"{inside}\" means nothing to someone who sees only this report. Say the thing itself, in plain words")
         if kind in (LABEL, FREE):
             if REF_TOKEN.search(text):
                 problems.append(f"{where}: a label cites nothing; put references in the sentences")
@@ -718,6 +720,9 @@ def check(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[st
                             f"\"{qid}\", what is missing, why, and who could know")
     if len(kinds) > 1 and not str((synthesis.get("together") or {}).get("text", "")).strip():
         problems.append("together.text: what the chapters say as a whole (and, in disagree, where they do not agree)")
+    stages = {str(c["name"]).casefold(): c["stage"] for c in (dossier.get("comparison") or {}).get("candidates") or []}
+    if "short" in stages.values() and (others := [str(o.get("id")) for o in synthesis.get("options") or [] if isinstance(o, dict) and stages.get(str(o.get("id")).casefold(), "short") != "short"]):
+        problems.append(f"options: only what was looked at closely. Dridh lists the others with their reasons in \"From every option to the short list\"; leave these out: {', '.join(others)}")
     for index, option in enumerate(synthesis.get("options") or []):
         if isinstance(option, dict) and option.get("verdict") not in VERDICTS:
             problems.append(f"options[{index}].verdict: one of {', '.join(VERDICTS)}")
@@ -908,7 +913,7 @@ def _compared(part: str, compared: dict[str, Any]) -> list[str]:
         out = [c for c in listed if c["stage"] == "out"]
         inside = [c for c in listed if c["stage"] in ("in", "new")]
         lines = [f"We found {len(listed)} options, ruled out {len(out)}, and looked closely at {len(short)}.", "", "| Option | Result | Why |", "|---|---|---|"]
-        lines += [f"| {_cell(c['name'])} | {word} | {_cell(c['why'])}{mark(c)} |" for group, word in ((short, "Looked at closely"), (inside, "Possible, but fits less well"), (out, "Ruled out"))
+        lines += [f"| {_cell(c['name'])} | {word} | {_cell(questions.plain_reason(c['why']))}{mark(c)} |" for group, word in ((short, "Looked at closely"), (inside, "Possible, but fits less well"), (out, "Ruled out"))
                   for c in group]
         return lines
     if part == "compare" and criteria:
@@ -1214,7 +1219,7 @@ def _draft(workspace: WorkspaceInfo, task: dict[str, Any]) -> Path:
 def whole(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     """What the Report Writer sent, put into what Dridh has already: its last refused text, or the report it changes. So it sends only what it
     changes. A field written beside ``synthesis`` instead of in it is taken as meant."""
-    from dridh.research import sessions
+    from dridh.research import comparison, sessions
 
     if not isinstance(payload.get("synthesis", {}), dict):
         return payload
@@ -1226,6 +1231,9 @@ def whole(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[s
         kept = json.loads(before["synthesis_json"]) if before else {}
     formats = {pid for pid, *_ in parts_of(sessions.kinds(connection, task["session_id"]))}
     kept = _only_known(kept)
+    stages = {str(c["name"]).casefold(): c["stage"] for c in comparison.candidates(connection, task["session_id"])}
+    if "short" in stages.values() and isinstance(kept.get("options"), list):
+        kept["options"] = [o for o in kept["options"] if isinstance(o, dict) and stages.get(str(o.get("id")).casefold(), "short") == "short"]
     if isinstance(kept.get("parts"), dict):
         kept["parts"] = {pid: part for pid, part in kept["parts"].items() if pid in formats}
     out = {**kept, **{k: v for k, v in sent.items() if v is not None}}
