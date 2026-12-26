@@ -5,7 +5,7 @@
  */
 
 export interface TaskToStart { task: number; session_id: string; agent: string; model: string; title: string; prompt: string; chat?: string | null }
-export interface Next { start: TaskToStart[]; interrupt: string[]; running?: { chat: string; starts: number }[]; working: number; waiting: number; progress?: { chat: string; line: string }[] }
+export interface Next { start: TaskToStart[]; interrupt: string[]; running?: { chat: string; starts: number; agent?: string }[]; working: number; waiting: number; progress?: { chat: string; line: string }[] }
 export interface Totals { tokens: number; cost_usd: number; cache_read_tokens: number }
 
 export interface RunnerHost {
@@ -27,6 +27,9 @@ export interface RunnerHost {
 
 /** A conversation from which nothing came for this long hangs: it is ended and begins again. Each new start is given that much more, for slow models. */
 export const SILENCE_MS = 5 * 60_000
+
+/** An ended conversation says so within this time; one that does not (OpenCode could not even save that) is taken as ended. */
+export const END_MS = 30_000
 
 /** The agents Dridh starts for research. */
 export const RESEARCH_AGENTS: ReadonlySet<string> = new Set(["dridh/researcher", "dridh/investigator", "dridh/reviewer", "dridh/reporter"])
@@ -56,6 +59,7 @@ export class ResearchRunner {
   private readonly mine = new Map<string, string>()  // conversation -> agent
   private readonly lastHeard = new Map<string, number>()  // conversation -> when something came from it
   private readonly hung = new Map<string, string>()  // conversation ended for its silence -> why
+  private readonly endedAt = new Map<string, number>()  // the same conversation -> when it was ended
   private readonly noted = new Map<string, string>()  // the person's chat -> the last line written there
   private readonly refused = new Map<string, string>()  // conversation -> what its provider said
   private busy: Promise<void> = Promise.resolve()
@@ -105,16 +109,23 @@ export class ResearchRunner {
   }
 
   /** End what hangs. Its end is reported like any other failed turn, so Dridh begins the same try again; it does not count. */
-  private async endHung(running: { chat: string; starts: number }[]): Promise<void> {
+  private async endHung(running: { chat: string; starts: number; agent?: string }[]): Promise<void> {
     const going = new Set(running.map((item) => item.chat))
     for (const chat of this.lastHeard.keys()) if (!going.has(chat)) { this.lastHeard.delete(chat); this.refused.delete(chat) }
-    for (const { chat, starts } of running) {
+    for (const chat of this.endedAt.keys()) if (!going.has(chat)) { this.endedAt.delete(chat); this.hung.delete(chat) }
+    for (const { chat, starts, agent } of running) {
+      const since = this.endedAt.get(chat)
+      if (since !== undefined) {
+        if (this.now() - since >= END_MS) { this.endedAt.delete(chat); void this.ended(chat, "interrupted", "", agent) }  // not awaited: it asks for the next look itself
+        continue
+      }
       const heard = this.lastHeard.get(chat)
       if (heard === undefined) { this.lastHeard.set(chat, this.now()); continue }
       if (this.now() - heard < SILENCE_MS * Math.max(1, starts)) continue
       this.lastHeard.delete(chat)
       const said = this.refused.get(chat)
       this.hung.set(chat, said ? `The provider refused again and again: ${said}` : "The model stopped answering")
+      this.endedAt.set(chat, this.now())
       await this.host.interrupt(chat).catch(() => undefined)
     }
   }
@@ -145,6 +156,7 @@ export class ResearchRunner {
     const totals = totalsOf(await this.host.info(sessionID).catch(() => undefined))
     const why = this.hung.get(sessionID) ?? detail
     this.hung.delete(sessionID)
+    this.endedAt.delete(sessionID)
     const reply = await this.host.ended(who, sessionID, outcome, why, totals).catch(() => undefined)
     if (reply?.go_on) { await this.host.prompt(sessionID, reply.go_on).catch(() => undefined); return }
     this.mine.delete(sessionID)

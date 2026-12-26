@@ -307,9 +307,9 @@ def capture(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, opencod
                        (evidence_id, revision, kind, allowed["session_id"], canonical_json(source), digest,
                         len(text.encode("utf-8")), actor, utc_now()))
     if source.get("url"):
-        from dridh.research import relationships, web_evidence
+        from dridh.research import relationships, trust, web_evidence
 
-        relationships.record(connection, evidence_id, revision, allowed["session_id"], web_evidence.facts_for(source, text))
+        relationships.record(connection, evidence_id, revision, allowed["session_id"], web_evidence.facts_for(source, text, trust.links_of(text, str(source.get("final_url") or source.get("url") or ""))))
     append_ledger(connection, "RESEARCH_EVIDENCE_CAPTURED", actor, {"evidence_id": evidence_id, "revision": revision,
                                                                      "session_id": allowed["session_id"], "content_sha256": digest,
                                                                      "source": {"kind": kind, "server": allowed["server"], "tool": allowed["tool"]}})

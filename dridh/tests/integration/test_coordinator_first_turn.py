@@ -95,4 +95,4 @@ def test_the_prompt_carries_the_gate_and_the_honest_wording() -> None:
     flat = re.sub(r"\s+", " ", text)
     assert "A condition the person sets is a gate" in flat and "`jev.check`" in flat
     assert "do not call `research.start`" in flat and "or the person waives the condition" in flat
-    assert "Never reword it, never add to it" in flat and "never fill it in, never guess" in flat
+    assert "leave it out. Dridh takes their latest message itself" in flat and "never fill it in, never guess" in flat

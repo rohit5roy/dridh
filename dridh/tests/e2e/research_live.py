@@ -134,6 +134,7 @@ def main() -> int:
         wait_until(lambda: _up(server), 60)
         if args.resume:  # as a person who opens the app and their chat again: nothing is typed
             _, listed = server.call("GET", "/api/session?limit=100")
+            server.call("GET", "/api/agent")  # opens the project, as the app does: OpenCode loads its plugins only then
             chat = next(str(one["id"]) for one in (listed.get("data") or listed) if one.get("title") == "Live")
         else:
             _, made = server.call("POST", "/api/session", {"title": "Live", "agent": "dridh/coordinator", "model": {"providerID": STRONG.split("/")[0], "id": STRONG.split("/", 1)[1]},

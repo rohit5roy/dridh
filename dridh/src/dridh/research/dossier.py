@@ -154,8 +154,12 @@ def _words(finding: dict[str, Any], records: dict[tuple[str, int], dict[str, Any
 
 def answer_so_far(connection: sqlite3.Connection, session_id: str, question_id: str) -> str:
     done = flow.tasks(connection, session_id, role="investigate", question=question_id, state="DONE")
-    last = next((t["attempt"] for t in reversed(done) if t["result"]), 0)
-    return " ".join(t["result"] for t in done if t["attempt"] == last and t["result"])  # several may have shared the last try
+    said = [t for t in done if t["result"]]
+    last = max((t["attempt"] for t in said), default=0)
+    first = last
+    while first > 1 and all(flow.share_of(t) for t in said if t["attempt"] == first):  # each spoke only of its own options: what was said before stands beside it
+        first -= 1
+    return " ".join(t["result"] for t in said if first <= t["attempt"] <= last)
 
 
 def questions_table(standing: dict[str, dict[str, Any]]) -> str:

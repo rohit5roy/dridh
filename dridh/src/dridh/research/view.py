@@ -63,7 +63,9 @@ def summary(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
         stuck = flow.provider_busy(connection, session_id, 120, "stuck")
         busy = flow.provider_busy(connection, session_id)
         again = next((t for t in flow.tasks(connection, session_id) if t["state"] in ("READY", "RUNNING") and t["result"] == flow.NO_RESULT and t["starts"] >= 3), None)
-        if stuck:
+        if full := flow.no_room(workspace):
+            text = full
+        elif stuck:
             text = f"a fault in Dridh stops it ({stuck[:110]}). Please report this line on Dridh's GitHub page"
         elif again:
             text = f"{WORK[again['role']].format(q=again['question'] or 'the whole of it')} ended {again['starts']} times without a result; it is tried again, a little later each time"

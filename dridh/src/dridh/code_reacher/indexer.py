@@ -493,5 +493,5 @@ def require_index(connection: Any, workspace_id: str, repository: str = ".") -> 
                          recovery=f"Run `dridh index --repository {repository}`.")
     if run is None:
         raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "No successful Code Reacher index exists for this workspace.",
-                         recovery="The Dridh Coordinator builds the index with code_reacher.index; from a terminal, run `dridh index`.")
+                         recovery="Read the files themselves for now. The Dridh Coordinator builds the index with code_reacher.index; from a terminal, run `dridh index`.")
     return run

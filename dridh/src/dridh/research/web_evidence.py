@@ -33,6 +33,7 @@ class Page:
     text: str
     source: dict[str, Any]
     site: list[dict[str, Any]] = field(default_factory=list)  # what outside services say about its site
+    links: list[str] = field(default_factory=list)  # the sites it links to
 
 
 def read_page(config: Any, url: str, *, look_up: bool, fetcher: Any = fetch) -> Page:
@@ -48,7 +49,9 @@ def read_page(config: Any, url: str, *, look_up: bool, fetcher: Any = fetch) -> 
               "publisher": meta.get("site"), "author": meta.get("author"), "title": meta.get("title"), "published": meta.get("published"), "retrieved_at": utc_now(),
               "content_type": fetched.content_type, "extractor": meta.get("extractor"), "via_proxy": fetched.via_proxy,
               **({"sponsored": " ".join(earns.group(0).split())} if earns else {})}
-    return Page(f"WEB:{fetched.final_url}", text, source, trust.look_up(fetched.final_url, proxy=proxy) if look_up else [])
+    return Page(f"WEB:{fetched.final_url}", text, source, trust.look_up(fetched.final_url, proxy=proxy) if look_up else [],
+                trust.links_of(fetched.body.decode("utf-8", "replace"), fetched.final_url))
+
 
 
 def read_repository(repo: str, token_env: str | None = None, transport: Any = None) -> Page:
@@ -72,14 +75,14 @@ def read_repository(repo: str, token_env: str | None = None, transport: Any = No
     source = {"url": f"https://github.com/{name}", "final_url": f"https://github.com/{name}", "redirects": [], "registered_domain": "github.com", "publisher": "GitHub",
               "title": f"{data.get('full_name')} on GitHub", "published": str(data.get("pushed_at") or "")[:10] or None, "retrieved_at": utc_now(),
               "content_type": "application/json", "extractor": "github", "via_proxy": False, "authenticated": bool(token)}
-    return Page(f"GITHUB:{name.lower()}", text, source)
+    return Page(f"GITHUB:{name.lower()}", text, source, links=trust.links_of(str(data.get("homepage") or ""), source["final_url"]))
 
 
-def facts_for(source: dict[str, Any], text: str) -> dict[str, Any]:
+def facts_for(source: dict[str, Any], text: str, links: list[str] | None = None) -> dict[str, Any]:
     """What later comparisons with other sources need: its site, and how it begins (to notice a copy)."""
     url = str(source.get("final_url") or source.get("url") or "")
     return {"repository": "", "path": url, "file_sha256": "", "blame_commits": [], "generated": False, "vendored": False, "origin": None, "defines": [], "mentions": [],
-            "file_defines": [], "file_mentions": [], "is_test": False, "is_doc": False, "kind": "web", "site": trust.site_of(url), "start": text[:3000]}
+            "file_defines": [], "file_mentions": [], "is_test": False, "is_doc": False, "kind": "web", "site": trust.site_of(url), "start": text[:3000], "links": links or []}
 
 
 def save(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id: str, page: Page, actor: str, found_in: str | None = None) -> dict[str, Any]:
@@ -106,7 +109,7 @@ def save(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id
     connection.execute("INSERT INTO research_evidence_revision (evidence_id, revision, type, session_id, source_json, content_sha256, byte_size, uncommitted, captured_by, "
                        "captured_at) VALUES (?, ?, 'WEB', ?, ?, ?, ?, 0, ?, ?)",
                        (evidence_id, revision, session_id, canonical_json(source), digest, len(page.text.encode()), actor, utc_now()))
-    relationships.record(connection, evidence_id, revision, session_id, facts_for(source, page.text))
+    relationships.record(connection, evidence_id, revision, session_id, facts_for(source, page.text, page.links))
     append_ledger(connection, "RESEARCH_EVIDENCE_CAPTURED", actor, {"evidence_id": evidence_id, "revision": revision, "session_id": session_id,
                                                                      "content_sha256": digest, "source": source})
     return evidence.get(connection, workspace, evidence_id, revision, verify=False)

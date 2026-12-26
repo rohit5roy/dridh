@@ -51,11 +51,19 @@ def site_of(url: str) -> str:
     first = next((part for part in parsed.path.split("/") if part), "")
     if domain in ("github.com", "gitlab.com", "bitbucket.org") and first:
         return f"{domain}/{first.lower()}"
+    if host == "raw.githubusercontent.com" and first:
+        return f"github.com/{first.lower()}"
     if host == "api.github.com" and parsed.path.startswith("/repos/"):
         return f"github.com/{parsed.path.split('/')[2].lower()}"
     if host != domain and domain in HOSTS_OTHERS:
         return host
     return host if host.endswith((".github.io", ".gitlab.io", ".readthedocs.io", ".netlify.app", ".vercel.app", ".pages.dev")) else domain
+
+
+def links_of(raw: str, url: str) -> list[str]:
+    """The other sites a page links to, as far as a script can read them from its text."""
+    own = site_of(url)
+    return list(dict.fromkeys(s for link in re.findall(r"https?://[^\s\"'`<>()\[\]\\]+", raw) if (s := site_of(link)) and s != own))[:300]
 
 
 def facts(connection: sqlite3.Connection, site: str) -> dict[str, dict[str, Any]]:
@@ -183,9 +191,85 @@ def _registered(data: Any) -> str | None:
 # -------------------------------------------------------------------------------------------------------- the judgement
 
 
-def judge(connection: sqlite3.Connection, source: dict[str, Any], about: str) -> dict[str, Any]:
+def repository_of(url: str) -> str:
+    """owner/name of the code repository this page belongs to; empty for any other page."""
+    parsed = urllib.parse.urlparse(url)
+    host, parts = (parsed.hostname or "").lower().removeprefix("www."), [p for p in parsed.path.lower().split("/") if p]
+    if host == "api.github.com":
+        parts = parts[1:]
+    elif host not in ("github.com", "gitlab.com", "bitbucket.org", "raw.githubusercontent.com"):
+        return ""
+    return "/".join(parts[:2]).removesuffix(".git") if len(parts) > 1 else ""
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in re.split(r"[^a-z0-9]+", text.casefold()) if w]
+
+
+def _named(name: str, text: str) -> int:
+    """Where a text names a product, or -1. "RQ (Redis Queue)" is also called by either of its two names."""
+    said, found = _words(text), []
+    for called in [name.split("(")[0], *re.findall(r"\(([^)]+)\)", name)]:
+        if (words := _words(called)) and all(w in said for w in words):
+            found.append(min(said.index(w) for w in words))
+    return min(found, default=-1)
+
+
+def _carries(url: str, name: str) -> bool:
+    """Whether an address has the product's name in its host, or first in its path."""
+    parsed = urllib.parse.urlparse(url)
+    place = f"{parsed.hostname or ''} {next((p for p in parsed.path.split('/') if p), '')}"
+    words = _words(name.split("(")[0])
+    return bool(words) and all(w in _words(place) or (len(w) >= 4 and w in "".join(_words(place))) for w in words)
+
+
+def own_place(connection: sqlite3.Connection, session_id: str, url: str, claim: str | None = None) -> str:
+    """Why this page is the own one of the product the claim is about, or empty. A product is right about itself only: the claim has to name
+    it, before any other option. A site is not believed to be the product's because of its name alone: it is the page the option was
+    recorded with and no new site, or the product's own page links to it."""
+    options = [(r[0], r[1]) for r in connection.execute("SELECT name, url FROM research_candidate WHERE session_id=?", (session_id,)) if r[1]]
+    if claim is not None:
+        at = sorted((place, name, link) for name, link in options if (place := _named(name, claim)) >= 0)
+        options = [(name, link) for place, name, link in at if place == at[0][0]]
+    site, repository = site_of(url), repository_of(url)
+    parsed = urllib.parse.urlparse(url)
+    for name, link in options:
+        if repository and repository == repository_of(link):
+            return f"{name}'s own code repository"
+        if repository:
+            continue
+        if registered_domain(parsed.hostname or "") in ("pypi.org", "npmjs.com"):
+            if _words(" ".join(parsed.path.split("/")[2:3])) == _words(name.split("(")[0]):
+                return f"{name}'s own page in the package registry"
+            continue
+        known = facts(connection, site)
+        if site == site_of(link) and site not in ANYONE_WRITES and any(w in "".join(_words(site)) for w in _words(name) if len(w) > 2):
+            age = known.get("age", {}).get("value", "not known")
+            if known.get("rank", {}).get("value", "").isdigit() or (age[:4].isdigit() and _older_than(age, NEW_DAYS)) or _linked(connection, session_id, site, None):
+                return f"{name}'s own site"
+        elif _carries(url, name) and _linked(connection, session_id, site, link):
+            return f"{name}'s own documentation, named on its own page"
+    if repository and claim is not None and not options and _named(repository.split("/")[1], claim) >= 0:
+        return f"the code repository of {repository}"
+    return ""
+
+
+def _linked(connection: sqlite3.Connection, session_id: str, site: str, by: str | None) -> bool:
+    """Whether a saved page links to this site: the product's own page (``by``), or any page of another site."""
+    for (kept,) in connection.execute("SELECT f.facts_json FROM research_evidence_fact f JOIN research_evidence_revision r ON r.evidence_id=f.evidence_id AND r.revision=f.revision "
+                                      "WHERE r.session_id=? AND instr(f.facts_json, ?)>0", (session_id, site)):
+        page = json.loads(kept)
+        where = str(page.get("path") or "")
+        if site not in (page["links"] if "links" in page else links_of(str(page.get("start") or ""), where)) or site_of(where) == site:
+            continue
+        if by is None or (repository_of(where) == repository_of(by) if repository_of(by) else site_of(where) == site_of(by)):
+            return True
+    return False
+
+
+def judge(connection: sqlite3.Connection, source: dict[str, Any], about: str, own: str = "") -> dict[str, Any]:
     """How far a saved source can be trusted for a claim about this: ``level``, ``why`` in one line, whether it is ``first_hand``, and the
-    ``site`` it counts as."""
+    ``site`` it counts as. ``own``: why it is the own page of the product the claim is about (``own_place``)."""
     kind = source["type"]
     if kind == "CODE":
         if about in ("code", "other") or about == "quality":
@@ -200,6 +284,10 @@ def judge(connection: sqlite3.Connection, source: dict[str, Any], about: str) ->
     domain = registered_domain(urllib.parse.urlparse(f"//{site}").hostname or "")
     is_official = "official" in known
     notes = []
+    if own and about == "product":
+        return _said(HIGH, own, True, site)
+    if own and about in ("quality", "opinion"):
+        return _said(LOW, f"{own}: its own advertising", False, site)
     if known.get("sponsored") or body.get("sponsored"):
         return _said(LOW, "it earns from the answer (sponsored or affiliate)", False, site)
     if kept["wrong"] > kept["confirmed"] and not (is_official and about == "product"):
@@ -222,7 +310,7 @@ def judge(connection: sqlite3.Connection, source: dict[str, Any], about: str) ->
     if registered[:4].isdigit() and not _older_than(registered, NEW_DAYS):
         return _said(LOW, f"a very new site (since {registered})", False, site)
     who = owner(connection, site)
-    notes.append(f"by {who}" if who and who != site else "owner not established")
+    notes.append(f"by {who}" if who else "owner not established")
     place = known.get("rank", {}).get("value", "")
     if place.isdigit():
         notes.append(f"number {int(place):,} of the best known sites")

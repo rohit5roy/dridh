@@ -304,6 +304,19 @@ def _type_ok(value: Any, expected: str | list[str]) -> bool:
     return any(checks[name](value) for name in names)
 
 
+def without_blanks(payload: Any, schema: dict[str, Any]) -> Any:
+    """Models fill lists they do not need with an item that says nothing. In an optional list that is no mistake: it is left out."""
+    if not isinstance(payload, dict):
+        return payload
+    out = {}
+    for name, value in payload.items():
+        wanted = schema.get("properties", {}).get(name, {})
+        if name not in schema.get("required", []) and isinstance(value, list) and wanted.get("items", {}).get("type") == "object":
+            value = [item for item in value if not isinstance(item, dict) or any(v not in ("", None, [], {}) and str(v).strip() for v in item.values())]
+        out[name] = value
+    return out
+
+
 def problems(value: Any, schema: dict[str, Any], path: str = "payload") -> list[str]:
     """Every way ``value`` differs from ``schema`` (the subset of JSON Schema used above), each naming its path."""
     import re

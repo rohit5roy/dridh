@@ -57,6 +57,7 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
     operation, payload = request.operation, dict(request.payload or {})
     messages = [str(m) for m in payload.pop("person_messages", None) or [] if str(m).strip()]
     try:
+        payload = operations.without_blanks(payload, operations.OPERATIONS[operation]["schema"])
         operations.check(operation, payload)
     except DridhError as refused:
         with contextlib.suppress(Exception), StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
@@ -250,6 +251,10 @@ def _done(connection: sqlite3.Connection, workspace: WorkspaceInfo, payload: dic
         return {**ready.wait_for(connection, task, service, known["detail"]), "next": "The question waits and is taken up again. End your turn."}
     if note := questions.own_notes(payload["answer"]):
         raise _error("The answer goes into the dossier as it is; this reads like a note to yourself.", note)
+    if (words := questions.about_the_work(payload["answer"])) and not sessions.happened(connection, task["session_id"], "not_an_answer", task["id"]):
+        sessions._event(connection, task["session_id"], "not_an_answer", "dridh", detail={"task": task["id"]})  # said once: these are only words to look at again
+        return {"done": False, "next": f"The person reads this answer under the question, and \"{words}\" tells about the work. Answer the question itself, all of it as it is known "
+                                       "now, and call research.done again."}
     if payload.get("missing"):
         sessions.note(connection, task["session_id"], "lead", f"Still missing: {payload['missing']}", actor, question=task["question"])
     missing = coverage.checks(connection, workspace, task["session_id"], task["question"])["missing"] if task["role"] == "investigate" and task["question"] else []
@@ -391,7 +396,8 @@ def _open(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: d
         known = saved["evidence_id"]
     with store.transaction() as connection:
         saved = evidence.get(connection, workspace, known, with_text=True)
-        judged = {about: trust.judge(connection, saved, about) for about in ("product", "quality")}
+        own = trust.own_place(connection, session_id, str(saved["source"].get("final_url") or saved["source"].get("url") or ""))
+        judged = {about: trust.judge(connection, saved, about, own) for about in ("product", "quality")}
         answer = _read(connection, workspace, known, payload.get("find"), 1)
     return {**answer, "published": saved["source"].get("published") or "not stated", "author": saved["source"].get("author") or "not stated",
             "trust": {"for what a product does or costs": f"{judged['product']['level']}: {judged['product']['why']}", "for how good something is": f"{judged['quality']['level']}: {judged['quality']['why']}"},

@@ -44,7 +44,9 @@ def weigh(connection: sqlite3.Connection, workspace: Any, finding: dict[str, Any
     sources = []
     for item in finding["evidence"]:
         saved = store.get(connection, workspace, item["evidence_id"], item["revision"], verify=False)
-        sources.append({**trust.judge(connection, saved, finding["about"]), "key": (item["evidence_id"], item["revision"]),
+        address = str(saved["source"].get("final_url") or saved["source"].get("url") or "")
+        own = trust.own_place(connection, finding["session_id"], address, finding["claim"]) if address and saved["type"] != "CODE" else ""
+        sources.append({**trust.judge(connection, saved, finding["about"], own), "key": (item["evidence_id"], item["revision"]),
                         "published": str(saved["source"].get("published") or "")[:10]})
     result: dict[str, Any] = {"sources": sources, "proof": "weak", "missing": "", "old": ""}
     judged = verdicts(connection, finding["session_id"], finding["finding_id"])

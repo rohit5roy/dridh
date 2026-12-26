@@ -10,9 +10,12 @@ research always ends. What is not the agent's fault (the model provider, the bro
 
 from __future__ import annotations
 
+import contextlib
 import json
+import shutil
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
@@ -23,6 +26,7 @@ from dridh.state.store import append_ledger, utc_now
 TRIES = 3
 NO_RESULT = "ended without a result"
 BUSY_SECONDS = 180  # after a provider said that there are too many requests, fewer agents work at the same time for this long
+ROOM = 300_000_000  # bytes that must be free on the disk before another agent starts
 SILENT_SECONDS = 90  # a running task nobody has spoken for this long lost its OpenCode: it is started again
 AGENTS = {"plan": "dridh/researcher", "investigate": "dridh/investigator", "review": "dridh/reviewer", "write": "dridh/reporter",
           "review-report": "dridh/reviewer", "second": "dridh/reviewer",
@@ -245,7 +249,7 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
     # Too many requests: one agent fewer for each that was refused in the last minutes, never fewer than one. One refusal does not stop the others.
     refused_now = connection.execute("SELECT COUNT(DISTINCT json_extract(detail_json, '$.task')) FROM research_session_event WHERE event='busy' AND created_at>?",
                                      ((now - timedelta(seconds=BUSY_SECONDS)).isoformat(),)).fetchone()[0]
-    limit = max(1, sessions.research_config(workspace).parallel - refused_now)
+    limit = 0 if no_room(workspace) else max(1, sessions.research_config(workspace).parallel - refused_now)
     offered = {m["id"] for m in model_choice.available(workspace.project_root)}
     connection.execute("UPDATE research_task SET seen_at=? WHERE state='RUNNING' AND owner=?", (utc_now(), owner))
     start = []
@@ -281,9 +285,18 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
     working = connection.execute("SELECT COUNT(*) FROM research_task WHERE state='RUNNING'").fetchone()[0]
     later = connection.execute("SELECT COUNT(*) FROM research_task t JOIN research_session s ON s.id=t.session_id WHERE t.state='READY' AND s.state IN "
                                "('PLANNING','RUNNING')").fetchone()[0]
-    going = [{"chat": r[0], "starts": r[1]} for r in connection.execute("SELECT opencode_session_id, starts FROM research_task WHERE state='RUNNING' AND owner=? "
+    going = [{"chat": r[0], "starts": r[1], "agent": AGENTS[r[2]]} for r in connection.execute("SELECT opencode_session_id, starts, role FROM research_task WHERE state='RUNNING' AND owner=? "
                                                                        "AND opencode_session_id IS NOT NULL", (owner,))]
     return {"start": start, "interrupt": stop, "running": going, "working": working, "waiting": later, "progress": _progress(connection, workspace, owner)}
+
+
+def no_room(workspace: Any) -> str:
+    """What to tell the person when the disk is almost full: OpenCode cannot save then, and its agents would stop without a word."""
+    for place in (Path(workspace.root), Path.home()):
+        with contextlib.suppress(OSError):
+            if shutil.disk_usage(place).free < ROOM:
+                return "waits: the disk is almost full. Make some room; it goes on by itself"
+    return ""
 
 
 def _progress(connection: sqlite3.Connection, workspace: Any, owner: str) -> list[dict[str, str]]:
@@ -292,6 +305,9 @@ def _progress(connection: sqlite3.Connection, workspace: Any, owner: str) -> lis
     out = []
     for row in connection.execute("SELECT id, chat, state FROM research_session WHERE state IN ('PLANNING','RUNNING') AND chat IS NOT NULL ORDER BY number").fetchall():
         mine = tasks(connection, row["id"], state="RUNNING")
+        if full := no_room(workspace):
+            out.append({"chat": row["chat"], "line": f"Dridh · {row['id']} · {full}"})
+            continue
         if not any(t["owner"] == owner for t in mine):
             continue
         if row["state"] == "PLANNING":
@@ -353,6 +369,9 @@ def prompt(connection: sqlite3.Connection, workspace: Any, session_id: str, item
     if told and role == "review-report":
         return (f"{text}\n\nIt was written again because of this:\n{told}\n\nSay for each whether it is solved now (a concern again if not). Raise something new only when the person would "
                 "otherwise decide wrongly or cannot read it: this is not the place for further wishes.")
+    if role == "investigate":
+        text += ("\nThe answer you give at the end is what the person reads under the question. It takes the place of the one before: say the whole answer again as it is now. What you changed, "
+                 "and what the Reviewer said, does not belong there.") if item["attempt"] > 1 else ""
     if share_of(item):
         text += (f"\n\n{told}\n\nThe other options are with others who work at the same time; leave those to them. For the must-haves: decide each of yours in or out "
                  "(the short list is chosen when all are done). For the details: fill every cell of yours.")

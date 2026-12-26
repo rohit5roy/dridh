@@ -264,6 +264,33 @@ def test_what_was_found_is_judged_before_more_is_looked_for(info):
     assert [t["title"] for t in driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]] == [f"RS-001: review of Q{n}" for n in (1, 2, 3)]
 
 
+def test_an_answer_that_tells_about_the_work_is_asked_for_again_once(info):
+    said = []
+
+    def talks(call, task):
+        if question(task) == "Q1" and not said:
+            said.append(call("done", {"answer": "The Reviewer note is resolved."}))
+            assert said[0]["done"] is False and "Reviewer note" in said[0]["next"]
+        look_in_code(call, task)
+
+    begin(info, agents={"investigate": talks}).run()
+    assert said and "Reviewer note is resolved" not in dossier(info)
+
+
+def test_nobody_starts_while_the_disk_is_full_and_the_person_is_told(info, monkeypatch):
+    from dridh.research import view
+
+    driver = begin(info)
+    real = flow.shutil.disk_usage
+    monkeypatch.setattr(flow.shutil, "disk_usage", lambda place: real(place)._replace(free=1_000_000))
+    full = driver.hook("research_next", "dridh/coordinator", owner="window-1")
+    assert full["start"] == [] and full["waiting"] and "disk is almost full" in full["progress"][0]["line"]
+    with StateStore(info.state_db, info.workspace_id) as store:
+        assert "disk is almost full" in view.summary(store.read(), info, "RS-001")["says"]
+    monkeypatch.setattr(flow.shutil, "disk_usage", real)
+    assert driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"], "it goes on by itself"
+
+
 def test_a_crash_or_a_failed_request_never_uses_up_a_try(info):
     driver = begin(info)
     given = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]

@@ -105,6 +105,16 @@ _NOTES = re.compile(r"\b(?:PLACEHOLDER|TODO|TBD|FIXME|XXX)\b|(?i:\blorem ipsum\b
                     r"\bWait,? (?:I|no|this)\b|\bI(?:'ll| will| must| need to| should) (?:not |now |clean|write|fix|add|remove|rewrite|send|correct)|\blet me (?:clean|fix|rewrite|correct)\b")
 
 
+_ABOUT_WORK = re.compile(r"\b(?:stale )?reviewer(?:'s)? (?:note|concern|point|comment|request)s?\b|\b(?:addressed|resolved|fixed) (?:the|both|all|these|those) (?:\w+ ){0,3}(?:issue|point|concern|mismatch|note|request)"
+                         r"|\b(?:my|the) (?:\w+[ -]){0,3}assigned (?:[\w-]+ )?options?\b|\b(?:current )?dossier (?:state|now|already)\b|\bin this (?:pass|try)\b", re.IGNORECASE)
+
+
+def about_the_work(text: str) -> str:
+    """Where an answer tells what the agent did, or what the Reviewer said, instead of answering; empty when it does not."""
+    found = _ABOUT_WORK.search(re.sub(r"`[^`]*`|\"[^\"]*\"|“[^”]*”", " ", str(text)))
+    return found.group(0) if found else ""
+
+
 def own_notes(text: str) -> str:
     """What reads like an agent's note to itself, outside of quoted words and code; empty when there is none."""
     found = _NOTES.search(re.sub(r"`[^`]*`|\"[^\"]*\"|“[^”]*”", " ", str(text)))

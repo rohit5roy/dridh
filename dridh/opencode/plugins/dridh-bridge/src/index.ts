@@ -1128,7 +1128,10 @@ export default Plugin.define({
 
     // Research runs by itself: Dridh's records say who works next, and this starts them (research-runner.ts). Dridh is asked when its records
     // changed, and every 20 seconds while something runs, so that it knows this OpenCode is still there.
-    const owner = `opencode-${process.pid}`  // the same after this plugin was loaded again: the conversations it started go on
+    // The same after this plugin was loaded again (the conversations it started go on), another one after OpenCode was started again. The process
+    // number alone is not enough: in a container the next OpenCode often gets the same one, and its lost conversations would look alive for ever.
+    const kept = globalThis as unknown as Record<symbol, string | undefined>
+    const owner = (kept[Symbol.for("dridh.research.owner")] ??= `opencode-${process.pid}-${Math.random().toString(36).slice(2, 10)}`)
     const providerNames = async (): Promise<Map<string, string>> => new Map((await Promise.resolve(ctx.provider?.list?.()).then((got) => ((got as { data?: unknown } | undefined)?.data ?? got) as { id?: string; name?: string }[] | undefined)
       .catch(() => undefined) ?? []).map((provider) => [String(provider.id), String(provider.name ?? provider.id)]))
     const refreshModels = async (): Promise<void> => {

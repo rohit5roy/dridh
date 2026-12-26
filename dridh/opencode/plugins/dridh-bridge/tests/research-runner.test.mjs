@@ -86,6 +86,23 @@ test("a conversation from which nothing comes any more is ended and reported, wi
   assert.ok(ended().includes("ses_b"), "started twice: ten minutes")
 })
 
+test("a conversation that cannot even say that it ended is taken as ended", async () => {
+  const minute = 60_000
+  let now = 0
+  const h = host([])
+  h.next = async () => ({ start: [], interrupt: [], running: [{ chat: "ses_a", starts: 1, agent: "dridh/reviewer" }], working: 1, waiting: 0 })
+  const runner = new ResearchRunner(h, () => now)
+  await runner.tick()
+  now = 5.5 * minute; await runner.tick()
+  now = 5.7 * minute; await runner.tick()
+  assert.equal(h.did.filter(([w]) => w === "ended").length, 0, "it has a moment to say so itself")
+  h.next = async () => ({ start: [], interrupt: [], running: h.did.some(([w]) => w === "ended") ? [] : [{ chat: "ses_a", starts: 1, agent: "dridh/reviewer" }], working: 1, waiting: 0 })
+  now = 6.1 * minute; await runner.tick()
+  await new Promise((done) => setTimeout(done, 20))
+  assert.deepEqual(h.did.filter(([w]) => w === "ended").map((e) => e.slice(1, 4)), [["ses_a", "interrupted", "The model stopped answering"]])
+  assert.equal(h.did.filter(([w]) => w === "interrupt").length, 1)
+})
+
 test("a provider that refuses for now is named to Dridh, and its conversation is given the time it asks for", async () => {
   const minute = 60_000
   let now = 0
