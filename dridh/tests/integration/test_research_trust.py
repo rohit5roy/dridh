@@ -600,3 +600,18 @@ def test_a_name_found_later_does_not_open_a_finished_list_again(info):
 
     with pytest.raises(Stop):
         begin(info, agents={"investigate": later}).run()
+
+
+def test_many_quotes_are_weighed_in_a_moment(info, monkeypatch):
+    """Every pair of sources once, and only until it is enough: all combinations of sixteen took longer than an agent waits."""
+    asked = []
+    monkeypatch.setattr(trust, "same_origin", lambda connection, a, b: (asked.append((a, b)), (None, "not known"))[1])
+    sources = [{"site": f"site{n % 20}.example", "key": (f"EV-{n:03}", 1)} for n in range(60)]
+    assert coverage._apart(None, sources) == (1, 3) and len(asked) <= 3
+    assert coverage._apart(None, sources[:1] * 9) == (1, 1), "nine quotes of one page are one source"
+    asked.clear()
+    monkeypatch.setattr(trust, "same_origin", lambda connection, a, b: (asked.append((a, b)), (True, "copied"))[1])
+    assert coverage._apart(None, sources) == (1, 1) and len(asked) == 20 * 19 / 2
+    apart = {("EV-000", "EV-002"): False}
+    monkeypatch.setattr(trust, "same_origin", lambda connection, a, b: (apart.get(tuple(sorted((a[0], b[0]))), True), ""))
+    assert coverage._apart(None, sources[:3])[0] == 2

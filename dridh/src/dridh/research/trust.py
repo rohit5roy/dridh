@@ -351,6 +351,8 @@ def same_origin(connection: sqlite3.Connection, a: tuple[str, int], b: tuple[str
     from dridh.research.relationships import facts_of
 
     left, right = facts_of(connection, *a) or {}, facts_of(connection, *b) or {}
+    if left.get("site") and left.get("site") == right.get("site"):
+        return True, f"the same site ({left['site']})"
     quoted = [[r[0] for r in connection.execute("SELECT text FROM research_excerpt WHERE evidence_id=? AND revision=?", key)] for key in (a, b)]
     if similar(left.get("start", ""), right.get("start", "")) or any(similar(x, y) for x in quoted[0] for y in quoted[1]):
         return True, "the same text in both places"
@@ -367,6 +369,7 @@ def same_origin(connection: sqlite3.Connection, a: tuple[str, int], b: tuple[str
     return False, f"different owners ({owners[0]}, {owners[1]}) and no copied text"
 
 
+@functools.lru_cache(maxsize=65536)
 def similar(a: str, b: str) -> bool:
     """Near copies. A low similarity never shows that two sources are independent."""
     left, right = " ".join(a.lower().split()), " ".join(b.lower().split())

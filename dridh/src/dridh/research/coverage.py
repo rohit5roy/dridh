@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import itertools
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -75,23 +74,29 @@ def weigh(connection: sqlite3.Connection, workspace: Any, finding: dict[str, Any
 
 
 def _apart(connection: sqlite3.Connection, sources: list[dict[str, Any]]) -> tuple[int, int]:
-    """(sources with different, established owners; separate sites with no text in common)."""
-    unlike = {(a, b): trust.same_origin(connection, sources[a]["key"], sources[b]["key"])[0] for a, b in itertools.combinations(range(len(sources)), 2)}
-    known = separate = 1 if sources else 0
-    for size in range(len(sources), 1, -1):
-        for group in itertools.combinations(range(len(sources)), size):
-            pairs = [unlike[p] for p in itertools.combinations(group, 2)]
-            if all(p is False for p in pairs):
-                known = max(known, size)
-            if all(p is not True for p in pairs):
-                separate = max(separate, size)
+    """(sources with different, established owners; separate sites with no text in common), each counted up to three: more decides nothing.
+    Quotes from one page, or from one site, are one source."""
+    one_each = list({s["site"] or s["key"]: s for s in reversed(sources)}.values())
+    if len(one_each) < 2:
+        return (len(one_each), len(one_each))
+    known = separate = 1
+    unlike: dict[tuple[int, int], bool | None] = {}
+    for b in range(1, len(one_each)):
+        for a in range(b):
+            unlike[a, b] = trust.same_origin(connection, one_each[a]["key"], one_each[b]["key"])[0]
+            known, separate = max(known, 2 if unlike[a, b] is False else 1), max(separate, 2 if unlike[a, b] is not True else 1)
+            for c in range(a):
+                trio = (unlike[a, b], unlike[c, a], unlike[c, b])
+                known, separate = max(known, 3 if all(p is False for p in trio) else 1), max(separate, 3 if all(p is not True for p in trio) else 1)
+        if known >= 2 or separate >= 3:
+            break  # enough, whatever else there is
     return known, separate
 
 
 def checks(connection: sqlite3.Connection, workspace: Any, session_id: str, question_id: str) -> dict[str, Any]:
     """``ok``: the scripts have nothing to add. ``solid``: at least something is proven. ``missing``: what the next try has to find."""
     question = plan.find(connection, session_id, question_id)
-    rows = [f for f in findings.list_findings(connection, session_id) if f["question"] == question_id]
+    rows = findings.list_findings(connection, session_id, question=question_id)
     weighed = [(row, weigh(connection, workspace, row)) for row in rows]
     proven = [row for row, w in weighed if w["proof"] != "weak"]
     missing: list[str] = []

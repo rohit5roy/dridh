@@ -33,7 +33,7 @@ def _error(message: str, *details: str, recovery: str | None = None) -> DridhErr
 
 
 def _claims(connection: sqlite3.Connection, session_id: str, question: str) -> list[dict[str, Any]]:
-    return [f for f in findings.list_findings(connection, session_id) if f["question"] == question and f["classification"] in STATED]
+    return [f for f in findings.list_findings(connection, session_id, question=question) if f["classification"] in STATED]
 
 
 def to_judge(connection: sqlite3.Connection, session_id: str, question: str) -> list[dict[str, Any]]:

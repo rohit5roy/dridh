@@ -275,12 +275,12 @@ def get_finding(connection: sqlite3.Connection, session_id: str, finding_id: str
     }
 
 
-def list_findings(connection: sqlite3.Connection, session_id: str, *, withdrawn: bool = False) -> list[dict[str, Any]]:
-    """The session's findings that count; with `withdrawn=True`, only the withdrawn ones."""
+def list_findings(connection: sqlite3.Connection, session_id: str, *, question: str = "", withdrawn: bool = False) -> list[dict[str, Any]]:
+    """The session's findings that count, or those of one question; with `withdrawn=True`, only the withdrawn ones."""
     ids = [r[0] for r in connection.execute(
-        "SELECT id FROM research_finding f WHERE session_id=? AND "
+        "SELECT id FROM research_finding f WHERE session_id=? AND (?='' OR question=?) AND "
         f"{'' if withdrawn else 'NOT '}EXISTS (SELECT 1 FROM research_finding_withdrawal w "
-        "WHERE w.session_id=f.session_id AND w.finding_id=f.id) ORDER BY rowid", (session_id,))]
+        "WHERE w.session_id=f.session_id AND w.finding_id=f.id) ORDER BY rowid", (session_id, question, question))]
     return [get_finding(connection, session_id, finding_id) for finding_id in ids]
 
 
