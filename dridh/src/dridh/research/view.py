@@ -38,13 +38,13 @@ def stamp(connection: sqlite3.Connection) -> str:
 
 
 def _doing(tasks: list[dict[str, Any]]) -> str:
-    """What is worked on now: "looking into Q1 and Q3; checking Q2"."""
+    """What is worked on now: "3 agents: looking into Q1 and Q3; checking Q2"."""
     out: dict[str, list[str]] = {}
     for task in tasks:
         places = out.setdefault(WORK[task["role"]], [])
         if (place := task["question"] or "the whole of it") not in places:  # several may share a question
             places.append(place)
-    return "; ".join(words.format(q=" and ".join(places)) for words, places in out.items())
+    return (f"{len(tasks)} agents: " if len(tasks) > 1 else "") + "; ".join(words.format(q=" and ".join(places)) for words, places in out.items())
 
 
 def summary(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> dict[str, Any]:

@@ -24,6 +24,8 @@ from dridh.state.store import utc_now
 
 SENSITIVITY_POINTS = Decimal(10)
 _UNSEEN = re.compile(r"\b(?:not|never) (?:yet )?(?:been )?(?:evaluated|assessed|examined|investigated|looked (?:at|into)|checked)\b|\bout of (?:the )?scope\b", re.IGNORECASE)
+_NOT_SEEN = re.compile(r"\b(?:not|never|cannot|no|without|only)\b[^.;]{0,80}\b(?:documented|proven|evidenced|found|shown|stated|mentioned|confirm(?:ed)?|verif(?:y|ied|iable)|described|listed)\b"
+                       r"|\bdoes not (?:mention|document|show|describe|say|evidence|state)\b", re.IGNORECASE)
 _COMMON = frozenset({"queue", "job", "jobs", "task", "tasks", "the", "simple", "python", "module", "app", "tool", "open", "source"})
 REVIEWER = "agent:dridh/reviewer"
 SHORT_LIST = 5  # options that are looked at closely; more would make every one of them shallow
@@ -86,9 +88,12 @@ def key_of(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-")[:60]
 
 
+_STANDS = "NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=t.session_id AND w.finding_id=t.finding)"  # what rested on a withdrawn finding is open again
+
+
 def candidates(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
     """Every option found, with where it stands: ``new``, ``out``, ``in`` or ``short``."""
-    stands = {r["key"]: r for r in connection.execute("SELECT * FROM research_candidate_verdict WHERE session_id=? ORDER BY id", (session_id,))}
+    stands = {r["key"]: r for r in connection.execute(f"SELECT * FROM research_candidate_verdict t WHERE session_id=? AND {_STANDS} ORDER BY id", (session_id,))}
     return [{"key": r["key"], "name": r["name"], "url": r["url"], "line": r["line"], "found_in": r["found_in"], "recorded_at": r["recorded_at"],
              "stage": stands[r["key"]]["stage"] if r["key"] in stands else "new", "why": stands[r["key"]]["why"] if r["key"] in stands else "",
              "finding": stands[r["key"]]["finding"] if r["key"] in stands else ""}
@@ -141,6 +146,8 @@ def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage:
     if not finding:
         raise _error("Name the finding that shows it.", recovery="Record it first with research.finding.")
     about_it(connection, session_id, finding, name)
+    if stage == "out":
+        _looked_for(connection, session_id, name, finding, why, must.get(misses, misses))
     others = [c["name"] for c in short_list(connection, session_id) if c["key"] != key_of(name)]
     if stage == "short" and len(others) >= SHORT_LIST:
         raise _error(f"The short list is full: {SHORT_LIST} at most.", ", ".join(others),
@@ -149,6 +156,23 @@ def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage:
     connection.execute("INSERT INTO research_candidate_verdict (session_id, key, stage, why, finding, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
                        (session_id, key_of(name), stage, questions.flat(why), finding, utc_now()))
     return {"candidate": name, "stage": stage}
+
+
+def _looked_for(connection: sqlite3.Connection, session_id: str, name: str, finding: str, why: str, missed: str) -> None:
+    """That one page does not mention something does not show that it is missing. An option goes out for that only after a search for this very option and what it seems to lack."""
+    from dridh.research import plan, ready, trust
+    from dridh.research.findings import get_finding
+
+    if get_finding(connection, session_id, finding)["claim_kind"] != "ABSENCE" and not _NOT_SEEN.search(why):
+        return
+    web = any(s.get("kind") == "web" for s in (plan.current(connection, session_id) or {}).get("sources") or [])
+    if not web or ready.latest(connection, session_id).get("search", {}).get("ok") is False:
+        return
+    asked = [r[0] for r in connection.execute("SELECT query FROM research_discovery WHERE session_id=?", (session_id,))]
+    about = {w[:4] for w in re.findall(r"[a-z]{4,}", missed.casefold())}
+    if not any(trust.named(name, query) >= 0 and (not about or about & {w[:4] for w in re.findall(r"[a-z]{4,}", query.casefold())}) for query in asked):
+        raise _error(f"That it was not seen does not show that {name} lacks it: a page rarely says everything.",
+                     recovery=f"Search for it first (research.search with \"{name}\" and the must-have), open what fits, such as its documentation, and then decide.")
 
 
 def short_list(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
@@ -165,7 +189,8 @@ def quiet_searches(connection: sqlite3.Connection, session_id: str) -> int:
 
 
 def cells(connection: sqlite3.Connection, session_id: str) -> dict[tuple[str, str], dict[str, Any]]:
-    return {(r["option"], r["criterion"]): dict(r) for r in connection.execute("SELECT * FROM research_cell WHERE session_id=? ORDER BY id", (session_id,))}
+    return {(r["option"], r["criterion"]): dict(r) for r in connection.execute(
+        f"SELECT * FROM research_cell t WHERE session_id=? AND {_STANDS} ORDER BY id", (session_id,))}
 
 
 def criteria(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:

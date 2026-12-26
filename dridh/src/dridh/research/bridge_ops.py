@@ -56,12 +56,20 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
     agent, chat = _caller(request)
     operation, payload = request.operation, dict(request.payload or {})
     messages = [str(m) for m in payload.pop("person_messages", None) or [] if str(m).strip()]
+    if operation == "research.report.write":
+        with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
+            writing = _task(connection, operation, agent, chat)
+            payload = report.whole(connection, workspace, writing, payload)
+        if isinstance(payload.get("synthesis"), dict):
+            report.keep_draft(workspace, writing, payload["synthesis"])
     try:
         payload = operations.without_blanks(payload, operations.OPERATIONS[operation]["schema"])
         operations.check(operation, payload)
     except DridhError as refused:
         with contextlib.suppress(Exception), StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
             append_ledger(connection, "RESEARCH_PAYLOAD_REFUSED", f"agent:{agent}", {"operation": operation, "problems": [d.split(":")[0] for d in refused.details][:12]})
+        if operation == "research.report.write":
+            refused.recovery = report.ONLY_CHANGES
         raise
     if operation == "research.capabilities":
         return _capabilities(workspace, agent)
@@ -73,7 +81,15 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
         else:
             with store.transaction() as connection:
                 task = _task(connection, operation, agent, chat)
-            result = _work(store, workspace, operation, payload, task, f"agent:{agent}")
+            try:
+                result = _work(store, workspace, operation, payload, task, f"agent:{agent}")
+            except DridhError:
+                raise
+            except Exception as wrong:  # a fault in Dridh: the person sees it, and the agent is not left to try the same again and again
+                with store.transaction() as connection:
+                    sessions._event(connection, task["session_id"], "stuck", "dridh", detail={"why": f"{operation}: {type(wrong).__name__}: {wrong}"[:300], "task": task["id"]})
+                raise _error("This is a fault in Dridh, not in what you sent. The person is told.", type(wrong).__name__, code=ErrorCode.INTERNAL_ERROR,
+                             recovery="Sending the same again changes nothing. Go on without it, or end your turn.") from wrong
             session_id = task["session_id"]
     if session_id and operation not in READS:
         dossiers.write(workspace, session_id)
@@ -185,7 +201,10 @@ def _inside(connection: sqlite3.Connection, workspace: WorkspaceInfo, operation:
             return codebase.call_paths(connection, workspace, symbol=payload["symbol"], direction=payload.get("direction", "callers"), depth=payload.get("depth", 2), **where)
         return codebase.history(connection, workspace, path=payload.get("path"), text=payload.get("text"), change=payload.get("change"), limit=payload.get("limit", 10), **where)
     if operation == "research.withdraw":
-        return findings.withdraw_finding(connection, session_id=session_id, finding_id=payload["finding"], reason=payload["reason"], actor=actor)
+        used = [c["name"] for c in comparison.candidates(connection, session_id) if c["finding"] == payload["finding"]]
+        cells = [f"{c['option']}: {c['criterion']}" for c in comparison.cells(connection, session_id).values() if c["finding"] == payload["finding"]]
+        gone = findings.withdraw_finding(connection, session_id=session_id, finding_id=payload["finding"], reason=payload["reason"], actor=actor)
+        return {**gone, **({"open_again": [*used, *cells], "next": "These rested on it and are open again: decide or fill them anew, with another finding."} if used or cells else {})}
     if operation == "research.disagree":
         sides = [[evidence.quote(connection, workspace, q["source"], q["words"])["ref"] for q in side] for side in payload["sides"]]
         return findings.record_contradiction(connection, workspace, session_id=session_id, description=payload["description"], sides=sides, actor=actor)

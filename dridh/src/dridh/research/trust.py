@@ -206,7 +206,7 @@ def _words(text: str) -> list[str]:
     return [w for w in re.split(r"[^a-z0-9]+", text.casefold()) if w]
 
 
-def _named(name: str, text: str) -> int:
+def named(name: str, text: str) -> int:
     """Where a text names a product, or -1. "RQ (Redis Queue)" is also called by either of its two names."""
     said, found = _words(text), []
     for called in [name.split("(")[0], *re.findall(r"\(([^)]+)\)", name)]:
@@ -229,7 +229,7 @@ def own_place(connection: sqlite3.Connection, session_id: str, url: str, claim: 
     recorded with and no new site, or the product's own page links to it."""
     options = [(r[0], r[1]) for r in connection.execute("SELECT name, url FROM research_candidate WHERE session_id=?", (session_id,)) if r[1]]
     if claim is not None:
-        at = sorted((place, name, link) for name, link in options if (place := _named(name, claim)) >= 0)
+        at = sorted((place, name, link) for name, link in options if (place := named(name, claim)) >= 0)
         options = [(name, link) for place, name, link in at if place == at[0][0]]
     site, repository = site_of(url), repository_of(url)
     parsed = urllib.parse.urlparse(url)
@@ -249,7 +249,7 @@ def own_place(connection: sqlite3.Connection, session_id: str, url: str, claim: 
                 return f"{name}'s own site"
         elif _carries(url, name) and _linked(connection, session_id, site, link):
             return f"{name}'s own documentation, named on its own page"
-    if repository and claim is not None and not options and _named(repository.split("/")[1], claim) >= 0:
+    if repository and claim is not None and not options and named(repository.split("/")[1], claim) >= 0:
         return f"the code repository of {repository}"
     return ""
 

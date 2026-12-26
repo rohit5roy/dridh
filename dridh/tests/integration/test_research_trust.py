@@ -9,7 +9,7 @@ import pytest
 from research_driver import AGENTS, Driver, Refused, make_project, question
 
 from dridh.common.errors import DridhError, ErrorCode
-from dridh.research import board, comparison, coverage, flow, ranks, ready, review, search, searxng_local, trust, web_evidence
+from dridh.research import board, comparison, coverage, flow, ranks, ready, report, review, search, searxng_local, trust, view, web_evidence
 from dridh.state.store import StateStore
 
 ASK = "compare job queues for our orders service, it must run in our own data centre, I will pick one"
@@ -490,3 +490,113 @@ def test_old_prices_are_not_recent_enough(info):
         finding = next(f for f in coverage.findings.list_findings(connection, "RS-001") if f["finding_id"] == "Q3-F1")
         assert coverage.weigh(connection, info, finding)["old"] == "2019-01-01"
         assert "Something newer" in coverage.checks(connection, info, "RS-001", "Q3")["missing"][0]
+
+
+# ------------------------------------------------------------------------------------------------- a report is not lost to one mistake
+
+
+def written(info):
+    with store(info) as kept:
+        return report.latest(kept.read(), "RS-001")
+
+
+def test_only_what_changes_is_sent_again(info):
+    seen = []
+
+    def writes(call, task):
+        kept = {}
+
+        def first(operation, payload=None):
+            if operation == "report.write":
+                kept.update(payload["synthesis"])
+                return None
+            return call(operation, payload)
+
+        AGENTS["write"](first, task)
+        right = kept["answer"]["text"]
+        with pytest.raises(Refused, match="not among the records") as refused:
+            call("report.write", {"synthesis": {**kept, "answer": {**kept["answer"], "text": "It fits [Q9-F9]."}}})
+        assert "Send only what you change" in str(refused.value)
+        seen.append(kept["title"])
+        call("report.write", {"answer": {"text": right}})  # beside `synthesis`: taken as meant
+
+    begin(info, agents={"write": writes}).run()
+    assert seen and written(info)["revision"] == 1
+
+
+def test_what_rested_on_a_withdrawn_finding_is_open_again_and_the_report_is_written(info):
+    class Stop(Exception):
+        pass
+
+    def writes(call, task):
+        from dridh.research import findings
+
+        with store(info) as kept, kept.transaction() as connection:
+            used = next(c for c in comparison.cells(connection, "RS-001").values() if c["finding"])["finding"]
+            findings.withdraw_finding(connection, session_id="RS-001", finding_id=used, reason="wrong page", actor="agent:dridh/reviewer")
+            assert used not in {c["finding"] for c in [*comparison.cells(connection, "RS-001").values(), *comparison.candidates(connection, "RS-001")]}
+        AGENTS["write"](call, task)
+        raise Stop  # with a try left, the question is looked into again
+
+    with pytest.raises(Stop):
+        begin(info, agents={"write": writes}).run()
+    assert written(info)["revision"] == 1
+
+
+def test_a_mark_without_its_record_does_not_stop_the_report():
+    dossier = {"findings": [], "calculations": [], "evidence": []}
+    assert report._numbered("It fits[^Q3-F17].", dossier, {}) == "It fits.\n"
+
+
+def test_a_fault_in_dridh_is_said_to_the_person(info, monkeypatch):
+    class Stop(Exception):
+        pass
+
+    def writes(call, task):
+        monkeypatch.setattr(report, "compose", lambda *a, **k: {}["gone"])
+        with pytest.raises(Refused, match="fault in Dridh"):
+            AGENTS["write"](call, task)
+        raise Stop
+
+    with pytest.raises(Stop):
+        begin(info, agents={"write": writes}).run()
+    with store(info) as kept:
+        assert "a fault in Dridh stops it (research.report.write: KeyError" in view.summary(kept.read(), info, "RS-001")["says"]
+
+
+def test_not_seen_on_one_page_does_not_rule_an_option_out(info):
+    class Stop(Exception):
+        pass
+
+    def hasty(call, task):
+        if question(task) != "Q2":
+            return compare(call, task)
+        made = call("finding", fact("https://alphaq.example/docs", call, "Alpha Queue runs on our own servers.", "Alpha Queue runs on your own servers."))
+        out = {"name": "Alpha Queue", "stage": "out", "why": "Our own data centre is not documented in its README", "misses": "M1", "finding": made["finding"]}
+        call("search", {"query": "Alpha Queue alternatives"})
+        with pytest.raises(Refused, match="does not show that Alpha Queue lacks it"):
+            call("decide", out)
+        call("search", {"query": "Alpha Queue install in own data centre"})
+        assert call("decide", out)["stage"] == "out"
+        raise Stop
+
+    with pytest.raises(Stop):
+        begin(info, agents={"investigate": hasty}).run()
+
+
+def test_a_name_found_later_does_not_open_a_finished_list_again(info):
+    class Stop(Exception):
+        pass
+
+    def later(call, task):
+        if question(task) != "Q2":
+            return compare(call, task)
+        with store(info) as kept, kept.transaction() as connection:
+            before = flow.standing(connection, info, "RS-001")["Q1"]
+            comparison.add_candidate(connection, "RS-001", name="Delta Queue", url="https://delta.example", actor="agent:dridh/investigator")
+            assert flow.standing(connection, info, "RS-001")["Q1"]["state"] == before["state"] and before["checks_ok"]
+            assert flow.standing(connection, info, "RS-001")["Q1"]["checks_ok"]
+        raise Stop
+
+    with pytest.raises(Stop):
+        begin(info, agents={"investigate": later}).run()

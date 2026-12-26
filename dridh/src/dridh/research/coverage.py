@@ -123,6 +123,8 @@ def _options(connection: sqlite3.Connection, session_id: str, question: dict[str
     if aspect == "wide" and question["kind"] in WIDE:
         if len(listed) < 2:
             return [f"Candidates: {len(listed)} found so far (research.candidate for each)"]
+        if connection.execute("SELECT 1 FROM research_task WHERE session_id=? AND question=? AND role='review' AND state='DONE'", (session_id, question["id"])).fetchone():
+            return []  # the list was complete and was reviewed: a name that others come across later is added, and opens nothing again
         quiet = comparison.quiet_searches(connection, session_id)
         return [] if quiet >= comparison.QUIET_SEARCHES else [
             f"Is the list complete? {comparison.QUIET_SEARCHES} different searches in a row have to bring no new name; now it is {quiet}. Search again in other words "

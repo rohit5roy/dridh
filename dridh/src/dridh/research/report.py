@@ -1161,19 +1161,20 @@ _MARK = re.compile(rf"\[\^({_ID})\]")
 
 def _numbered(text: str, dossier: dict[str, Any], structure: dict[str, Any]) -> str:
     """References become 1, 2, 3 in the order they appear, each with a note: what it says, its exact words and where they are."""
-    order: dict[str, int] = {}
-    text = _MARK.sub(lambda m: f"[^{order.setdefault(m.group(1), len(order) + 1)}]", text)
-    if not order:
-        return text + "\n"
     findings = {f["finding_id"]: f for f in dossier["findings"]}
     calculations = {c["calculation_id"]: c for c in dossier.get("calculations") or []}
     estimates = {e["estimate_id"]: e for e in structure.get("estimates") or []}
     register = {(e["evidence_id"], e["revision"]): e for e in dossier["evidence"]}
+    order: dict[str, int] = {}
+    # A record that is no longer there has nothing to show: its mark is left out, and the report is not held up.
+    text = _MARK.sub(lambda m: f"[^{order.setdefault(m.group(1), len(order) + 1)}]" if any(m.group(1) in known for known in (findings, calculations, estimates)) else "", text)
+    if not order:
+        return text + "\n"
     notes = []
     for ref, number in order.items():
         if ref in findings:
             finding, quotes = findings[ref], []
-            for item in finding["evidence"][:3]:
+            for item in finding["evidence"][:1]:  # the dossier has them all
                 entry = register[(item["evidence_id"], item["revision"])]
                 words = next((x["text"] for x in entry["excerpts"] if x["id"] == item["ref"].split("@")[0]), "")
                 quotes.append(f"“{_quote(words)}” {_short(entry)}")
@@ -1193,6 +1194,43 @@ def _numbered(text: str, dossier: dict[str, Any], structure: dict[str, Any]) -> 
 # ------------------------------------------------------------------------------------------------- writing
 
 
+ONLY_CHANGES = ("Dridh kept the rest of your text. Send only what you change, in the same shape: {synthesis: {questions: [the ones named], options: [the ones named], parts: {the parts named}}}. "
+                "A list of risks, actions, key numbers, open points or words is sent whole.")
+
+
+def _draft(workspace: WorkspaceInfo, task: dict[str, Any]) -> Path:
+    return Path(workspace.root) / "state" / "research" / f"{task['session_id']}-report-draft-{task['id']}.json"
+
+
+def whole(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """What the Report Writer sent, put into what Dridh has already: its last refused text, or the report it changes. So it sends only what it
+    changes. A field written beside ``synthesis`` instead of in it is taken as meant."""
+    if not isinstance(payload.get("synthesis", {}), dict):
+        return payload
+    sent = {**{k: v for k, v in payload.items() if k in TOP}, **payload.get("synthesis", {})}
+    before = latest(connection, task["session_id"])
+    try:
+        kept = json.loads(_draft(workspace, task).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = json.loads(before["synthesis_json"]) if before else {}
+    out = {**kept, **sent}
+    for name in ("answer", "parts"):
+        if isinstance(kept.get(name), dict) and isinstance(sent.get(name), dict):
+            out[name] = {**kept[name], **sent[name]}
+    for name, key in (("questions", "question"), ("options", "id")):
+        old, new = kept.get(name), sent.get(name)
+        if isinstance(old, list) and isinstance(new, list) and all(isinstance(i, dict) and i.get(key) for i in [*old, *new]):
+            changed = {str(i[key]): i for i in new}
+            out[name] = [{**i, **changed.pop(str(i[key]), {})} for i in old] + list(changed.values())
+    return {**{k: v for k, v in payload.items() if k not in TOP and k != "synthesis"}, "synthesis": out}
+
+
+def keep_draft(workspace: WorkspaceInfo, task: dict[str, Any], synthesis: dict[str, Any]) -> None:
+    from dridh.research.dossier import atomic_write
+
+    atomic_write(_draft(workspace, task), canonical_json(synthesis))
+
+
 def write(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[str, Any], synthesis: dict[str, Any], actor: str) -> dict[str, Any]:
     """``research.report.write``: check it, put the report together, and keep it. Every problem is named at once."""
     from dridh.research import flow, sessions
@@ -1202,7 +1240,7 @@ def write(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[s
     body = records(connection, workspace, session_id)
     problems = check(body, body["structure"], synthesis)
     if problems:
-        raise _error("The report does not follow the rules yet.", *problems, recovery="Fix each named place and send the whole text again (research.report.write).")
+        raise _error("The report does not follow the rules yet.", *problems, recovery=ONLY_CHANGES)
     revision = connection.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM research_report WHERE session_id=?", (session_id,)).fetchone()[0]
     generated_at, kept = utc_now(), canonical_json(body)
     markdown = compose(body, body["structure"], synthesis, revision=revision, generated_at=generated_at)
@@ -1215,6 +1253,7 @@ def write(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[s
                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (session_id, revision, hashlib.sha256(kept.encode()).hexdigest(), kept, canonical_json(synthesis), relative, digest, actor, generated_at))
     append_ledger(connection, "RESEARCH_REPORT_WRITTEN", actor, {"session_id": session_id, "revision": revision, "markdown_sha256": digest})
     flow.done(connection, task["id"], "", actor)
+    _draft(workspace, task).unlink(missing_ok=True)
     return {"session_id": session_id, "revision": revision, "path": relative, "next": "The report is kept. The Reviewer reads it next. End your turn."}
 
 

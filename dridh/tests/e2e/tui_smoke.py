@@ -1162,7 +1162,7 @@ def _run_and_stop(smoke: Smoke, database: Path) -> None:
     research_tab()
     if not until(lambda: query(database, at_work)[0][0] >= 1, 60):
         raise StepFailed(f"29-research-running: no agent works on RS-002; it is {research_state(database, 'RS-002')}")
-    smoke.wait("29-research-running", "● looking into")
+    smoke.wait("29-research-running", "looking into")
     do(sessions.stop)
     if not until(lambda: query(database, at_work) == [(0,)], 60):
         raise StepFailed("30-research-stopped: an agent still works on RS-002")
