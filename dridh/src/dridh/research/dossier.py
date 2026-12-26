@@ -172,10 +172,15 @@ def render(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id:
     said, standing = sessions.words(connection, session_id), flow.standing(connection, workspace, session_id)
     records: dict[tuple[str, int], dict[str, Any]] = {}
     original = said["question"]["words"]
+    asked = original
+    if question and body and (one := next((q for q in body["questions"] if q["id"] == question), None)):
+        original = questions.excerpt(original, one["serves"])  # one question of a long request: only what belongs to it
     kinds = json.loads(session["kinds_json"])
     out = [f"# Research dossier: {_line((body or {}).get('title') or original, 90)}",
            f"{session_id} · {', '.join(questions.KINDS[k] for k in kinds)} · Dridh writes this file again after every step; a change made here is overwritten.",
            "## Your question (your own words, never changed)", "\n".join("> " + line for line in original.splitlines())]
+    if original != asked:
+        out.append("(Shortened. The whole request: `research.dossier` without a question.)")
     parts = [p for p in questions.parts_of(kinds) if p.key in said]
     if parts:
         out.append("\n".join(["| What we asked | What you said |", "|---|---|", *(
@@ -187,6 +192,8 @@ def render(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id:
         return "\n\n".join([*out, "The plan is being written."]) + "\n"
     if body["assumptions"]:
         out.append("**We assume:**\n" + "\n".join(f"- {_line(a)}" for a in body["assumptions"]))
+    if body.get("left_out") and not question:
+        out.append("**No question of the plan covers these parts of the request:** " + " · ".join(_line(h) for h in body["left_out"]))
     out += ["## Questions", questions_table(standing)]
     noted, found = sessions.notes(connection, session_id), findings.list_findings(connection, session_id)
     for qid, q in standing.items():

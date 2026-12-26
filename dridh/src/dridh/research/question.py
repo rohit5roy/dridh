@@ -121,6 +121,41 @@ def said(words: str, texts: list[str]) -> str | None:
     return next((text for text in texts if wanted and wanted in _loose(text)), None)
 
 
+def said_in_pieces(words: str, texts: list[str]) -> bool:
+    """Whether these are their words, also when an agent put several of their sentences or lines together."""
+    if said(words, texts) is not None:
+        return True
+    pieces = [p for p in re.split(r"\n+|(?<=[.;:!?])\s+|\s*…\s*", str(words)) if re.search(r"\w", p)]
+    return len(pieces) > 1 and all(said(p.rstrip(".;:"), texts) is not None for p in pieces)
+
+
+def sections(text: str) -> list[tuple[str, str]]:
+    """The parts of a long request that has headings: (heading, what stands under it). Empty for a request without at least five of them."""
+    heads = list(re.finditer(r"^#{1,4}\s+(.+?)\s*$", text, re.MULTILINE))
+    if len(heads) < 5:
+        return []
+    ends = [h.start() for h in heads[1:]] + [len(text)]
+    return [(flat(h.group(1)), text[h.end():end].strip()) for h, end in zip(heads, ends, strict=True) if text[h.end():end].strip("- \n")]
+
+
+def uncovered(text: str, planned: list[dict[str, Any]]) -> list[str]:
+    """The headings of a long request that no question of the plan points at: by the words it serves, or by naming the heading."""
+    out = []
+    for heading, body in sections(text):
+        here, name = _loose(f"{heading} {body}"), _loose(re.sub(r"^[\dA-Z][\d.]*\s+", "", heading))
+        if not any(_loose(q["serves"]) in here or name in _loose(f"{q['text']} {q['done_when']}") for q in planned):
+            out.append(heading)
+    return out
+
+
+def excerpt(text: str, serves: str, limit: int = 6000) -> str:
+    """A long request for one who works on one question: how it begins, and the part that question serves. A short one stays whole."""
+    if len(text) <= limit:
+        return text
+    part = next((f"{heading}\n{body}" for heading, body in sections(text) if _loose(serves) in _loose(f"{heading} {body}")), "")
+    return f"{text[:1500].rstrip()}\n[…]\n{part[:limit - 1500]}".rstrip() + "\n[…]"
+
+
 def missing(kinds: list[str], have: set[str]) -> list[Part]:
     return [part for part in parts_of(kinds) if part.key not in have and not part.optional]
 

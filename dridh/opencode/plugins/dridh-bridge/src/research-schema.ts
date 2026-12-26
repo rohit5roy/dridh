@@ -1921,12 +1921,11 @@ export const RESEARCH_INPUT_SCHEMA = {
         "minLength": 1,
         "type": "string"
        },
-       "description": "Part name to the person's own words that say it, copied exactly. Leave out what they did not say; never fill it in.",
+       "description": "Part name to the person's own words that say it, copied exactly: one stretch of their text, not a summary. Leave out what they did not say; never fill it in.",
        "type": "object"
       },
       "question": {
-       "description": "The sentence of their message that asks for it, copied exactly.",
-       "minLength": 1,
+       "description": "Leave it out: Dridh takes their latest message, whole. Only when they asked in an earlier one: its first sentence, copied exactly.",
        "type": "string"
       },
       "suggestions": {
@@ -1943,7 +1942,6 @@ export const RESEARCH_INPUT_SCHEMA = {
       }
      },
      "required": [
-      "question",
       "kinds"
      ],
      "title": "research.start",
@@ -2184,7 +2182,7 @@ export const RESEARCH_REFERENCE: Record<string, string> = {
  "research.review": "research.review { | claims, concerns, against, questions}: Your verdict on a question: for every claim whether its words prove it, what has to be solved, and what would prove the answer wrong.",
  "research.search": "research.search {query | limit, filters}: Search the web. Results are places to look, never evidence.",
  "research.second": "research.second {answers}: Your second opinion on the claims you were given: how likely the words prove each.",
- "research.start": "research.start {question, kinds | parts, suggestions, new}: The person asks for research. Dridh keeps their own message as the question; you only point at it, and at their words for what the question must say.",
+ "research.start": "research.start {kinds | question, parts, suggestions, new}: The person asks for research. Dridh keeps their own message as the question; you only point at it, and at their words for what the question must say.",
  "research.status": "research.status { | session_id}: Where a research stands; without session_id, all of them.",
  "research.tag": "research.tag {finding, tags}: Say what a finding is about, so the report can group and draw it.",
  "research.tip": "research.tip {question, source, words}: Tell the Investigator of another question about a page that may answer it.",

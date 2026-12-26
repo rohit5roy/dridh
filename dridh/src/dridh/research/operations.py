@@ -65,14 +65,14 @@ OPERATIONS: dict[str, dict[str, Any]] = {
     # ------------------------------------------------------------------------------------------ the chat
     "research.start": _op(
         CHAT, "The person asks for research. Dridh keeps their own message as the question; you only point at it, and at their words for what the question must say.",
-        {"question": {**TEXT, "description": "The sentence of their message that asks for it, copied exactly."},
+        {"question": {"type": "string", "description": "Leave it out: Dridh takes their latest message, whole. Only when they asked in an earlier one: its first sentence, copied exactly."},
          "kinds": {"type": "array", "minItems": 1, "items": {"enum": list(KINDS)}, "description": "The kinds of research it needs; several are possible."},
-         "parts": {"type": "object", "additionalProperties": TEXT, "description": "Part name to the person's own words that say it, copied exactly. Leave out what they did not say; never fill it in."},
+         "parts": {"type": "object", "additionalProperties": TEXT, "description": "Part name to the person's own words that say it, copied exactly: one stretch of their text, not a summary. Leave out what they did not say; never fill it in."},
          "suggestions": {"type": "object", "additionalProperties": {"type": "array", "maxItems": 4, "items": TEXT},
                          "description": "For each part they did not say: 2 to 4 short answers that would fit their case. Dridh shows them when it asks."},
          "new": {"type": "boolean", "description": "true only for a question that no open research has."}},
-        ["question", "kinds"],
-        {"question": "compare job queues for our orders service", "kinds": ["comparison"], "parts": {"needs": "must run in our own data centre"},
+        ["kinds"],
+        {"kinds": ["comparison"], "parts": {"needs": "must run in our own data centre"},
          "suggestions": {"decide": ["Which one to use from now on", "Whether to keep what we have"], "scale": ["Under 1,000 jobs a day", "Over 100,000 jobs a day"]}}),
     "research.answer": _op(CHAT, "The person answered in the chat, not on the form, what Dridh asked about their question. Copy their words.",
                            {"session_id": SESSION, "part": TEXT, "words": TEXT}, ["session_id", "part", "words"],

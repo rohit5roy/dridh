@@ -164,7 +164,9 @@ def start(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, messages:
     """`research.start`. ``messages`` are the person's own messages, from OpenCode, never from an agent. ``question`` is copied from
     one of them: that whole message is kept as the question. ``parts`` points at the person's words for what a question must say."""
     chosen = questions.kinds_of(given_kinds)
-    whole = questions.said(question, messages)
+    # A long message reaches an agent shortened, so a copy that begins like it is enough, and without a copy it is their latest message.
+    whole = (questions.said(question, messages) or (questions.said(question[:200], messages) if len(question) > 200 else None)) if question.strip() else (messages or [None])[-1]
+    question = question.strip() or " ".join(str(whole or "").split())[:200]
     if whole is None:
         raise _error("The question is the person's own message, not yours.", f"these words are in none of their messages: {questions.flat(question)[:200]}",
                      recovery="Copy the sentence that asks for the research exactly as they wrote it.")
@@ -210,7 +212,7 @@ def settle(connection: sqlite3.Connection, session_id: str, parts: dict[str, Any
     for key, quote in parts.items():
         if key not in allowed:
             wrong.append(f"{key}: not a part of this question ({', '.join(allowed)})")
-        elif questions.said(str(quote), theirs) is None:
+        elif not questions.said_in_pieces(str(quote), theirs):
             wrong.append(f"{key}: these are not the person's words: {questions.flat(str(quote))[:120]}")
     if wrong:
         raise _error("A part counts only with the person's own words for it.", *wrong,

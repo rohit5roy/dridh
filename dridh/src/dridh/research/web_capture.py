@@ -34,6 +34,8 @@ from urllib.parse import urljoin, urlparse
 from dridh.common.errors import DridhError, ErrorCode
 
 USER_AGENT = "dridh-research"
+ELSEWHERE = "The site refuses to be read this way; nothing is wrong here. Look for the same fact in another source, or open the page in the browser when the plan has it."
+GONE = "There is no such page. Search for its new address, or use another source."
 TEXT_TYPES = ("application/rdap+json", "application/sparql-results+json", "text/html", "application/xhtml+xml", "text/plain", "application/json", "text/markdown", "application/pdf")
 METADATA = {ipaddress.ip_address(a) for a in ("169.254.169.254", "169.254.170.2", "100.100.100.200", "168.63.129.16",
                                               "fd00:ec2::254")}
@@ -196,7 +198,7 @@ def fetch(url: str, *, resolver: Resolver = system_resolver, opener: Opener = _o
             response = opener(scheme, host, port, address, path, headers, timeout, proxy)
         except (OSError, http.client.HTTPException) as exc:
             raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "The page could not be fetched.",
-                             details=(current, type(exc).__name__)) from None
+                             details=(current, type(exc).__name__), recovery=ELSEWHERE) from None
         if response.status in (301, 302, 303, 307, 308):
             location = response.getheader("Location")
             response.close()
@@ -207,7 +209,7 @@ def fetch(url: str, *, resolver: Resolver = system_resolver, opener: Opener = _o
             continue
         if response.status != 200:
             response.close()
-            raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, f"The page answered {response.status}.", details=(current,))
+            raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, f"The page answered {response.status}.", details=(current,), recovery=ELSEWHERE if response.status != 404 else GONE)
         content_type = (response.getheader("Content-Type") or "").split(";")[0].strip().lower()
         if content_type not in TEXT_TYPES:
             response.close()

@@ -3406,7 +3406,8 @@ app.add_typer(searxng_app, name="searxng")
 
 
 @searxng_app.command("install")
-def searxng_install(native: bool = typer.Option(False, "--native", help="Install it natively, without Docker.")) -> None:
+def searxng_install(native: bool = typer.Option(False, "--native", help="Install it natively, without Docker."),
+                    project: str = typer.Option("", "--project", "--workspace", help="Not needed: it serves every project.", hidden=True)) -> None:
     """Prepare it ahead of the first web search: the pinned Docker image, or the pinned source natively."""
     from dridh.research import searxng_local
 

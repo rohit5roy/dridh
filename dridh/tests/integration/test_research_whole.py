@@ -254,6 +254,16 @@ def test_a_fault_in_dridh_is_said_and_the_other_research_goes_on(info, monkeypat
         assert "a fault in Dridh stops it (ZeroDivisionError" in view.summary(store.read(), info, "RS-001")["says"]
 
 
+def test_what_was_found_is_judged_before_more_is_looked_for(info):
+    driver = begin(info)
+    first = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
+    assert [question(t) for t in first] == ["Q1", "Q2", "Q3"]
+    for n, task in enumerate(first):
+        driver.hook("research_began", task["agent"], f"ses_{n}", task=task["task"])
+        look_in_code(lambda op, payload=None, n=n, task=task: driver.bridge(f"research.{op}", payload or {}, agent=task["agent"], session=f"ses_{n}"), task)
+    assert [t["title"] for t in driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]] == [f"RS-001: review of Q{n}" for n in (1, 2, 3)]
+
+
 def test_a_crash_or_a_failed_request_never_uses_up_a_try(info):
     driver = begin(info)
     given = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]

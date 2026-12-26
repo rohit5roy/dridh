@@ -262,7 +262,8 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
                 sessions._event(connection, session["id"], "stuck", "dridh", detail={"why": f"{type(wrong).__name__}: {wrong}"[:300]})
         connection.execute("RELEASE one_research")
         room = limit - connection.execute("SELECT COUNT(*) FROM research_task WHERE state='RUNNING'").fetchone()[0]
-        for item in tasks(connection, session["id"], state="READY"):
+        # What was found is judged before more is looked for: other questions wait for it, and a problem is seen early.
+        for item in sorted(tasks(connection, session["id"], state="READY"), key=lambda t: (t["role"] == "investigate", t["id"])):
             if room <= 0:
                 break
             if item["not_before"] and item["not_before"] > utc_now():

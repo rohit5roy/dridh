@@ -83,7 +83,12 @@ def record(connection: sqlite3.Connection, session_id: str, given: dict[str, Any
         problems.append(f"assumptions: the person did not know this, so state what you assume for each: {' '.join(unknown)}")
     if problems:
         raise _error("The plan is not complete yet.", *problems[:20], recovery="Correct every point and send the whole plan again.")
-    return _save(connection, session_id, {"title": title, "questions": planned, "sources": sources, "must_haves": must, "criteria": criteria,
+    left_out = questions.uncovered(sessions.original(connection, session_id), planned)
+    going = connection.execute("SELECT MAX(id) FROM research_task WHERE session_id=? AND role='plan'", (session_id,)).fetchone()[0] or 0
+    if left_out and not sessions.happened(connection, session_id, "not_planned", going):  # said once; what is left out then is shown to the person
+        sessions._event(connection, session_id, "not_planned", "dridh", detail={"task": going, "parts": left_out})
+        return {"not_planned": left_out}
+    return _save(connection, session_id, {**({"left_out": left_out} if left_out else {}), "title": title, "questions": planned, "sources": sources, "must_haves": must, "criteria": criteria,
                                           "assumptions": assumed}, actor)
 
 

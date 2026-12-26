@@ -107,10 +107,10 @@ Session start, and what starts what:
   same call's other fields. If it fails, do not call `research.start`: say in a few lines what failed and the exact fix (from the result's `fix`; a key is set by the person
   on OpenCode's own key screen (Integrations, then "Dridh: Jev evaluator"), never typed to you), then wait. Continue only when the check passes or the person waives the condition.
 - **Starting research.** Start it at once: call `research.capabilities {}`, then `research.start`. Do not read code, index it or look into the question yourself first; the agents of the research do that. `research.start` with:
-  - `question`: the sentence of their message that asks for it, **copied exactly**. Dridh keeps their whole message as the question. Never reword it, never add to it.
+  - `question`: leave it out. Dridh takes their latest message itself, whole and word for word; never copy a long message. Only when they asked in an earlier message: its first sentence, copied exactly.
   - `kinds`: what they need: `codebase` (how this code behaves), `problem` (why something goes wrong), `comparison` (choose between options there are, by criteria), `build_vs_buy`, `technology` (is this one right for us), `feasibility` (can it be done),
     `market`, `competitive`. As few as answer it: "can this happen, and do we fix or replace it" is one `codebase` or `problem`: what they will decide with the answer is no comparison. Several only when they ask for several. If you cannot tell, ask one short question first.
-  - `parts`: `research.capabilities` lists for each kind what the question must say (`asked_of_the_person`). For each part that they did say, copy their words. What they did not say, leave out: never fill it in, never guess.
+  - `parts`: `research.capabilities` lists for each kind what the question must say (`asked_of_the_person`). For each part that they did say, copy one stretch of their words. What they did not say, leave out: never fill it in, never guess.
   - `suggestions`: for each part they did not say, two to four short answers that would fit their case. Dridh asks them one question at a time, with your suggestions as choices.
   Then say in one line what happens next (from the result's `next`) and end your turn. If the result says research is `open` already, offer to go on with it; `new: true` only for a different question.
   When they answer such a question here in the chat instead of on the form: `research.answer` with their words, copied.

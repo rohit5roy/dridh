@@ -55,9 +55,20 @@ def test_decimal_precision_and_half_to_even_rounding() -> None:
     assert len(out("a / b", "1", a=("1", "1"), b=("3", "1"))["value"].replace("0.", "")) == 28
 
 
-def test_numbers_must_be_exact() -> None:
-    with pytest.raises(DridhError, match="exact"):
-        compute({"formula": "a", "unit": "1", "inputs": [{"name": "a", "value": 0.1, "unit": "1", "finding": "Q1-F1"}]})
+def test_a_decimal_is_taken_as_it_is_written_and_nothing_else_counts_as_a_number():
+    assert str(calculator.parse_value(24.95)[0]) == "24.95" and str(calculator.parse_value("24.95")[0]) == "24.95"
+    for wrong in (True, None, [1], "many"):
+        with pytest.raises(DridhError):
+            calculator._decimal(wrong)
+
+
+@pytest.mark.parametrize(("said", "unit"), [("USD per month", "USD/month"), ("jobs a day", "jobs/day"), ("% delivered", "%"), ("score (1-5)", "score"), ("USD per 1,000 jobs", None)])
+def test_a_unit_may_be_written_as_people_write_it(said, unit):
+    if unit is None:
+        with pytest.raises(DridhError):
+            calculator.parse_unit(said)
+    else:
+        assert calculator.format_unit(calculator.parse_unit(said)) == unit
 
 
 @pytest.mark.parametrize(("formula", "b"), [("a / b", ("0", "1")), ("a / (b - b)", ("2", "1")), ("a / b", (["-1", "1"], "1"))])

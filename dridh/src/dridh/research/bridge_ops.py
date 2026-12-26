@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,8 @@ ROLE_OF = {"research.plan": ("plan",), "research.review": ("review",), "research
 READS = frozenset({"research.dossier", "research.read", "research.capabilities"})
 AT_MOST = 24_000  # characters of a page in one answer
 
+
+SEARCH_PAUSE = 2.0  # seconds between two searches: engines take a quick series for a robot
 
 def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED, recovery: str | None = None) -> DridhError:
     return DridhError(code, message, details=details, recovery=recovery)
@@ -106,7 +110,7 @@ def _from_the_chat(connection: sqlite3.Connection, workspace: WorkspaceInfo, ope
     from dridh.research import handoff, view
 
     if operation == "research.start":
-        return sessions.start(connection, workspace, messages=messages, question=payload["question"], given_kinds=payload["kinds"], parts=payload.get("parts"),
+        return sessions.start(connection, workspace, messages=messages, question=payload.get("question") or "", given_kinds=payload["kinds"], parts=payload.get("parts"),
                               suggestions=payload.get("suggestions"), actor=actor, chat=chat, new=payload.get("new") is True)
     if operation == "research.answer":
         if questions.said(payload["words"], messages) is None:
@@ -286,16 +290,21 @@ def _wrong(connection: sqlite3.Connection, workspace: WorkspaceInfo, payload: di
 
 
 @contextlib.contextmanager
-def _in_turn(workspace: WorkspaceInfo, name: str) -> Any:
+def _in_turn(workspace: WorkspaceInfo, name: str, pause: float = 0) -> Any:
     """One at a time over all processes: several Investigators asking a search engine at once would be refused as a robot."""
     import fcntl
 
     path = Path(workspace.root) / "state" / f"{name}.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
+    with open(path, "a", encoding="utf-8") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
+            time.sleep(max(0.0, pause - max(0.0, time.time() - path.stat().st_mtime)) if path.stat().st_size else 0)
             yield
+            if pause:
+                handle.write(".")
+                handle.flush()
+                os.utime(path)
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
@@ -305,7 +314,7 @@ def _search(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task:
 
     session_id = task["session_id"]
     _allowed(store, session_id, "web")
-    with _in_turn(workspace, "search"):
+    with _in_turn(workspace, "search", pause=SEARCH_PAUSE):
         with store.transaction() as connection:
             same = board.same_search(connection, session_id, payload["query"])
         if same:
@@ -332,9 +341,13 @@ def _search(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task:
         raise _error("Web search does not work now, also after Dridh started it again.", *(failed.details if failed else ()), code=ErrorCode.DEPENDENCY_UNAVAILABLE,
                      recovery="Search in the browser instead when the plan has one, or go on with what you have. If you cannot: research.done with waits_for \"search\".")
     with store.transaction() as connection:
-        if not ready.latest(connection, session_id).get("search", {}).get("ok"):
-            ready.record(connection, session_id, "search", True, f"{found['provider']} answers")
-        return search.save(connection, session_id, found, actor)
+        silent = sorted({str(e[0] if isinstance(e, list | tuple) else e) for e in found["diagnostics"]["engines_unresponsive"]})
+        before, weak = ready.latest(connection, session_id).get("search", {}), ", ".join(silent)
+        if not before.get("ok") or (len(silent) > 1 and before.get("detail") != f"works, but these engines refuse now: {weak}"):
+            ready.record(connection, session_id, "search", True, f"works, but these engines refuse now: {weak}" if len(silent) > 1 else f"{found['provider']} answers",
+                         did=f"fewer engines answer ({weak} refuse now), so less is found" if len(silent) > 1 else "")
+        saved = search.save(connection, session_id, found, actor)
+        return {**saved, "note": f"Some engines refuse now ({weak}). Search less often and more exactly; for a site that matters, search on the site itself, in the browser when the plan has it."} if len(silent) > 1 else saved
 
 
 def _allowed(store: Any, session_id: str, kind: str) -> None:
@@ -441,6 +454,10 @@ def _plan(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: d
             raise _error("Try the browser before you plan with it.", recovery="Open any public page with the browser tool once (navigate, then a snapshot), then send the plan again. "
                                                                                "If it fails, send the plan all the same: Dridh tells the person what to do.")
         recorded = plan.record(connection, session_id, payload, actor)
+        if recorded.get("not_planned"):
+            return {"plan": None, "not_planned": recorded["not_planned"], "next": "Nothing is wrong with these questions, but the person's request has these parts too, and no question points "
+                    "at them. Read them (research.dossier, every page) and send the whole plan again: add questions, or let a question's `serves` point there. What needs no question of its own "
+                    "(a rule for the work, the shape of the report) can stay out; the person sees the list of what is left out."}
     checked = ready.check(workspace, kinds)
     from dridh.research import ranks
 

@@ -193,6 +193,31 @@ def test_a_result_is_opened_by_its_number(project) -> None:
             _result(connection, "RS-001", f"{saved['discovery_id']}#3")
 
 
+def test_a_page_that_refuses_is_the_sites_doing_and_says_where_to_go_on(monkeypatch) -> None:
+    from dridh.research import web_capture
+
+    for status, words in ((403, "another source"), (404, "no such page")):
+        page = type("Answer", (), {"status": status, "getheader": lambda self, name: None, "close": lambda self: None})()
+        with pytest.raises(DridhError, match=f"answered {status}") as refused:
+            web_capture.fetch("https://vendor-a.example/x", opener=lambda *a, page=page: page, resolver=lambda host, port: ["93.184.216.34"])
+        assert words in refused.value.recovery and "Install" not in refused.value.recovery
+
+
+def test_refusing_engines_are_said_to_the_agent_and_to_the_person(project, monkeypatch) -> None:
+    from dridh.research import bridge_ops, ready
+
+    monkeypatch.setattr(bridge_ops, "SEARCH_PAUSE", 0)
+    monkeypatch.setattr(bridge_ops, "_allowed", lambda *a: None)
+    monkeypatch.setattr(bridge_ops.sessions, "search_providers", lambda workspace: ([provider("first")], ""))
+    monkeypatch.setattr(search, "run", lambda *a, query, **k: {"query": query, "provider": "first", "filters": {}, "fallback_used": False, "results": [{"rank": 1, "url": "https://a.example/"}],
+                                                              "diagnostics": {"engines_unresponsive": ["brave: too many requests", "duckduckgo: CAPTCHA"]}})
+    with StateStore(project.state_db, project.workspace_id) as store:
+        said = bridge_ops._search(store, project, {"query": "job queue"}, {"session_id": "RS-001", "question": "Q1"}, ACTOR)
+        assert "Some engines refuse now" in said["note"] and said["results"]
+        with store.transaction() as connection:
+            assert any("fewer engines answer" in line for line in ready.lines(connection, "RS-001"))
+
+
 def test_a_page_title_is_stored_and_shown_as_the_reader_sees_it(project) -> None:
     """Seen in a live research: "Key Differences &amp; Comparison", a raw <title> with its entity not decoded."""
     from dridh.research.web_capture import page_title

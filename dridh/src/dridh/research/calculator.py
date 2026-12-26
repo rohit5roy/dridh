@@ -61,7 +61,10 @@ _UNIT_TOKEN = re.compile(r"^([A-Za-z%][A-Za-z0-9_%]*)(?:\^(-?\d+))?$")
 
 def parse_unit(text: str) -> Unit:
     """``INR/person/year`` → ``{INR: 1, person: -1, year: -1}``; ``m^2`` → ``{m: 2}``; ``1`` → ``{}``."""
-    text = text.strip()
+    # As people write it: "USD per month", "% delivered", "score (1-5)", "jobs a day".
+    text = re.sub(r"\s*\([^)]*\)", "", text.strip())
+    text = re.sub(r"\s+(?:per|a|an|each)\s+", "/", re.sub(r"^%\s+.+$", "%", text))
+    text = re.sub(r"(?<=\w)\s+(?=\w)", "_", text)
     if text in ("", "1"):
         return {}
     unit: Unit = {}
@@ -138,8 +141,8 @@ class Quantity:
 
 
 def _decimal(text: Any) -> Decimal:
-    if isinstance(text, bool) or not isinstance(text, str | int):
-        raise _error("Write numbers as strings or integers so they are exact (no floating point).", repr(text))
+    if isinstance(text, bool) or not isinstance(text, str | int | float):
+        raise _error("A number is written as 24.95 or \"24.95\".", repr(text))
     try:
         value = Decimal(str(text).strip())
     except InvalidOperation:
