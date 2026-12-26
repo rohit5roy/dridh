@@ -56,12 +56,16 @@ def tell(connection: sqlite3.Connection, session_id: str, *, question: str, sour
 
 def page_read(connection: sqlite3.Connection, workspace: Any, session_id: str, source: str, text: str, reader: str) -> None:
     """A page was saved for one question: does it fit another open one?"""
-    for item in flow.standing(connection, workspace, session_id).values():
-        if item["id"] == reader or item["state"] != "open":
-            continue
+    fits = {}
+    for item in plan.questions_of(connection, session_id):
         paragraph, share = best_paragraph(text, f"{item['text']} {item['done_when']}")
-        if share >= 0.5:
-            tell(connection, session_id, question=item["id"], source=source, words=paragraph, said_by="Dridh")
+        if share >= 0.5 and item["id"] != reader:
+            fits[item["id"]] = paragraph
+    if not fits:
+        return  # most pages: nothing to weigh while others wait to write
+    for item in flow.standing(connection, workspace, session_id).values():
+        if item["id"] in fits and item["state"] == "open":
+            tell(connection, session_id, question=item["id"], source=source, words=fits[item["id"]], said_by="Dridh")
 
 
 def tips(connection: sqlite3.Connection, session_id: str, question: str) -> list[dict[str, Any]]:

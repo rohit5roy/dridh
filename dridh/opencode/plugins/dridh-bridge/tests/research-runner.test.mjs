@@ -9,7 +9,7 @@ const { ResearchRunner, modelRef, totalsOf } = await load("research-runner")
 const { offeredModels, writeModels } = await load("models-live")
 const { PersonWords } = await load("person-words")
 const { subscriptionLoop, backoff, supported } = await load("event-loop")
-const { researchToolFor, MODEL_AGENTS } = await load("index")
+const { researchToolFor, MODEL_AGENTS, payloadOf } = await load("index")
 
 function host(tasks, over = {}) {
   const did = []
@@ -211,4 +211,12 @@ test("a stream that ends is taken up again at once, one that cannot be opened la
   assert.equal(again, 3)
   assert.equal(backoff(20), 60000)
   assert.equal(supported("2.6.7") && !supported("2.5.9"), true)
+})
+
+test("a payload sent as one JSON text is read, and other text is refused in one line", () => {
+  assert.deepEqual(payloadOf('{"query": "a \\"b\\""}'), { query: 'a "b"' })
+  assert.deepEqual(payloadOf({ query: "a" }), { query: "a" })
+  assert.deepEqual(payloadOf(undefined), {})
+  assert.deepEqual(payloadOf(" "), {})
+  for (const wrong of ["query: a", "[1]", ["a"], 3]) assert.throws(() => payloadOf(wrong), /payload/)
 })

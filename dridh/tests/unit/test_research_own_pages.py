@@ -2,10 +2,12 @@
 
 import json
 import sqlite3
+import sys
+import types
 
 import pytest
 
-from dridh.research import operations, trust
+from dridh.research import operations, trust, web_capture
 
 OLD = "2015-01-01"
 
@@ -75,3 +77,25 @@ def test_an_empty_item_in_an_optional_list_is_left_out():
     blank = {"text": "", "aspect": "", "done_when": "", "serves": " "}
     assert operations.without_blanks({"questions": [blank]}, schema)["questions"] == []
     assert operations.without_blanks({"questions": [{**blank, "text": "Why?"}]}, schema)["questions"], "one that says something is checked as always"
+
+
+def test_the_list_of_internet_endings_is_read_once(monkeypatch):
+    """Reading it for every address made each write last half a minute, and other agents were refused."""
+    read = []
+
+    class Extract:
+        def __init__(self, **_):
+            read.append(1)
+
+        def __call__(self, host):
+            return types.SimpleNamespace(domain=host.split(".")[-2], suffix=host.split(".")[-1])
+
+    monkeypatch.setitem(sys.modules, "tldextract", types.SimpleNamespace(TLDExtract=Extract))
+    for kept in (web_capture._suffixes, web_capture.registered_domain, trust.site_of):
+        kept.cache_clear()
+    try:
+        assert {trust.site_of(f"https://docs.shop{n}.example/x") for n in range(50)} == {f"shop{n}.example" for n in range(50)}
+        assert len(read) == 1
+    finally:
+        for kept in (web_capture._suffixes, web_capture.registered_domain, trust.site_of):
+            kept.cache_clear()

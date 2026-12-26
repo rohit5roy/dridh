@@ -13,6 +13,7 @@ How well known a site is never proves a claim and never rejects an official site
 from __future__ import annotations
 
 import difflib
+import functools
 import json
 import re
 import sqlite3
@@ -43,6 +44,7 @@ Get = Callable[[str], Any]
 # ------------------------------------------------------------------------------------------------- what is remembered
 
 
+@functools.lru_cache(maxsize=4096)
 def site_of(url: str) -> str:
     """Whose page it is: the registered domain, or on a host for others the part that is theirs (github.com/owner, name.github.io)."""
     parsed = urllib.parse.urlparse(url if "//" in url else f"//{url}")
@@ -202,8 +204,9 @@ def repository_of(url: str) -> str:
     return "/".join(parts[:2]).removesuffix(".git") if len(parts) > 1 else ""
 
 
-def _words(text: str) -> list[str]:
-    return [w for w in re.split(r"[^a-z0-9]+", text.casefold()) if w]
+@functools.lru_cache(maxsize=4096)
+def _words(text: str) -> tuple[str, ...]:
+    return tuple(w for w in re.split(r"[^a-z0-9]+", text.casefold()) if w)
 
 
 def named(name: str, text: str) -> int:

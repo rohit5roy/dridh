@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import http.client
 import ipaddress
 import os
@@ -325,16 +326,22 @@ def page_title(raw: str | None) -> str | None:
     return " ".join(normalise(text).split()) or None
 
 
-def registered_domain(host: str) -> str:
-    """The registrable domain (example.co.uk) from a bundled Public Suffix List snapshot, offline."""
+@functools.cache
+def _suffixes() -> Any:
+    """Reads the whole list of internet endings, which takes a good part of a second in all: once is enough."""
     try:
         import tldextract
+    except ImportError:
+        return None
+    return tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
 
-        extractor = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+
+@functools.lru_cache(maxsize=4096)
+def registered_domain(host: str) -> str:
+    """The registrable domain (example.co.uk) from a bundled Public Suffix List snapshot, offline."""
+    if (extractor := _suffixes()) is not None:
         parts = extractor(host)
         if parts.domain and parts.suffix:
             return f"{parts.domain}.{parts.suffix}".lower()
-    except ImportError:
-        pass
     labels = host.lower().rstrip(".").split(".")
     return ".".join(labels[-3:]) if len(labels) >= 3 and len(labels[-1]) == 2 and len(labels[-2]) <= 3 else ".".join(labels[-2:])

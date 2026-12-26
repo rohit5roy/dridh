@@ -86,6 +86,17 @@ export function researchToolFor(agent: string): { description: string; input: Re
   return { description: `${RESEARCH_TOOL} Each operation's fields go in \`payload\` (required | optional):\n${[...mine].map((operation) => RESEARCH_REFERENCE[operation]).join("\n")}`,
     input: schema as unknown as Record<string, unknown> }
 }
+/** The payload as an object. Some models send it as one JSON text; text that is no JSON is said to be that, not taken apart letter by letter. */
+export function payloadOf(given: unknown): Record<string, unknown> {
+  if (given === undefined || given === null) return {}
+  let value = given
+  if (typeof value === "string") {
+    try { value = value.trim() ? JSON.parse(value) : {} } catch { throw new Error("`payload` is a text that is no valid JSON. Send it as an object: {operation, payload: {field: value}}.") }
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("`payload` has to be an object: {operation, payload: {field: value}}.")
+  return value as Record<string, unknown>
+}
+
 const RESEARCH_TOOL = "Dridh research: the only way to research. Dridh saves the sources, checks every finding and writes the files. A payload that does not fit is refused with the fields to change. " +
   "Every decision belongs to the person, not to this tool."
 
@@ -250,7 +261,8 @@ export default Plugin.define({
 
     const registration = await ctx.tool.transform((editor) => {
       const doResearch = async (input: unknown, context: ToolContext) => {
-        const { operation: named, payload = {} } = input as { operation?: string; payload?: Record<string, unknown> }
+        const { operation: named, payload: given } = input as { operation?: string; payload?: unknown }
+        const payload = payloadOf(given)
         const operation = String(named ?? "").replace(/^(?!research\.)/, "research.")
         refuseFromTools(operation)  // a decision is never recorded from a tool, whatever the schema says
         if (!(operation in RESEARCH_REFERENCE)) throw new Error(`Not a research operation: ${named ?? "(none)"}. Call it with {operation, payload}. Yours are:\n` +
