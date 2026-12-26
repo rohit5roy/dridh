@@ -197,6 +197,40 @@ def test_many_options_are_shared_out_and_together_are_one_try(info):
     assert len(judged) < 30, "only what the short list and the ruled-out ones rest on"
 
 
+def test_the_short_list_stays_short_and_the_reviewer_knows_it(info):
+    names, refused = [f"Alpha{n} Queue" for n in range(1, 8)], []
+
+    def many(call, task):
+        if question(task) == "Q1":
+            for n, words in enumerate(("job queue", "queue software self hosted", "background job servers")):
+                call("search", {"query": words})
+                for name in names if n == 0 else ():
+                    call("candidate", {"name": name, "url": "https://alphaq.example/docs", "line": "A job queue"})
+        elif not refused:
+            made = call("finding", fact("https://alphaq.example/docs", call, " and ".join(names) + " run on our own servers.", "Alpha Queue runs on your own servers."))
+            for name in names[:5]:
+                call("decide", {"name": name, "stage": "short", "why": "It fits", "finding": made["finding"]})
+            with pytest.raises(Refused, match="short list is full"):
+                call("decide", {"name": names[5], "stage": "short", "why": "It fits too", "finding": made["finding"]})
+            refused.append(True)
+            call("decide", {"name": names[0], "stage": "in", "why": "It fits less well", "finding": made["finding"]})
+            call("decide", {"name": names[5], "stage": "short", "why": "It fits better", "finding": made["finding"]})
+            call("decide", {"name": names[6], "stage": "in", "why": "It fits less well", "finding": made["finding"]})
+        call("done", {"answer": "Done."})
+
+    class Stop(Exception):
+        pass
+
+    def reviews(call, task):
+        if question(task) == "Q2":
+            assert "short on purpose" in task["prompt"]
+            raise Stop
+        AGENTS["review"](call, task)
+
+    with pytest.raises(Stop):
+        begin(info, agents={"investigate": many, "review": reviews}).run()
+
+
 def test_an_option_goes_out_only_for_a_must_have_it_was_shown_to_miss(info):
     refused = []
 

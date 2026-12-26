@@ -300,7 +300,7 @@ def _progress(connection: sqlite3.Connection, workspace: Any, owner: str) -> lis
             now = list(standing(connection, workspace, row["id"]).values())
             settled = sum(q["state"] != "open" for q in now)
             writing = {"write": "the report is being written", "review-report": "the Reviewer reads the report"}
-            said = next((writing[t["role"]] for t in mine if t["role"] in writing), "") or f"research goes on: {settled} of {len(now)} questions settled"
+            said = next((writing[t["role"]] for t in mine if t["role"] in writing), "") or f"{sum(q['tries'] > 0 for q in now)} of {len(now)} questions looked into, {settled} settled"
         out.append({"chat": row["chat"], "line": f"Dridh · {row['id']} · {said}"})
     return out
 
@@ -371,10 +371,12 @@ def _new_claims(connection: sqlite3.Connection, session_id: str, question: str) 
         return ("\nThis one asks only for the names. A script counts the searches, and what each name can do is proven in the next question, so neither is a concern here. Judge one thing: "
                 "is a well-known name missing that the person could end up choosing? If so, add it yourself (research.candidate, with its link) and raise no concern for it.")
 
+    few = ("\nThe short list is short on purpose: the options that are in but not on it met the must-haves and fit less well, and are not looked at closely. That they are not in the details is no "
+           "concern. Only when one of them clearly fits the person's case better than one on the list, name both and say why.") if asked["aspect"] in ("must", "deep") and asked["kind"] in questions.COMPARES else ""
     fresh, all_of_them = review.not_judged(connection, session_id, question), review.to_judge(connection, session_id, question)
     if len(fresh) == len(all_of_them):
-        return f"\nJudge these claims; the answer rests on them: {', '.join(fresh)}." if asked["aspect"] == "must" and asked["kind"] in questions.COMPARES else ""
-    return (f"\nNew since the last review: {', '.join(fresh) or 'no claim, only the answer'}. Judge these. The others were judged already: give a verdict on one again only when what is new changes it.")
+        return few + (f"\nJudge these claims; the answer rests on them: {', '.join(fresh)}." if asked["aspect"] == "must" and few else "")
+    return few + (f"\nNew since the last review: {', '.join(fresh) or 'no claim, only the answer'}. Judge these. The others were judged already: give a verdict on one again only when what is new changes it.")
 
 
 def _second(connection: sqlite3.Connection, workspace: Any, session_id: str, finding_ids: list[str]) -> str:

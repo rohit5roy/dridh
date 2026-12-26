@@ -26,6 +26,7 @@ SENSITIVITY_POINTS = Decimal(10)
 _UNSEEN = re.compile(r"\b(?:not|never) (?:yet )?(?:been )?(?:evaluated|assessed|examined|investigated|looked (?:at|into)|checked)\b|\bout of (?:the )?scope\b", re.IGNORECASE)
 _COMMON = frozenset({"queue", "job", "jobs", "task", "tasks", "the", "simple", "python", "module", "app", "tool", "open", "source"})
 REVIEWER = "agent:dridh/reviewer"
+SHORT_LIST = 5  # options that are looked at closely; more would make every one of them shallow
 QUIET_SEARCHES = 2  # searches in a row that bring no new name: the wide search is done
 # Criteria a plan can start from: it may name one (``template``) and change any field.
 TEMPLATES: dict[str, dict[str, Any]] = {
@@ -140,6 +141,10 @@ def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage:
     if not finding:
         raise _error("Name the finding that shows it.", recovery="Record it first with research.finding.")
     about_it(connection, session_id, finding, name)
+    others = [c["name"] for c in short_list(connection, session_id) if c["key"] != key_of(name)]
+    if stage == "short" and len(others) >= SHORT_LIST:
+        raise _error(f"The short list is full: {SHORT_LIST} at most.", ", ".join(others),
+                     recovery=f"Leave {name} as \"in\". If it fits the person's case clearly better than one of these, put that one back to \"in\" first, each with why.")
     why = f"{why} (misses {misses})" if stage == "out" and misses and misses not in why else why
     connection.execute("INSERT INTO research_candidate_verdict (session_id, key, stage, why, finding, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
                        (session_id, key_of(name), stage, questions.flat(why), finding, utc_now()))

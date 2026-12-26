@@ -228,7 +228,7 @@ def test_a_provider_with_too_many_requests_gets_fewer_agents_and_the_person_read
         driver.hook("research_began", task["agent"], f"ses_{n}", task=task["task"])
     assert len(given) == 3
     asked = driver.hook("research_next", "dridh/coordinator", owner="window-1", busy=[{"chat": "ses_0", "why": "Rate limit exceeded."}])
-    assert asked["progress"] == [{"chat": "ses_chat", "line": "Dridh · RS-001 · research goes on: 0 of 5 questions settled"}]
+    assert asked["progress"] == [{"chat": "ses_chat", "line": "Dridh · RS-001 · 0 of 5 questions looked into, 0 settled"}]
     with StateStore(info.state_db, info.workspace_id) as store:
         assert view.summary(store.read(), info, "RS-001")["says"] == "the provider says: Rate limit exceeded. It goes on by itself"
 
