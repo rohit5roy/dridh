@@ -637,6 +637,65 @@ def test_the_dossier_file_is_not_written_for_every_line_when_that_takes_long(inf
     assert file.write(info, "RS-001", now=False) == "path", "a quick one is always written"
 
 
+def wording(needs, times):
+    """A Reviewer that finds something about Q1 this many times before it is content."""
+    asked = []
+
+    def reviews(call, task):
+        if question(task) != "Q1" or len(asked) >= times:
+            AGENTS["review"](call, task)
+            return
+        asked.append(task["title"])
+        text = call("dossier", {"question": "Q1"})["content"]
+        ids = re.findall(r"^\| (Q1-F\d+) \|", text, re.M)
+        call("review", {"claims": [{"finding": i, "proven": True, "why": "The words say exactly this"} for i in ids], "against": "A check of the job before it is sent",
+                        "concerns": [{"what": "Say that only a failed job is sent again", "why": "They would fix too much otherwise", "needs": needs}]})
+
+    return reviews, asked
+
+
+def later_only_answers(call, task):
+    if task["title"].endswith("try 1"):
+        AGENTS["investigate"](call, task)
+        return
+    call("done", {"answer": "Yes. A retry sends it again."})
+
+
+def test_what_is_only_said_wrongly_is_corrected_and_costs_no_try(info):
+    told = []
+
+    def looks(call, task):
+        if "correction" in task["title"]:
+            told.append((task["prompt"], task["model"]))
+            call("done", {"answer": "Yes. A retry sends only a failed job again."})
+            return
+        AGENTS["investigate"](call, task)
+
+    reviews, _ = wording("wording", 1)
+    begin(info, {"investigate": looks, "review": reviews}).run()
+    assert len(told) == 1 and "Say that only a failed job is sent again" in told[0][0] and "nothing has to be looked up" in told[0][0] and told[0][1] == STRONG
+    assert rows(info, "SELECT COUNT(DISTINCT attempt) n, MAX(attempt) m FROM research_task WHERE question='Q1' AND role='investigate'") == [{"n": 1, "m": 1}]
+    said = dossier(info).split("## Q1:")[1].split("## Q2:")[0]
+    assert "**Answer so far:** Yes. A retry sends only a failed job again.\n" in said and "sends the job again. Yes" not in said
+    assert rows(info, "SELECT state FROM research_session") == [{"state": "REVIEW"}]
+
+
+def test_corrections_end_and_what_has_to_be_looked_up_costs_a_try(info):
+    looks = later_only_answers
+
+    reviews, asked = wording("wording", 99)
+    begin(info, {"investigate": looks, "review": reviews}).run(rounds=80)
+    done = rows(info, "SELECT attempt, COUNT(*) n FROM research_task WHERE question='Q1' AND role='investigate' AND state='DONE' GROUP BY attempt")
+    assert done == [{"attempt": n, "n": 3} for n in (1, 2, 3)], "each try and two corrections; then it is over"
+    assert rows(info, "SELECT state FROM research_session") == [{"state": "REVIEW"}]
+
+
+def test_what_has_to_be_looked_up_costs_a_try(info):
+    reviews, _ = wording("evidence", 1)
+    begin(info, {"investigate": later_only_answers, "review": reviews}).run()
+    assert rows(info, "SELECT MAX(attempt) m FROM research_task WHERE question='Q1' AND role='investigate'") == [{"m": 2}]
+
+
 def test_the_reviewer_cannot_ask_the_writer_for_what_dridh_draws(info):
     refused = []
 

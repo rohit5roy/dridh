@@ -1370,6 +1370,13 @@ export const RESEARCH_INPUT_SCHEMA = {
        "items": {
         "additionalProperties": false,
         "properties": {
+         "needs": {
+          "description": "wording: the saved sources have it, and the answer or a finding only has to say it correctly. evidence: something has to be looked up.",
+          "enum": [
+           "wording",
+           "evidence"
+          ]
+         },
          "place": {
           "description": "The question (Q2); for the report leave it out.",
           "type": "string"
@@ -1717,6 +1724,13 @@ export const RESEARCH_INPUT_SCHEMA = {
        "items": {
         "additionalProperties": false,
         "properties": {
+         "needs": {
+          "description": "wording: the saved sources have it, and the answer or a finding only has to say it correctly. evidence: something has to be looked up.",
+          "enum": [
+           "wording",
+           "evidence"
+          ]
+         },
          "place": {
           "description": "The question (Q2); for the report leave it out.",
           "type": "string"

@@ -51,7 +51,8 @@ PLANNED = {"type": "object", "required": ["text", "aspect", "done_when", "serves
     "after": {"type": "array", "items": QUESTION, "description": "Questions that must be answered first."}}}
 CONCERN = {"type": "object", "required": ["what", "why"], "additionalProperties": False, "properties": {
     "place": {"type": "string", "description": "The question (Q2); for the report leave it out."}, "what": {**TEXT, "description": "Exactly what has to change."},
-    "why": {**TEXT, "description": "Why it matters for the person's question."}}}
+    "why": {**TEXT, "description": "Why it matters for the person's question."},
+    "needs": {"enum": ["wording", "evidence"], "description": "wording: the saved sources have it, and the answer or a finding only has to say it correctly. evidence: something has to be looked up."}}}
 
 CHAT, PLANS, LOOKS, REVIEWS, WRITES = ("coordinator",), ("researcher",), ("investigator",), ("reviewer",), ("reporter",)
 

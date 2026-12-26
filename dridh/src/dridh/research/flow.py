@@ -24,6 +24,7 @@ from dridh.research import question as questions
 from dridh.state.store import append_ledger, utc_now
 
 TRIES = 3
+CORRECT, CORRECTIONS = "Correct only this: ", 2  # what an Investigator is told when nothing has to be looked up; how often within one try
 NO_RESULT = "ended without a result"
 BUSY_SECONDS = 180  # after a provider said that there are too many requests, fewer agents work at the same time for this long
 ROOM = 300_000_000  # bytes that must be free on the disk before another agent starts
@@ -43,9 +44,9 @@ def _size(role: str, attempt: int) -> str:
     return "small" if role in LOOKING and attempt < TRIES else "strong"
 
 
-def add(connection: sqlite3.Connection, session_id: str, role: str, *, question: str = "", attempt: int = 1, told: str = "") -> int:
+def add(connection: sqlite3.Connection, session_id: str, role: str, *, question: str = "", attempt: int = 1, told: str = "", size: str = "") -> int:
     cursor = connection.execute("INSERT INTO research_task (session_id, role, question, attempt, size, told, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                (session_id, role, question, attempt, _size(role, attempt), told, utc_now()))
+                                (session_id, role, question, attempt, size or _size(role, attempt), told, utc_now()))
     return int(cursor.lastrowid or 0)
 
 
@@ -103,6 +104,16 @@ def _reviewed(connection: sqlite3.Connection, session_id: str, question: str) ->
     return any(t["id"] > last for t in tasks(connection, session_id, role="review", question=question, state="DONE"))
 
 
+def _only_wording(connection: sqlite3.Connection, session_id: str, question: str) -> bool:
+    """Whether the last review found nothing to look up, only something to say correctly. That is corrected in the same try, at most twice in each."""
+    done = tasks(connection, session_id, question=question, state="DONE")
+    reviews = [t["id"] for t in done if t["role"] == "review"]
+    looked = [t for t in done if t["role"] == "investigate"]
+    if not reviews or not looked or not sessions.happened(connection, session_id, "only_wording", reviews[-1]):
+        return False
+    return sum(t["told"].startswith(CORRECT) and t["attempt"] == looked[-1]["attempt"] for t in looked) < CORRECTIONS
+
+
 def _challenged(connection: sqlite3.Connection, session_id: str, question: str) -> bool:
     """Whether someone looked for the one thing the Reviewer named that would prove the answer wrong. Once for each question."""
     return bool(tasks(connection, session_id, role="challenge", question=question, state="DONE"))
@@ -127,7 +138,7 @@ def standing(connection: sqlite3.Connection, workspace: Any, session_id: str) ->
         looked_at = _reviewed(connection, session_id, qid)
         if checks["ok"] and looked_at and not wants:
             state = "proven" if final or _challenged(connection, session_id, qid) else "open"
-        elif final or (used >= TRIES and (looked_at or not checks["ok"])):
+        elif final or (used >= TRIES and (looked_at or not checks["ok"]) and not (checks["ok"] and wants and _only_wording(connection, session_id, qid))):
             state = "partly" if checks["solid"] else "unable"
         else:
             state = "open"
@@ -177,6 +188,9 @@ def _look(connection: sqlite3.Connection, session_id: str, item: dict[str, Any])
     from dridh.research import comparison
 
     qid, attempt, missing = item["id"], item["tries"] + 1, item["missing"]
+    if item["checks_ok"] and item["reviewed"] and missing and _only_wording(connection, session_id, qid):
+        add(connection, session_id, "investigate", question=qid, attempt=item["tries"], told=CORRECT + "\n".join(missing), size="strong")
+        return
     if item["kind"] in questions.COMPARES and item["aspect"] in ("must", "deep"):
         shares = comparison.shares(connection, session_id, item["aspect"])
         if len(shares) > 1:
@@ -366,7 +380,7 @@ def _model(connection: sqlite3.Connection, session_id: str, size: str) -> str:
 
 
 def _title(session_id: str, item: dict[str, Any]) -> str:
-    what = {"plan": "plan", "investigate": f"{item['question']}, try {item['attempt']}", "review": f"review of {item['question'] or 'the whole'}",
+    what = {"plan": "plan", "investigate": f"{item['question']}, correction" if item["told"].startswith(CORRECT) else f"{item['question']}, try {item['attempt']}", "review": f"review of {item['question'] or 'the whole'}",
             "write": "report", "review-report": "review of the report", "second": f"second opinion on {item['question']}",
             "challenge": f"what speaks against {item['question']}"}[item["role"]]
     return f"{session_id}: {what}"
@@ -392,6 +406,12 @@ def prompt(connection: sqlite3.Connection, workspace: Any, session_id: str, item
                 "looked yet. If you find it, record it (research.finding; research.disagree when sources contradict; research.withdraw what was wrong). If it is not there, "
                 "note where you looked (research.note, dead_end). `.git` and `.opencode/dridh` are not part of the project and are closed: the history is in "
                 "research.code.history. In a small project, once its files are read there is nowhere else to look. Then call research.done with the answer as it stands now.")
+    if role == "investigate" and told.startswith(CORRECT):
+        question = plan.find(connection, session_id, item["question"])
+        return (f"Research {session_id}, question {question['id']}: {question['text']}\nThe evidence is enough and nothing has to be looked up. The Reviewer found that something is not said "
+                f"correctly:\n{told[len(CORRECT):]}\n\nCall research.dossier {{question: \"{question['id']}\"}} first. Correct exactly these points and leave everything else as it is. When a finding itself says it "
+                "wrongly, record it anew from the same saved source (research.read, research.finding) and withdraw the wrong one. Then call research.done with the whole answer as it is now: "
+                "it takes the place of the one before, and says nothing about the correction.")
     if role == "investigate":
         question = plan.find(connection, session_id, item["question"])
         text = (f"Research {session_id}, question {question['id']}: {question['text']}\nDone when: {question['done_when']}\n"

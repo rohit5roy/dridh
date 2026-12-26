@@ -87,6 +87,7 @@ def main() -> int:
     parser.add_argument("--minutes", type=float, default=30)
     parser.add_argument("--searxng", default="", help="a SearXNG to search with (JSON enabled); without it, Dridh runs its own")
     parser.add_argument("--model", default="", help="this one in both roles instead (provider/model), while the provider limits the others; it may cost money")
+    parser.add_argument("--change", default="", help="ask once for this change of the text before the report is approved")
     parser.add_argument("--iceman-only", action="store_true", help="the small model in both roles, while the provider limits the strong one")
     parser.add_argument("--resume", default="", help="the work folder of an earlier run: OpenCode starts again there and the research goes on")
     args = parser.parse_args()
@@ -152,7 +153,9 @@ def main() -> int:
             for form in server.forms(chat):
                 if (form.get("state") or {}).get("status") not in (None, "pending", "waiting"):
                     continue
-                answered = _answer(server, chat, form, case["answers"])
+                wanted = args.change if (form.get("metadata") or {}).get("kind") == "research.report" else ""
+                answered = _answer(server, chat, form, case["answers"], wanted)
+                args.change = "" if answered and wanted and (form.get("metadata") or {}).get("followup") else args.change  # its words are asked for next
                 if answered:
                     said.append(f"{time.monotonic() - began:5.0f}s  {answered}")
                     print(said[-1], flush=True)
@@ -186,11 +189,11 @@ def _up(server: Server) -> bool:
         return False
 
 
-def _answer(server: Server, chat: str, form: dict, answers: dict[str, str]) -> str | None:
+def _answer(server: Server, chat: str, form: dict, answers: dict[str, str], change: str = "") -> str | None:
     kind, fields = (form.get("metadata") or {}).get("kind", ""), form.get("fields") or []
     if (form.get("metadata") or {}).get("followup"):
         title = str(form.get("title"))
-        words = next((v for k, v in answers.items() if k.lower() in title.lower()), "I leave that to you")
+        words = change or next((v for k, v in answers.items() if k.lower() in title.lower()), "I leave that to you")
         reply = {str(f["key"]): words for f in fields}
     else:
         field = next((f for f in fields if f["key"] == "answer"), None)
@@ -205,10 +208,10 @@ def _answer(server: Server, chat: str, form: dict, answers: dict[str, str]) -> s
         elif kind == "research.start":
             choice = "start" if _chosen(server.project) == (SMALL, STRONG) else "models"
         elif kind == "research.report":
-            choice = "approve"
+            choice = "text" if change else "approve"
         else:
             choice = "ok" if "ok" in values else values[0]
-        reply = {"answer": choice, **({"name": "Sam"} if any(f["key"] == "name" for f in fields) else {})}
+        reply = {"answer": choice, **({str(f["key"]): change for f in fields if change and f["key"] not in ("answer", "name")}), **({"name": "Sam"} if any(f["key"] == "name" for f in fields) else {})}
     status, data = server.reply(chat, str(form["id"]), reply, expect=())
     return f"{kind or form.get('title')}: {title[:80]} -> {list(reply.values())[0]}" + ("" if status == 204 else f" ({status} {str(data)[:200]})")
 

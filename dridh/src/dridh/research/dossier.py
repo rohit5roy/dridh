@@ -172,6 +172,7 @@ def _words(finding: dict[str, Any], records: dict[tuple[str, int], dict[str, Any
 def answer_so_far(connection: sqlite3.Connection, session_id: str, question_id: str) -> str:
     done = flow.tasks(connection, session_id, role="investigate", question=question_id, state="DONE")
     said = [t for t in done if t["result"]]
+    said = said[max((n for n, t in enumerate(said) if t["told"].startswith(flow.CORRECT)), default=0):]  # a corrected answer takes the place of all before
     last = max((t["attempt"] for t in said), default=0)
     first = last
     while first > 1 and all(flow.share_of(t) for t in said if t["attempt"] == first):  # each spoke only of its own options: what was said before stands beside it

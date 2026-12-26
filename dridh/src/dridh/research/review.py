@@ -87,6 +87,8 @@ def record(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any],
         if question:
             connection.execute("UPDATE research_concern SET solved_by=? WHERE session_id=? AND place=? AND solved_by IS NULL", (task["id"], session_id, question))
         _want(connection, session_id, concerns, task["id"])
+        if question and concerns and all(item.get("needs") == "wording" for item in payload.get("concerns") or []):
+            sessions._event(connection, session_id, "only_wording", "agent:dridh/reviewer", detail={"question": question, "task": task["id"]})
         if question:
             sessions._event(connection, session_id, "against", "agent:dridh/reviewer", detail={"question": question, "what": questions.flat(payload["against"])})
         for extra in payload.get("questions") or []:
