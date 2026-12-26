@@ -27,6 +27,7 @@ TRIES = 3
 NO_RESULT = "ended without a result"
 BUSY_SECONDS = 180  # after a provider said that there are too many requests, fewer agents work at the same time for this long
 ROOM = 300_000_000  # bytes that must be free on the disk before another agent starts
+REFUSED_MINUTES = 15  # a model that only refuses for this long: the person is asked for another one
 SILENT_SECONDS = 90  # a running task nobody has spoken for this long lost its OpenCode: it is started again
 AGENTS = {"plan": "dridh/researcher", "investigate": "dridh/investigator", "review": "dridh/reviewer", "write": "dridh/reporter",
           "review-report": "dridh/reviewer", "second": "dridh/reviewer",
@@ -237,18 +238,29 @@ def _last_wish(connection: sqlite3.Connection, session_id: str, about: str) -> s
 # ------------------------------------------------------------------------------------------------ the plugin's side
 
 
-def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy: list[dict[str, str]] | None = None) -> dict[str, Any]:
+def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The tasks to start now, claimed for this OpenCode, and the conversations to interrupt. Two OpenCode windows never both start one."""
     now = datetime.now(UTC)
     from dridh.observability import model_choice
 
+    moved = []
     for refused in busy or []:
         item = of_conversation(connection, refused["chat"])
+        if item is not None and item["state"] == "RUNNING" and item["size"] != "chat":
+            chosen = _model(connection, item["session_id"], item["size"])
+            if chosen and item["model"] and chosen != item["model"]:  # the person chose another one meanwhile: it goes on with that
+                connection.execute("UPDATE research_task SET state='READY', owner='', result='', not_before=NULL WHERE id=?", (item["id"],))
+                moved.append(refused["chat"])
+                continue
+            if refused.get("minutes", 0) >= REFUSED_MINUTES:
+                _ask_for_another(connection, workspace, item, refused["why"])
         if item is not None and item["state"] == "RUNNING" and provider_busy(connection, item["session_id"], 60) != refused["why"]:
-            sessions._event(connection, item["session_id"], "busy", "dridh", detail={"task": item["id"], "why": refused["why"][:300]})
+            sessions._event(connection, item["session_id"], "busy", "dridh", detail={"task": item["id"], "why": refused["why"][:300], "model": item["model"]})
     # Too many requests: one agent fewer for each that was refused in the last minutes, never fewer than one. One refusal does not stop the others.
-    refused_now = connection.execute("SELECT COUNT(DISTINCT json_extract(detail_json, '$.task')) FROM research_session_event WHERE event='busy' AND created_at>?",
-                                     ((now - timedelta(seconds=BUSY_SECONDS)).isoformat(),)).fetchone()[0]
+    chosen_now = {m for r in connection.execute("SELECT models_json FROM research_session WHERE state IN ('PLANNING','RUNNING')") for m in json.loads(r[0]).values()}
+    said = connection.execute("SELECT DISTINCT json_extract(detail_json, '$.task'), json_extract(detail_json, '$.model') FROM research_session_event WHERE event='busy' AND created_at>?",
+                              ((now - timedelta(seconds=BUSY_SECONDS)).isoformat(),)).fetchall()
+    refused_now = len({task for task, model in said if not model or not chosen_now or model in chosen_now})  # what a model said that is no longer used slows nobody down
     limit = 0 if no_room(workspace) else max(1, sessions.research_config(workspace).parallel - refused_now)
     offered = {m["id"] for m in model_choice.available(workspace.project_root)}
     connection.execute("UPDATE research_task SET seen_at=? WHERE state='RUNNING' AND owner=?", (utc_now(), owner))
@@ -280,7 +292,7 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
             start.append({"task": item["id"], "session_id": session["id"], "agent": AGENTS[item["role"]], "model": model, "title": _title(session["id"], item),
                           "prompt": prompt(connection, workspace, session["id"], item), "chat": sessions.get(connection, session["id"])["chat"]})
             room -= 1
-    stop = [r[0] for r in connection.execute("SELECT opencode_session_id FROM research_task WHERE state='CANCELLED' AND owner=? AND opencode_session_id IS NOT NULL "
+    stop = moved + [r[0] for r in connection.execute("SELECT opencode_session_id FROM research_task WHERE state='CANCELLED' AND owner=? AND opencode_session_id IS NOT NULL "
                                              "AND ended_at>?", (owner, (now - timedelta(seconds=120)).isoformat()))]
     working = connection.execute("SELECT COUNT(*) FROM research_task WHERE state='RUNNING'").fetchone()[0]
     later = connection.execute("SELECT COUNT(*) FROM research_task t JOIN research_session s ON s.id=t.session_id WHERE t.state='READY' AND s.state IN "
@@ -288,6 +300,17 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
     going = [{"chat": r[0], "starts": r[1], "agent": AGENTS[r[2]]} for r in connection.execute("SELECT opencode_session_id, starts, role FROM research_task WHERE state='RUNNING' AND owner=? "
                                                                        "AND opencode_session_id IS NOT NULL", (owner,))]
     return {"start": start, "interrupt": stop, "running": going, "working": working, "waiting": later, "progress": _progress(connection, workspace, owner)}
+
+
+def _ask_for_another(connection: sqlite3.Connection, workspace: Any, item: dict[str, Any], why: str) -> None:
+    """A model that only refuses for a long time: the person may choose another one. Asked once an hour; Dridh never swaps it, and goes on trying."""
+    from dridh.approvals import research as forms
+
+    since = (datetime.now(UTC) - timedelta(minutes=60)).isoformat()
+    if connection.execute("SELECT 1 FROM research_session_event WHERE event='model_refuses' AND created_at>? AND json_extract(detail_json, '$.model')=?", (since, item["model"])).fetchone():
+        return
+    sessions._event(connection, item["session_id"], "model_refuses", "dridh", detail={"model": item["model"], "size": item["size"], "why": why[:200]})
+    forms.ask_for_models(workspace, [item["size"]])
 
 
 def no_room(workspace: Any) -> str:

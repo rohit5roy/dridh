@@ -139,7 +139,7 @@ test("a provider that refuses for now is named to Dridh, and its conversation is
   await runner.tick()
   runner.retrying("ses_a", "Rate limit exceeded.", 3 * minute)
   now = 6 * minute; await runner.tick()
-  assert.deepEqual(asked, [[], [{ chat: "ses_a", why: "Rate limit exceeded." }]], "only Dridh's own conversations")
+  assert.deepEqual(asked, [[], [{ chat: "ses_a", why: "Rate limit exceeded.", minutes: 6 }]], "only Dridh's own conversations")
   assert.equal(h.did.filter(([w]) => w === "interrupt").length, 0, "three of the six minutes were asked for")
   now = 9 * minute; await runner.tick()
   await runner.ended("ses_a", "interrupted", "", "dridh/investigator")

@@ -284,7 +284,7 @@ def _research(request: Any, payload: dict[str, Any], session_id: str | None) -> 
             # Asked every few seconds while agents work: it counts as a change only when it was one, or asking would lead to asking again.
             with store.transaction(audit=True) as connection:
                 before = view.stamp(connection)
-                busy = [{"chat": str(b.get("chat")), "why": str(b.get("why"))} for b in payload.get("busy") or [] if isinstance(b, dict)]
+                busy = [{"chat": str(b.get("chat")), "why": str(b.get("why")), "minutes": b["minutes"] if isinstance(b.get("minutes"), int) else 0} for b in payload.get("busy") or [] if isinstance(b, dict)]
                 found = flow.next_tasks(connection, info, _name(payload.get("owner"), "owner"), busy)
                 changed = view.stamp(connection) != before
             if changed:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -147,6 +148,7 @@ def _gone(info: WorkspaceInfo, connection: sqlite3.Connection, listed: list[dict
 
 def _picking(info: WorkspaceInfo, connection: sqlite3.Connection, listed: list[dict[str, Any]]) -> Decision | None:
     from dridh.observability import model_choice
+    from dridh.research.flow import REFUSED_MINUTES
 
     offered, use, _ = _models(info)
     if not offered:
@@ -163,7 +165,10 @@ def _picking(info: WorkspaceInfo, connection: sqlite3.Connection, listed: list[d
         shown = [m for m in offered if (model_choice.cost(m) or 0.0) >= floor]
     first = [m for m in shown if m["id"] in (now, use[size])]
     ordered = [*first, *(m for m in shown if m not in first)]
-    text = f"**Choose {SIZE_WORDS[size]}**\n\n" + (f"{now} is no longer offered by OpenCode, so the research waits for your choice.\n\n" if gone else "") + \
+    refuses = connection.execute("SELECT json_extract(detail_json, '$.why') FROM research_session_event WHERE event='model_refuses' AND json_extract(detail_json, '$.model')=? AND created_at>? "
+                                 "ORDER BY id DESC LIMIT 1", (now, (datetime.now(UTC) - timedelta(hours=3)).isoformat())).fetchone()
+    text = f"**Choose {SIZE_WORDS[size]}**\n\n" + (f"{now} is no longer offered by OpenCode, so the research waits for your choice.\n\n" if gone else
+                                                  f"{now} has only refused for {REFUSED_MINUTES} minutes: \u201c{refuses[0]}\u201d Choose another one, or the same one to go on waiting.\n\n" if refuses else "") + \
         "The list is what OpenCode offers now. A model marked \u201cmay learn from your data\u201d can keep what it is sent."
     return Decision("models.pick", size, f"Which {size} model?", detail=text, sha256=hashlib.sha256(json.dumps([m["id"] for m in ordered]).encode()).hexdigest(),
                     answers=tuple(Answer(m["id"], f"{m['provider']} \u00b7 {model_choice.label(m, suggested=not now and m['id'] == use[size])}") for m in ordered))

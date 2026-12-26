@@ -9,8 +9,8 @@ export interface Next { start: TaskToStart[]; interrupt: string[]; running?: { c
 export interface Totals { tokens: number; cost_usd: number; cache_read_tokens: number }
 
 export interface RunnerHost {
-  /** What to do next. `busy`: the conversations whose provider refuses for now, and what it says. */
-  next(busy: { chat: string; why: string }[]): Promise<Next | undefined>
+  /** What to do next. `busy`: the conversations whose provider refuses for now, what it says, and for how many minutes nothing else came. */
+  next(busy: { chat: string; why: string; minutes: number }[]): Promise<Next | undefined>
   began(agent: string, sessionID: string, task: number): Promise<unknown>
   ended(agent: string, sessionID: string, outcome: string, detail: string, totals?: Totals): Promise<{ go_on?: string | null } | undefined>
   create(input: Record<string, unknown>): Promise<string>
@@ -64,7 +64,7 @@ export class ResearchRunner {
   private readonly noted = new Map<string, string>()  // the person's chat -> the last line written there
   private readonly parents = new Map<string, { chat: string; ended?: number }>()  // conversation -> the person's chat it belongs to
   private readonly spoken = new Set<string>()  // chats where the person, or a decision of theirs, asked for the next turn
-  private readonly refused = new Map<string, string>()  // conversation -> what its provider said
+  private readonly refused = new Map<string, { why: string; since: number }>()  // conversation -> what its provider said, and since when
   private busy: Promise<void> = Promise.resolve()
   private stopped = false
   /** Whether anything runs or waits to run: only then is Dridh asked again without a change of its records. */
@@ -95,7 +95,7 @@ export class ResearchRunner {
   /** The provider refused (too many requests, not reachable); OpenCode asks it again at `at`. */
   retrying(sessionID: string, why: string, at: number): void {
     if (!this.lastHeard.has(sessionID) && !this.mine.has(sessionID)) return
-    this.refused.set(sessionID, why)
+    this.refused.set(sessionID, { why, since: this.refused.get(sessionID)?.since ?? this.now() })
     this.lastHeard.set(sessionID, Math.max(this.now(), at))
   }
 
@@ -106,7 +106,7 @@ export class ResearchRunner {
   }
 
   private async run(): Promise<void> {
-    const next = await this.host.next([...this.refused].map(([chat, why]) => ({ chat, why })))
+    const next = await this.host.next([...this.refused].map(([chat, { why, since }]) => ({ chat, why, minutes: Math.floor((this.now() - since) / 60_000) })))
     if (!next) return
     this.active = next.working + next.waiting > 0
     for (const sessionID of next.interrupt) { this.mine.delete(sessionID); await this.host.interrupt(sessionID).catch(() => undefined) }
@@ -140,7 +140,7 @@ export class ResearchRunner {
       if (heard === undefined) { this.lastHeard.set(chat, this.now()); continue }
       if (this.now() - heard < SILENCE_MS * Math.max(1, starts)) continue
       this.lastHeard.delete(chat)
-      const said = this.refused.get(chat)
+      const said = this.refused.get(chat)?.why
       this.hung.set(chat, said ? `The provider refused again and again: ${said}` : "The model stopped answering")
       this.endedAt.set(chat, this.now())
       await this.host.interrupt(chat).catch(() => undefined)

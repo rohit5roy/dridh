@@ -580,6 +580,26 @@ def test_a_model_that_disappears_is_asked_for_and_never_swapped(info):
     assert {r["model"] for r in rows(info, "SELECT model FROM research_task WHERE role='investigate'")} == {"free/other"}
 
 
+def test_a_model_that_only_refuses_is_asked_about_and_its_agents_go_on_with_the_new_one(info):
+    driver = begin(info)
+    first = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
+    for n, task in enumerate(first):
+        driver.hook("research_began", task["agent"], f"ses_{n}", task=task["task"])
+
+    def refused(minutes):
+        return driver.hook("research_next", "dridh/coordinator", owner="window-1", busy=[{"chat": "ses_0", "why": "Rate limit exceeded.", "minutes": minutes}])
+
+    assert refused(5)["interrupt"] == [] and driver.waiting() is None, "a short refusal is waited for"
+    refused(15)
+    asked = driver.waiting()
+    assert asked["kind"] == "models.pick" and asked["subject"] == "small" and "only refused for 15 minutes" in asked["detail"] and "Rate limit exceeded." in asked["detail"]
+    driver.answer(STRONG)
+    assert driver.waiting() is None
+    after = refused(16)
+    assert after["interrupt"] == ["ses_0"] and [(t["title"], t["model"]) for t in after["start"]] == [("RS-001: Q1, try 1", STRONG)], "the same try, on the model they chose"
+    assert len(rows(info, "SELECT 1 FROM research_session_event WHERE event='model_refuses'")) == 1
+
+
 def test_nothing_of_the_flow_is_an_agents_choice(info):
     """No operation starts an agent, decides for the person or approves: those are Dridh's and the person's."""
     from dridh.research.operations import OPERATIONS
