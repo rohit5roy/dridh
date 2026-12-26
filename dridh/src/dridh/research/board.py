@@ -51,7 +51,7 @@ def tell(connection: sqlite3.Connection, session_id: str, *, question: str, sour
                           "WHERE f.session_id=? AND f.question=? AND e.evidence_id=?", (session_id, question, source)).fetchone():
         return False  # it uses the page already
     return connection.execute("INSERT OR IGNORE INTO research_tip (session_id, question, source, words, said_by, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
-                              (session_id, question, source, questions.flat(words)[:400], said_by, utc_now())).rowcount > 0
+                              (session_id, question, source, questions.short(words, 400), said_by, utc_now())).rowcount > 0
 
 
 def page_read(connection: sqlite3.Connection, workspace: Any, session_id: str, source: str, text: str, reader: str) -> None:

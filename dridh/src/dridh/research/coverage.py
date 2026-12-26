@@ -14,7 +14,7 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from dridh.research import comparison, findings, plan, trust
+from dridh.research import comparison, findings, plan, remembered, trust
 from dridh.research import evidence as store
 
 RECENT_DAYS = 365
@@ -40,6 +40,10 @@ def verdicts(connection: sqlite3.Connection, session_id: str, finding_id: str) -
 
 def weigh(connection: sqlite3.Connection, workspace: Any, finding: dict[str, Any]) -> dict[str, Any]:
     """How well one finding is proven: by ``first-hand`` or ``independent`` sources, or ``weak`` with what is missing."""
+    return remembered.weighed(connection, finding, lambda: _weigh(connection, workspace, finding))
+
+
+def _weigh(connection: sqlite3.Connection, workspace: Any, finding: dict[str, Any]) -> dict[str, Any]:
     sources = []
     for item in finding["evidence"]:
         saved = store.get(connection, workspace, item["evidence_id"], item["revision"], verify=False)

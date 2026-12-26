@@ -449,7 +449,7 @@ def done(connection: sqlite3.Connection, task_id: int, result: str, actor: str) 
     item = task(connection, task_id)
     if item["state"] != "RUNNING":
         return
-    connection.execute("UPDATE research_task SET state='DONE', result=?, ended_at=? WHERE id=?", (result[:4000], utc_now(), task_id))
+    connection.execute("UPDATE research_task SET state='DONE', result=?, ended_at=? WHERE id=?", (result, utc_now(), task_id))
     append_ledger(connection, "RESEARCH_TASK_DONE", actor, {"session_id": item["session_id"], "task": task_id, "role": item["role"], "question": item["question"]})
 
 

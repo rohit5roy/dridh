@@ -13,6 +13,7 @@ import os
 import re
 import sqlite3
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -68,7 +69,23 @@ def remove_texts(workspace: WorkspaceInfo, digests: list[str]) -> None:
             path.unlink(missing_ok=True)
 
 
-def write(workspace: WorkspaceInfo, session_id: str) -> str | None:
+EVERY, QUICK = 10.0, 0.1  # seconds: a file that takes longer than QUICK to write is written at most this often while a step is at work
+_written: dict[tuple[str, str], tuple[float, float]] = {}
+
+
+def write(workspace: WorkspaceInfo, session_id: str, *, now: bool = True) -> str | None:
+    """Write the file again, or (``now=False``, in the middle of a step) leave it to the next one when that was done a moment ago. Agents read the
+    records, never this file, and the end of every step writes it."""
+    key, began = (str(workspace.root), session_id), time.monotonic()
+    last, took = _written.get(key, (0.0, 0.0))
+    if not now and took > QUICK and began - last < EVERY:
+        return None
+    path = _write(workspace, session_id)
+    _written[key] = (time.monotonic(), time.monotonic() - began)
+    return path
+
+
+def _write(workspace: WorkspaceInfo, session_id: str) -> str | None:
     """Write the file again from the records. Never raises: a step that was recorded stands also when its file could not be written
     (the next step writes it again). Returns its path, or None."""
     from dridh.state.store import StateStore

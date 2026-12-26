@@ -258,3 +258,12 @@ test("a busy moment does not end an agent; a clear no does at once", async () =>
   const never = await patiently(async () => { asked++; throw new Error("timed out") }, 1)
   assert.deepEqual([never.reply, never.why, asked], [undefined, "timed out", 4])
 })
+
+test("a long payload whose last brackets are missing is read; one that breaks off is not", () => {
+  const whole = { synthesis: { title: "A \"quoted\" ] title", options: [{ id: "x", facts: "It fits {well}." }] } }
+  const text = JSON.stringify(whole)
+  assert.deepEqual(payloadOf(text.slice(0, -1)), whole)
+  assert.deepEqual(payloadOf(text.slice(0, -2)), whole)
+  assert.deepEqual(payloadOf(text.slice(0, -3)), whole)
+  for (const broken of [text.slice(0, -8), "{\"a\": [1, 2", "{\"a\": 1]}", "{\"a\": \"it ends in }"]) assert.throws(() => payloadOf(broken), /no valid JSON \(.+\)\. Send it as an object/)
+})

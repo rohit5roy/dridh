@@ -17,18 +17,22 @@ def records():
     connection = sqlite3.connect(":memory:")
     connection.row_factory = sqlite3.Row
     connection.executescript("""
-        CREATE TABLE research_candidate (session_id, name, url);
+        CREATE TABLE research_candidate (session_id, name, url, recorded_at DEFAULT '');
         CREATE TABLE research_site_fact (id INTEGER PRIMARY KEY, domain, fact, value, basis, detail, recorded_at);
         CREATE TABLE research_evidence_fact (evidence_id, revision, facts_json);
-        CREATE TABLE research_evidence_revision (evidence_id, revision, session_id);""")
+        CREATE TABLE research_evidence_revision (evidence_id, revision, session_id, captured_at DEFAULT '', content_sha256 DEFAULT '');
+        CREATE TABLE research_excerpt (evidence_id, revision, sha256);
+        CREATE TABLE research_verdict (id INTEGER PRIMARY KEY, session_id, finding_id, recorded_at);
+        CREATE TABLE research_site_record (id INTEGER PRIMARY KEY, domain, change, recorded_at);
+        CREATE TABLE research_session_event (id INTEGER PRIMARY KEY, event, detail_json, created_at);""")
     for name, url in (("Alpha Queue (AQ)", "https://github.com/alpha/aq"), ("Beta", "https://beta.example/product"), ("Gamma", "https://gamma.example")):
-        connection.execute("INSERT INTO research_candidate VALUES ('RS-001', ?, ?)", (name, url))
+        connection.execute("INSERT INTO research_candidate (session_id, name, url) VALUES ('RS-001', ?, ?)", (name, url))
     connection.execute("INSERT INTO research_site_fact (domain, fact, value, basis, detail, recorded_at) VALUES ('beta.example', 'age', ?, 'rdap', '', '2026-01-01T00:00:00Z')", (OLD,))
     return connection
 
 
 def page(connection, url, *links):
-    connection.execute("INSERT INTO research_evidence_revision VALUES (?, 1, 'RS-001')", (url,))
+    connection.execute("INSERT INTO research_evidence_revision (evidence_id, revision, session_id) VALUES (?, 1, 'RS-001')", (url,))
     connection.execute("INSERT INTO research_evidence_fact VALUES (?, 1, ?)", (url, json.dumps({"path": url, "links": list(links)})))
 
 
@@ -60,7 +64,6 @@ def test_documentation_counts_when_the_product_links_to_it(records):
 
 
 def test_it_is_right_about_what_it_does_and_not_about_how_good_it_is(records):
-    records.execute("CREATE TABLE research_site_record (domain, change, why, subject)")
     source = {"type": "WEB", "source": {"final_url": "https://beta.example/prices", "sponsored": "affiliate program"}}
     about = {a: trust.judge(records, source, a, "Beta's own site") for a in ("product", "quality")}
     assert about["product"]["level"] == trust.HIGH and about["product"]["first_hand"]

@@ -311,7 +311,7 @@ def close(connection: sqlite3.Connection, session_id: str, actor: str) -> None:
 
 def note(connection: sqlite3.Connection, session_id: str, kind: str, text: str, actor: str, *, question: str = "", source: str = "") -> None:
     """A lead (to check next), a dead end (looked, nothing found) or a remark, kept with its question at once."""
-    _event(connection, session_id, "note", actor, detail={"kind": kind, "text": str(redact(questions.flat(text)))[:2000], "question": question, "source": source})
+    _event(connection, session_id, "note", actor, detail={"kind": kind, "text": str(redact(questions.flat(text))), "question": question, "source": source})
 
 
 def notes(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:

@@ -100,11 +100,33 @@ export async function patiently<T extends { allowed?: boolean } | undefined>(ask
 }
 
 /** The payload as an object. Some models send it as one JSON text; text that is no JSON is said to be that, not taken apart letter by letter. */
+/** The brackets a model forgot to close at the very end of a long JSON text. Only after a closed object or list: a text that breaks off in the
+ *  middle of a sentence or a value is not completed. */
+function missingBrackets(text: string): string {
+  if (!/[}\]]$/.test(text)) return ""
+  const open: string[] = []
+  let quoted = false
+  for (let at = 0; at < text.length; at += 1) {
+    const sign = text[at]
+    if (quoted) { if (sign === "\\") at += 1; else if (sign === "\"") quoted = false }
+    else if (sign === "\"") quoted = true
+    else if (sign === "{") open.push("}")
+    else if (sign === "[") open.push("]")
+    else if ((sign === "}" || sign === "]") && open.pop() !== sign) return ""
+  }
+  return quoted ? "" : open.reverse().join("")
+}
+
 export function payloadOf(given: unknown): Record<string, unknown> {
   if (given === undefined || given === null) return {}
   let value = given
   if (typeof value === "string") {
-    try { value = value.trim() ? JSON.parse(value) : {} } catch { throw new Error("`payload` is a text that is no valid JSON. Send it as an object: {operation, payload: {field: value}}.") }
+    const text = value.trim()
+    try { value = text ? JSON.parse(text) : {} } catch (error) {
+      try { value = JSON.parse(text + missingBrackets(text)) } catch {
+        throw new Error(`\`payload\` is a text that is no valid JSON (${(error as Error).message}). Send it as an object: {operation, payload: {field: value}}.`)
+      }
+    }
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("`payload` has to be an object: {operation, payload: {field: value}}.")
   return value as Record<string, unknown>

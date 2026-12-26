@@ -1203,7 +1203,8 @@ def _numbered(text: str, dossier: dict[str, Any], structure: dict[str, Any]) -> 
 
 
 ONLY_CHANGES = ("Dridh kept the rest of your text. Send only what you change, in the same shape: {synthesis: {questions: [the ones named], options: [the ones named], parts: {the parts named}}}. "
-                "A list of risks, actions, key numbers, open points or words is sent whole.")
+                "A list of risks, actions, key numbers, open points or words is sent whole. "
+                "A field or part sent as null is removed.")
 
 
 def _draft(workspace: WorkspaceInfo, task: dict[str, Any]) -> Path:
@@ -1213,6 +1214,8 @@ def _draft(workspace: WorkspaceInfo, task: dict[str, Any]) -> Path:
 def whole(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     """What the Report Writer sent, put into what Dridh has already: its last refused text, or the report it changes. So it sends only what it
     changes. A field written beside ``synthesis`` instead of in it is taken as meant."""
+    from dridh.research import sessions
+
     if not isinstance(payload.get("synthesis", {}), dict):
         return payload
     sent = {**{k: v for k, v in payload.items() if k in TOP}, **payload.get("synthesis", {})}
@@ -1221,16 +1224,39 @@ def whole(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[s
         kept = json.loads(_draft(workspace, task).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         kept = json.loads(before["synthesis_json"]) if before else {}
-    out = {**kept, **sent}
-    for name in ("answer", "parts"):
+    formats = {pid for pid, *_ in parts_of(sessions.kinds(connection, task["session_id"]))}
+    kept = _only_known(kept)
+    if isinstance(kept.get("parts"), dict):
+        kept["parts"] = {pid: part for pid, part in kept["parts"].items() if pid in formats}
+    out = {**kept, **{k: v for k, v in sent.items() if v is not None}}
+    for name in ("answer", "parts", "together"):
         if isinstance(kept.get(name), dict) and isinstance(sent.get(name), dict):
-            out[name] = {**kept[name], **sent[name]}
+            out[name] = {k: v for k, v in {**kept[name], **sent[name]}.items() if v is not None}
+    for name in [k for k, v in sent.items() if v is None]:
+        out.pop(name, None)
     for name, key in (("questions", "question"), ("options", "id")):
         old, new = kept.get(name), sent.get(name)
         if isinstance(old, list) and isinstance(new, list) and all(isinstance(i, dict) and i.get(key) for i in [*old, *new]):
             changed = {str(i[key]): i for i in new}
             out[name] = [{**i, **changed.pop(str(i[key]), {})} for i in old] + list(changed.values())
     return {**{k: v for k, v in payload.items() if k not in TOP and k != "synthesis"}, "synthesis": out}
+
+
+def _only_known(synthesis: Any) -> dict[str, Any]:
+    """A kept text without the fields that no report has. Each was named when it was sent; kept, it would stand in the way for ever."""
+    if not isinstance(synthesis, dict):
+        return {}
+
+    def fields(value: Any, known: Any) -> Any:
+        return {k: v for k, v in value.items() if k in known} if isinstance(value, dict) else value
+
+    out = {k: v for k, v in synthesis.items() if k in TOP}
+    for name, value in out.items():
+        if name == "parts" and isinstance(value, dict):
+            out[name] = {pid: fields(part, ("paragraphs", "state", "why")) for pid, part in value.items()}
+        elif name in SHAPE:
+            out[name] = [fields(item, SHAPE[name]) for item in value] if isinstance(value, list) else fields(value, SHAPE[name])
+    return out
 
 
 def keep_draft(workspace: WorkspaceInfo, task: dict[str, Any], synthesis: dict[str, Any]) -> None:

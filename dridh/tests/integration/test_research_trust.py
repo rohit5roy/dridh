@@ -9,7 +9,7 @@ import pytest
 from research_driver import AGENTS, Driver, Refused, make_project, question
 
 from dridh.common.errors import DridhError, ErrorCode
-from dridh.research import board, comparison, coverage, flow, ranks, ready, report, review, search, searxng_local, trust, view, web_evidence
+from dridh.research import board, comparison, coverage, findings, flow, ranks, ready, remembered, report, review, search, searxng_local, trust, view, web_evidence
 from dridh.state.store import StateStore
 
 ASK = "compare job queues for our orders service, it must run in our own data centre, I will pick one"
@@ -48,6 +48,14 @@ def info(tmp_path, monkeypatch):
     monkeypatch.setattr(search, "run", run)
     monkeypatch.setattr(trust, "official", lambda product, package="", get=None, proxy=None: [
         {"url": f"https://{product.split()[0].lower()}q.example", "basis": "wikidata", "name": product}] if product.endswith("Queue") else [])
+    remembered_or_new = coverage.weigh
+
+    def always_the_same(connection, workspace, finding):
+        kept = remembered_or_new(connection, workspace, finding)
+        assert kept == coverage._weigh(connection, workspace, finding), "a remembered result is out of date"
+        return kept
+
+    monkeypatch.setattr(coverage, "weigh", always_the_same)
     made = make_project(tmp_path)
     made_asked[str(made.project_root)] = asked
     return made
@@ -482,11 +490,12 @@ def test_the_browser_is_connected_again_three_times_then_the_person_is_told(info
         assert ready.browser_failed(connection, "RS-001", "closed")["reconnect"] is True
 
 
-def test_old_prices_are_not_recent_enough(info):
+def test_old_prices_are_not_recent_enough(info, monkeypatch):
     begin(info).run()
     with store(info) as opened, opened.transaction() as connection:
         connection.execute("DROP TRIGGER IF EXISTS research_evidence_revision_no_update")
         connection.execute("UPDATE research_evidence_revision SET source_json=json_set(source_json, '$.published', '2019-01-01')")
+        monkeypatch.setattr(remembered, "_results", {})  # a saved page never changes; this one was changed by hand
         finding = next(f for f in coverage.findings.list_findings(connection, "RS-001") if f["finding_id"] == "Q3-F1")
         assert coverage.weigh(connection, info, finding)["old"] == "2019-01-01"
         assert "Something newer" in coverage.checks(connection, info, "RS-001", "Q3")["missing"][0]
@@ -524,13 +533,83 @@ def test_only_what_changes_is_sent_again(info):
     assert seen and written(info)["revision"] == 1
 
 
+def test_a_field_no_report_has_is_named_once_and_never_stands_in_the_way(info):
+    """A stray field was kept with the text, and nothing the writer sent could take it away: the report was never written."""
+    seen = []
+
+    def writes(call, task):
+        kept = {}
+
+        def first(operation, payload=None):
+            if operation == "report.write":
+                kept.update(payload["synthesis"])
+                return None
+            return call(operation, payload)
+
+        AGENTS["write"](first, task)
+        actions = [{**kept["actions"][0], "stray": "x"}]
+        with pytest.raises(Refused, match="disagree: not a field") as refused:
+            call("report.write", {"synthesis": {**kept, "disagree": "stray", "actions": actions, "parts": {**kept["parts"], "nosuch.part": {"paragraphs": ["x"]}}}})
+        assert "nosuch.part: not a part" in str(refused.value) and "stray" in str(refused.value) and "sent as null is removed" in str(refused.value)
+        seen.append(call("report.write", {"synthesis": {"title": kept["title"]}})["revision"])
+
+    begin(info, agents={"write": writes}).run()
+    assert seen == [1] and written(info)["revision"] == 1
+
+
+def test_a_field_sent_as_null_is_removed(info):
+    begin(info)
+    task = {"session_id": "RS-001", "id": 99}
+    report.keep_draft(info, task, {"title": "T", "together": {"text": "One.", "disagree": "Two."}, "risks": []})
+    with store(info) as kept:
+        out = report.whole(kept.read(), info, task, {"synthesis": {"together": {"disagree": None}, "risks": None}})["synthesis"]
+    assert out == {"title": "T", "together": {"text": "One."}}
+
+
+def test_what_was_weighed_is_weighed_again_only_when_something_changed(info, monkeypatch):
+    begin(info).run()
+    counted, real = [], coverage._weigh
+    monkeypatch.setattr(coverage, "_weigh", lambda c, w, f: (counted.append(f["finding_id"]), real(c, w, f))[1])
+    monkeypatch.setattr(coverage, "weigh", lambda c, w, f: remembered.weighed(c, f, lambda: coverage._weigh(c, w, f)))
+
+    def weigh_all():
+        counted.clear()
+        with store(info) as kept:
+            for f in findings.list_findings(kept.read(), "RS-001"):
+                coverage.weigh(kept.read(), info, f)
+        return sorted(set(counted))
+
+    def change(do):
+        with store(info) as kept, kept.transaction() as connection:
+            do(connection)
+
+    weigh_all()
+    assert weigh_all() == [], "nothing changed, in a new connection"
+    with store(info) as kept:
+        every = findings.list_findings(kept.read(), "RS-001")
+        first = every[0]
+        site = coverage._weigh(kept.read(), info, first)["sources"][0]["site"]
+    change(lambda c: review._verdict(c, "RS-001", first["finding_id"], "reviewer", False, None, "not so", ""))
+    assert weigh_all() == [first["finding_id"]], "one verdict: one finding"
+    change(lambda c: trust.learn(c, site, [{"fact": "sponsored", "value": "yes", "basis": "page"}]))
+    again = weigh_all()
+    assert first["finding_id"] in again and len(again) < len(every), "only the findings from that site"
+    try:
+        with store(info) as kept, kept.transaction() as connection:
+            review._verdict(connection, "RS-001", first["finding_id"], "reviewer", True, None, "undone", "")
+            assert coverage.weigh(connection, info, first)["judged"] == "proven"
+            raise RuntimeError("undone")
+    except RuntimeError:
+        pass
+    with store(info) as kept:
+        assert coverage.weigh(kept.read(), info, first)["judged"] == "doubted", "an undone transaction is not remembered"
+
+
 def test_what_rested_on_a_withdrawn_finding_is_open_again_and_the_report_is_written(info):
     class Stop(Exception):
         pass
 
     def writes(call, task):
-        from dridh.research import findings
-
         with store(info) as kept, kept.transaction() as connection:
             used = next(c for c in comparison.cells(connection, "RS-001").values() if c["finding"])["finding"]
             findings.withdraw_finding(connection, session_id="RS-001", finding_id=used, reason="wrong page", actor="agent:dridh/reviewer")

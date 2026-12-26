@@ -597,6 +597,46 @@ def test_a_model_that_only_refuses_is_asked_about_and_its_agents_go_on_with_the_
     assert len(rows(info, "SELECT 1 FROM research_session_event WHERE event='model_refuses'")) == 1
 
 
+def test_a_long_answer_is_kept_whole_and_one_that_is_too_long_is_sent_back(info):
+    """Answers were cut in the middle of a sentence; the Reviewer sent them back, and that cost a try."""
+    long = "Yes. " + "A retry sends the job again. " * 310 + "This is its last sentence."
+    assert 9_000 < len(long) < 12_000
+    read = []
+
+    def looks(call, task):
+        saved = call("code", {"path": "orders/queue.py", "lines": [1, 10]})
+        call("finding", {"claim": f"The retry sends the job again ({question(task)}).", "proves": "Duplicates come from our code", "about": "code", "classification": "VERIFIED",
+                         "quotes": [{"source": saved["evidence"], "words": "return deliver(job)"}]})
+        with pytest.raises(Refused, match="too long to keep: .* at most 12,000. Nothing was cut"):
+            call("done", {"answer": long + long})
+        with pytest.raises(Refused, match="The note is too long"):
+            call("note", {"kind": "remark", "text": "word " * 1000})
+        call("done", {"answer": long})
+
+    def reviews(call, task):
+        read.append(call("dossier", {"question": "Q1"})["content"])
+        AGENTS["review"](call, task)
+
+    driver = begin(info, {"investigate": looks, "review": reviews})
+    driver.step()
+    driver.step()
+    assert "This is its last sentence." in read[0] and "This is its last sentence." in dossier(info)
+    assert {r["n"] for r in rows(info, "SELECT COUNT(DISTINCT attempt) n FROM research_task WHERE role='investigate' AND state='DONE' GROUP BY question")} == {1}
+
+
+def test_the_dossier_file_is_not_written_for_every_line_when_that_takes_long(info, monkeypatch):
+    from dridh.research import dossier as file
+
+    begin(info)
+    times = []
+    monkeypatch.setattr(file, "_write", lambda workspace, session: times.append(1) or "path")
+    monkeypatch.setitem(file._written, (str(info.root), "RS-001"), (file.time.monotonic(), 2.0))
+    assert file.write(info, "RS-001", now=False) is None and not times, "a slow one was written a moment ago"
+    assert file.write(info, "RS-001") == "path", "the end of a step always writes it"
+    monkeypatch.setitem(file._written, (str(info.root), "RS-001"), (file.time.monotonic(), 0.01))
+    assert file.write(info, "RS-001", now=False) == "path", "a quick one is always written"
+
+
 def test_a_fault_in_dridh_is_said_in_the_chat(info):
     driver = begin(info)
     first = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]

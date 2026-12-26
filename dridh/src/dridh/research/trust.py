@@ -259,15 +259,10 @@ def own_place(connection: sqlite3.Connection, session_id: str, url: str, claim: 
 
 def _linked(connection: sqlite3.Connection, session_id: str, site: str, by: str | None) -> bool:
     """Whether a saved page links to this site: the product's own page (``by``), or any page of another site."""
-    for (kept,) in connection.execute("SELECT f.facts_json FROM research_evidence_fact f JOIN research_evidence_revision r ON r.evidence_id=f.evidence_id AND r.revision=f.revision "
-                                      "WHERE r.session_id=? AND instr(f.facts_json, ?)>0", (session_id, site)):
-        page = json.loads(kept)
-        where = str(page.get("path") or "")
-        if site not in (page["links"] if "links" in page else links_of(str(page.get("start") or ""), where)) or site_of(where) == site:
-            continue
-        if by is None or (repository_of(where) == repository_of(by) if repository_of(by) else site_of(where) == site_of(by)):
-            return True
-    return False
+    from dridh.research import remembered
+
+    return any(by is None or (repository_of(where) == repository_of(by) if repository_of(by) else site_of(where) == site_of(by))
+               for where in remembered.state(connection).links.get((session_id, site), ()))
 
 
 def judge(connection: sqlite3.Connection, source: dict[str, Any], about: str, own: str = "") -> dict[str, Any]:

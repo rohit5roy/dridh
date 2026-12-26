@@ -225,7 +225,7 @@ def _mcp(request: Any, payload: dict[str, Any], agent: str, session_id: str | No
             board.page_read(connection, info, task["session_id"], record["evidence_id"], str(payload.get("output") or ""), task["question"])
     if record is None:
         return {"captured": False}
-    dossier.write(info, str(record["session_id"]))
+    dossier.write(info, str(record["session_id"]), now=False)
     return {"captured": True, "evidence_id": record["evidence_id"], "revision": record["revision"], "type": record["type"]}
 
 

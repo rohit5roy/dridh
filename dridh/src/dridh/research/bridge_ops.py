@@ -28,7 +28,9 @@ RESEARCH_OPERATIONS = operations.RESEARCH_OPERATIONS
 # Read-only code lookups an agent of research may use (through dridh_code); everything else is refused to it.
 ROLE_OF = {"research.plan": ("plan",), "research.review": ("review",), "research.second": ("second",), "research.report.read": ("review-report",),
            "research.report.review": ("review-report",), "research.report.context": ("write",), "research.report.write": ("write",)}
+ENDS = frozenset({"research.done", "research.plan", "research.review", "research.report.write", "research.report.review", "research.second"})  # a step ends with these
 READS = frozenset({"research.dossier", "research.read", "research.capabilities"})
+ANSWER_AT_MOST, NOTE_AT_MOST = 12_000, 4_000  # characters an agent may write; more is sent back to it, never cut
 AT_MOST = 24_000  # characters of a page in one answer
 
 
@@ -92,7 +94,7 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
                              recovery="Sending the same again changes nothing. Go on without it, or end your turn.") from wrong
             session_id = task["session_id"]
     if session_id and operation not in READS:
-        dossiers.write(workspace, session_id)
+        dossiers.write(workspace, session_id, now=operation in ENDS)
     return result
 
 
@@ -215,6 +217,7 @@ def _inside(connection: sqlite3.Connection, workspace: WorkspaceInfo, operation:
     if operation == "research.wrong":
         return _wrong(connection, workspace, payload, session_id)
     if operation == "research.note":
+        _fits("The note", payload["text"], NOTE_AT_MOST)
         sessions.note(connection, session_id, payload["kind"], payload["text"], actor, question=question, source=payload.get("source") or "")
         return {"noted": True}
     if operation == "research.tip":
@@ -265,6 +268,12 @@ def places(text: str, find: str) -> list[str]:
     return [paragraph] if share >= 0.5 else []
 
 
+def _fits(what: str, text: str, at_most: int) -> None:
+    if (length := len(questions.flat(text))) > at_most:
+        raise _error(f"{what} is too long to keep: {length:,} characters, at most {at_most:,}. Nothing was cut and nothing was recorded.",
+                     recovery="Say it shorter and send it again. Details belong in the findings; the report draws on those too.")
+
+
 def _done(connection: sqlite3.Connection, workspace: WorkspaceInfo, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
     if payload.get("waits_for"):
         service = payload["waits_for"]
@@ -272,6 +281,8 @@ def _done(connection: sqlite3.Connection, workspace: WorkspaceInfo, payload: dic
         if known is None or known["ok"]:
             raise _error(f"{ready.NAMES[service]} worked when it was last used.", recovery="Try it once more, or go another way.")
         return {**ready.wait_for(connection, task, service, known["detail"]), "next": "The question waits and is taken up again. End your turn."}
+    _fits("The answer", payload["answer"], ANSWER_AT_MOST)
+    _fits("What is missing", payload.get("missing") or "", NOTE_AT_MOST)
     if note := questions.own_notes(payload["answer"]):
         raise _error("The answer goes into the dossier as it is; this reads like a note to yourself.", note)
     if (words := questions.about_the_work(payload["answer"])) and not sessions.happened(connection, task["session_id"], "not_an_answer", task["id"]):

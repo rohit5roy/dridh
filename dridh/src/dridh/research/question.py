@@ -97,6 +97,12 @@ def parts_of(kinds: list[str]) -> list[Part]:
     return list(out.values())
 
 
+def short(text: str, at_most: int) -> str:
+    """One line of at most this length; what is left out is seen."""
+    line = flat(text)
+    return line if len(line) <= at_most else line[:at_most - 4].rstrip() + " […]"
+
+
 def flat(text: str) -> str:
     return " ".join(str(text).replace('\\"', '"').split())  # some models escape their quotation marks twice
 
