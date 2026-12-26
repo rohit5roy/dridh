@@ -474,11 +474,19 @@ def _check_numbers(where: str, sentence: str, refs: list[str], dossier: dict[str
     return problems
 
 
+# A number written in words is not compared with the records: a version became "zero point seven zero" when no cited finding had it.
+_SPELLED = re.compile(r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten) point (?:zero|one|two|three|four|five|six|seven|eight|nine)\b"
+                      r"|\b(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:-(?:one|two|three|four|five|six|seven|eight|nine))?\b|\b(?:one|two|three|four|five|six|seven|eight|nine|a) (?:hundred|thousand|million)\b",
+                      re.IGNORECASE)
+
+
 def _check_prose(where: str, kind: str, text: str, dossier: dict[str, Any], structure: dict[str, Any], known: set[str],
                  supported: list[Decimal]) -> list[str]:
     """A fact must cite what it rests on, never an unconfirmed finding, and words an inference as one; a judgement may
     cite (never an unconfirmed finding); an open point may cite anything known. Every number must match its record."""
     problems: list[str] = []
+    if spelled := _SPELLED.search(re.sub(r"\"[^\"]*\"|\u201c[^\u201d]*\u201d", " ", text)):
+        problems.append(f"{where}: \"{spelled.group(0)}\": write a number in digits and cite the finding that states it. When no finding states it, leave it out")
     findings = {f["finding_id"]: f for f in dossier["findings"]}
     # An inference is worded as one where it is made: the first such sentence of a paragraph says so, and one sentence
     # beside a table covers its rows. Repeating "likely" in every sentence and cell only hides what is really uncertain.
@@ -684,6 +692,8 @@ def check(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[st
     for index, number in enumerate(synthesis.get("key_numbers") or []):
         if not isinstance(number, dict):
             continue
+        if len(str(number.get("label") or "")) > 90:
+            problems.append(f"key_numbers[{index}].label: a few words (at most 90 characters); explain it in the text")
         ref = str(number.get("ref", ""))
         if ref not in known:
             problems.append(f"key_numbers[{index}].ref: {ref or 'missing'} is not among the records")
@@ -903,19 +913,31 @@ def _auto(part: str, dossier: dict[str, Any], structure: dict[str, Any]) -> list
     return []
 
 
+EVERY_OPTION, FEW_OPTIONS = "Every option we found", 12  # a longer list stands near the end, so that the reader comes to the point
+
+
+def _every_option(compared: dict[str, Any]) -> list[str]:
+    """Why each option is not on the short list; what was looked at closely is judged in one place only, under "The options"."""
+    must = {m["id"]: m["text"] for m in compared.get("must_haves") or []}
+    lines = ["| Option | Result | Why |", "|---|---|---|"]
+    for stage, word in ((("short",), "Looked at closely"), (("in", "new"), "Possible, but fits less well"), (("out",), "Ruled out")):
+        for c in compared.get("candidates") or []:
+            if c["stage"] in stage:
+                why = "See \u201cThe options\u201d" if stage == ("short",) else _cell(questions.plain_reason(c["why"], must))
+                lines.append(f"| {_cell(c['name'])} | {word} | {why}{f' [^{c['finding']}]' if c.get('finding') else ''} |")
+    return lines
+
+
 def _compared(part: str, compared: dict[str, Any]) -> list[str]:
     """The parts of a comparison, from its records (comparison.py)."""
     listed, criteria, card = compared.get("candidates") or [], compared.get("criteria") or [], compared.get("scores")
     short = [c for c in listed if c["stage"] == "short"]
     names = {c["id"]: c["name"] for c in criteria}
-    mark = lambda c: f" [^{c['finding']}]" if c.get("finding") else ""  # noqa: E731
     if part == "long_list" and listed:
-        out = [c for c in listed if c["stage"] == "out"]
-        inside = [c for c in listed if c["stage"] in ("in", "new")]
-        lines = [f"We found {len(listed)} options, ruled out {len(out)}, and looked closely at {len(short)}.", "", "| Option | Result | Why |", "|---|---|---|"]
-        lines += [f"| {_cell(c['name'])} | {word} | {_cell(questions.plain_reason(c['why']))}{mark(c)} |" for group, word in ((short, "Looked at closely"), (inside, "Possible, but fits less well"), (out, "Ruled out"))
-                  for c in group]
-        return lines
+        out, inside = [c for c in listed if c["stage"] == "out"], [c for c in listed if c["stage"] in ("in", "new")]
+        counted = [f"{n} {word}" for n, word in ((len(out), "ruled out"), (len(inside), "possible, but a worse fit"), (len(short), "looked at closely")) if n]
+        lines = [f"We found {len(listed)} options: {'; '.join(counted)}" + (f" ({', '.join(_cell(c['name']) for c in short)})" if short else "") + "."]
+        return lines + ["", *_every_option(compared)] if len(listed) <= FEW_OPTIONS else [*lines, "", f"Each option and why is listed near the end, under \u201c{EVERY_OPTION}\u201d."]
     if part == "compare" and criteria:
         lines = ["You saw these weights before the research started. Dridh computed every score from them.", "", "| What counts | Weight | Why this weight | Based on |", "|---|---|---|---|"]
         lines += [f"| {_cell(c['name'])} | {c['weight']} | {_cell(c['why'])} | {'Our judgement' if c['based_on'] == 'judgement' else 'Your words'} |" for c in criteria]
@@ -928,23 +950,28 @@ def _compared(part: str, compared: dict[str, Any]) -> list[str]:
             row = []
             for option in short:
                 found = cells.get((option["key"], c["id"]))
-                row.append("not known" if found is None else f"{_cell(measure(found['value'], found['unit']) if c['kind'] == 'numeric' else found['value'])} [^{found['finding']}]"
-                           if found["state"] == "SUPPORTED" else f"not known: {_cell(found['why'])}")
+                row.append("not known" if found is None else f"{_cell(measure(found['value'], found['unit']) if c['kind'] == 'numeric' else str(found['value']).replace('_', ' '))} [^{found['finding']}]"
+                           if found["state"] == "SUPPORTED" else "not known")
             lines.append(f"| {_cell(c['name'])} | " + " | ".join(row) + " |")
         return lines
     if part == "scores" and card:
         shown, scale = card["names"], float(card["out_of"])
         ranked = sorted(card["results"], key=lambda r: -float(r["total"][0]))
-        lines = [f"Out of {card['out_of']}. A range shows how far a score could move with the values we could not find (█ certain, ▒ possible).", "", "| Option | Score | |", "|---|---|---|"]
+        first = [shown[r["option"]] for r in ranked if r["total"][0] == ranked[0]["total"][0]]
+        less = f" The other {_num(100 - scale)} points belong to what we could not find for any option." if scale < 100 else ""
+        lines = [f"Out of {card['out_of']}.{less} A range shows how far a score could move with the values we could not find (█ certain, ▒ possible).", "", "| Option | Score | |", "|---|---|---|"]
         for r in ranked:
             low, high = (float(v) for v in r["total"])
-            lines.append(f"| {_cell(shown[r['option']])}{' (leads)' if r['option'] == card['leader'] else ''} | {_num(low)}{'' if low == high else f' to {_num(high)}'} | `{_bar(low, high, scale)}` |")
+            lines.append(f"| {_cell(shown[r['option']])}{' (first together)' if len(first) > 1 and shown[r['option']] in first else ' (leads)' if r['option'] == card['leader'] else ''} | {_num(low)}{'' if low == high else f' to {_num(high)}'} | `{_bar(low, high, scale)}` |")
         flips = [f"{names[s['criterion']]} {s['weight_change']}" for s in card["sensitivity"] if s.get("leader_changes")]
-        lines += ["", "Another option leads when one of these weights moves by 10 points: " + ", ".join(flips) + "." if flips else "The first place holds when any single weight moves by 10 points."]
+        lines += ["", f"{', '.join(first[:-1])} and {first[-1]} have the same score: the points do not decide between them." if len(first) > 1 else "Another option leads when one of these weights moves by 10 points: " + ", ".join(flips) + "." if flips else "The first place holds when any single weight moves by 10 points."]
         if len(ranked) > 1:
             lines += ["", "```mermaid", "xychart-beta", f'    title "Scores (out of {card["out_of"]})"', "    x-axis [" + ", ".join(f'"{_mermaid_label(shown[r["option"]], 20)}"' for r in ranked) + "]",
                       f'    y-axis "Score" 0 --> {_num(scale)}', "    bar [" + ", ".join(_num(float(r["total"][0])) for r in ranked) + "]", "```"]
         return lines
+    totals = sorted((float(r["total"][0]) for r in card["results"]), reverse=True) if card else []
+    if part == "sensitivity" and len(totals) > 1 and totals[0] == totals[1]:
+        return []  # nobody leads, so there is no lead that could change
     if part == "sensitivity" and card and all("lead" in r for r in card["sensitivity"]) and card["sensitivity"]:
         lead = {(r["criterion"], r["weight_change"]): float(r["lead"]) for r in card["sensitivity"]}
         ids = list(dict.fromkeys(r["criterion"] for r in card["sensitivity"]))
@@ -1087,7 +1114,10 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
             lines.append(f"- {about}{_cites(str(point.get('text', '')))} {_cites(str(point.get('why', '')).strip())}{who}")
     if synthesis.get("words"):
         lines += ["", "## Words explained", "", *(f"- **{w['word']}:** {w['means']}" for w in synthesis["words"])]
-    lines += _sources(dossier)
+    listed = dossier.get("comparison") or {}
+    if len(listed.get("candidates") or []) > FEW_OPTIONS and any(pid.endswith(".long_list") for pid, *_ in parts_of(kinds)):
+        lines += ["", f"## {EVERY_OPTION}", "", *_every_option(listed)]
+    lines += _sources(dossier, set(re.findall(r"\[\^([A-Z][\w-]*)\]", "\n".join(lines))))
     lines += _cost(dossier)
     clean: list[str] = []
     for line in "\n".join(lines).split("\n"):
@@ -1135,14 +1165,17 @@ def _part(pid: str, who: str, title: str, part: dict[str, Any], dossier: dict[st
     return [f"*{PART_STATE_WORDS[state]}: {why}*", "", *body] if state == "partial" else body
 
 
-def _sources(dossier: dict[str, Any]) -> list[str]:
+def _sources(dossier: dict[str, Any], cited: set[str]) -> list[str]:
+    """The sources behind what the report says; the rest of what was read is in the dossier."""
     from dridh.research import trust
 
     if not dossier["evidence"]:
         return []
+    used = {item["ref"].split(".")[0].split("@")[0] for f in dossier["findings"] if f["finding_id"] in cited for item in f["evidence"]}
+    behind = [e for e in dossier["evidence"] if e["evidence_id"] in used] or dossier["evidence"]
     lines, seen = ["", "## Sources, and how far to trust them", "", "| | Source | Why | Dated |", "|---|---|---|---|"], set()
     for level in (trust.HIGH, trust.MEDIUM, trust.LOW):
-        for entry in dossier["evidence"]:
+        for entry in behind:
             if entry["trust"]["level"] != level or _short(entry) in seen:
                 continue
             seen.add(_short(entry))
@@ -1150,7 +1183,9 @@ def _sources(dossier: dict[str, Any]) -> list[str]:
             why = entry["trust"]["why"] + ("; visible after login" if source.get("needs_login") and "login" not in entry["trust"]["why"] else "")
             dated = source.get("published") or ("not stated" if entry["type"] != "CODE" else str(entry["captured_at"])[:10])
             lines.append(f"| {trust.MARKS[level]} | {_short(entry)} | {_cell(why)} | {_cell(dated)} |")
-    if any("best known sites" in entry["trust"]["why"] for entry in dossier["evidence"]):
+    if more := len({_short(e) for e in dossier["evidence"]} - seen):
+        lines += ["", f"We read {more} more; they are in the dossier."]
+    if any("best known sites" in entry["trust"]["why"] for entry in behind):
         from dridh.research.ranks import CREDIT
 
         lines += ["", f"*{CREDIT}*"]
@@ -1160,13 +1195,17 @@ def _sources(dossier: dict[str, Any]) -> list[str]:
 ROLE_WORDS = {"plan": "Plan", "investigate": "Investigators", "review": "Reviewer", "write": "Report", "review-report": "Review of the report", "second": "Second opinion", "challenge": "Looking for what speaks against it"}
 
 
+def _paid(cost: float) -> str:
+    return f"${cost:.2f}" if cost else "none reported"  # a free model, or a provider that does not say
+
+
 def _cost(dossier: dict[str, Any]) -> list[str]:
     usage = [u for u in dossier["work"]["usage"] if u["tokens"] or u["cost_usd"]]
     if not usage:
         return []
     lines = ["", "## Models and cost", "", "Up to the writing of this report.", "", "| Work | Model | Runs | Tokens | Cost |", "|---|---|---|---|---|"]
-    lines += [f"| {ROLE_WORDS[u['role']]} | {_cell(u['model'])} | {u['runs']} | {u['tokens']:,} | ${u['cost_usd']:.2f} |" for u in usage]
-    return [*lines, f"| **Together** | | {sum(u['runs'] for u in usage)} | {sum(u['tokens'] for u in usage):,} | ${sum(u['cost_usd'] for u in usage):.2f} |"]
+    lines += [f"| {ROLE_WORDS[u['role']]} | {_cell(u['model'])} | {u['runs']} | {u['tokens']:,} | {_paid(u['cost_usd'])} |" for u in usage]
+    return [*lines, f"| **Together** | | {sum(u['runs'] for u in usage)} | {sum(u['tokens'] for u in usage):,} | {_paid(sum(u['cost_usd'] for u in usage))} |"]
 
 
 _MARK = re.compile(rf"\[\^({_ID})\]")

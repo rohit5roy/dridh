@@ -28,6 +28,7 @@ _NEWEST = " UNION ALL ".join(
 
 _states: dict[str, State] = {}
 _results: dict[tuple[Any, ...], tuple[tuple[str, ...], bool, tuple[Any, ...], dict[str, Any]]] = {}
+_named: dict[tuple[str, str, str], tuple[int, tuple[str, str], tuple[tuple[str, str], ...]]] = {}
 _pages: dict[tuple[Any, ...], tuple[str, frozenset[str]]] = {}
 
 
@@ -85,6 +86,24 @@ def state(connection: sqlite3.Connection) -> State:
     return now
 
 
+def _options_in(place: str, session: str, claim: str, options: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+    """The options a claim names: only those matter for it. Options are only ever added, so just the new ones are looked at; otherwise each of
+    hundreds of new names would have every finding weighed again."""
+    from dridh.research import trust
+
+    if not options:
+        return ()
+    seen, last, found = _named.get((place, session, claim), (0, ("", ""), ()))
+    if seen > len(options) or (seen and options[seen - 1] != last):
+        seen, found = 0, ()
+    if seen < len(options):
+        found = (*found, *(o for o in options[seen:] if trust.named(o[0], claim) >= 0))
+        if len(_named) >= AT_MOST:
+            _named.clear()
+        _named[place, session, claim] = (len(options), options[-1], found)
+    return found
+
+
 def weighed(connection: sqlite3.Connection, finding: dict[str, Any], weigh: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     from dridh.research import trust
     from dridh.research.relationships import facts_of
@@ -97,7 +116,7 @@ def weighed(connection: sqlite3.Connection, finding: dict[str, Any], weigh: Call
     key = (place, session, finding["finding_id"], finding["recorded_at"], finding["claim"], finding["about"], finding["classification"], tuple(pages))
 
     def rests_on(sites: tuple[str, ...], little_known: bool) -> tuple[Any, ...]:
-        return (day, now.options.get(session), now.verdicts.get((session, finding["finding_id"])), now.official if little_known else None,
+        return (day, _options_in(place, session, finding["claim"], now.options.get(session, ())), now.verdicts.get((session, finding["finding_id"])), now.official if little_known else None,
                 tuple((now.facts.get(s), now.records.get(s), now.links.get((session, s))) for s in sites),
                 tuple((now.quotes.get(p) if len(pages) > 1 else None, now.public.get(f"{p[0]}@{p[1]}")) for p in pages))
 

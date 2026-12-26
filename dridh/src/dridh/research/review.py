@@ -13,6 +13,7 @@ the strong model answers the same questions in a conversation of its own (role `
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from typing import Any
 
@@ -121,6 +122,9 @@ def _want(connection: sqlite3.Connection, session_id: str, concerns: list[dict[s
     for item in concerns:
         connection.execute("INSERT INTO research_concern (session_id, place, what, why, task_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
                            (session_id, item["place"], item["what"], item["why"], task_id, utc_now()))
+
+
+_DRAWN = re.compile(r"From every option to the short list|Every option (?:we )?found|Option against criteria|the scores? table|How sensitive the lead is|What counts, and why|Sources, and how far to trust them", re.IGNORECASE)
 
 
 def _verdict(connection: sqlite3.Connection, session_id: str, finding_id: str, judge: str, proven: bool, probability: float | None, why: str, model: str) -> None:
@@ -256,6 +260,9 @@ def record_report(connection: sqlite3.Connection, task: dict[str, Any], payload:
         if not questions.flat(understood.get(key) or ""):
             problems.append(f"understood.{key}: {asks}, from the report alone; if it does not say, write \"not clear\" and add a concern")
     concerns = _concerns(connection, session_id, payload.get("concerns") or [], "", problems, report_only=True)
+    for concern in concerns:
+        if drawn := _DRAWN.search(f"{concern['what']}"):
+            problems.append(f"concerns: \"{drawn.group(0)}\" is drawn by Dridh from what was found; the writer cannot change it. Say what the text has to explain to the person instead, or leave it out")
     unclear = [k for k, v in understood.items() if questions.flat(v or "").casefold().startswith("not clear")]
     if unclear and not concerns:
         problems.append(f"concerns: say what is missing in the report ({', '.join(unclear)} not clear)")

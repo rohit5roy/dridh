@@ -26,6 +26,7 @@ SENSITIVITY_POINTS = Decimal(10)
 _UNSEEN = re.compile(r"\b(?:not|never) (?:yet )?(?:been )?(?:evaluated|assessed|examined|investigated|looked (?:at|into)|checked)\b|\bout of (?:the )?scope\b", re.IGNORECASE)
 _NOT_SEEN = re.compile(r"\b(?:not|never|cannot|no|without|only)\b[^.;]{0,80}\b(?:documented|proven|evidenced|found|shown|stated|mentioned|confirm(?:ed)?|verif(?:y|ied|iable)|described|listed)\b"
                        r"|\bdoes not (?:mention|document|show|describe|say|evidence|state)\b", re.IGNORECASE)
+_STEPS = re.compile(r"\bQ\d+(?!-F)\b|\bslots?\b|\b(?:returns?|back|added|moved) to the short[- ]list\b|\b(?:has |was )?replaced? by\b.{0,40}\bshort[- ]list\b", re.IGNORECASE)
 _COMMON = frozenset({"queue", "job", "jobs", "task", "tasks", "the", "simple", "python", "module", "app", "tool", "open", "source"})
 REVIEWER = "agent:dridh/reviewer"
 SHORT_LIST = 5  # options that are looked at closely; more would make every one of them shallow
@@ -143,6 +144,9 @@ def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage:
                      recovery="Look into it first. If it meets them all, it is in. How many options there are is no reason.")
     if _UNSEEN.search(why):
         raise _error("This option was not looked into yet, so it is neither in nor out.", f"{name}: {questions.flat(why)[:160]}", recovery="Look into it (its own page or repository), then decide.")
+    if _STEPS.search(why):
+        raise _error("The person reads this reason in the report and knows nothing of the steps that led to it.", questions.flat(why)[:160],
+                     recovery="Say only what about this option fits the person's case or does not. Leave out question numbers and which option was on the short list before.")
     if not finding:
         raise _error("Name the finding that shows it.", recovery="Record it first with research.finding.")
     about_it(connection, session_id, finding, name)

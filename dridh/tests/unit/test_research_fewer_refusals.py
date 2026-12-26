@@ -85,3 +85,47 @@ def test_a_reason_is_shown_without_its_inner_numbers():
     given = "Meets all Q2 must-haves: retries (Q2-F1, https://a.example/x), MIT licence per https://a.example/licence (Q2-F3), and v3.1 (2026-12-10). (misses M1)"
     assert question.plain_reason(given) == "Meets all must-haves: retries, MIT licence, and v3.1 (2026-12-10)."
 
+
+def test_short_names_of_must_haves_are_said_in_words():
+    must = {"M1": "free", "M3": "still maintained"}
+    assert question.plain_reason("MIT licence. Passes M1-M5. (misses M3)", must) == "MIT licence. Passes the must-haves."
+    assert question.plain_reason("Fails M3 (last commit 2019), see EV-012.", must) == "Fails \u201cstill maintained\u201d, see."
+    assert question.plain_reason("Meets M1, M3 and M4", must) == "Meets several must-haves"
+
+
+PROVEN = {"findings": [{**f, "classification": "VERIFIED", "proof": "first-hand", "judged": "proven"} for f in DOSSIER["findings"]]}
+
+
+@pytest.mark.parametrize("text", ["It ran on version zero point seven zero [Q1-F1].", "It waits sixty seconds [Q1-F1].", "It lost nothing in nine hundred jobs [Q1-F1]."])
+def test_a_number_in_words_does_not_get_around_the_check(text):
+    assert any("write a number in digits" in p for p in report._check_prose("answer.text", report.FACT, text, PROVEN, {}, {"Q1-F1"}, []))
+
+
+def test_small_counts_may_be_words():
+    assert not any("digits" in p for p in report._check_prose("answer.text", report.FACT, "Two of the five options need one more service [Q1-F1].", PROVEN, {}, {"Q1-F1"}, []))
+
+
+def compared(count=3, totals=("75", "75", "59")):
+    names = [f"Option {n}" for n in range(1, count + 1)]
+    return {"must_haves": [], "criteria": [{"id": "run", "name": "Little to run", "weight": "100", "why": "x", "based_on": "judgement", "kind": "categorical"}],
+            "candidates": [{"key": n, "name": n, "stage": "short" if i < 3 else "out", "why": "It has no retries", "finding": ""} for i, n in enumerate(names)],
+            "cells": [{"option": names[0], "criterion": "run", "state": "SUPPORTED", "value": "one_extra_service", "unit": None, "finding": "Q1-F1"},
+                      {"option": names[1], "criterion": "run", "state": "MISSING", "why": "No source says it (EV-012)"}],
+            "scores": {"names": {n: n for n in names}, "out_of": "75", "leader": names[0], "results": [{"option": n, "total": [t, t]} for n, t in zip(names, totals, strict=False)],
+                       "sensitivity": [{"criterion": "run", "weight_change": c, "lead": "0"} for c in ("-10", "10")]}}
+
+
+def test_a_tie_has_no_leader():
+    tie, clear = "\n".join(report._compared("scores", compared())), "\n".join(report._compared("scores", compared(totals=("75", "70", "59"))))
+    assert "Option 1 and Option 2 have the same score" in tie and "leads" not in tie and "holds" not in tie and "The other 25 points" in tie
+    assert "Option 1 (leads)" in clear and "same score" not in clear
+    assert report._compared("sensitivity", compared()) == [] and report._compared("sensitivity", compared(totals=("75", "70", "59")))
+
+
+def test_a_long_list_of_options_stands_at_the_end():
+    few, many = "\n".join(report._compared("long_list", compared())), "\n".join(report._compared("long_list", compared(40)))
+    assert "| Option 1 | Looked at closely | See" in few
+    assert "We found 40 options: 37 ruled out; 3 looked at closely (Option 1, Option 2, Option 3)." in many and "| Option 9 |" not in many and "Every option we found" in many
+    table = "\n".join(report._compared("matrix", compared()))
+    assert "one extra service" in table and "EV-012" not in table and "not known" in table
+

@@ -133,7 +133,7 @@ def test_a_comparison_goes_from_every_option_to_the_scores(info):
     assert "asks only for the names" in review["prompt"], "what each can do is not asked of the list"
     assert "### Every option found (3)" in text and "❌ out" in text and text.count("⭐ short list") == 2
     assert "| Runs on our own servers | 60 | You said it must | Your words: “must run in our own data centre” |" in text
-    assert "We found 3 options, ruled out 1, and looked closely at 2." in written and "Beta Queue (leads)" in written
+    assert "We found 3 options: 1 ruled out; 2 looked at closely (" in written and "Beta Queue (leads)" in written
     assert "| Cost a year | 1,200 USD" in written and "1200" not in re.findall(r"Beta Queue.*", written)[0]
     assert "official site of Alpha Queue (wikidata)" in written
     assert len(made_asked[str(info.project_root)]["pages"]) == 3  # each page was fetched once
@@ -616,6 +616,11 @@ def test_what_was_weighed_is_weighed_again_only_when_something_changed(info, mon
         site = coverage._weigh(kept.read(), info, first)["sources"][0]["site"]
     change(lambda c: review._verdict(c, "RS-001", first["finding_id"], "reviewer", False, None, "not so", ""))
     assert weigh_all() == [first["finding_id"]], "one verdict: one finding"
+    change(lambda c: comparison.add_candidate(c, "RS-001", name="Zeta Mailer", url="https://zeta.example", line="Another one", found_in="", actor="agent:x"))
+    assert weigh_all() == [], "a new option that no claim names changes nothing"
+    word = first["claim"].split()[0]
+    change(lambda c: comparison.add_candidate(c, "RS-001", name=f"{word} (Zz)", url="https://zz.example", line="Another one", found_in="", actor="agent:x"))
+    assert first["finding_id"] in weigh_all(), "one that it names does"
     change(lambda c: trust.learn(c, site, [{"fact": "sponsored", "value": "yes", "basis": "page"}]))
     again = weigh_all()
     assert first["finding_id"] in again and len(again) < len(every), "only the findings from that site"

@@ -126,10 +126,14 @@ def from_inside(text: str) -> str:
     return found.group(0) if found else ""
 
 
-def plain_reason(text: str) -> str:
-    """A reason an Investigator wrote for the records, as a reader sees it: without the numbers of findings, addresses and checks."""
-    out = re.sub(r"\((?:[^()]*\b(?:Q\d+-F\d+|CAL-\d+|EV-\d+|https?://)[^()]*|misses M\d+)\)", "", str(text))
-    out = re.sub(r"\b(?:per|see|from|at) https?://\S+|https?://\S+|\bQ\d+-F\d+\b", "", out)
+def plain_reason(text: str, must: dict[str, str] | None = None) -> str:
+    """A reason an Investigator wrote for the records, as a reader sees it: without the numbers of findings, addresses and checks. ``must``: the
+    must-haves by their short names (M1), which are said in words."""
+    text = re.sub(r"\bM\d+\s*(?:-|\u2013|to|through)\s*M\d+\b", "the must-haves", str(text))
+    text = re.sub(r"\bM\d+(?:(?:,\s*|\s*/\s*|\s+and\s+)M\d+)+\b", "several must-haves", re.sub(r"\(misses M\d+\)", "", text))
+    text = re.sub(r"\bM\d+\b(?:\s*\([^()]*\))?", lambda m: f"\u201c{must[m.group(0).split('(')[0].strip()]}\u201d" if must and m.group(0).split("(")[0].strip() in must else "a must-have", text)
+    out = re.sub(r"\((?:[^()]*\b(?:Q\d+-F\d+|CAL-\d+|EV-\d+|https?://)[^()]*)\)", "", text)
+    out = re.sub(r"\b(?:per|see|from|at) https?://\S+|https?://\S+|\bQ\d+-F\d+\b|\b(?:EV|CAL)-\d+(?:\.\d+)?\b", "", out)
     out = re.sub(r"\b(?:all )?Q\d+ must-haves", "all must-haves", out)
     return re.sub(r"\s+([,.;:)])", r"\1", flat(out)).replace("()", "").strip()
 

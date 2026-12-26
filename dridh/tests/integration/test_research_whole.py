@@ -637,6 +637,22 @@ def test_the_dossier_file_is_not_written_for_every_line_when_that_takes_long(inf
     assert file.write(info, "RS-001", now=False) == "path", "a quick one is always written"
 
 
+def test_the_reviewer_cannot_ask_the_writer_for_what_dridh_draws(info):
+    refused = []
+
+    def reviews(call, task):
+        call("report.read")
+        say = {"understood": {"asked": "Whether a job can be sent twice", "why": "To fix or replace the queue", "found": "Yes, on a retry", "do": "Check the id"}}
+        if not refused:
+            with pytest.raises(Refused, match="is drawn by Dridh") as error:
+                call("report.review", {**say, "concerns": [{"place": "report", "what": "In 'From every option to the short list', change the row of Alpha", "why": "It contradicts the text above it"}]})
+            refused.append(str(error.value))
+        call("report.review", {**say, "concerns": []})
+
+    begin(info, {"review-report": reviews}).run()
+    assert refused and rows(info, "SELECT state FROM research_session") == [{"state": "REVIEW"}]
+
+
 def test_a_fault_in_dridh_is_said_in_the_chat(info):
     driver = begin(info)
     first = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
