@@ -582,6 +582,26 @@ def test_an_option_is_judged_in_one_place_only(info):
     assert seen and written(info)["revision"] == 1
 
 
+def test_a_report_that_is_only_hard_to_read_comes_back_three_times_at_most(info):
+    refused = []
+
+    def writes(call, task):
+        def long(operation, payload=None):
+            if operation == "report.write":
+                answer = payload["synthesis"]["answer"]
+                payload["synthesis"]["answer"] = {**answer, "text": answer["text"].rstrip(".") + ", and" + " so on" * 30 + "."}
+                for _ in range(3):
+                    with pytest.raises(Refused, match="right, but hard to read") as error:
+                        call(operation, payload)
+                    refused.append(str(error.value))
+            return call(operation, payload)
+
+        AGENTS["write"](long, task)
+
+    begin(info, agents={"write": writes}).run()
+    assert len(refused) == 3 and "a sentence of" in refused[0] and written(info)["revision"] == 1
+
+
 def test_a_field_sent_as_null_is_removed(info):
     begin(info)
     task = {"session_id": "RS-001", "id": 99}

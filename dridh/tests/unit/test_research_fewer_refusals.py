@@ -129,3 +129,11 @@ def test_a_long_list_of_options_stands_at_the_end():
     table = "\n".join(report._compared("matrix", compared()))
     assert "one extra service" in table and "EV-012" not in table and "not known" in table
 
+
+def test_what_makes_a_report_hard_to_read_is_counted():
+    same = "a killed worker leaves its jobs waiting until the lease ends and the next check has run"
+    fields = [("answer.text", report.FACT, "Pick Alpha. " * 60), ("risks[0].text", report.FACT, "It " + "really " * 45 + "works."),
+              ("together.text", report.FACT, f"In short, {same}."), ("actions[0].text", report.JUDGEMENT, f"Remember that {same}."), ("words[0].means", report.FREE, "long " * 60)]
+    found = report._plain(fields)
+    assert len(found) == 3 and "answer.text: 120 words, at most 90" in found[0] and "risks[0].text: a sentence of 47 words" in found[1] and "actions[0].text: says the same as together.text" in found[2]
+    assert report._plain([("answer.text", report.FACT, "Pick Alpha. It needs nothing else to run.")]) == []

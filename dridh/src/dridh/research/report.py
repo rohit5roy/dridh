@@ -656,6 +656,33 @@ def key_record(dossier: dict[str, Any], structure: dict[str, Any], number: dict[
     return None
 
 
+SHORT = {"answer.text": 90, "answer.why_sure": 45, "answer.would_change": 45}  # words: the box that everybody reads
+STYLE_ROUNDS = 3  # so often a report is sent back only because it is hard to read; what is wrong or without a source is never let through
+SENTENCE, REPEATED = 40, 14  # words in one sentence; words in a row that stand in two places
+
+
+def _plain(fields: list[tuple[str, str, str]]) -> list[str]:
+    """What makes a report hard to read and can be counted: a long summary, long sentences, and the same words again and again."""
+    problems, seen, again = [], {}, {}
+    for where, kind, text in fields:
+        if kind in (LABEL, FREE):
+            continue
+        clean = _blank(re.sub(r"`[^`]*`", "x", text))
+        if (limit := SHORT.get(where)) and (count := len(clean.split())) > limit:
+            problems.append(f"{where}: {count} words, at most {limit}. Say what the person has to know first; the rest belongs further down")
+        for sentence in _sentences("\n".join(line for line in clean.splitlines() if not line.lstrip().startswith("|"))):
+            if (count := len(sentence.split())) > SENTENCE:
+                problems.append(f"{where}: a sentence of {count} words (\"{' '.join(sentence.split()[:9])} ...\"), at most {SENTENCE}. Make it two or three")
+                break
+        words = re.findall(r"[a-z0-9]+", clean.casefold())
+        for at in range(len(words) - REPEATED + 1):
+            run = " ".join(words[at:at + REPEATED])
+            first = seen.setdefault(run, where)
+            if first != where and where not in again:
+                again[where] = f"{where}: says the same as {first} (\"{' '.join(run.split()[:9])} ...\"). Say it once, where it matters most; elsewhere a few words are enough"
+    return problems + list(again.values())
+
+
 def check(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[str, Any]) -> list[str]:
     """Every way the synthesis breaks the rules, each naming where."""
     problems: list[str] = []
@@ -1320,8 +1347,13 @@ def write(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[s
     session_id = task["session_id"]
     body = records(connection, workspace, session_id)
     problems = check(body, body["structure"], synthesis)
-    if problems:
-        raise _error("The report does not follow the rules yet.", *problems, recovery=ONLY_CHANGES)
+    counted = _draft(workspace, task).with_suffix(".style")
+    rounds = len(counted.read_text(encoding="utf-8")) if counted.is_file() else 0
+    hard = _plain(_walk(synthesis)[0]) if rounds < STYLE_ROUNDS else []
+    if hard:
+        atomic_write(counted, "x" * (rounds + 1))
+    if problems or hard:
+        raise _error("The report does not follow the rules yet." if problems else "The report is right, but hard to read.", *problems, *hard, recovery=ONLY_CHANGES)
     revision = connection.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM research_report WHERE session_id=?", (session_id,)).fetchone()[0]
     generated_at, kept = utc_now(), canonical_json(body)
     markdown = compose(body, body["structure"], synthesis, revision=revision, generated_at=generated_at)
@@ -1335,6 +1367,7 @@ def write(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[s
     append_ledger(connection, "RESEARCH_REPORT_WRITTEN", actor, {"session_id": session_id, "revision": revision, "markdown_sha256": digest})
     flow.done(connection, task["id"], "", actor)
     _draft(workspace, task).unlink(missing_ok=True)
+    counted.unlink(missing_ok=True)
     return {"session_id": session_id, "revision": revision, "path": relative, "next": "The report is kept. The Reviewer reads it next. End your turn."}
 
 
