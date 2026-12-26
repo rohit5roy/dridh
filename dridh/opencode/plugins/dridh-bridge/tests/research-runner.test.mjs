@@ -164,6 +164,17 @@ test("how long a provider refuses is counted over its new attempts, until the mo
   assert.deepEqual(asked.at(-1), [])
 })
 
+test("a question for the person is posted although no agent ended", async () => {
+  let asked = 0, asks = false
+  const h = host([], { next: async () => ({ start: [], interrupt: [], working: 1, waiting: 0, asks }), changed: () => { asked += 1 } })
+  const runner = new ResearchRunner(h)
+  await runner.tick()
+  assert.equal(asked, 0)
+  asks = true
+  await runner.tick()
+  assert.equal(asked, 1)
+})
+
 test("one line in the person's chat says how far it is; a new one only when that changed", async () => {
   const h = host([])
   const lines = ["1 of 3", "1 of 3", "2 of 3", undefined, undefined]

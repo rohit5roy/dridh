@@ -10,7 +10,7 @@ import pytest
 from research_driver import AGENTS, ASK, CODE_PLAN, SMALL, STRONG, Driver, Refused, look_in_code, make_project, pass_all, question
 
 from dridh.common.errors import DridhError, ErrorCode
-from dridh.research import flow, ready, review
+from dridh.research import flow, ready, review, sessions
 from dridh.research import question as questions
 from dridh.state.store import StateStore
 
@@ -318,14 +318,12 @@ def test_an_agent_that_stops_without_finishing_is_asked_to_go_on_twice(info):
 
 
 def test_stop_interrupts_and_resume_goes_on_with_the_same_try(info, monkeypatch):
-    from dridh.research import sessions
-
     driver = begin(info)
     given = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
     driver.hook("research_began", given[0]["agent"], "ses_a", task=given[0]["task"])
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
         sessions.stop(connection, "RS-001", "human:Sam")
-    assert driver.hook("research_next", "dridh/coordinator", owner="window-1") == {"start": [], "interrupt": ["ses_a"], "running": [], "working": 0, "waiting": 0, "progress": []}
+    assert driver.hook("research_next", "dridh/coordinator", owner="window-1") == {"start": [], "interrupt": ["ses_a"], "running": [], "working": 0, "waiting": 0, "progress": [], "asks": False}
     with pytest.raises(Refused, match="ended"):
         driver.bridge("research.dossier", {}, agent="dridh/investigator", session="ses_a")
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
@@ -335,8 +333,6 @@ def test_stop_interrupts_and_resume_goes_on_with_the_same_try(info, monkeypatch)
 
 
 def test_the_report_can_be_asked_for_at_any_time(info):
-    from dridh.research import sessions
-
     driver = begin(info, {"investigate": nothing_found})
     driver.step()
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
@@ -589,15 +585,27 @@ def test_a_model_that_only_refuses_is_asked_about_and_its_agents_go_on_with_the_
     def refused(minutes):
         return driver.hook("research_next", "dridh/coordinator", owner="window-1", busy=[{"chat": "ses_0", "why": "Rate limit exceeded.", "minutes": minutes}])
 
-    assert refused(5)["interrupt"] == [] and driver.waiting() is None, "a short refusal is waited for"
-    refused(15)
+    short = refused(5)
+    assert short["interrupt"] == [] and not short["asks"] and driver.waiting() is None, "a short refusal is waited for"
+    assert refused(15)["asks"], "no agent ended, so the plugin has to be told that a form waits"
     asked = driver.waiting()
     assert asked["kind"] == "models.pick" and asked["subject"] == "small" and "only refused for 15 minutes" in asked["detail"] and "Rate limit exceeded." in asked["detail"]
     driver.answer(STRONG)
     assert driver.waiting() is None
     after = refused(16)
-    assert after["interrupt"] == ["ses_0"] and [(t["title"], t["model"]) for t in after["start"]] == [("RS-001: Q1, try 1", STRONG)], "the same try, on the model they chose"
+    assert not after["asks"] and after["interrupt"] == ["ses_0"] and [(t["title"], t["model"]) for t in after["start"]] == [("RS-001: Q1, try 1", STRONG)], "the same try, on the model they chose"
     assert len(rows(info, "SELECT 1 FROM research_session_event WHERE event='model_refuses'")) == 1
+
+
+def test_a_fault_in_dridh_is_said_in_the_chat(info):
+    driver = begin(info)
+    first = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
+    driver.hook("research_began", first[0]["agent"], "ses_0", task=first[0]["task"])
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        connection.execute("UPDATE research_session SET chat='ses_chat'")
+        sessions._event(connection, "RS-001", "stuck", "dridh", detail={"why": "research.finding: ValueError: x"})
+    lines = [p["line"] for p in driver.hook("research_next", "dridh/coordinator", owner="window-1")["progress"]]
+    assert len(lines) == 1 and "a fault in Dridh: research.finding: ValueError: x" in lines[0] and "goes on" in lines[0]
 
 
 def test_the_code_index_is_there_when_an_agent_needs_it(info):

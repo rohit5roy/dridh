@@ -4,7 +4,8 @@ from decimal import Decimal
 
 import pytest
 
-from dridh.research import benchmark, calculator, report
+from dridh.common.errors import DridhError
+from dridh.research import benchmark, calculator, findings, report
 
 DOSSIER = {"findings": [{"finding_id": "Q1-F1", "claim": "fee multiplies by 0.029 and rounds to 0.01", "numbers": [{"value": "0.029", "unit": "rate"}], "evidence": []},
                         {"finding_id": "Q1-F2", "claim": "docs/fees.md says that it charges 2.9 percent", "numbers": [], "evidence": []},
@@ -57,3 +58,12 @@ def test_a_case_counts_what_was_said_and_not_only_its_label():
 
 def test_a_decimal_is_compared_as_it_is_written():
     assert report._written("at 2.9 percent")[0] | {} == {"value": Decimal("2.9"), "tolerance": Decimal("0.05"), "unit": "%", "period": None, "text": "2.9"}
+
+
+def test_prices_without_a_gap_between_them_are_no_fault():
+    """The cells of a table may stand on a page as "0.02500.0034": that is no number, and nothing to stumble over."""
+    quote = [{"text": "Germany 0.13650.055 North America 0.02500.0034 fee 0.029"}]
+    findings._stated("Germany costs 0.055 USD", quote, [{"value": "0.055", "unit": "USD"}])
+    findings._stated("The fee is 2.9 percent", quote, [])
+    with pytest.raises(DridhError, match="not in its quotes"):
+        findings._stated("Germany costs 0.99 USD", quote, [])

@@ -127,6 +127,10 @@ def ask_for_models(info: WorkspaceInfo, sizes: list[str]) -> None:
     atomic_write(_pick_file(info), json.dumps(sizes))
 
 
+def asks_for_models(info: WorkspaceInfo) -> bool:
+    return bool(_asked_for(info))
+
+
 def _asked_for(info: WorkspaceInfo) -> list[str]:
     try:
         return [size for size in json.loads(_pick_file(info).read_text(encoding="utf-8")) if size in SIZE_WORDS]

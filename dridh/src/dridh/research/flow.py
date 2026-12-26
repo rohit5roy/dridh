@@ -241,6 +241,7 @@ def _last_wish(connection: sqlite3.Connection, session_id: str, about: str) -> s
 def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The tasks to start now, claimed for this OpenCode, and the conversations to interrupt. Two OpenCode windows never both start one."""
     now = datetime.now(UTC)
+    from dridh.approvals import research as forms
     from dridh.observability import model_choice
 
     moved = []
@@ -264,7 +265,7 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
     limit = 0 if no_room(workspace) else max(1, sessions.research_config(workspace).parallel - refused_now)
     offered = {m["id"] for m in model_choice.available(workspace.project_root)}
     connection.execute("UPDATE research_task SET seen_at=? WHERE state='RUNNING' AND owner=?", (utc_now(), owner))
-    start = []
+    start, gone = [], False
     for session in connection.execute("SELECT id FROM research_session WHERE state IN ('PLANNING','RUNNING') ORDER BY number").fetchall():
         for item in tasks(connection, session["id"], state="RUNNING"):  # its OpenCode went away: the same try begins again
             if _older(item["seen_at"] or item["started_at"], now, SILENT_SECONDS):
@@ -286,6 +287,7 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
                 continue
             model = _model(connection, session["id"], item["size"])
             if model and offered and model not in offered:
+                gone = True
                 continue  # it is no longer there: the person is asked which one to use (approvals/research.py); Dridh never swaps it
             connection.execute("UPDATE research_task SET state='RUNNING', owner=?, model=?, starts=starts+1, started_at=?, seen_at=?, opencode_session_id=NULL "
                                "WHERE id=?", (owner, model, utc_now(), utc_now(), item["id"]))
@@ -299,7 +301,8 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
                                "('PLANNING','RUNNING')").fetchone()[0]
     going = [{"chat": r[0], "starts": r[1], "agent": AGENTS[r[2]]} for r in connection.execute("SELECT opencode_session_id, starts, role FROM research_task WHERE state='RUNNING' AND owner=? "
                                                                        "AND opencode_session_id IS NOT NULL", (owner,))]
-    return {"start": start, "interrupt": stop, "running": going, "working": working, "waiting": later, "progress": _progress(connection, workspace, owner)}
+    return {"start": start, "interrupt": stop, "running": going, "working": working, "waiting": later, "progress": _progress(connection, workspace, owner),
+            "asks": gone or forms.asks_for_models(workspace)}  # a form waits although no agent ended: the plugin posts it now
 
 
 def _ask_for_another(connection: sqlite3.Connection, workspace: Any, item: dict[str, Any], why: str) -> None:
@@ -332,6 +335,9 @@ def _progress(connection: sqlite3.Connection, workspace: Any, owner: str) -> lis
             out.append({"chat": row["chat"], "line": f"Dridh · {row['id']} · {full}"})
             continue
         if not any(t["owner"] == owner for t in mine):
+            continue
+        if fault := provider_busy(connection, row["id"], 600, "stuck"):
+            out.append({"chat": row["chat"], "line": f"Dridh · {row['id']} · a fault in Dridh: {fault[:160]}. The research goes on without that step. Please report this line on Dridh's GitHub page"})
             continue
         if row["state"] == "PLANNING":
             said = "the plan is being written"

@@ -300,7 +300,7 @@ _CURRENCY = re.compile(r"(?<![A-Za-z_\-./])\d+(?:[.,]\d+)?\s*[A-Z]{3}\b")
 def _stated(claim: str, cited: list[dict[str, Any]], numbers: list[dict[str, Any]]) -> None:
     """An amount in the claim ("300 ms", "40 USD") is in its quotes, or Dridh calculated it."""
     words = {_digits(found) for item in cited for found in re.findall(r"\d[\d.,]*", item["text"])}
-    known = words | {_digits(str(n["value"])) for n in numbers} | {_digits(f"{float(word) * 100:.6f}") for word in words if word.startswith("0.")}  # 0.029 is 2.9 percent
+    known = words | {_digits(str(n["value"])) for n in numbers} | {_digits(f"{float(word) * 100:.6f}") for word in words if re.fullmatch(r"0\.\d+", word)}  # 0.029 is 2.9 percent
     missing = [m.group(0).strip() for pattern in (_QUANTITY, _CURRENCY) for m in pattern.finditer(claim) if _digits(re.findall(r"\d[\d.,]*", m.group(0))[0]) not in known]
     if missing:
         raise _invalid("An amount in the claim is not in its quotes.", *missing, recovery="Quote the words that state it, or let Dridh work it out (research.calculate) and name the calculation in `numbers`.")

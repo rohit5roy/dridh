@@ -5,7 +5,7 @@
  */
 
 export interface TaskToStart { task: number; session_id: string; agent: string; model: string; title: string; prompt: string; chat?: string | null }
-export interface Next { start: TaskToStart[]; interrupt: string[]; running?: { chat: string; starts: number; agent?: string }[]; working: number; waiting: number; progress?: { chat: string; line: string }[] }
+export interface Next { start: TaskToStart[]; interrupt: string[]; running?: { chat: string; starts: number; agent?: string }[]; working: number; waiting: number; progress?: { chat: string; line: string }[]; asks?: boolean }
 export interface Totals { tokens: number; cost_usd: number; cache_read_tokens: number }
 
 export interface RunnerHost {
@@ -112,6 +112,7 @@ export class ResearchRunner {
     this.active = next.working + next.waiting > 0
     for (const sessionID of next.interrupt) { this.mine.delete(sessionID); await this.host.interrupt(sessionID).catch(() => undefined) }
     await this.tell(next.progress ?? [])
+    if (next.asks) this.host.changed()  // a question for the person, although no agent ended
     await this.endHung(next.running ?? [])
     await Promise.all(next.start.map((task) => this.open(task)))
     if (next.start.length || next.interrupt.length) this.host.changed()
