@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from research_driver import AGENTS, ASK, CODE_PLAN, SMALL, STRONG, Driver, Refused, look_in_code, make_project, pass_all, question
 
+from dridh.common.errors import DridhError, ErrorCode
 from dridh.research import flow, ready, review
 from dridh.research import question as questions
 from dridh.state.store import StateStore
@@ -22,6 +23,7 @@ def info(tmp_path, monkeypatch):
     return make_project(tmp_path)
 
 
+JUDGE = review.judge  # the real one; the fixture replaces it
 COMPLETE = {"decide": "if we fix it or replace it", "area": "our queue", "change": "fix it or replace it", "limits": "need to know"}
 
 
@@ -217,7 +219,7 @@ def test_at_most_three_work_at_the_same_time_and_two_windows_share_the_work(info
     assert len({t["title"] for t in first["start"]}) == 3
 
 
-def test_a_provider_with_too_many_requests_gets_one_agent_at_a_time_and_the_person_reads_why(info):
+def test_a_provider_with_too_many_requests_gets_fewer_agents_and_the_person_reads_why(info):
     from dridh.research import view
 
     driver = begin(info)
@@ -225,16 +227,20 @@ def test_a_provider_with_too_many_requests_gets_one_agent_at_a_time_and_the_pers
     for n, task in enumerate(given):
         driver.hook("research_began", task["agent"], f"ses_{n}", task=task["task"])
     assert len(given) == 3
-    driver.hook("research_next", "dridh/coordinator", owner="window-1", busy=[{"chat": "ses_0", "why": "Rate limit exceeded."}])
-    for n in (1, 2):
-        driver.hook("research_ended", given[n]["agent"], f"ses_{n}", outcome="failed", detail="Rate limit exceeded.")
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        connection.execute("UPDATE research_task SET not_before=NULL")
-        said = view.summary(connection, info, "RS-001")["says"]
-    assert said == "the provider says: Rate limit exceeded. It goes on by itself"
-    assert driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"] == [], "one is still at work"
-    driver.hook("research_ended", given[0]["agent"], "ses_0", outcome="failed", detail="Rate limit exceeded.")
-    assert len(driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]) == 1
+    asked = driver.hook("research_next", "dridh/coordinator", owner="window-1", busy=[{"chat": "ses_0", "why": "Rate limit exceeded."}])
+    assert asked["progress"] == [{"chat": "ses_chat", "line": "Dridh · RS-001 · research goes on: 0 of 5 questions settled"}]
+    with StateStore(info.state_db, info.workspace_id) as store:
+        assert view.summary(store.read(), info, "RS-001")["says"] == "the provider says: Rate limit exceeded. It goes on by itself"
+
+    def end(n):
+        driver.hook("research_ended", given[n]["agent"], f"ses_{n}", outcome="failed", detail="gone")
+        with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+            connection.execute("UPDATE research_task SET not_before=NULL")
+
+    end(1)
+    assert driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"] == [], "two are at work, one fewer than three"
+    end(2)
+    assert len(driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]) == 1, "one refusal does not stop the others"
 
 
 def test_a_fault_in_dridh_is_said_and_the_other_research_goes_on(info, monkeypatch):
@@ -282,7 +288,7 @@ def test_stop_interrupts_and_resume_goes_on_with_the_same_try(info, monkeypatch)
     driver.hook("research_began", given[0]["agent"], "ses_a", task=given[0]["task"])
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
         sessions.stop(connection, "RS-001", "human:Sam")
-    assert driver.hook("research_next", "dridh/coordinator", owner="window-1") == {"start": [], "interrupt": ["ses_a"], "running": [], "working": 0, "waiting": 0}
+    assert driver.hook("research_next", "dridh/coordinator", owner="window-1") == {"start": [], "interrupt": ["ses_a"], "running": [], "working": 0, "waiting": 0, "progress": []}
     with pytest.raises(Refused, match="ended"):
         driver.bridge("research.dossier", {}, agent="dridh/investigator", session="ses_a")
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
@@ -395,6 +401,44 @@ def test_where_jev_differs_the_reviewer_looks_again_and_a_lasting_doubt_is_shown
 
     begin(info, {"review": firm}).run()
     assert again == [True] and "Not fully confirmed" in dossier(info)
+
+
+def test_a_claim_jev_cannot_read_or_a_fault_of_jev_never_stops_a_review(info, monkeypatch):
+    from types import SimpleNamespace
+
+    from dridh.jev import providers
+    from dridh.jev.client import MAX_STATE_CHARS
+
+    seen = []
+
+    def evaluate(state, asked, fallback):
+        assert len(state) <= MAX_STATE_CHARS
+        seen.append(state)
+        if "faulty" in state:
+            raise DridhError(ErrorCode.VALIDATION_FAILED, "Jev is broken")
+        return SimpleNamespace(decided_by_jev=True, answers={"proves": {"noul": 0.9}}, provider="judge", model="jev", detail="")
+
+    monkeypatch.setattr(providers, "build_chain", lambda workspace, opener=None: SimpleNamespace(enabled=True, evaluate=evaluate))
+
+    def claim(name, text, around):
+        return {"finding_id": name, "claim": f"{name} holds", "reasoning": None, "quotes": [{"place": "a page", "text": text, "around": around}]}
+
+    said = JUDGE(info, [claim("Q1-F1", "short words", "x" * 3000), claim("Q1-F2", "w" * 2500, "x" * 3900), claim("Q1-F3", "w" * 5000, "x" * 6000), claim("Q1-F4", "faulty", "faulty")])
+    assert said["answers"] == {"Q1-F1": 0.9, "Q1-F2": 0.9} and said["detail"] == "Jev is broken"
+    assert "x" * 3000 in seen[0] and "w" * 2500 in seen[1] and "xxx" not in seen[1], "the words are never cut; what stands around them may be left out"
+
+
+def test_a_review_that_keeps_ending_without_a_result_is_said(info):
+    from dridh.research import view
+
+    begin(info, {"review": lambda call, task: None}).run()
+    for _ in range(3):
+        with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+            connection.execute("UPDATE research_task SET not_before=NULL")
+        driver = Driver(info, {**AGENTS, "review": lambda call, task: None})
+        driver.run()
+    with StateStore(info.state_db, info.workspace_id) as store:
+        assert "times without a result" in view.summary(store.read(), info, "RS-001")["says"]
 
 
 def test_without_any_jev_the_strong_model_gives_the_second_opinion_and_the_report_says_so(info, monkeypatch):

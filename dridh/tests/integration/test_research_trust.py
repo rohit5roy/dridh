@@ -9,7 +9,7 @@ import pytest
 from research_driver import AGENTS, Driver, Refused, make_project, question
 
 from dridh.common.errors import DridhError, ErrorCode
-from dridh.research import board, coverage, flow, ranks, ready, review, search, searxng_local, trust, web_evidence
+from dridh.research import board, comparison, coverage, flow, ranks, ready, review, search, searxng_local, trust, web_evidence
 from dridh.state.store import StateStore
 
 ASK = "compare job queues for our orders service, it must run in our own data centre, I will pick one"
@@ -129,6 +129,31 @@ def test_a_comparison_goes_from_every_option_to_the_scores(info):
     assert "| Cost a year | 1,200 USD" in written and "1200" not in re.findall(r"Beta Queue.*", written)[0]
     assert "official site of Alpha Queue (wikidata)" in written
     assert len(made_asked[str(info.project_root)]["pages"]) == 3  # each page was fetched once
+
+
+def test_a_name_the_reviewer_misses_is_added_by_it_and_costs_no_try(info):
+    def adds(call, task):
+        if question(task) == "Q1":
+            assert "add it yourself" in task["prompt"]
+            call("candidate", {"name": "Delta Queue", "url": "https://deltaq.example", "line": "A well-known one"})
+            with store(info) as opened:
+                assert comparison.quiet_searches(opened.read(), "RS-001") == 2, "the count goes on"
+        AGENTS["review"](call, task)
+
+    class Stop(Exception):
+        pass
+
+    def look(call, task):
+        if question(task) != "Q1":
+            raise Stop
+        compare(call, task)
+
+    driver = begin(info, agents={"review": adds, "investigate": look})
+    with pytest.raises(Stop):
+        driver.run()
+    with store(info) as opened:
+        assert flow.tries(opened.read(), "RS-001", "Q1") == 1
+        assert "Delta Queue" in [c["name"] for c in comparison.candidates(opened.read(), "RS-001")]
 
 
 def test_many_options_are_shared_out_and_together_are_one_try(info):

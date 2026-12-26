@@ -5,7 +5,7 @@
  */
 
 export interface TaskToStart { task: number; session_id: string; agent: string; model: string; title: string; prompt: string; chat?: string | null }
-export interface Next { start: TaskToStart[]; interrupt: string[]; running?: { chat: string; starts: number }[]; working: number; waiting: number }
+export interface Next { start: TaskToStart[]; interrupt: string[]; running?: { chat: string; starts: number }[]; working: number; waiting: number; progress?: { chat: string; line: string }[] }
 export interface Totals { tokens: number; cost_usd: number; cache_read_tokens: number }
 
 export interface RunnerHost {
@@ -19,6 +19,8 @@ export interface RunnerHost {
   /** Out of the person's list of sessions; it can still be read there. */
   archive(sessionID: string): Promise<unknown>
   info(sessionID: string): Promise<unknown>
+  /** One line about the research in the person's chat. No model is started for it. */
+  note(sessionID: string, line: string): Promise<unknown>
   /** Something changed: what waits for the person is worth asking again. */
   changed(): void
 }
@@ -54,6 +56,7 @@ export class ResearchRunner {
   private readonly mine = new Map<string, string>()  // conversation -> agent
   private readonly lastHeard = new Map<string, number>()  // conversation -> when something came from it
   private readonly hung = new Map<string, string>()  // conversation ended for its silence -> why
+  private readonly noted = new Map<string, string>()  // the person's chat -> the last line written there
   private readonly refused = new Map<string, string>()  // conversation -> what its provider said
   private busy: Promise<void> = Promise.resolve()
   private stopped = false
@@ -86,9 +89,19 @@ export class ResearchRunner {
     if (!next) return
     this.active = next.working + next.waiting > 0
     for (const sessionID of next.interrupt) { this.mine.delete(sessionID); await this.host.interrupt(sessionID).catch(() => undefined); await this.host.archive(sessionID).catch(() => undefined) }
+    await this.tell(next.progress ?? [])
     await this.endHung(next.running ?? [])
     await Promise.all(next.start.map((task) => this.open(task)))
     if (next.start.length || next.interrupt.length) this.host.changed()
+  }
+
+  /** Tell the person's chat how far the research is, whenever that changed. */
+  private async tell(progress: { chat: string; line: string }[]): Promise<void> {
+    for (const { chat, line } of progress) {
+      if (this.noted.get(chat) === line) continue
+      this.noted.set(chat, line)
+      await this.host.note(chat, line).catch(() => undefined)
+    }
   }
 
   /** End what hangs. Its end is reported like any other failed turn, so Dridh begins the same try again; it does not count. */

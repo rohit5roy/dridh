@@ -2247,6 +2247,7 @@ export const RESEARCH_ALLOWED: Record<string, string[]> = {
   "research.plan"
  ],
  "dridh/reviewer": [
+  "research.candidate",
   "research.dossier",
   "research.read",
   "research.report.read",

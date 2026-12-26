@@ -21,7 +21,8 @@ from dridh.research import question as questions
 from dridh.state.store import append_ledger, utc_now
 
 TRIES = 3
-BUSY_SECONDS = 300  # after a provider said that there are too many requests, one agent works at a time for this long
+NO_RESULT = "ended without a result"
+BUSY_SECONDS = 180  # after a provider said that there are too many requests, fewer agents work at the same time for this long
 SILENT_SECONDS = 90  # a running task nobody has spoken for this long lost its OpenCode: it is started again
 AGENTS = {"plan": "dridh/researcher", "investigate": "dridh/investigator", "review": "dridh/reviewer", "write": "dridh/reporter",
           "review-report": "dridh/reviewer", "second": "dridh/reviewer",
@@ -241,8 +242,10 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
         item = of_conversation(connection, refused["chat"])
         if item is not None and item["state"] == "RUNNING" and provider_busy(connection, item["session_id"], 60) != refused["why"]:
             sessions._event(connection, item["session_id"], "busy", "dridh", detail={"task": item["id"], "why": refused["why"][:300]})
-    slow = connection.execute("SELECT 1 FROM research_session_event WHERE event='busy' AND created_at>?", ((now - timedelta(seconds=BUSY_SECONDS)).isoformat(),)).fetchone()
-    limit = 1 if slow else sessions.research_config(workspace).parallel  # too many requests: one at a time, until it is quiet again
+    # Too many requests: one agent fewer for each that was refused in the last minutes, never fewer than one. One refusal does not stop the others.
+    refused_now = connection.execute("SELECT COUNT(DISTINCT json_extract(detail_json, '$.task')) FROM research_session_event WHERE event='busy' AND created_at>?",
+                                     ((now - timedelta(seconds=BUSY_SECONDS)).isoformat(),)).fetchone()[0]
+    limit = max(1, sessions.research_config(workspace).parallel - refused_now)
     offered = {m["id"] for m in model_choice.available(workspace.project_root)}
     connection.execute("UPDATE research_task SET seen_at=? WHERE state='RUNNING' AND owner=?", (utc_now(), owner))
     start = []
@@ -279,7 +282,26 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
                                "('PLANNING','RUNNING')").fetchone()[0]
     going = [{"chat": r[0], "starts": r[1]} for r in connection.execute("SELECT opencode_session_id, starts FROM research_task WHERE state='RUNNING' AND owner=? "
                                                                        "AND opencode_session_id IS NOT NULL", (owner,))]
-    return {"start": start, "interrupt": stop, "running": going, "working": working, "waiting": later}
+    return {"start": start, "interrupt": stop, "running": going, "working": working, "waiting": later, "progress": _progress(connection, workspace, owner)}
+
+
+def _progress(connection: sqlite3.Connection, workspace: Any, owner: str) -> list[dict[str, str]]:
+    """One line for the person's chat about each research this OpenCode works on. It changes only when a step is done, so the chat gets no stream of news;
+    who works on what right now is in the status line and the panels."""
+    out = []
+    for row in connection.execute("SELECT id, chat, state FROM research_session WHERE state IN ('PLANNING','RUNNING') AND chat IS NOT NULL ORDER BY number").fetchall():
+        mine = tasks(connection, row["id"], state="RUNNING")
+        if not any(t["owner"] == owner for t in mine):
+            continue
+        if row["state"] == "PLANNING":
+            said = "the plan is being written"
+        else:
+            now = list(standing(connection, workspace, row["id"]).values())
+            settled = sum(q["state"] != "open" for q in now)
+            writing = {"write": "the report is being written", "review-report": "the Reviewer reads the report"}
+            said = next((writing[t["role"]] for t in mine if t["role"] in writing), "") or f"research goes on: {settled} of {len(now)} questions settled"
+        out.append({"chat": row["chat"], "line": f"Dridh · {row['id']} · {said}"})
+    return out
 
 
 def provider_busy(connection: sqlite3.Connection, session_id: str, seconds: int = 120, event: str = "busy") -> str:
@@ -346,7 +368,7 @@ def _new_claims(connection: sqlite3.Connection, session_id: str, question: str) 
     asked = plan.find(connection, session_id, question)
     if asked["aspect"] == "wide" and asked["kind"] in questions.WIDE:
         return ("\nThis one asks only for the names. A script counts the searches, and what each name can do is proven in the next question, so neither is a concern here. Judge one thing: "
-                "is a well-known name missing that the person could end up choosing? Name it. If none is, raise nothing.")
+                "is a well-known name missing that the person could end up choosing? If so, add it yourself (research.candidate, with its link) and raise no concern for it.")
 
     fresh, all_of_them = review.not_judged(connection, session_id, question), review.to_judge(connection, session_id, question)
     if len(fresh) == len(all_of_them):
@@ -410,8 +432,8 @@ def ended(connection: sqlite3.Connection, opencode_session: str, outcome: str, d
     if item["role"] in LOOKING:
         done(connection, item["id"], "It ended its turn without saying what is missing.", "dridh")
         return {"go_on": None}
-    connection.execute("UPDATE research_task SET state='READY', owner='', result='ended without a result', not_before=? WHERE id=?",
-                       ((datetime.now(UTC) + timedelta(seconds=min(900, 30 * item["starts"]))).isoformat(), item["id"]))
+    connection.execute("UPDATE research_task SET state='READY', owner='', result=?, not_before=? WHERE id=?",
+                       (NO_RESULT, (datetime.now(UTC) + timedelta(seconds=min(900, 30 * item["starts"]))).isoformat(), item["id"]))
     return {"go_on": None}
 
 

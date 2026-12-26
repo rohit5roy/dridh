@@ -25,6 +25,7 @@ from dridh.state.store import utc_now
 SENSITIVITY_POINTS = Decimal(10)
 _UNSEEN = re.compile(r"\b(?:not|never) (?:yet )?(?:been )?(?:evaluated|assessed|examined|investigated|looked (?:at|into)|checked)\b|\bout of (?:the )?scope\b", re.IGNORECASE)
 _COMMON = frozenset({"queue", "job", "jobs", "task", "tasks", "the", "simple", "python", "module", "app", "tool", "open", "source"})
+REVIEWER = "agent:dridh/reviewer"
 QUIET_SEARCHES = 2  # searches in a row that bring no new name: the wide search is done
 # Criteria a plan can start from: it may name one (``template``) and change any field.
 TEMPLATES: dict[str, dict[str, Any]] = {
@@ -150,8 +151,8 @@ def short_list(connection: sqlite3.Connection, session_id: str) -> list[dict[str
 
 
 def quiet_searches(connection: sqlite3.Connection, session_id: str) -> int:
-    """Searches since the last new name."""
-    last = connection.execute("SELECT MAX(recorded_at) FROM research_candidate WHERE session_id=?", (session_id,)).fetchone()[0] or ""
+    """Searches since the last new name. A name the Reviewer adds does not start the count again."""
+    last = connection.execute("SELECT MAX(recorded_at) FROM research_candidate WHERE session_id=? AND recorded_by<>?", (session_id, REVIEWER)).fetchone()[0] or ""
     return int(connection.execute("SELECT COUNT(DISTINCT lower(query)) FROM research_discovery WHERE session_id=? AND searched_at>?", (session_id, last)).fetchone()[0])
 
 

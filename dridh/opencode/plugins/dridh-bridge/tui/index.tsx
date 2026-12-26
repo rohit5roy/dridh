@@ -1997,9 +1997,9 @@ export default Plugin.define({
         return `${spin()}dridh · ${step} · ${what}${count}${job.phase === "files" && job.total ? " files" : ""}`
       }
       if (working()) return `${spin()}dridh · ${step} · ${working()}`
-      if (state()?.human_action?.kind === "index") return `dridh · ${step} · /dridh-index to index the code`
+      if (!underWay && state()?.human_action?.kind === "index") return `dridh · ${step} · /dridh-index to index the code`
       if (underWay) {
-        return `dridh · ${step} · ${underWay.says}${["ASKING", "READY", "REVIEW"].includes(underWay.state) ? " (in the chat)" : ""}`
+        return `dridh · ${step} · ${underWay.state === "RUNNING" && underWay.questions ? `${underWay.settled} of ${underWay.questions} settled · ` : ""}${underWay.says}${["ASKING", "READY", "REVIEW"].includes(underWay.state) ? " (in the chat)" : ""}`
       }
       const agent = sessionID ? (ctx.data.session.get(sessionID) as { agent?: string } | undefined)?.agent : undefined
       return `dridh · ${step} · ${agent === "dridh/coordinator" ? "describe a feature, or ask for research" : "Shift+Tab: Dridh/Coordinator, for a feature or research"}`

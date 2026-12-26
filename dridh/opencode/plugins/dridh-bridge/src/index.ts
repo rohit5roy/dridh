@@ -1151,6 +1151,8 @@ export default Plugin.define({
       interrupt: (sessionID) => ctx.session.interrupt({ sessionID } as never) as Promise<unknown>,
       archive: (sessionID) => ctx.session.update({ sessionID, archived: true } as never) as Promise<unknown>,
       info: readSession,
+      // `resume: false`: the line stands in the chat and no model is started for it.
+      note: (sessionID, line) => ctx.session.synthetic({ sessionID, text: line, description: line, metadata: { dridh: "progress" }, resume: false } as never) as Promise<unknown>,
       changed: () => { if (coordinatorSession) scheduleDecisionForms(coordinatorSession) },
     })
     let researchStamp: string | undefined

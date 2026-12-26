@@ -86,30 +86,34 @@ def main() -> int:
     parser.add_argument("--minutes", type=float, default=30)
     parser.add_argument("--searxng", default="", help="a SearXNG to search with (JSON enabled); without it, Dridh runs its own")
     parser.add_argument("--iceman-only", action="store_true", help="the small model in both roles, while the provider limits the strong one")
+    parser.add_argument("--resume", default="", help="the work folder of an earlier run: OpenCode starts again there and the research goes on")
     args = parser.parse_args()
     if args.iceman_only:
         global STRONG
         STRONG = SMALL
     opencode, dridh, out, case = Path(args.opencode).resolve(), Path(args.dridh).resolve(), Path(args.out).resolve(), CASES[args.case]
     out.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="dridh-live-"))
+    work = Path(args.resume) if args.resume else Path(tempfile.mkdtemp(prefix="dridh-live-"))
     home, project = work / "home", work / "orders"
-    (home / ".config" / "opencode").mkdir(parents=True)
+    (home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "OPENCODE_API_KEY") or "PROXY" in k.upper() or "CERT" in k.upper()}
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"), XDG_STATE_HOME=str(home / ".local/state"),
                XDG_CACHE_HOME=str(home / ".cache"), OPENCODE_DISABLE_AUTOUPDATE="1", OPENCODE_SERVER_PASSWORD=journey.PASSWORD, DRIDH_BIN=str(dridh), NO_COLOR="1", LANG="C.UTF-8")
     env["PATH"] = f"{dridh.parent}:{opencode.parent}:{env['PATH']}"
-    ours = {"orders/queue.py": QUEUE, "tests/test_queue.py": TEST, "README.md": README, "orders/__init__.py": ""}
-    for name, text in case.get("files", ours).items():
-        (project / name).parent.mkdir(parents=True, exist_ok=True)
-        (project / name).write_text(text)
-    git(project, "init", "-q", "-b", "main")
-    git(project, "add", ".")
-    git(project, "commit", "-q", "-m", "The orders service")
-    (home / ".config" / "opencode" / "opencode.json").write_text(json.dumps({"model": STRONG}))
-    for command in ([str(dridh), "install"], [str(dridh), "init", "--mode", "existing", "--project", str(project)],
-                    [str(dridh), "jev", "add", "--preset", "custom", "--name", "judge", "--base-url", "https://opencode.ai", "--path", "/zen/go/v1/systemone", "--kind", "decision",
-                     "--model", "jev-1.16", "--key-env", "OPENCODE_API_KEY", "--project", str(project)]):
+    steps = [[str(dridh), "install"]]  # an earlier run gets the newest Dridh, as an update would bring it
+    if not args.resume:
+        ours = {"orders/queue.py": QUEUE, "tests/test_queue.py": TEST, "README.md": README, "orders/__init__.py": ""}
+        for name, text in case.get("files", ours).items():
+            (project / name).parent.mkdir(parents=True, exist_ok=True)
+            (project / name).write_text(text)
+        git(project, "init", "-q", "-b", "main")
+        git(project, "add", ".")
+        git(project, "commit", "-q", "-m", "The orders service")
+        (home / ".config" / "opencode" / "opencode.json").write_text(json.dumps({"model": STRONG}))
+        steps += [[str(dridh), "init", "--mode", "existing", "--project", str(project)],
+                  [str(dridh), "jev", "add", "--preset", "custom", "--name", "judge", "--base-url", "https://opencode.ai", "--path", "/zen/go/v1/systemone", "--kind", "decision",
+                   "--model", "jev-1.16", "--key-env", "OPENCODE_API_KEY", "--project", str(project)]]
+    for command in steps:
         done = run(command, env=env, cwd=project)
         if done.returncode:
             print(" ".join(command[1:3]), "failed:", (done.stderr or done.stdout)[-700:])
@@ -128,10 +132,14 @@ def main() -> int:
     try:
         server = Server(f"http://127.0.0.1:{port}", project)
         wait_until(lambda: _up(server), 60)
-        _, made = server.call("POST", "/api/session", {"title": "Live", "agent": "dridh/coordinator", "model": {"providerID": STRONG.split("/")[0], "id": STRONG.split("/", 1)[1]},
-                                                        "location": {"directory": str(project)}})
-        chat = str((made.get("data") or made)["id"])
-        server.call("POST", f"/api/session/{chat}/prompt", {"text": case["ask"]}, expect=())
+        if args.resume:  # as a person who opens the app and their chat again: nothing is typed
+            _, listed = server.call("GET", "/api/session?limit=100")
+            chat = next(str(one["id"]) for one in (listed.get("data") or listed) if one.get("title") == "Live")
+        else:
+            _, made = server.call("POST", "/api/session", {"title": "Live", "agent": "dridh/coordinator", "model": {"providerID": STRONG.split("/")[0], "id": STRONG.split("/", 1)[1]},
+                                                            "location": {"directory": str(project)}})
+            chat = str((made.get("data") or made)["id"])
+            server.call("POST", f"/api/session/{chat}/prompt", {"text": case["ask"]}, expect=())
         state = ""
         while time.monotonic() - began < args.minutes * 60:
             time.sleep(3)

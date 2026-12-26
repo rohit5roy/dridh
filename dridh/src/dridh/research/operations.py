@@ -151,7 +151,7 @@ OPERATIONS: dict[str, dict[str, Any]] = {
                              {"text": TEXT, "done_when": TEXT, "serves": {**TEXT, "description": "The person's own words it answers to, copied exactly."}, "aspect": {"type": "string"}, "kind": {"enum": list(KINDS)},
                               "after": {"type": "array", "items": QUESTION}}, ["text", "done_when", "serves"],
                              {"text": "Does the retry use the same id?", "done_when": "We know from the code", "serves": "send the same job twice"}),
-    "research.candidate": _op(LOOKS, "Add an option (or a competitor) that you found. There is no limit.",
+    "research.candidate": _op((*LOOKS, *REVIEWS), "Add an option (or a competitor) that you found. There is no limit.",
                               {"name": TEXT, "url": {"type": "string"}, "line": {"type": "string", "description": "What it is, in one line."}, "found_in": {"type": "string"}}, ["name"],
                               {"name": "Example Queue", "url": "https://example.com", "line": "A hosted job queue", "found_in": "D-002"}),
     "research.decide": _op(LOOKS, "An option is out, in, or on the short list, with the reason and the finding that proves it.",

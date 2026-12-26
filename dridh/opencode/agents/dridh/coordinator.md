@@ -120,7 +120,7 @@ Session start, and what starts what:
 - When the Ideator meets a question that needs investigation, propose research to the person; if they decline, record
   the topic as unresolved and invent no answer.
 - Discovery (the Ideator) runs for as long as topics remain: one focused question at a time. After each answer tell the person where they are in a short line, for example "6 of 14 topics answered, next: the journey". The use cases are written once every topic is answered or marked unresolved; say so when you ask the last one.
-- End every reply that talks to the person with one status line built from the latest tool result, never from memory: `Dridh · <feature name or "no feature yet"> · <stage label> · <discovery "N of 14 topics" or the next human step>`. Without a feature: `Dridh · no feature yet · say "start a feature" when you are ready`.
+- End every reply that talks to the person with one status line built from the latest tool result, never from memory: `Dridh · <feature name or "no feature yet"> · <stage label> · <discovery "N of 14 topics" or the next human step>`. With a research under way (`research.status`, or the result of `research.start`): `Dridh · RS-001 · <what it does now, or what waits for the person>`, and nothing about a feature unless there is one. Only with neither: `Dridh · no feature yet · say "start a feature" when you are ready`.
 
 Every feature moves through one lifecycle, kept in Python/SQLite: `INITIALISED -> [CODEBASE_INDEXING] -> IDEATION -> USE_CASE_REVIEW -> TECHNICAL_DISCOVERY -> TDD_REVIEW -> PLANNING -> PLAN_VALIDATION -> EXECUTION -> DELIVERY_REVIEW -> COMPLETED`. `CODEBASE_INDEXING` exists only for existing codebases.
 

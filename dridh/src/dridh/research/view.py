@@ -62,7 +62,15 @@ def summary(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
     if state == "RUNNING":
         stuck = flow.provider_busy(connection, session_id, 120, "stuck")
         busy = flow.provider_busy(connection, session_id)
-        text = f"a fault in Dridh stops it ({stuck[:110]}). Please report this line on Dridh's GitHub page" if stuck else f"the provider says: {busy[:90]} It goes on by itself" if busy else _doing(working) or ("waits: " + waits[0]["result"][:120] if waits else "the next step starts in a moment")
+        again = next((t for t in flow.tasks(connection, session_id) if t["state"] in ("READY", "RUNNING") and t["result"] == flow.NO_RESULT and t["starts"] >= 3), None)
+        if stuck:
+            text = f"a fault in Dridh stops it ({stuck[:110]}). Please report this line on Dridh's GitHub page"
+        elif again:
+            text = f"{WORK[again['role']].format(q=again['question'] or 'the whole of it')} ended {again['starts']} times without a result; it is tried again, a little later each time"
+        elif busy:
+            text = f"the provider says: {busy[:90]} It goes on by itself"
+        else:
+            text = _doing(working) or ("waits: " + waits[0]["result"][:120] if waits else "the next step starts in a moment")
     file = dossier.relative_path(connection, session_id)
     return {"session_id": session_id, "title": summary_title(connection, session_id), "question": sessions.original(connection, session_id),
             "kinds": [questions.KINDS[k] for k in json.loads(row["kinds_json"])], "state": state, "says": text, "running": bool(working), "folder": row["folder"],

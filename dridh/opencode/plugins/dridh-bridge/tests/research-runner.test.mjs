@@ -17,7 +17,7 @@ function host(tasks, over = {}) {
   return { did, next: async () => { const start = given; given = []; return { start, interrupt: [], working: start.length, waiting: 0 } },
     began: async (agent, id, task) => did.push(["began", agent, id, task]), ended: async (agent, id, outcome, detail, totals) => { did.push(["ended", id, outcome, detail, totals]); return {} },
     create: async (input) => { did.push(["create", input]); return `ses_${input.title}` }, prompt: async (id, text) => did.push(["prompt", id, text]),
-    interrupt: async (id) => did.push(["interrupt", id]), archive: async (id) => did.push(["archive", id]), info: async () => ({ data: { tokens: { input: 10, output: 5, reasoning: 1, cache: { read: 7 } }, cost: 0.5 } }), changed: () => {}, ...over }
+    interrupt: async (id) => did.push(["interrupt", id]), archive: async (id) => did.push(["archive", id]), note: async (id, line) => did.push(["note", id, line]), info: async () => ({ data: { tokens: { input: 10, output: 5, reasoning: 1, cache: { read: 7 } }, cost: 0.5 } }), changed: () => {}, ...over }
 }
 const task = (n, more = {}) => ({ task: n, session_id: "RS-001", agent: "dridh/investigator", model: "p/some/model", title: `T${n}`, prompt: `Do ${n}`, chat: "ses_chat", ...more })
 
@@ -105,6 +105,15 @@ test("a provider that refuses for now is named to Dridh, and its conversation is
   await runner.tick()
   runner.heard("ses_a"); await runner.tick()
   assert.deepEqual(asked.at(-1), [], "it answers again")
+})
+
+test("one line in the person's chat says how far it is; a new one only when that changed", async () => {
+  const h = host([])
+  const lines = ["1 of 3", "1 of 3", "2 of 3", undefined, undefined]
+  h.next = async () => { const line = lines.shift(); return { start: [], interrupt: [], working: 1, waiting: 0, progress: line ? [{ chat: "ses_chat", line }] : [] } }
+  const runner = new ResearchRunner(h)
+  for (let n = 0; n < 5; n++) await runner.tick()
+  assert.deepEqual(h.did.filter(([w]) => w === "note").map(([, id, line]) => [id, line]), [["ses_chat", "1 of 3"], ["ses_chat", "2 of 3"]])
 })
 
 test("what the person stopped is interrupted", async () => {
