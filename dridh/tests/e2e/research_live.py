@@ -6,6 +6,7 @@ The cases with known answers (dridh research benchmark list) are scored at the e
 
 Only two models are ever used, both free of cost here: ``opencode-go/iceman-contributor-free`` (small) and ``opencode-go/beam-contributor`` (strong),
 with Jev 1.16. They may learn from what they are sent, so every case is made up and neutral. A request to any other model fails the run.
+``--model`` uses one other model in both roles, which may cost money: only when the person who pays for it said so.
 """
 
 from __future__ import annotations
@@ -85,11 +86,15 @@ def main() -> int:
     parser.add_argument("--case", choices=sorted(CASES), default="code")
     parser.add_argument("--minutes", type=float, default=30)
     parser.add_argument("--searxng", default="", help="a SearXNG to search with (JSON enabled); without it, Dridh runs its own")
+    parser.add_argument("--model", default="", help="this one in both roles instead (provider/model), while the provider limits the others; it may cost money")
     parser.add_argument("--iceman-only", action="store_true", help="the small model in both roles, while the provider limits the strong one")
     parser.add_argument("--resume", default="", help="the work folder of an earlier run: OpenCode starts again there and the research goes on")
     args = parser.parse_args()
-    if args.iceman_only:
-        global STRONG
+    global SMALL, STRONG
+    before = {SMALL, STRONG} if args.resume else set()  # what the run was started with stays in its records
+    if args.model:
+        SMALL = STRONG = args.model
+    elif args.iceman_only:
         STRONG = SMALL
     opencode, dridh, out, case = Path(args.opencode).resolve(), Path(args.dridh).resolve(), Path(args.out).resolve(), CASES[args.case]
     out.mkdir(parents=True, exist_ok=True)
@@ -160,7 +165,7 @@ def main() -> int:
         _keep(project, home, out)
         if args.case in KNOWN:
             print((run([str(dridh), "research", "benchmark", "score", args.case, "RS-001", "--project", str(project)], env=env, cwd=project)).stdout)
-        others = _models_used(home) - {SMALL, STRONG}
+        others = _models_used(home) - {SMALL, STRONG} - before
         if others:
             print("OTHER MODELS WERE USED:", ", ".join(sorted(others)))
         return 0 if state.startswith("APPROVED") and not others else 1
