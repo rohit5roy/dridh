@@ -1,0 +1,430 @@
+"""Who works next: decided here from the records, never by an agent that may forget to go on.
+
+Each piece of work is a task: one agent, one conversation of its own, one question. The plugin asks for the next tasks (``next_tasks``),
+starts an agent for each, and says when its turn ended (``ended``). An agent ends its own task with ``research.done``.
+
+Three tries for a question. A try ends when the Investigator says it is done, or gives up. The scripts (coverage.py) and the Reviewer look at
+it; what they find goes into the next try. After the third the question is left as it stands: partly answered, or "unable to find". So a
+research always ends. What is not the agent's fault (the model provider, the browser, a crash) never uses up a try.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from dridh.common.errors import DridhError, ErrorCode
+from dridh.research import plan, sessions
+from dridh.research import question as questions
+from dridh.state.store import append_ledger, utc_now
+
+TRIES = 3
+BUSY_SECONDS = 300  # after a provider said that there are too many requests, one agent works at a time for this long
+SILENT_SECONDS = 90  # a running task nobody has spoken for this long lost its OpenCode: it is started again
+AGENTS = {"plan": "dridh/researcher", "investigate": "dridh/investigator", "review": "dridh/reviewer", "write": "dridh/reporter",
+          "review-report": "dridh/reviewer", "second": "dridh/reviewer",
+          "challenge": "dridh/investigator"}
+LOOKING = ("investigate", "challenge")  # the tasks that search and write findings
+SETTLED = ("proven", "partly", "unable")
+
+
+def _size(role: str, attempt: int) -> str:
+    """The model a task runs on: the plan is written before the person chose models, so it uses the chat's own."""
+    if role == "plan":
+        return "chat"
+    return "small" if role in LOOKING and attempt < TRIES else "strong"
+
+
+def add(connection: sqlite3.Connection, session_id: str, role: str, *, question: str = "", attempt: int = 1, told: str = "") -> int:
+    cursor = connection.execute("INSERT INTO research_task (session_id, role, question, attempt, size, told, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                (session_id, role, question, attempt, _size(role, attempt), told, utc_now()))
+    return int(cursor.lastrowid or 0)
+
+
+def task(connection: sqlite3.Connection, task_id: int) -> dict[str, Any]:
+    row = connection.execute("SELECT * FROM research_task WHERE id=?", (task_id,)).fetchone()
+    if row is None:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "No such research task.", details=(str(task_id),))
+    return dict(row)
+
+
+def of_conversation(connection: sqlite3.Connection, opencode_session: str | None) -> dict[str, Any] | None:
+    """The task an OpenCode conversation works on: Dridh started it, so the agent never has to say which research it is."""
+    row = connection.execute("SELECT * FROM research_task WHERE opencode_session_id=? ORDER BY id DESC LIMIT 1", (opencode_session or "",)).fetchone()
+    return None if row is None else dict(row)
+
+
+def tasks(connection: sqlite3.Connection, session_id: str, **where: Any) -> list[dict[str, Any]]:
+    rows = [dict(r) for r in connection.execute("SELECT * FROM research_task WHERE session_id=? ORDER BY id", (session_id,))]
+    return [r for r in rows if all(r[key] == value for key, value in where.items())]
+
+
+def _open(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    return [t for t in tasks(connection, session_id) if t["state"] in ("READY", "RUNNING")]
+
+
+def release(connection: sqlite3.Connection, session_id: str, why: str) -> None:
+    """The person stopped it: what runs is cancelled (the plugin interrupts it) and comes back as the same try when it goes on."""
+    for item in _open(connection, session_id):
+        connection.execute("UPDATE research_task SET state='CANCELLED', result=?, ended_at=? WHERE id=?", (why, utc_now(), item["id"]))
+
+
+# ------------------------------------------------------------------------------------------------ the state of each question
+
+
+def tries(connection: sqlite3.Connection, session_id: str, question: str) -> int:
+    """The tries of a question that ended. A cancelled or failed task is not one."""
+    return len({t["attempt"] for t in tasks(connection, session_id, role="investigate", question=question, state="DONE")})  # several may share one try
+
+
+def concerns(connection: sqlite3.Connection, session_id: str, place: str | None = None) -> list[dict[str, Any]]:
+    """What the Reviewer still wants solved."""
+    rows = [dict(r) for r in connection.execute("SELECT * FROM research_concern WHERE session_id=? AND solved_by IS NULL ORDER BY id", (session_id,))]
+    return rows if place is None else [r for r in rows if r["place"] == place]
+
+
+def _reviewed(connection: sqlite3.Connection, session_id: str, question: str) -> bool:
+    """Whether the Reviewer looked at the question after its last try."""
+    if any(t["question"] == question and t["role"] == "second" for t in _open(connection, session_id)):
+        return False  # the second opinion is still to come
+    last = max((t["id"] for t in tasks(connection, session_id, role="investigate", question=question, state="DONE")), default=0)
+    for task in tasks(connection, session_id, role="challenge", question=question, state="DONE"):
+        if connection.execute("SELECT 1 FROM research_finding f LEFT JOIN research_finding_withdrawal w ON w.session_id=f.session_id AND w.finding_id=f.id WHERE f.session_id=? "
+                              "AND f.question=? AND (f.recorded_at>=? OR w.withdrawn_at>=?)", (session_id, question, task["started_at"], task["started_at"])).fetchone():
+            last = max(last, task["id"])  # looking for what speaks against it changed something
+    return any(t["id"] > last for t in tasks(connection, session_id, role="review", question=question, state="DONE"))
+
+
+def _challenged(connection: sqlite3.Connection, session_id: str, question: str) -> bool:
+    """Whether someone looked for the one thing the Reviewer named that would prove the answer wrong. Once for each question."""
+    return bool(tasks(connection, session_id, role="challenge", question=question, state="DONE"))
+
+
+def _against(connection: sqlite3.Connection, session_id: str, question: str) -> str:
+    row = connection.execute("SELECT json_extract(detail_json, '$.what') FROM research_session_event WHERE session_id=? AND event='against' AND "
+                             "json_extract(detail_json, '$.question')=? ORDER BY id DESC LIMIT 1", (session_id, question)).fetchone()
+    return str(row[0]) if row else ""
+
+
+def standing(connection: sqlite3.Connection, workspace: Any, session_id: str) -> dict[str, dict[str, Any]]:
+    """Each question: ``proven``, ``partly`` or ``unable`` (both after the last try), or ``open``, with what is missing."""
+    from dridh.research import coverage
+
+    out = {}
+    final = sessions.write_up_asked(connection, session_id)
+    for item in plan.questions_of(connection, session_id):
+        qid = item["id"]
+        checks = coverage.checks(connection, workspace, session_id, qid)
+        used, wants = tries(connection, session_id, qid), concerns(connection, session_id, qid)
+        looked_at = _reviewed(connection, session_id, qid)
+        if checks["ok"] and looked_at and not wants:
+            state = "proven" if final or _challenged(connection, session_id, qid) else "open"
+        elif final or (used >= TRIES and (looked_at or not checks["ok"])):
+            state = "partly" if checks["solid"] else "unable"
+        else:
+            state = "open"
+        out[qid] = {**item, "state": state, "tries": used, "reviewed": looked_at, "checks_ok": checks["ok"], "findings": checks["findings"],
+                    "missing": [*checks["missing"], *(f"{c['what']} ({c['why']})" for c in wants)]}
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ what comes next
+
+
+def _answered(item: dict[str, Any]) -> bool:
+    """It has an answer that passed: what builds on it may start, while someone still looks for what speaks against it."""
+    return bool(item["checks_ok"] and item["reviewed"] and not item["missing"])
+
+
+def advance(connection: sqlite3.Connection, workspace: Any, session_id: str) -> None:
+    """Add the tasks that can be done now. Called after every change; adding nothing is normal."""
+    session = sessions.get(connection, session_id)
+    if session["state"] == "PLANNING" and not _open(connection, session_id):
+        add(connection, session_id, "plan", told=_last_wish(connection, session_id, "plan_change"))
+    if session["state"] != "RUNNING":
+        return
+    waiting = _open(connection, session_id)
+    now = standing(connection, workspace, session_id)
+    busy = {t["question"] for t in waiting if t["role"] in (*LOOKING, "review", "second")}
+    for qid, item in now.items():
+        if qid in busy or item["state"] != "open" or any(now[q]["state"] == "open" and not _answered(now[q]) for q in item["after"] if q in now):
+            continue
+        if _answered(item):
+            add(connection, session_id, "challenge", question=qid, attempt=max(1, min(item["tries"], TRIES - 1)), told=_against(connection, session_id, qid))
+        elif item["checks_ok"] and not item["reviewed"]:
+            add(connection, session_id, "review", question=qid, attempt=max(1, item["tries"]))
+        else:
+            _look(connection, session_id, item)
+    if any(item["state"] == "open" for item in now.values()) or _open(connection, session_id):
+        return
+    _finish(connection, workspace, session_id)
+
+
+SHARE = "Your options: "  # the first line of what an Investigator is told when a step is shared out
+CHOOSE = "Every option is in or out. Choose the short list now"
+
+
+def _look(connection: sqlite3.Connection, session_id: str, item: dict[str, Any]) -> None:
+    """The next try of a question. The steps of a comparison that look at many options are shared out: together they are one try."""
+    from dridh.research import comparison
+
+    qid, attempt, missing = item["id"], item["tries"] + 1, item["missing"]
+    if item["kind"] in questions.COMPARES and item["aspect"] in ("must", "deep"):
+        shares = comparison.shares(connection, session_id, item["aspect"])
+        if len(shares) > 1:
+            rest = [m for m in missing if not m.startswith(("In or out", "A value, or"))]
+            for number, names in enumerate(shares):
+                add(connection, session_id, "investigate", question=qid, attempt=attempt, told="\n".join([SHARE + "; ".join(names), *(rest if number == 0 else [])]))
+            return
+        chosen = [t for t in tasks(connection, session_id, role="investigate", question=qid) if t["told"].startswith(CHOOSE)]
+        if item["aspect"] == "must" and not shares and item["tries"] and len(missing) == 1 and missing[0].startswith("The short list") and not chosen:
+            add(connection, session_id, "investigate", question=qid, attempt=item["tries"], told=f"{CHOOSE}: the few (two to five) that fit the person's case best, with research.decide and stage "
+                "\"short\", each with why it and not the next one. Nothing else is left to do in this question.")
+            return
+    add(connection, session_id, "investigate", question=qid, attempt=attempt, told="\n".join(missing))
+
+
+def share_of(item: dict[str, Any]) -> list[str]:
+    """The options this Investigator has, when the step was shared out."""
+    first = item["told"].partition("\n")[0]
+    return first[len(SHARE):].split("; ") if first.startswith(SHARE) else []
+
+
+def _finish(connection: sqlite3.Connection, workspace: Any, session_id: str) -> None:
+    """Every question is settled: the Reviewer looks at the whole, then the report is written and reviewed."""
+    from dridh.research import report
+
+    last_try = max((t["id"] for t in tasks(connection, session_id, role="investigate", state="DONE")), default=0)
+    whole = [t for t in tasks(connection, session_id, role="review", question="", state="DONE") if t["id"] > last_try]
+    if not whole and not sessions.write_up_asked(connection, session_id):
+        add(connection, session_id, "review")
+        return
+    written = report.latest(connection, session_id)
+    since = _changes_since(connection, session_id)
+    writes = [t for t in tasks(connection, session_id, role="write", state="DONE") if t["id"] > since]
+    reviews = [t for t in tasks(connection, session_id, role="review-report", state="DONE") if t["id"] > since]
+    if not writes or written is None or max(t["id"] for t in writes) < last_try:
+        add(connection, session_id, "write", told=_last_wish(connection, session_id, "report_change"))
+    elif not reviews or max(t["id"] for t in reviews) < max(t["id"] for t in writes):
+        add(connection, session_id, "review-report", attempt=len(writes), told=writes[-1]["told"] if len(writes) > 1 else "")
+    elif concerns(connection, session_id, "report") and len(writes) < TRIES:
+        add(connection, session_id, "write", attempt=len(writes) + 1,
+            told="\n".join(f"{c['what']} ({c['why']})" for c in concerns(connection, session_id, "report")))
+    else:
+        sessions.move(connection, session_id, "REVIEW", "dridh", allowed=("RUNNING",))
+
+
+def _changes_since(connection: sqlite3.Connection, session_id: str) -> int:
+    """The last task before the person asked for changes: rounds of the report are counted from there."""
+    row = connection.execute("SELECT detail_json FROM research_session_event WHERE session_id=? AND event='changes_asked' ORDER BY id DESC LIMIT 1",
+                             (session_id,)).fetchone()
+    return int(json.loads(row[0])["after_task"]) if row else 0
+
+
+def _last_wish(connection: sqlite3.Connection, session_id: str, about: str) -> str:
+    """What the person last asked to be different in the plan, or in the report: each agent hears only what is meant for it."""
+    said = connection.execute("SELECT words FROM research_words WHERE session_id=? AND part=? ORDER BY id DESC LIMIT 1", (session_id, about)).fetchone()
+    return f"The person asked for this change: {said[0]}" if said else ""
+
+
+# ------------------------------------------------------------------------------------------------ the plugin's side
+
+
+def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    """The tasks to start now, claimed for this OpenCode, and the conversations to interrupt. Two OpenCode windows never both start one."""
+    now = datetime.now(UTC)
+    from dridh.observability import model_choice
+
+    for refused in busy or []:
+        item = of_conversation(connection, refused["chat"])
+        if item is not None and item["state"] == "RUNNING" and provider_busy(connection, item["session_id"], 60) != refused["why"]:
+            sessions._event(connection, item["session_id"], "busy", "dridh", detail={"task": item["id"], "why": refused["why"][:300]})
+    slow = connection.execute("SELECT 1 FROM research_session_event WHERE event='busy' AND created_at>?", ((now - timedelta(seconds=BUSY_SECONDS)).isoformat(),)).fetchone()
+    limit = 1 if slow else sessions.research_config(workspace).parallel  # too many requests: one at a time, until it is quiet again
+    offered = {m["id"] for m in model_choice.available(workspace.project_root)}
+    connection.execute("UPDATE research_task SET seen_at=? WHERE state='RUNNING' AND owner=?", (utc_now(), owner))
+    start = []
+    for session in connection.execute("SELECT id FROM research_session WHERE state IN ('PLANNING','RUNNING') ORDER BY number").fetchall():
+        for item in tasks(connection, session["id"], state="RUNNING"):  # its OpenCode went away: the same try begins again
+            if _older(item["seen_at"] or item["started_at"], now, SILENT_SECONDS):
+                connection.execute("UPDATE research_task SET state='READY', owner='', result='' WHERE id=?", (item["id"],))
+        connection.execute("SAVEPOINT one_research")
+        try:
+            advance(connection, workspace, session["id"])
+        except Exception as wrong:  # noqa: BLE001 - a fault in one research is said there, and never stops the others
+            connection.execute("ROLLBACK TO one_research")
+            if not provider_busy(connection, session["id"], 60, "stuck"):
+                sessions._event(connection, session["id"], "stuck", "dridh", detail={"why": f"{type(wrong).__name__}: {wrong}"[:300]})
+        connection.execute("RELEASE one_research")
+        room = limit - connection.execute("SELECT COUNT(*) FROM research_task WHERE state='RUNNING'").fetchone()[0]
+        for item in tasks(connection, session["id"], state="READY"):
+            if room <= 0:
+                break
+            if item["not_before"] and item["not_before"] > utc_now():
+                continue
+            model = _model(connection, session["id"], item["size"])
+            if model and offered and model not in offered:
+                continue  # it is no longer there: the person is asked which one to use (approvals/research.py); Dridh never swaps it
+            connection.execute("UPDATE research_task SET state='RUNNING', owner=?, model=?, starts=starts+1, started_at=?, seen_at=?, opencode_session_id=NULL "
+                               "WHERE id=?", (owner, model, utc_now(), utc_now(), item["id"]))
+            start.append({"task": item["id"], "session_id": session["id"], "agent": AGENTS[item["role"]], "model": model, "title": _title(session["id"], item),
+                          "prompt": prompt(connection, workspace, session["id"], item), "chat": sessions.get(connection, session["id"])["chat"]})
+            room -= 1
+    stop = [r[0] for r in connection.execute("SELECT opencode_session_id FROM research_task WHERE state='CANCELLED' AND owner=? AND opencode_session_id IS NOT NULL "
+                                             "AND ended_at>?", (owner, (now - timedelta(seconds=120)).isoformat()))]
+    working = connection.execute("SELECT COUNT(*) FROM research_task WHERE state='RUNNING'").fetchone()[0]
+    later = connection.execute("SELECT COUNT(*) FROM research_task t JOIN research_session s ON s.id=t.session_id WHERE t.state='READY' AND s.state IN "
+                               "('PLANNING','RUNNING')").fetchone()[0]
+    going = [{"chat": r[0], "starts": r[1]} for r in connection.execute("SELECT opencode_session_id, starts FROM research_task WHERE state='RUNNING' AND owner=? "
+                                                                       "AND opencode_session_id IS NOT NULL", (owner,))]
+    return {"start": start, "interrupt": stop, "running": going, "working": working, "waiting": later}
+
+
+def provider_busy(connection: sqlite3.Connection, session_id: str, seconds: int = 120, event: str = "busy") -> str:
+    """What the provider said when it refused a moment ago (or, for `stuck`, what went wrong in Dridh); empty when nothing was."""
+    row = connection.execute("SELECT json_extract(detail_json, '$.why') FROM research_session_event WHERE session_id=? AND event=? AND created_at>? ORDER BY id DESC LIMIT 1",
+                             (session_id, event, (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat())).fetchone()
+    return str(row[0]) if row else ""
+
+
+def _older(moment: str | None, now: datetime, seconds: int) -> bool:
+    return bool(moment) and now - datetime.fromisoformat(str(moment).replace("Z", "+00:00")) > timedelta(seconds=seconds)
+
+
+def _model(connection: sqlite3.Connection, session_id: str, size: str) -> str:
+    return "" if size == "chat" else str(json.loads(sessions.get(connection, session_id)["models_json"]).get(size) or "")
+
+
+def _title(session_id: str, item: dict[str, Any]) -> str:
+    what = {"plan": "plan", "investigate": f"{item['question']}, try {item['attempt']}", "review": f"review of {item['question'] or 'the whole'}",
+            "write": "report", "review-report": "review of the report", "second": f"second opinion on {item['question']}",
+            "challenge": f"what speaks against {item['question']}"}[item["role"]]
+    return f"{session_id}: {what}"
+
+
+def prompt(connection: sqlite3.Connection, workspace: Any, session_id: str, item: dict[str, Any]) -> str:
+    """What the agent is told first. Everything else is in the dossier; it is never retold in another agent's words."""
+    role, told = item["role"], item["told"].strip()
+    kinds = sessions.kinds(connection, session_id)
+    needed = "\n".join(f"- {kind}: " + "; ".join(f"{aspect} ({what})" for aspect, what in questions.ASPECTS[kind].items()) for kind in kinds)
+    text = {"plan": f"Write the plan for research {session_id}. Call research.dossier first: it has the person's question in their own words.\n"
+                    f"What the plan must find out: each kind with its aspects. One question may find out several (`also`):\n{needed}",
+            "review": (f"Review question {item['question']} of research {session_id}. Call research.dossier {{question: \"{item['question']}\"}} first." + _new_claims(connection, session_id, item["question"])
+                       if item["question"] else f"Every question of research {session_id} is settled. Review the whole of it. Call research.dossier first."),
+            "write": f"Write the report of research {session_id}. Call research.report.context first.",
+            "review-report": f"Review the report of research {session_id}. Call research.report.read first, before anything else."}.get(role, "")
+    if role == "second":
+        return _second(connection, workspace, session_id, json.loads(told))
+    if role == "challenge":
+        question = plan.find(connection, session_id, item["question"])
+        return (f"Research {session_id}, question {question['id']}: {question['text']}\nIt seems to be answered. Your task is the opposite: find what would prove the answer wrong. The "
+                f"Reviewer names this: {told or 'the strongest case against it'}\nCall research.dossier {{question: \"{question['id']}\"}} first. Look for it in earnest, in a place nobody "
+                "looked yet. If you find it, record it (research.finding; research.disagree when sources contradict; research.withdraw what was wrong). If it is not there, "
+                "note where you looked (research.note, dead_end). Then call research.done with the answer as it stands now.")
+    if role == "investigate":
+        question = plan.find(connection, session_id, item["question"])
+        text = (f"Research {session_id}, question {question['id']}: {question['text']}\nDone when: {question['done_when']}\n"
+                f"This is try {item['attempt']} of {TRIES}. Call research.dossier {{question: \"{question['id']}\"}} first: it has what is known and what was tried.")
+    if told and role == "review-report":
+        return (f"{text}\n\nIt was written again because of this:\n{told}\n\nSay for each whether it is solved now (a concern again if not). Raise something new only when the person would "
+                "otherwise decide wrongly or cannot read it: this is not the place for further wishes.")
+    if share_of(item):
+        text += (f"\n\n{told}\n\nThe other options are with others who work at the same time; leave those to them. For the must-haves: decide each of yours in or out "
+                 "(the short list is chosen when all are done). For the details: fill every cell of yours.")
+        return text
+    if told:
+        text += "\n\n" + ("What is still missing:\n" if role == "investigate" else "To solve:\n" if item["attempt"] > 1 else "") + told
+    return text
+
+
+def _new_claims(connection: sqlite3.Connection, session_id: str, question: str) -> str:
+    """A later review is about what is new; what was judged stands."""
+    from dridh.research import review
+
+    asked = plan.find(connection, session_id, question)
+    if asked["aspect"] == "wide" and asked["kind"] in questions.WIDE:
+        return ("\nThis one asks only for the names. A script counts the searches, and what each name can do is proven in the next question, so neither is a concern here. Judge one thing: "
+                "is a well-known name missing that the person could end up choosing? Name it. If none is, raise nothing.")
+
+    fresh, all_of_them = review.not_judged(connection, session_id, question), review.to_judge(connection, session_id, question)
+    if len(fresh) == len(all_of_them):
+        return f"\nJudge these claims; the answer rests on them: {', '.join(fresh)}." if asked["aspect"] == "must" and asked["kind"] in questions.COMPARES else ""
+    return (f"\nNew since the last review: {', '.join(fresh) or 'no claim, only the answer'}. Judge these. The others were judged already: give a verdict on one again only when what is new changes it.")
+
+
+def _second(connection: sqlite3.Connection, workspace: Any, session_id: str, finding_ids: list[str]) -> str:
+    from dridh.research import findings, review
+
+    claims = review.quotes_of(connection, workspace, [findings.get_finding(connection, session_id, f) for f in finding_ids])
+    return "\n\n".join([
+        "Give a second opinion on these claims. Judge only what stands below; look at nothing else. For each: how likely (0 to 1) is it that the quoted words, "
+        "read in their place in the source, prove the claim? Then call research.second {answers: [{finding, probability}]} once and end your turn.",
+        *(f"{c['finding_id']}: {c['claim']}\n" + review.shown(c["quotes"]) + (f"\nReasoning given: {c['reasoning']}" if c["reasoning"] else "")
+          for c in claims)])
+
+
+def began(connection: sqlite3.Connection, task_id: int, opencode_session: str) -> None:
+    """The conversation Dridh opened for the task."""
+    connection.execute("UPDATE research_task SET opencode_session_id=?, seen_at=? WHERE id=? AND state='RUNNING'", (opencode_session, utc_now(), task_id))
+
+
+def done(connection: sqlite3.Connection, task_id: int, result: str, actor: str) -> None:
+    """The agent finished its task (``research.done``, a plan, a review or a report)."""
+    item = task(connection, task_id)
+    if item["state"] != "RUNNING":
+        return
+    connection.execute("UPDATE research_task SET state='DONE', result=?, ended_at=? WHERE id=?", (result[:4000], utc_now(), task_id))
+    append_ledger(connection, "RESEARCH_TASK_DONE", actor, {"session_id": item["session_id"], "task": task_id, "role": item["role"], "question": item["question"]})
+
+
+def count(connection: sqlite3.Connection, item: dict[str, Any], totals: dict[str, float]) -> None:
+    """What the conversation has used so far; only what is new since the last count is added. Shown, never a limit."""
+    for kind, total in totals.items():
+        known = connection.execute("SELECT COALESCE(SUM(amount), 0) FROM research_usage WHERE task_id=? AND kind=?", (item["id"], kind)).fetchone()[0]
+        base = known if item["starts"] <= 1 else 0  # a second conversation of the same task counts from zero
+        if total > base:
+            connection.execute("INSERT INTO research_usage (session_id, task_id, kind, amount, recorded_at) VALUES (?, ?, ?, ?, ?)",
+                               (item["session_id"], item["id"], kind, total - base, utc_now()))
+
+
+def ended(connection: sqlite3.Connection, opencode_session: str, outcome: str, detail: str) -> dict[str, Any]:
+    """The turn of a conversation ended. A task that is still running then was not finished by its agent: it is asked to go on once or
+    twice; if it still ends nothing, the try is over. A failed turn is not its fault: it begins again, a little later each time."""
+    item = of_conversation(connection, opencode_session)
+    if item is None or item["state"] != "RUNNING":
+        return {"go_on": None}
+    if outcome != "succeeded":
+        return {"go_on": None, **put_back(connection, item, detail or outcome)}
+    nudged = connection.execute("SELECT COUNT(*) FROM research_session_event WHERE session_id=? AND event='nudged' AND json_extract(detail_json, '$.task')=?",
+                                (item["session_id"], item["id"])).fetchone()[0]
+    if nudged < 2:
+        sessions._event(connection, item["session_id"], "nudged", "dridh", detail={"task": item["id"]})
+        return {"go_on": {"plan": "The plan is not recorded yet. Record it with research.plan.",
+                          "challenge": "Go on looking for what speaks against the answer. When you found it, or there is nowhere new to look, call research.done.",
+                          "investigate": "Go on with your question. When it is answered, or there is nowhere new to look, call research.done.",
+                          "review": "The review is not recorded yet. Record it with research.review.",
+                          "write": "The report is not written yet. Send it with research.report.write.",
+                          "review-report": "The review is not recorded yet. Record it with research.report.review."}[item["role"]]}
+    if item["role"] in LOOKING:
+        done(connection, item["id"], "It ended its turn without saying what is missing.", "dridh")
+        return {"go_on": None}
+    connection.execute("UPDATE research_task SET state='READY', owner='', result='ended without a result', not_before=? WHERE id=?",
+                       ((datetime.now(UTC) + timedelta(seconds=min(900, 30 * item["starts"]))).isoformat(), item["id"]))
+    return {"go_on": None}
+
+
+def put_back(connection: sqlite3.Connection, item: dict[str, Any], why: str) -> dict[str, Any]:
+    """Something outside the agent failed: the same try begins again, a little later each time. It is not counted."""
+    wait = min(900, 20 * 2 ** max(0, item["starts"] - 1))
+    connection.execute("UPDATE research_task SET state='READY', owner='', result=?, not_before=? WHERE id=?",
+                       (why[:1000], (datetime.now(UTC) + timedelta(seconds=wait)).isoformat(), item["id"]))
+    sessions._event(connection, item["session_id"], "waits", "dridh", detail={"task": item["id"], "why": why[:500], "seconds": wait})
+    return {"waits": wait}
+
+
+def plan_done(connection: sqlite3.Connection, session_id: str) -> None:
+    for item in tasks(connection, session_id, role="plan"):
+        if item["state"] == "RUNNING":
+            done(connection, item["id"], "", "dridh")

@@ -16,12 +16,11 @@ from typing import Any
 
 # worker -> (what it does, its step, of how many)
 STEPS = {
-    "dridh/workers/ideator-inquirer": ("Use cases: reading your answers", 1, 3),
-    "dridh/workers/ideator-doc-generator": ("Use cases: writing them", 2, 3),
-    "dridh/workers/ideator-handoff": ("Use cases: checking them", 3, 3),
+    "dridh/workers/ideator-inquirer": ("Use cases: reading your answers", 1, 2),
+    "dridh/workers/ideator-doc-generator": ("Use cases: writing them", 2, 2),
+    "dridh/reviewer": ("The Reviewer checks it", 1, 1),
     "dridh/workers/designer-inquirer": ("Design: preparing the questions", 1, 1),
-    "dridh/workers/designer-doc-generator": ("Design: writing it", 1, 2),
-    "dridh/workers/designer-handoff": ("Design: looking for contradictions", 2, 2),
+    "dridh/workers/designer-doc-generator": ("Design: writing it", 1, 1),
     "dridh/workers/planner-indexer": ("Plan: splitting the design into stories", 1, 3),
     "dridh/workers/planner-component": ("Plan: placing the stories", 2, 3),
     "dridh/workers/planner-testing": ("Plan: planning the tests", 3, 3),
@@ -64,13 +63,10 @@ def now(root: Path, state: dict[str, Any]) -> dict[str, Any]:
         count = f" (step {step['step']} of {step['of']})" if step["of"] > 1 else ""
         return {"kind": "working", "text": f"{step['text']}{count}", "since": step["since"], "step": step["step"], "of": step["of"]}
     for session in (state.get("research") or {}).get("sessions") or []:
-        report = session.get("report") or {}
-        waits = {"BRIEFING": "the plan waits for you" if session.get("brief") else None, "PAUSED": "paused: it waits for you",
-                 "IN_REVIEW": "the dossier waits for you" if report.get("exists") else None}.get(str(session.get("state")))
-        if waits:
-            return {"kind": "needs_you", "text": f"{session['session_id']}: {waits}", "since": None}
-        if report.get("being_written"):
-            return {"kind": "working", "text": f"{session['session_id']}: writing the report", "since": report.get("writing_since")}
+        if session.get("state") in ("ASKING", "READY", "REVIEW"):
+            return {"kind": "needs_you", "text": f"{session['session_id']}: {session['says']}", "since": None}
+        if session.get("running"):
+            return {"kind": "working", "text": f"{session['session_id']}: {session['says']}", "since": None}
     for document in (state.get("documents") or {}).values():  # its form waits as soon as it is written, whatever stage the feature shows
         if (document.get("review") or {}).get("status") == "OPEN" and document.get("status") != "APPROVED":
             label = str(document.get("label") or "document")

@@ -1,4 +1,4 @@
-"""The research calculator (RESEARCH.md §5.5, ranges from §5.7).
+"""The research calculator.
 
 Formulas are **parsed by Dridh and never passed to eval**::
 
@@ -345,8 +345,8 @@ def compute(record: dict[str, Any]) -> dict[str, Any]:
         name = item.get("name", "")
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name in FUNCTIONS or name in inputs:
             raise _error("Each input has a unique name (letters, digits, underscore; not a function name).", name)
-        if bool(item.get("evidence_ref")) == bool(item.get("assumption")):
-            raise _error("Each input cites evidence or is marked as an assumption, not both.", name)
+        if bool(item.get("finding")) == bool(item.get("assumption")):
+            raise _error("Each input names the finding its number is in, or is marked as an assumption; not both.", name)
         if item.get("assumption") and not str(item.get("rationale", "")).strip():
             raise _error("An assumption input gives its rationale.", name)
         lo, hi = parse_value(item.get("value"))
@@ -367,17 +367,29 @@ def compute(record: dict[str, Any]) -> dict[str, Any]:
             "engine_version": ENGINE_VERSION, "conservative_bounds": output.is_range}
 
 
+def _stated(connection: sqlite3.Connection, session_id: str, item: dict[str, Any]) -> None:
+    """An input that names a finding is a number that finding records, in the same unit."""
+    from dridh.research.findings import get_finding
+
+    finding = get_finding(connection, session_id, str(item["finding"]))
+    for number in finding["numbers"]:
+        if parse_value(number["value"]) == parse_value(item["value"]) and parse_unit(str(number["unit"])) == parse_unit(str(item["unit"])):
+            return
+    recorded = "; ".join(f"{n['value']} {n['unit']}" for n in finding["numbers"]) or "no number"
+    raise _error(f"{item['finding']} does not record {item['value']} {item['unit']}.", f"it records {recorded}")
+
+
 def record_calculation(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id: str,
                        record: dict[str, Any], actor: str) -> dict[str, Any]:
     """`research.calculate`: Dridh computes the output; the model never supplies it. Evidence inputs must resolve."""
-    from dridh.research.findings import _next_id, _require_writable, resolve_ref
+    from dridh.research.findings import _next_id, _require_writable
 
     _require_writable(connection, session_id)
     if "output" in record or "result" in record:
         raise _error("Do not supply the result: Dridh computes it from the inputs and the formula.")
     for item in record.get("inputs") or []:
-        if item.get("evidence_ref"):
-            item["evidence_ref"] = resolve_ref(connection, workspace, str(item["evidence_ref"]))["ref"]
+        if item.get("finding"):
+            _stated(connection, session_id, item)
     computed = compute(record)
     calculation_id = _next_id(connection, "research_calculation", session_id, "CAL")
     full = {"calculation_id": calculation_id, "metric": str(record.get("metric", "")), "unit": str(record.get("unit")),
@@ -397,14 +409,6 @@ def get_calculation(connection: sqlite3.Connection, session_id: str, calculation
     if row is None:
         raise _error("No such calculation in this session.", calculation_id)
     return json.loads(row[0])
-
-
-def reproduce(connection: sqlite3.Connection, session_id: str, calculation_id: str) -> bool:
-    """Re-run a stored record from its inputs and formula; True when the output is identical."""
-    stored = get_calculation(connection, session_id, calculation_id)
-    again = compute({"inputs": [{k: v for k, v in i.items() if k != "used"} for i in stored["inputs"]],
-                     "formula": stored["formula"], "unit": stored["unit"]})
-    return again["output"] == stored["output"]
 
 
 def check_number_against_calculation(connection: sqlite3.Connection, session_id: str, number: dict[str, Any]) -> None:

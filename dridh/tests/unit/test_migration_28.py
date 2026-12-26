@@ -42,7 +42,7 @@ def test_a_schema_27_database_gets_the_action_jobs_table_and_matches_a_new_one(t
             connection.execute("INSERT INTO approval_action_job (id, workspace_id, form_id, kind, subject, answer, argv_json, reviewer, title, status, "
                                "created_at) VALUES ('j2', ?, 'frm_1', 'feature.complete', 'orders', 'complete', '[]', 'Rohit Roy', 'Complete', 'QUEUED', 'now')",
                                (info.workspace_id,))
-    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION == 28
+    assert schema_version(info.state_db) == STATE_SCHEMA_VERSION
 
     fresh_root = tmp_path / "fresh"
     fresh_root.mkdir()

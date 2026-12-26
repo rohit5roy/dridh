@@ -1,5 +1,7 @@
 # Live evaluation results
 
+The first three sections are from before research was rebuilt (0.24): their scripts are gone, their results stay as they were produced.
+
 Results of the live evaluations on real models, kept as they were produced. They are evidence about these cases,
 these models and these trials, not proof of accuracy on any other question. The scripted tests (unit, integration,
 routing scenarios with a scripted model, the real-app smokes) are a different kind of evidence: they show that Dridh
@@ -56,3 +58,16 @@ sources, or asks), so run 4 is not evidence for the current request set.
 Run 5 used two models. The first 26 trials ran on `opencode/deepseek-v4.1-flash-free` until its free quota ran out;
 those trials then failed before reaching the model (errors, never counted). They were re-run with `--resume` on
 `opencode-go/beam-contributor` through an OpenCode Go subscription. Each trial records its model in `run-5.json`.
+
+## Reviewer and Jev together (`review_live.py`, 0.24)
+
+Claims about small made-up files, each with a real quote. Half are right; in the other half the quote does not prove the claim: something the code does not do, "some" turned into "all", a condition left
+out, a cause that nobody looked into. Reviewer: `beam-contributor`. Second opinion: Jev (`jev-1.16`).
+
+| Run | Planted mistakes found | Right claims doubted |
+|---|---|---|
+| 1 (20 claims) | 10 of 10 | 0 of 10 |
+| 2 (32 claims) | 16 of 16 | 0 of 16 |
+| 3 (the same 32) | 16 of 16 | 0 of 16 |
+
+The goal was at least 90% found and at most 10% doubted. In run 1 Jev alone would have let one mistake pass (it gave 0.87); the Reviewer caught it. These are short sources; long web pages are harder.

@@ -16,6 +16,7 @@ from dridh.config.dridh_yaml import ExecutionConfig
 from dridh.executor.flow_coverage import check_report, prove, unproven_claims, unused_examples
 from dridh.executor.policy import WireMockException, detect_test_command, run_test_command, scan_new_mocks, skipped_tests, test_quality_warnings, wiremock_added_files
 from dridh.integrations.opencode import AgentErrorCode, AgentRunError
+from dridh.orchestration import reviewer as second_look
 from dridh.orchestration.output import extract_json_object
 from dridh.orchestration.roster import parse_worker_result, paths_within
 from dridh.state.execution import ExecutionRepository
@@ -179,7 +180,7 @@ def implementation_prompt(story: dict[str, Any], allowed: list[str], feedback: l
     if story.get("review_notes"):
         text += "\nA human reviewer asked for changes to your earlier work on this story:\n" + bullets(story["review_notes"]) + "\n"
     if feedback:
-        text += "\nThe previous attempt failed these deterministic checks; fix only these issues:\n" + bullets(feedback)
+        text += "\nThe previous attempt failed these checks; fix only these issues:\n" + bullets(feedback)
     return text
 
 
@@ -242,6 +243,7 @@ class StoryRunner:
         ci_repair = bool(story.get("ci_findings"))
         head_before = (await asyncio.to_thread(self.worktrees._git, "rev-parse", "HEAD", cwd=info.path)) if ci_repair else None  # noqa: SLF001
         total = self.settings.max_repair_attempts + 1
+        asked_before: list[str] = []
         for number in range(1, total + 1):
             kind = "IMPLEMENT" if number == 1 and not ci_repair else "REPAIR"
             attempt = self._start_attempt(run["id"], story_id, kind)
@@ -294,6 +296,11 @@ class StoryRunner:
             if not findings and ci_repair and commit == head_before:
                 findings = ["The repair produced no new commit, so the pull request is unchanged; change the code the failing checks cover."]
             if not findings:
+                asked_before = findings = await self._reviewed(story, info.path, self._original_base(worktree_id, info.base_commit), evidence, asked_before)
+                stuck = bool(findings) and number < total and await asyncio.to_thread(self._converging, run["id"], story_id, number, findings, info.path)
+                if findings and (number == total or stuck):  # no try is left, or another one changes nothing: the tests pass, so a person decides about it with the lot
+                    evidence["review"]["open"], findings = findings, []
+            if not findings:
                 from dridh.jev.checkpoints import run_checkpoint
 
                 evidence["jev"] = await asyncio.to_thread(
@@ -308,6 +315,8 @@ class StoryRunner:
                 self._record_gate(story_id, commit, evidence)
                 return StoryOutcome(story_id, True, commit, branch, number, [], report.summary)
             self._finish(attempt, "FAILED", None, {**evidence, "findings": findings})
+            if "review" in evidence:
+                continue  # the Reviewer's points: whether another repair makes sense was looked at above
             if any(item.startswith(("No test command", "DEPENDENCY_REVIEW_REQUIRED")) for item in findings):
                 break  # nothing the agent can repair: a setting, or a person's review
             stop = await asyncio.to_thread(self._converging, run["id"], story_id, number, findings, info.path)
@@ -446,6 +455,15 @@ class StoryRunner:
         raise DridhError(ErrorCode.WORKER_FAILED, "Two stories changed the same lines and the conflict could not be resolved.",
                          details=(f"Files: {', '.join(conflict.files[:8])}", problem or "One of them is deleted on one side."),
                          recovery="Send it back for rework to try again; your note is read.")
+
+    async def _reviewed(self, story: dict[str, Any], path: Path, base: str, evidence: dict[str, Any], earlier: list[str]) -> list[str]:
+        """The Reviewer reads the story's whole change. What must be fixed uses one of the story's repair tries, like a failing test."""
+        diff = await asyncio.to_thread(self.worktrees._git, "diff", base, "HEAD", cwd=path)  # noqa: SLF001
+        asked = {key: story.get(key) for key in ("story_id", "title", "description", "acceptance_criteria", "definition_of_done", "flows", "approved_contract")}
+        work = diff if len(diff) <= second_look.MAX_DIFF else diff[:second_look.MAX_DIFF] + "\n(The change is longer; this is its first part.)"
+        reply = await second_look.look(self.runner, "story", asked, work, earlier, workspace=self.workspace, path=path)
+        evidence["review"] = {"summary": reply["summary"], "must_fix": reply["must_fix"], "consider": reply["consider"]}
+        return list(reply["must_fix"])
 
     async def _verify(self, worktree_id: str, path: Path, story: dict[str, Any], allowed: list[str],
                       story_id: str, evidence: dict[str, Any], base_commit: str, *, run_id: str) -> tuple[list[str], str | None]:

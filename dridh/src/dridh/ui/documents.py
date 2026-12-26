@@ -118,31 +118,31 @@ def document_tree(workspace: WorkspaceInfo) -> dict[str, Any]:
 
 def _research_groups(connection: sqlite3.Connection, root: Path, documents: dict[str, sqlite3.Row],
                      claimed: set[str]) -> list[dict[str, Any]]:
-    """The Research group (RESEARCH.md §8.3): one entry per session folder under docs/dridh/research/, each showing its
-    **document** status (in review, approved, rejected, stale). A session's activity is shown elsewhere."""
+    """The Research group: one entry per research folder, its dossier and its report. Folders of research from before 0.24 are listed too: their
+    files stay readable."""
     from dridh.research import dossier as dossiers
+    from dridh.research import report, view
 
     groups = []
-    for session in connection.execute("SELECT id, question, folder, state FROM research_session ORDER BY number"):
-        folder = dossiers.folder_path(session["folder"])
-        base = root / folder
-        paths = {p.relative_to(root).as_posix() for p in base.rglob("*.md")} if base.is_dir() else set()
+    known = {row["folder"]: row for row in connection.execute("SELECT id, folder, state FROM research_session ORDER BY number")}
+    base = root / dossiers.folder_path("x").rsplit("/", 1)[0]
+    older = sorted(p.name for p in base.iterdir() if p.is_dir() and p.name not in known) if base.is_dir() else []
+    for name in [*older, *known]:
+        folder, session = dossiers.folder_path(name), known.get(name)
+        paths = {p.relative_to(root).as_posix() for p in (root / folder).rglob("*.md")} if (root / folder).is_dir() else set()
         paths |= {path for path in documents if path.startswith(folder + "/")}
-        latest = dossiers.latest_dossier(connection, session["id"])
+        written = report.latest(connection, session["id"]) if session else None
         tree: list[dict[str, Any]] = []
         counts: dict[str, int] = {}
         for path in sorted(paths):
             claimed.add(path)
-            # Dridh keeps every dossier and report revision as written, beside the latest
-            kept = path[len(folder) + 1:].split("/")[0] in (dossiers.REVISIONS_FOLDER, "reports")
-            status = "recorded" if kept else _status(connection, "", documents.get(path), root / path)
-            if status not in ("missing", "edited", "untracked") and latest and latest["path"] == path:
-                status = ("evidence_stale" if latest["stale"] else {"APPROVED": "approved", "REJECTED": "rejected",
-                          "CHANGES_REQUESTED": "changes_requested"}.get(latest["status"], "in_review"))
+            status = "recorded"
+            if session and written and path == f"{folder}/{report.REPORT_NAME}.md":
+                status = {"APPROVED": "approved", "REVIEW": "in_review"}.get(session["state"], "recorded")
             counts[status] = counts.get(status, 0) + 1
             _insert(tree, path[len(folder) + 1:].split("/"), {"path": path, "status": status, "label": STATUS_LABELS[status]})
-        groups.append({"session_id": session["id"], "question": session["question"], "folder": folder,
-                       "activity": session["state"], "dossier": latest, "tree": _sort(tree), "counts": counts})
+        groups.append({"session_id": session["id"] if session else "", "question": view.summary_title(connection, session["id"]) if session else name, "folder": folder,
+                       "activity": session["state"] if session else "FILES", "tree": _sort(tree), "counts": counts})
     return groups
 
 

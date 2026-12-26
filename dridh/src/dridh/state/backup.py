@@ -21,7 +21,7 @@ from dridh.common.errors import DridhError, ErrorCode
 from dridh.state.store import verify_ledger
 
 _BACKUP_FORMAT = "dridh-workspace-backup-v1"
-# Never backed up (RESEARCH.md §2.4): the lock belongs to the live workspace's open file, and the rollback marker and
+# Never backed up (MIGRATIONS.md §4): the lock belongs to the live workspace's open file, and the rollback marker and
 # intent records describe an operation in progress on the live workspace, not its content.
 EXCLUDED_NAMES = frozenset({"dridh.sqlite", "dridh.sqlite-wal", "dridh.sqlite-shm", "workspace.lock",
                             "ROLLBACK-IN-PROGRESS", "migration-intent.json"})
@@ -145,7 +145,7 @@ def backup_workspace(*, workspace_root: Path, db_path: Path, destination: Path, 
 
 
 def verify_backup(path: Path, *, expected_schema: int | None = None) -> dict[str, Any]:
-    """Re-open a backup archive and verify it (RESEARCH.md §2.1 step 3).
+    """Re-open a backup archive and verify it (MIGRATIONS.md §1 step 3).
 
     The snapshot passes a full ``integrity_check`` and the foreign-key check, reports its schema version (and
     ``expected_schema`` when given), its ledger chain verifies, and every archive member matches the file list and

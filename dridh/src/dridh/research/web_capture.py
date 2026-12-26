@@ -1,4 +1,4 @@
-"""Fetching a web page for evidence, safely (RESEARCH.md §7).
+"""Fetching a web page for evidence, safely.
 
 * ``http`` and ``https`` only; size, content-type and time limits; no cookies, credentials or local headers sent.
 * **Connects only to the address it checked.** The host name is resolved once; if **any** address it resolves to is
@@ -34,7 +34,7 @@ from urllib.parse import urljoin, urlparse
 from dridh.common.errors import DridhError, ErrorCode
 
 USER_AGENT = "dridh-research"
-TEXT_TYPES = ("text/html", "application/xhtml+xml", "text/plain", "application/json", "text/markdown", "application/pdf")
+TEXT_TYPES = ("application/rdap+json", "application/sparql-results+json", "text/html", "application/xhtml+xml", "text/plain", "application/json", "text/markdown", "application/pdf")
 METADATA = {ipaddress.ip_address(a) for a in ("169.254.169.254", "169.254.170.2", "100.100.100.200", "168.63.129.16",
                                               "fd00:ec2::254")}
 SHARED = ipaddress.ip_network("100.64.0.0/10")
@@ -295,7 +295,7 @@ def extract(fetched: Fetched) -> tuple[str, dict[str, Any]]:
             found = trafilatura.extract_metadata(text)
             if main:
                 meta = {"extractor": "trafilatura", "title": page_title(getattr(found, "title", None)), "published": getattr(found, "date", None),
-                        "site": getattr(found, "sitename", None)}
+                        "site": getattr(found, "sitename", None), "author": getattr(found, "author", None)}
                 return normalise(main), meta
         except ImportError:
             pass

@@ -34,8 +34,8 @@ STUB_MODELS = ("dridhtest/", "dridh-e2e")
 
 
 def _outcome(workspace: WorkspaceInfo, since: str) -> dict[str, Any]:
-    from dridh.automation.budget import _when, entry_tokens
-    from dridh.observability.usage import read_usage
+    from dridh.observability.usage import entry_tokens, read_usage
+    from dridh.observability.usage import when as _when
     from dridh.state.store import StateStore
 
     with StateStore(workspace.state_db, workspace.workspace_id) as store:
@@ -81,20 +81,13 @@ def build_corpus(home: WorkspaceInfo) -> Path:
 
 def run_pilot(home: WorkspaceInfo, corpus: Path | None, output: Path, *, max_ticks: int = 40, poll_seconds: float = 2.0) -> dict[str, Any]:
     from dridh.automation import supervisor as supervisor_module
-    from dridh.automation.budget import usage_since
     from dridh.automation.qualification import fingerprint_fields
-    from dridh.automation.settings import automation_config
     from dridh.state.store import utc_now
 
-    caps = automation_config(home).qualification
-    pilot_started, pilot_since = time.monotonic(), utc_now()
-    spent: dict[str, Any] = {"tokens": 0, "cost_usd": 0.0}
-    stopped: str | None = None
+    pilot_since = utc_now()
     corpus = corpus or build_corpus(home)
     scenarios: list[dict[str, Any]] = []
     for folder in sorted(p for p in corpus.iterdir() if (p / "pilot-scenario.json").is_file()):
-        if stopped:
-            break
         declared = json.loads((folder / "pilot-scenario.json").read_text(encoding="utf-8"))
         workspace = open_workspace(folder)
         since = utc_now()
@@ -116,23 +109,13 @@ def run_pilot(home: WorkspaceInfo, corpus: Path | None, output: Path, *, max_tic
             runner = supervisor_module.AutomationSupervisor(workspace)
             for _ in range(max_ticks):
                 result = runner.tick()
-                used = usage_since(workspace.project_root, since)
-                tokens, cost = spent["tokens"] + used["tokens"], spent["cost_usd"] + used["cost_usd"]
-                if time.monotonic() - pilot_started > caps.max_duration_minutes * 60:
-                    stopped = f"qualification time cap of {caps.max_duration_minutes} minutes reached"
-                elif tokens > caps.max_total_tokens:
-                    stopped = f"qualification token cap of {caps.max_total_tokens} reached"
-                elif cost > caps.max_model_cost_usd:
-                    stopped = f"qualification cost cap of ${caps.max_model_cost_usd:g} reached"
-                if stopped or not result.get("actions"):
+                if not result.get("actions"):
                     break
                 time.sleep(poll_seconds)
             runner.release_leadership()
         finally:
             supervisor_module.AutomationSupervisor.tick = original  # type: ignore[method-assign]
         outcome = _outcome(workspace, since)
-        spent["tokens"] += outcome["tokens"]
-        spent["cost_usd"] += outcome["cost_usd"]
         scenarios.append({"name": folder.name, "kind": declared.get("kind"), "expected": declared.get("expected"),
                           "seconds": round(time.monotonic() - started, 1), **outcome})
     total = len(scenarios) or 1
@@ -145,9 +128,9 @@ def run_pilot(home: WorkspaceInfo, corpus: Path | None, output: Path, *, max_tic
         "tokens": sum(s["tokens"] for s in scenarios), "cost_usd": round(sum(s["cost_usd"] for s in scenarios), 4),
     }
     report = {"generated_at": utc_now(), "started_at": pilot_since, "fingerprint_fields": fingerprint_fields(home), "scenarios": scenarios,
-              "metrics": metrics, "caps": caps.model_dump(), "stopped": stopped}
+              "metrics": metrics}
     output.write_text(json.dumps(report, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
     from dridh.automation.qualification import check_report
 
-    return {"report": str(output), "corpus": str(corpus), "metrics": metrics, "scenarios": len(scenarios), "stopped": stopped,
+    return {"report": str(output), "corpus": str(corpus), "metrics": metrics, "scenarios": len(scenarios),
             "problems": check_report(report)}

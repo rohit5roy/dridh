@@ -10,11 +10,10 @@ EXPECTED = {
     "dridh/ideator": "opencode/agents/dridh/ideator.md",
     "dridh/workers/ideator-inquirer": "opencode/agents/dridh/workers/ideator-inquirer.md",
     "dridh/workers/ideator-doc-generator": "opencode/agents/dridh/workers/ideator-doc-generator.md",
-    "dridh/workers/ideator-handoff": "opencode/agents/dridh/workers/ideator-handoff.md",
 }
 
 
-def test_all_four_ideator_profiles_are_registered_and_packaged() -> None:
+def test_all_ideator_profiles_are_registered_and_packaged() -> None:
     for agent_id, relative_path in EXPECTED.items():
         assert agent_id in PROFILES
         content = (ROOT / relative_path).read_text(encoding="utf-8")

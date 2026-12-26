@@ -1,4 +1,4 @@
-"""The workspace lock (RESEARCH.md §2.4).
+"""The workspace lock (MIGRATIONS.md §4).
 
 One advisory OS lock per workspace, on ``.opencode/dridh/workspace.lock``: **outside** ``state/``, so it never moves
 with the state folder during a rollback. Ordinary Dridh processes hold it shared while they use the workspace database;
@@ -113,7 +113,7 @@ def rollback_marker(workspace_dir: Path) -> Path:
 
 
 def refuse_during_rollback(workspace_dir: Path) -> None:
-    """Every entry point refuses a workspace while a rollback marker exists (§2.3)."""
+    """Every entry point refuses a workspace while a rollback marker exists (§3)."""
     if rollback_marker(workspace_dir).exists():
         raise DridhError(
             ErrorCode.DEPENDENCY_NOT_READY,

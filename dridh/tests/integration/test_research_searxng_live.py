@@ -18,23 +18,21 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from research_driver import make_project, running
 
 from dridh.common.errors import DridhError
 from dridh.config.dridh_yaml import ResearchSearchProviderConfig
-from dridh.research import search, sessions
+from dridh.research import search
 from dridh.state.store import StateStore
-from dridh.workspace.layout import init_workspace
 
 ACTOR = "agent:dridh/researcher"
 
 
 @pytest.fixture
-def project(tmp_path: Path):
-    root = tmp_path / "p"
-    root.mkdir()
-    info, _ = init_workspace(root, mode="new")
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        sessions.start(connection, info, question="What does the service do?", mode="technology", actor=ACTOR)
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DRIDH_SITE_RANKS", "off")
+    info = make_project(tmp_path)
+    running(info)
     return info
 
 
@@ -60,11 +58,11 @@ def handler_for(status: int, body: bytes, content_type: str, seen: list[str]):
     return Handler
 
 
-def ask(project, base_url: str, **kwargs):
-    provider = ResearchSearchProviderConfig(name="local-searxng", kind="searxng", base_url=base_url)
+def ask(project, base: str, filters: dict | None = None):
+    config = ResearchSearchProviderConfig(name="local-searxng", kind="searxng", base_url=base)
+    found = search.run([config], fallback=False, query="OpenCode AI coding agents", filters=filters)
     with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
-        return search.search(connection, session_id="RS-001", query="OpenCode AI coding agents", actor=ACTOR,
-                             providers=[provider], fallback=False, **kwargs)
+        return search.save(connection, "RS-001", found, ACTOR)
 
 
 def test_over_real_http_a_json_answer_is_recorded_and_filters_are_on_the_query_string(project) -> None:

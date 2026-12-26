@@ -1,5 +1,5 @@
-"""What arranges the readable report (RESEARCH-REPORT-FORMATS.md, "What Dridh needs to record"): what a finding is about,
-how findings relate, estimates with named scenarios, and what kind of source a capture is.
+"""What arranges the readable report (docs/architecture/RESEARCH.md): what a finding is about,
+how findings relate, and estimates with named scenarios.
 
 All are records like the rest of research: immutable rows, checked on write. None of them is evidence or changes what a
 finding says; they only say where it belongs in the report.
@@ -13,7 +13,7 @@ import sqlite3
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
-from dridh.research.schema import FINDING_RELATIONS, FINDING_TAG_KINDS, SOURCE_TIERS
+from dridh.research.schema import FINDING_RELATIONS, FINDING_TAG_KINDS
 from dridh.state.store import append_ledger, canonical_json, utc_now
 
 SCENARIOS = ("low", "mid", "high")
@@ -91,18 +91,6 @@ def estimate(connection: sqlite3.Connection, session_id: str, record: dict[str, 
             "parts": record.get("parts") or None, "years": record.get("years") or None}
 
 
-def tier(connection: sqlite3.Connection, session_id: str, evidence_id: str, value: str, actor: str) -> dict[str, Any]:
-    """``research.source.tier``: what kind of source a capture is, as judged by the Researcher (the latest record wins)."""
-    if value not in SOURCE_TIERS:
-        raise _invalid("Unknown source tier.", f"one of {', '.join(SOURCE_TIERS)}")
-    base = evidence_id.split("@")[0].split(".")[0]
-    if connection.execute("SELECT 1 FROM research_evidence_revision WHERE evidence_id=?", (base,)).fetchone() is None:
-        raise _invalid("No such evidence.", evidence_id)
-    connection.execute("INSERT INTO research_source_tier (session_id, evidence_id, tier, recorded_by, recorded_at) VALUES (?, ?, ?, ?, ?)",
-                       (session_id, base, value, actor, utc_now()))
-    return {"evidence_id": base, "tier": value}
-
-
 def tags_of(connection: sqlite3.Connection, session_id: str) -> dict[str, list[dict[str, str]]]:
     out: dict[str, list[dict[str, str]]] = {}
     for row in connection.execute("SELECT finding_id, kind, value FROM research_finding_tag WHERE session_id=? ORDER BY finding_id, kind, value",
@@ -134,17 +122,10 @@ def estimates_of(connection: sqlite3.Connection, session_id: str) -> list[dict[s
     return out
 
 
-def tiers_of(connection: sqlite3.Connection, session_id: str) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for row in connection.execute("SELECT evidence_id, tier FROM research_source_tier WHERE session_id=? ORDER BY id", (session_id,)):
-        out[row[0]] = row[1]
-    return out
-
-
 def snapshot(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
-    """All of it, for the dossier JSON (and from there the report)."""
+    """All of it, for the report."""
     return {"tags": tags_of(connection, session_id), "links": links_of(connection, session_id),
-            "estimates": estimates_of(connection, session_id), "tiers": tiers_of(connection, session_id),
+            "estimates": estimates_of(connection, session_id),
             "charts": charts_of(connection, session_id)}
 
 
@@ -163,7 +144,7 @@ def _claim(connection: sqlite3.Connection, session_id: str, finding_id: str) -> 
 def _cited(connection: sqlite3.Connection, session_id: str, item: dict[str, Any], where: str, *, required: bool = True) -> list[str]:
     found = [str(f) for f in (item.get("findings") or [])]
     if required and not found:
-        raise _invalid(f"{where} cites the findings it rests on (findings: [F-001, ...]).")
+        raise _invalid(f"{where} cites the findings it rests on (findings: [Q1-F1, ...]).")
     for finding_id in found:
         _finding_exists(connection, session_id, finding_id)
     return found

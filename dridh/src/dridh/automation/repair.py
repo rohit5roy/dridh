@@ -1,4 +1,4 @@
-"""Repair convergence: stop a repair loop that repeats itself, instead of spending the whole repair budget.
+"""Repair convergence: stop a repair loop that repeats itself, instead of using up its tries.
 
 Each failed verification gets a fingerprint of its objective findings (validator and rule IDs, test names, messages
 with volatile numbers, hashes and paths under temporary folders normalised away) and a digest of the agent's change.
@@ -6,7 +6,7 @@ with volatile numbers, hashes and paths under temporary folders normalised away)
 * the same blocking fingerprint on two consecutive attempts: ``REPEATED_FAILURE``;
 * an unchanged change and unchanged findings after a repair: ``NO_PROGRESS``;
 * infrastructure failures (provider, network, Docker) are ``INFRASTRUCTURE`` and never count as code repairs;
-* anything else: ``CONTINUE`` within the normal repair budget.
+* anything else: ``CONTINUE`` while tries are left.
 
 Both stop verdicts hand the story to a person. This is policy, versioned with the code; agent instructions cannot
 change it.

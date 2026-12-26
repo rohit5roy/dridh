@@ -13,8 +13,8 @@ export interface Answer { line: string; exitCode: number | null; timedOut: boole
 interface WarmOptions { executable: string; cwd: string; env?: Record<string, string>; idleMs?: number; maxOutputBytes?: number }
 
 /** What the helper may be asked: short, about the database only, and never a person's decision or secret. */
-export const WARM_OPERATIONS: ReadonlySet<string> = new Set(["hook.context", "hook.tool_call", "hook.session_event", "hook.research_event",
-  "hook.research_reconcile", "hook.research_model", "hook.mcp_check", "hook.mcp_capture", "approval.pending", "approval.job",
+export const WARM_OPERATIONS: ReadonlySet<string> = new Set(["hook.context", "hook.tool_call", "hook.session_event", "hook.model",
+  "hook.research_next", "hook.research_began", "hook.research_ended", "hook.mcp_check", "hook.mcp_failed", "hook.mcp_capture", "approval.pending", "approval.job",
   "approval.card", "research.status", "coordinator.status"])
 
 const NO_SUCH_OPTION = 2 // an older dridh does not know --serve

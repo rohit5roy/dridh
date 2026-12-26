@@ -1,0 +1,433 @@
+"""Web research with made-up pages: trust, the shared board, a comparison from wide to narrow, several kinds in one report, and services that fail."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from research_driver import AGENTS, Driver, Refused, make_project, question
+
+from dridh.common.errors import DridhError, ErrorCode
+from dridh.research import board, coverage, flow, ranks, ready, review, search, searxng_local, trust, web_evidence
+from dridh.state.store import StateStore
+
+ASK = "compare job queues for our orders service, it must run in our own data centre, I will pick one"
+PAGES = {
+    "https://alphaq.example/docs": "Alpha Queue documentation. Jobs are delivered at least once. Alpha Queue runs on your own servers. A licence costs 1200 USD a year.",
+    "https://betaq.example/docs": "Beta Queue documentation. Jobs are delivered exactly once by design. Beta Queue runs on your own servers. A licence costs 900 USD a year.",
+    "https://gammaq.example/docs": "Gamma Queue documentation. Gamma Queue is a hosted service and cannot be installed on your own machines at all.",
+    "https://blog-one.example/post": "I ran Alpha Queue for two years and it lost no job in all that time, even when servers failed again and again.",
+    "https://blog-two.example/post": "Our tests over six months show the same: Alpha Queue kept every job through forty planned failures of its servers.",
+    "https://copy.example/post": "I ran Alpha Queue for two years and it lost no job in all that time, even when servers failed again and again.",
+}
+
+
+@pytest.fixture
+def info(tmp_path, monkeypatch):
+    monkeypatch.setenv("DRIDH_SITE_RANKS", "off")
+    monkeypatch.setattr(ready, "jev_ready", lambda workspace: {"ok": True, "detail": "judge answers", "did": ""})
+    monkeypatch.setattr(ready, "search_ready", lambda workspace: {"ok": True, "detail": "it answers", "did": ""})
+    monkeypatch.setattr(review, "judge", lambda workspace, claims, opener=None: {"answers": {c["finding_id"]: 0.97 for c in claims}, "by": "judge", "detail": ""})
+    monkeypatch.setattr(searxng_local, "available", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(searxng_local, "resolve", lambda provider, *a, **k: provider)
+    asked: dict[str, list[str]] = {"pages": [], "searches": []}
+
+    def read(config, url, *, look_up, fetcher=None):
+        asked["pages"].append(url)
+        if url not in PAGES:
+            raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "The page answered 404.")
+        return web_evidence.Page(f"WEB:{url}", PAGES[url], {"url": url, "final_url": url, "title": PAGES[url].split(".")[0], "published": None}, [])
+
+    def run(providers, *, fallback, query, limit=10, filters=None, transport=None):
+        asked["searches"].append(query)
+        return {"query": query, "provider": "own", "filters": {}, "results": [{"title": u, "url": u, "snippet": ""} for u in PAGES], "fallback_used": False,
+                "diagnostics": {"engines_unresponsive": [], "warning": ""}}
+
+    monkeypatch.setattr(web_evidence, "read_page", read)
+    monkeypatch.setattr(search, "run", run)
+    monkeypatch.setattr(trust, "official", lambda product, package="", get=None, proxy=None: [
+        {"url": f"https://{product.split()[0].lower()}q.example", "basis": "wikidata", "name": product}] if product.endswith("Queue") else [])
+    made = make_project(tmp_path)
+    made_asked[str(made.project_root)] = asked
+    return made
+
+
+made_asked: dict[str, dict[str, list[str]]] = {}
+PARTS = {"decide": "I will pick one", "needs": "must run in our own data centre", "rules_out": "must run in our own data centre", "scale": "our orders service",
+         "matters": "must run in our own data centre", "limits": "in our own data centre"}
+PLAN = {"title": "Which job queue?", "sources": [{"kind": "web", "why": "the products' own pages"}], "must_haves": ["Runs in our own data centre"],
+        "criteria": [{"id": "own", "name": "Runs on our own servers", "weight": 60, "why": "You said it must", "based_on": "must run in our own data centre", "kind": "categorical",
+                      "mapping": {"yes": 1, "no": 0}, "definition": "It can be installed", "evidence": "its documentation"},
+                     {"id": "cost", "name": "Cost a year", "weight": 40, "why": "The rest is close", "kind": "numeric", "direction": "lower", "unit": "USD", "definition": "Licence for a year",
+                      "evidence": "its price page"}],
+        "questions": [{"text": "Which job queues are there?", "aspect": "wide", "done_when": "Two searches bring no new name", "serves": "compare job queues"},
+                      {"text": "Which run in our data centre?", "aspect": "must", "done_when": "Each is in or out", "serves": "must run in our own data centre", "after": ["Q1"]},
+                      {"text": "What do they cost?", "aspect": "deep", "done_when": "Every cell is filled", "serves": "I will pick one", "after": ["Q2"]}]}
+
+
+def compare(call, task):
+    qid = question(task)
+    if qid == "Q1":
+        call("search", {"query": "job queue"})
+        for name in ("Alpha", "Beta", "Gamma"):
+            call("candidate", {"name": f"{name} Queue", "url": f"https://{name.lower()}q.example", "line": "A job queue", "found_in": "D-001"})
+        assert "Is the list complete?" in str(call("finding", fact("https://alphaq.example/docs", call, "Alpha Queue delivers jobs at least once.", "Jobs are delivered at least once."))["your_question_still_needs"])
+        call("search", {"query": "queue software self hosted"})
+        call("search", {"query": "background job servers"})
+    elif qid == "Q2":
+        for name, words, stage in (("Alpha", "Alpha Queue runs on your own servers.", "short"), ("Beta", "Beta Queue runs on your own servers.", "short"),
+                                   ("Gamma", "cannot be installed on your own machines at all", "out")):
+            made = call("finding", fact(f"https://{name.lower()}q.example/docs", call, f"{name} Queue: {words}", words, f"{name} Queue"))
+            assert made["proof"] == "first-hand"
+            call("decide", {"name": f"{name} Queue", "stage": stage, "why": "It must run in our own data centre", "finding": made["finding"], **({"misses": "M1"} if stage == "out" else {})})
+    else:
+        for name, price in (("Alpha", "1200"), ("Beta", "900")):
+            if "Your options: " in task["prompt"] and f"Your options: {name} Queue\n" not in task["prompt"]:
+                continue  # each looks closely at one option
+            made = call("finding", {**fact(f"https://{name.lower()}q.example/docs", call, f"A licence of {name} Queue costs {price} USD a year.", f"A licence costs {price} USD a year.", f"{name} Queue"),
+                                    "numbers": [{"value": price, "unit": "USD", "observation": 1}]})
+            call("cell", {"option": f"{name} Queue", "criterion": "cost", "value": price, "unit": "USD", "finding": made["finding"]})
+            call("cell", {"option": f"{name} Queue", "criterion": "own", "value": "yes", "finding": {"Alpha": "Q2-F1", "Beta": "Q2-F2"}[name]})
+    call("done", {"answer": "It is settled."})
+
+
+def fact(url: str, call, claim: str, words: str, product: str = "Alpha Queue") -> dict:
+    call("official", {"product": product})
+    return {"claim": claim, "proves": "It counts for the choice", "about": "product", "classification": "VERIFIED", "quotes": [{"source": call("open", {"url": url})["evidence"], "words": words}]}
+
+
+def begin(info, plan=PLAN, kinds=("comparison",), agents=None, parts=PARTS) -> Driver:
+    driver = Driver(info, {**AGENTS, "plan": lambda call, task: call("plan", plan), "investigate": compare, **(agents or {})})
+    driver.start(ASK, kinds, parts=parts)
+    driver.run()
+    driver.answer("start")
+    return driver
+
+
+def folder(info) -> Path:
+    return next((Path(info.project_root) / "docs/dridh/research").iterdir())
+
+
+def store(info) -> StateStore:
+    return StateStore(info.state_db, info.workspace_id)
+
+
+# ------------------------------------------------------------------------------------------------- a comparison
+
+
+def test_a_comparison_goes_from_every_option_to_the_scores(info):
+    driver = begin(info)
+    driver.run()
+    text, written = (folder(info) / "001-RESEARCH-DOSSIER.md").read_text(), (folder(info) / "002-RESEARCH-REPORT.md").read_text()
+    assert "**3 names found**" in text and "Alpha Queue, Beta Queue, Gamma Queue" in text
+    review = next(t for t in driver.started if t["title"].endswith("review of Q1"))
+    assert "asks only for the names" in review["prompt"], "what each can do is not asked of the list"
+    assert "### Every option found (3)" in text and "❌ out" in text and text.count("⭐ short list") == 2
+    assert "| Runs on our own servers | 60 | You said it must | Your words: “must run in our own data centre” |" in text
+    assert "We found 3 options, ruled out 1, and looked closely at 2." in written and "Beta Queue (leads)" in written
+    assert "| Cost a year | 1,200 USD" in written and "1200" not in re.findall(r"Beta Queue.*", written)[0]
+    assert "official site of Alpha Queue (wikidata)" in written
+    assert len(made_asked[str(info.project_root)]["pages"]) == 3  # each page was fetched once
+
+
+def test_many_options_are_shared_out_and_together_are_one_try(info):
+    names = [f"{word} Queue" for word in ("Alpha", *(f"Other{n:02d}" for n in range(1, 30)))]
+    shares, chosen = [], []
+
+    def many(call, task):
+        qid, prompt = question(task), task["prompt"]
+        if qid == "Q1":
+            for n, words in enumerate(("job queue", "queue software self hosted", "background job servers")):
+                call("search", {"query": words})
+                for name in names if n == 0 else ():
+                    call("candidate", {"name": name, "url": f"https://alphaq.example/{name[:7]}", "line": "A job queue"})
+        elif qid == "Q2" and "Choose the short list" in prompt:
+            chosen.append(task["title"])
+            call("decide", {"name": "Alpha Queue", "stage": "short", "why": "It fits best", "finding": "Q2-F1"})
+        elif qid == "Q2":
+            mine = prompt.split("Your options: ")[1].splitlines()[0].split("; ")
+            shares.append(mine)
+            for name in mine:
+                if len(shares) == 1 and name == mine[-1]:  # it forgot one: it hears of its own only
+                    early = call("done", {"answer": "Done."})
+                    assert early["done"] is False and early["missing"] == [f"Not settled yet: {name}"]
+                made = call("finding", fact("https://alphaq.example/docs", call, f"{name} is judged by what this says.", "Alpha Queue runs on your own servers."))
+                call("decide", {"name": name, "stage": "in", "why": "It runs on our own servers", "finding": made["finding"]})
+        else:
+            raise Stop
+        call("done", {"answer": f"{len(shares)} shares done."})
+
+    class Stop(Exception):
+        pass
+
+    driver = begin(info, agents={"investigate": many})
+    with pytest.raises(Stop):
+        driver.run()
+    assert [len(s) for s in shares] == [12, 12, 6] and sorted(sum(shares, [])) == sorted(names)
+    assert chosen == ["RS-001: Q2, try 1"]
+    with store(info) as opened:
+        assert flow.tries(opened.read(), "RS-001", "Q2") == 1
+        judged = [f["finding_id"] for f in review.to_judge(opened.read(), "RS-001", "Q2")]
+    assert len(judged) < 30, "only what the short list and the ruled-out ones rest on"
+
+
+def test_an_option_goes_out_only_for_a_must_have_it_was_shown_to_miss(info):
+    refused = []
+
+    def lazy(call, task):
+        if question(task) == "Q2" and not refused:
+            made = call("finding", fact("https://alphaq.example/docs", call, "Alpha Queue runs on your own servers.", "Alpha Queue runs on your own servers."))
+            for given in ({"why": "Not in the list, not evaluated", "misses": "M1", "finding": made["finding"]}, {"why": "There are enough", "finding": made["finding"]},
+                          {"why": "It cannot run in our own data centre", "misses": "M1", "finding": made["finding"]}):
+                with pytest.raises(Refused) as no:
+                    call("decide", {"name": "Gamma Queue", "stage": "out", **given})
+                refused.append(str(no.value))
+        if question(task) == "Q1":
+            return compare(call, task)
+        call("done", {"answer": "Not settled."})
+
+    class Written(Exception):
+        pass
+
+    def write(call, task):
+        raise Written
+
+    with pytest.raises(Written):  # nothing on the short list, and the research still reaches its report
+        begin(info, agents={"investigate": lazy, "write": write}).run()
+    assert "none met every must-have" in (folder(info) / "001-RESEARCH-DOSSIER.md").read_text()
+    assert "not looked into yet" in refused[0] and "only for a must-have that it misses" in refused[1] and "says nothing about Gamma Queue" in refused[2]
+
+
+def test_weights_need_a_reason_and_the_persons_words_when_they_claim_them(info):
+    seen = []
+
+    def poor(call, task):
+        bad = {**PLAN, "criteria": [{**PLAN["criteria"][0], "based_on": "judgement"}, {**PLAN["criteria"][1], "weight": 30, "based_on": "cost matters most"}]}
+        if not seen:
+            with pytest.raises(Refused) as refused:
+                call("plan", bad)
+            seen.append(str(refused.value))
+        call("plan", PLAN)
+
+    begin(info, agents={"plan": poor})
+    assert "make 90, not 100" in seen[0] and "the person's own words for it" in seen[0]
+
+
+def test_several_kinds_give_one_report_with_one_answer(info):
+    plan = {**PLAN, "questions": [*({**q, "kind": "comparison"} for q in PLAN["questions"]),
+                                  *({"text": f"About {a}?", "kind": "feasibility", "aspect": a, "done_when": f"{a} is known", "serves": "I will pick one"} for a in ("conditions", "effort", "risks", "test"))]}
+
+    def look(call, task):
+        if question(task) in ("Q1", "Q2", "Q3"):
+            compare(call, task)
+            return
+        call("finding", fact("https://alphaq.example/docs", call, f"Alpha Queue runs on your own servers ({question(task)}).", "Alpha Queue runs on your own servers."))
+        call("done", {"answer": "It is known."})
+
+    driver = begin(info, plan, ("feasibility", "comparison"), {"investigate": look}, PARTS | dict.fromkeys(("works", "by_when", "means"), "I will pick one"))
+    driver.run()
+    written = (folder(info) / "002-RESEARCH-REPORT.md").read_text()
+    heads = re.findall(r"^## (.*)$", written, re.M)
+    assert written.count("## In short") == 1 and heads.index("Feasibility study") < heads.index("Comparison") < heads.index("How it fits together")
+
+
+# ------------------------------------------------------------------------------------------------- trust
+
+
+def judged(info, url: str, about: str, facts: list | None = None) -> dict:
+    with store(info) as opened, opened.transaction() as connection:
+        if facts:
+            trust.learn(connection, trust.site_of(url), facts)
+        return trust.judge(connection, {"type": "WEB", "source": {"final_url": url}}, about)
+
+
+def test_the_owner_is_right_about_its_product_and_not_about_how_good_it_is(info):
+    known = [{"fact": "official", "value": "Alpha Queue", "basis": "wikidata"}, {"fact": "rank", "value": 912345, "basis": "majestic"}]
+    assert judged(info, "https://alphaq.example/docs", "product", known) | {"site": ""} == {"level": "high", "why": "official site of Alpha Queue (wikidata)", "first_hand": True, "site": ""}
+    assert judged(info, "https://alphaq.example/docs", "quality")["level"] == "low"
+
+
+def test_a_famous_site_proves_nothing_and_a_new_or_paid_one_is_low(info):
+    assert judged(info, "https://reddit.com/r/x", "product", [{"fact": "rank", "value": 48, "basis": "majestic"}])["level"] == "low"
+    assert judged(info, "https://reddit.com/r/x", "opinion")["level"] == "medium"
+    famous = judged(info, "https://news.example/a", "product", [{"fact": "rank", "value": 5, "basis": "majestic"}])
+    assert famous["first_hand"] is False and famous["level"] == "medium"
+    assert "very new" in judged(info, "https://fresh.example", "product", [{"fact": "age", "value": trust.utc_now()[:10], "basis": "rdap"}])["why"]
+    with store(info) as opened, opened.transaction() as connection:
+        assert trust.judge(connection, {"type": "WEB", "source": {"final_url": "https://x.example", "sponsored": "affiliate link"}}, "quality")["level"] == "low"
+
+
+def test_a_lookalike_of_an_official_site_is_named(info):
+    judged(info, "https://alphaqueue.example", "product", [{"fact": "official", "value": "Alpha Queue", "basis": "wikidata"}])
+    assert "looks like alphaqueue.example" in judged(info, "https://alphaqueve.example", "product")["why"]
+
+
+def test_opening_a_site_again_changes_nothing_but_a_confirmation_does(info):
+    with store(info) as opened, opened.transaction() as connection:
+        before = trust.record(connection, "a.example")
+        for _ in range(5):
+            trust.judge(connection, {"type": "WEB", "source": {"final_url": "https://a.example/x"}}, "product")
+        assert trust.record(connection, "a.example") == before == {"confirmed": 0, "wrong": 0}
+        for _ in range(2):
+            trust.judged(connection, "a.example", 1, "another source says the same", "RS-001:Q1-F1")
+        assert trust.record(connection, "a.example") == {"confirmed": 1, "wrong": 0}
+
+
+def test_an_owner_from_a_directory_never_replaces_the_one_on_the_legal_page(info):
+    with store(info) as opened, opened.transaction() as connection:
+        trust.learn(connection, "a.example", [{"fact": "owner", "value": "Now Ltd", "basis": "its own legal page"}])
+        trust.learn(connection, "a.example", [{"fact": "owner", "value": "Former Ltd", "basis": "directory"}])
+        assert trust.owner(connection, "a.example") == "Now Ltd"
+        trust.learn(connection, "b.example", [{"fact": "owner", "value": "Former Ltd", "basis": "directory"}])
+        assert trust.owner(connection, "b.example") is None
+
+
+def test_copies_count_once_and_two_owners_are_needed(info):
+    seen = {}
+
+    def look(call, task):
+        if question(task) != "Q1" or seen:
+            compare(call, task) if question(task) == "Q1" else call("done", {"answer": "No."})
+            return
+        first, other, copy = (call("open", {"url": f"https://{h}.example/post"})["evidence"] for h in ("blog-one", "blog-two", "copy"))
+        claim = {"claim": "Alpha Queue lost no job.", "proves": "It is reliable", "about": "quality", "classification": "CORROBORATED"}
+        one = {"source": first, "words": "it lost no job in all that time, even when servers failed again and again."}
+        with pytest.raises(Refused, match="copied_from"):
+            call("finding", {**claim, "quotes": [one, {**one, "source": copy}]})
+        two = {"source": other, "words": "Alpha Queue kept every job through forty planned failures of its servers."}
+        with pytest.raises(Refused, match="not established who is behind"):
+            call("finding", {**claim, "quotes": [one, two]})
+        seen["one"] = call("finding", {**claim, "classification": "VERIFIED", "quotes": [one]})
+        seen["both"] = call("finding", {**claim, "claim": "Alpha Queue kept all jobs.", "classification": "VERIFIED", "quotes": [one, two]})
+        call("done", {"answer": "It seems so."})
+
+    begin(info, agents={"investigate": look}).step()
+    assert seen["one"]["proof"] == "weak" and "independent" in seen["one"]["needs"] and seen["both"]["proof"] == "weak"
+
+
+def test_a_claim_without_its_words_on_the_page_is_refused(info):
+    seen = []
+
+    def look(call, task):
+        if question(task) == "Q1" and not seen:
+            source = call("open", {"url": "https://alphaq.example/docs"})["evidence"]
+            body = {"claim": "Alpha Queue is fast.", "proves": "It is quick", "about": "product", "classification": "VERIFIED"}
+            for quotes, why in (([], "No claim without a quote"), ([{"source": source, "words": "Alpha Queue is the fastest queue."}], "not in")):
+                with pytest.raises(Refused, match=why):
+                    call("finding", {**body, "quotes": quotes})
+            seen.append(call("finding", {**body, "claim": "Delivery is at least once.", "quotes": [{"source": source, "words": "Jobs are  delivered\nat least once."}]}))
+        call("done", {"answer": "No."})
+
+    begin(info, agents={"investigate": look}).step()
+    assert seen[0]["finding"] == "Q1-F1"
+
+
+def test_outside_services_get_only_names_and_may_all_be_silent(monkeypatch):
+    monkeypatch.setattr(ranks, "rank", lambda domain: None)
+    asked = []
+
+    def silent(url):
+        asked.append(url)
+
+    found = {f["fact"]: f["value"] for f in trust.look_up("https://docs.shop.example/private/path?token=abc", silent)}
+    assert found == {"rank": "not known", "age": "not known"}
+    assert trust.official("Alpha Queue", "npm/alphaq", silent) == []
+    assert asked and not any(part in url for url in asked for part in ("private", "token", "docs."))
+
+
+# ------------------------------------------------------------------------------------------------- the board
+
+
+def test_a_page_that_fits_another_question_is_passed_on_once(info):
+    words = "The retry of a job uses the same identifier, so a duplicate job is noticed by the receiver when the identifier repeats."
+    paragraph, share = board.best_paragraph("Nothing here.\n" + words, "Does a duplicate job keep the same identifier on a retry?")
+    assert paragraph == words and share >= 0.5
+    assert board.best_paragraph("Our cookies help us to improve this site for all of our many readers here.", "Does a duplicate job keep its identifier?") == ("", 0.0)
+    begin(info)
+    with store(info) as opened, opened.transaction() as connection:
+        assert board.tell(connection, "RS-001", question="Q3", source="EV-001", words="See the price", said_by="the Investigator of Q1")
+        assert not board.tell(connection, "RS-001", question="Q3", source="EV-001", words="again", said_by="Dridh")
+        assert [t["source"] for t in board.tips(connection, "RS-001", "Q3")] == ["EV-001"] and board.tips(connection, "RS-001", "Q3") == []
+
+
+# ------------------------------------------------------------------------------------------------- services
+
+
+def test_a_search_that_fails_is_restarted_waited_for_and_costs_no_try(info, monkeypatch):
+    stopped, broken = [], [True]
+    works = search.run
+
+    def flaky(*args, **kwargs):
+        if broken[0]:
+            raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "The search service does not answer.")
+        return works(*args, **kwargs)
+
+    monkeypatch.setattr(search, "run", flaky)
+    monkeypatch.setattr(searxng_local, "stop", lambda *a, **k: stopped.append(1))
+
+    def look(call, task):
+        if broken[0]:
+            with pytest.raises(Refused, match="does not work now"):
+                call("search", {"query": "job queue"})
+            assert "taken up again" in call("done", {"answer": "Nothing yet.", "waits_for": "search"})["next"]
+            return
+        compare(call, task)
+
+    driver = begin(info, agents={"investigate": look})
+    driver.step()
+    assert stopped and driver.step() == []
+    broken[0] = False
+    with store(info) as opened, opened.transaction() as connection:
+        connection.execute("UPDATE research_task SET not_before=NULL")
+    driver.run()
+    with store(info) as opened:
+        assert {r[0] for r in opened.read().execute("SELECT attempt FROM research_task WHERE role='investigate'")} == {1}
+    assert "Search: The search service does not answer." in (folder(info) / "002-RESEARCH-REPORT.md").read_text()
+
+
+def test_waiting_for_a_service_that_works_is_refused(info):
+    seen = []
+
+    def look(call, task):
+        if not seen:
+            with pytest.raises(Refused, match="worked when it was last used"):
+                call("done", {"answer": "Later.", "waits_for": "search"})
+            seen.append(1)
+        call("done", {"answer": "No."})
+
+    begin(info, agents={"investigate": look}).step()
+    assert seen
+
+
+def test_a_plan_with_the_browser_is_refused_until_a_page_was_opened_with_it(info):
+    seen = []
+
+    def plan(call, task):
+        if not seen:
+            with pytest.raises(Refused, match="Try the browser before"):
+                call("plan", {**PLAN, "sources": [{"kind": "browser", "why": "a page behind a login"}]})
+            seen.append(1)
+        call("plan", PLAN)
+
+    begin(info, agents={"plan": plan})
+    assert seen
+
+
+def test_the_browser_is_connected_again_three_times_then_the_person_is_told(info):
+    begin(info)
+    with store(info) as opened, opened.transaction() as connection:
+        assert [ready.browser_failed(connection, "RS-001", "closed")["reconnect"] for _ in range(4)] == [True, True, True, False]
+        assert "open your browser" in ready.lines(connection, "RS-001")[-1]
+        ready.browser_worked(connection, "RS-001")
+        assert ready.browser_failed(connection, "RS-001", "closed")["reconnect"] is True
+
+
+def test_old_prices_are_not_recent_enough(info):
+    begin(info).run()
+    with store(info) as opened, opened.transaction() as connection:
+        connection.execute("DROP TRIGGER IF EXISTS research_evidence_revision_no_update")
+        connection.execute("UPDATE research_evidence_revision SET source_json=json_set(source_json, '$.published', '2019-01-01')")
+        finding = next(f for f in coverage.findings.list_findings(connection, "RS-001") if f["finding_id"] == "Q3-F1")
+        assert coverage.weigh(connection, info, finding)["old"] == "2019-01-01"
+        assert "Something newer" in coverage.checks(connection, info, "RS-001", "Q3")["missing"][0]

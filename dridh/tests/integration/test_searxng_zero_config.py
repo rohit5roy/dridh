@@ -1,6 +1,6 @@
 """Dridh's own SearXNG with nothing configured.
 
-A project that lists no search provider uses the SearXNG Dridh runs (RESEARCH.md §16.3). These tests turn it ON (the suite
+A project that lists no search provider uses the SearXNG Dridh runs. These tests turn it ON (the suite
 turns it off by default: nothing may start Docker or search the web by accident) and check the whole path with no extra setup:
 
 * offline: a fresh project has no search settings, and web research is offered through Dridh's SearXNG exactly when Docker or

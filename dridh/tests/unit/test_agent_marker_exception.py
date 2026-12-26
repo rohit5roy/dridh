@@ -10,7 +10,7 @@ import pytest
 
 from dridh.approvals import decisions, human_approval
 from dridh.common.errors import DridhError
-from dridh.research import comparison, dossier, handoff
+from dridh.research import handoff, report
 
 SOURCE = Path(__file__).resolve().parents[2] / "src" / "dridh"
 
@@ -23,11 +23,9 @@ def under_the_marker(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_every_human_only_decision_refuses_under_the_marker() -> None:
     connection = MagicMock()  # the refusal is the first thing each does: nothing is touched
     with pytest.raises(DridhError):
-        dossier.decide(connection, MagicMock(), session_id="RS-001", decision="APPROVED", reviewer="Mallory")
+        report.decide(connection, MagicMock(), "RS-001", answer="approve", revision=1, sha256="a" * 64, reviewer="Mallory")
     with pytest.raises(DridhError):
         handoff.accept(connection, "RS-001", ["F-001"], "Mallory")
-    with pytest.raises(DridhError):
-        comparison.confirm(connection, "RS-001", expected_revision=1, expected_sha256="a" * 8, reviewer="Mallory")
     with pytest.raises(DridhError):
         decisions.ask(MagicMock(), answer="approve")
     with pytest.raises(DridhError):

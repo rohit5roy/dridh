@@ -25,10 +25,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import chat_journey as journey  # noqa: E402
 
-CHOICES = ("Start research with this plan", "Use equal weights", "Change the plan", "Show the full plan", "Cancel research")
-FULL_PLAN = "Show the full plan"
+START = "Start this research"
+CHOICES = (START, "Choose other models", "Change the plan", "Cancel it", "Show all of it")
 LONG = [f"Question {n}: how does each queue library handle case {n} (retries, delays, ordering and failure reporting) in a small service?"
-        for n in range(1, 13)]
+        for n in range(1, 10)]
+
+
+def approve_elsewhere(project: Path) -> None:
+    from dridh.research import report
+    from dridh.state.store import StateStore
+    from dridh.workspace.layout import open_workspace
+
+    info = open_workspace(project)
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        now = report.latest(connection, "RS-001")
+        report.decide(connection, info, "RS-001", answer="approve", revision=now["revision"], sha256=now["markdown_sha256"], reviewer="Ada")
 
 
 def main() -> int:
@@ -43,13 +54,13 @@ def main() -> int:
     home, config, project, control = work / "home", work / "config", work / "orders", work / "control.json"
     for folder in (home, config, project):
         folder.mkdir()
-    control.write_text("{}")
+    control.write_text(json.dumps({"said": journey.SAID, "more_questions": LONG}))
     stub_port, port = journey.free_port(), journey.free_port()
     env = {name: value for name, value in os.environ.items() if "PROXY" in name.upper() or "CERT" in name.upper() or name == "PATH"}
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
                XDG_STATE_HOME=str(home / ".local/state"), XDG_CACHE_HOME=str(home / ".cache"), OPENCODE_CONFIG_DIR=str(config),
                OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_AUTOUPDATE="1", OPENCODE_SERVER_PASSWORD=journey.PASSWORD,
-               OPENCODE_PASSWORD=journey.PASSWORD, DRIDH_SEARXNG="off", DRIDH_RESEARCH_BRIEF="wait", DRIDH_BIN=str(dridh),
+               OPENCODE_PASSWORD=journey.PASSWORD, DRIDH_SEARXNG="off", DRIDH_SITE_RANKS="off", DRIDH_BIN=str(dridh),
                LANG="C.UTF-8", TERM="xterm-256color")
     env["PATH"] = f"{dridh.parent}:{env['PATH']}"
     sock, running, failed = f"dridh-forms-{port}", [], []
@@ -79,7 +90,7 @@ def main() -> int:
 
     try:
         journey.seed_project(project, env)
-        os.environ.update({name: env[name] for name in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "DRIDH_RESEARCH_BRIEF")})
+        os.environ.update({name: env[name] for name in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")})
         from dridh.approvals import decisions
 
         decisions.remember("Ada")  # the name was given before: a decision is the choice alone
@@ -87,10 +98,10 @@ def main() -> int:
         if installed.returncode:
             raise SystemExit(f"dridh install failed: {installed.stderr[-400:]}")
         path = next(config.glob("opencode.json*"))
-        path.write_text(json.dumps({**json.loads(path.read_text()), "model": "dridhtest/scripted", "providers": {"dridhtest": {
+        path.write_text(json.dumps({**json.loads(path.read_text()), "model": journey.STRONG, "providers": {"dridhtest": {
             "name": "Scripted model", "package": "@opencode/ai/providers/openai-compatible",
             "settings": {"baseURL": f"http://127.0.0.1:{stub_port}/v1", "apiKey": "e2e-placeholder-not-a-credential"},
-            "models": {"scripted": {"name": "Scripted"}}}}}))
+            "models": journey.MODELS}}}))
         running.append(subprocess.Popen([sys.executable, str(journey.STUB), str(stub_port), str(work / "stub.jsonl"), str(control)],  # noqa: S603
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         with (out / "server.log").open("w") as log:
@@ -105,33 +116,31 @@ def main() -> int:
         tmux("new-session", "-d", "-s", "forms", "-x", "80", "-y", "24",
              f"cd {project} && {opencode} --server http://127.0.0.1:{port} --session {chat}")
         step("0-terminal-open", shown("ROUTE_DONE", timeout=90), "the chat is open and nothing waits")
-        journey.BRIEF = {**journey.BRIEF, "questions": LONG}
-        journey.seed_plan(project)
-        server.call("POST", f"/api/session/{chat}/prompt", {"text": 'ROUTE:{"calls": [], "reply": "again"}'})
+        server.call("POST", f"/api/session/{chat}/prompt", {"text": journey.SECOND})  # a complete question: its plan is the first thing asked
 
-        step("1-form-appears-live", shown("Start research with this plan", timeout=60), "a form posted while the terminal is open shows in it")
+        step("1-form-appears-live", shown("Choose other models", timeout=90), "a form posted while the terminal is open shows in it")
         journey.wait_until(lambda: all(choice in screen() for choice in CHOICES), 15)  # a toast may cover them for a moment
         step("2-every-choice-on-screen", all(choice in screen() for choice in CHOICES), "a plan of twelve long questions leaves every choice visible")
 
-        choose(FULL_PLAN)
+        choose("Show all of it")
         step("3-full-plan", shown("(1 of ", "Next page"), "the full plan opens as pages")
         tmux("send-keys", "-t", "forms", "Enter")
         step("4-next-page", shown("(2 of ", "Back to the decision"), "Enter turns the page, and the way back is on screen")
         tmux("send-keys", "-t", "forms", "Escape")
-        step("5-esc-returns", shown("Start research with this plan"), "closing a page returns to the decision")
+        step("5-esc-returns", shown("Choose other models"), "closing a page returns to the decision")
 
         tmux("send-keys", "-t", "forms", "Escape")
         journey.wait_until(lambda: not server.forms(chat), 15)
-        step("6-esc-decides-nothing", not server.forms(chat) and state() == "BRIEFING", "closing the decision records nothing")
+        step("6-esc-decides-nothing", not server.forms(chat) and state() == "READY", "closing the decision records nothing")
         tmux("send-keys", "-t", "forms", "-l", "/dridh-decisions")
         shown("What waits for your decision", timeout=10)
         tmux("send-keys", "-t", "forms", "Enter")
-        if not shown("Start research with this plan", timeout=5):  # the first Enter only completed the command's name
+        if not shown("Choose other models", timeout=5):  # the first Enter only completed the command's name
             tmux("send-keys", "-t", "forms", "Enter")
-        step("7-the-decision-comes-back", shown("Start research with this plan"), "/dridh-decisions shows it again")
+        step("7-the-decision-comes-back", shown("Choose other models"), "/dridh-decisions shows it again")
 
-        choose("Start research with this plan")
-        step("8-one-key-starts-it", journey.wait_until(lambda: state() == "OPEN", 30), "one key on Start research started it")
+        choose(START)
+        step("8-one-key-starts-it", journey.wait_until(lambda: state() == "RUNNING", 30), "one key started it")
 
         def last_choice() -> str:
             """The last choice of the open form, by the server: when it is on screen with the footer, so are all before it."""
@@ -153,33 +162,27 @@ def main() -> int:
             return shown(*texts)
 
         # A form that is posted while the person types waits until they stop: their Enter must never answer it.
-        journey.seed_plan_for(project, "Which job queue libraries retry a failed job?")
-        server.call("POST", f"/api/session/{chat}/prompt", {"text": 'ROUTE:{"calls": [], "reply": "again"}'})
         interrupted, posted_at = False, 0.0
-        for _ in range(160):  # until well after the form was posted
+        for _ in range(600):  # the agents work meanwhile, and the report's form is posted while the person types
             tmux("send-keys", "-t", "forms", "-l", "a")
             time.sleep(0.25)
-            interrupted = interrupted or "Start research with this plan" in screen()
+            interrupted = interrupted or "Read the report" in screen()
             if not posted_at and server.forms(chat):
                 posted_at = time.monotonic()
             if posted_at and time.monotonic() - posted_at > 5:
                 break
         step("8b-not-while-typing", posted_at and not interrupted, "a form posted while the person types does not come up")
-        step("8c-after-typing", shown("Start research with this plan", timeout=15), "it comes up once they stop")
-        tmux("send-keys", "-t", "forms", "Escape")
-        journey.wait_until(lambda: not server.forms(chat), 15)
+        step("8c-after-typing", shown("Read the report", timeout=15), "it comes up once they stop")
+        step("12-report-fits", fits(), f"the report's card, to its last choice ({last_choice()})")
+
+        # Decided somewhere else (another window, the command line) while its form is open here: the form goes, and the keyboard is the person's again.
+        approve_elsewhere(project)
+        gone = journey.wait_until(lambda: not server.forms(chat) and "Read the report" not in screen(), 20)
+        step("8a-decided-elsewhere", gone, "a report approved somewhere else takes its form away")
         tmux("send-keys", "-t", "forms", "C-u")
         time.sleep(1)
 
-        # Agreed somewhere else (the command line) while its form is open here: the form goes, and the keyboard is the person's again.
-        second = journey.seed_plan_for(project, "Which job queue libraries run on a small AWS budget?")
-        server.call("POST", f"/api/session/{chat}/prompt", {"text": 'ROUTE:{"calls": [], "reply": "again"}'})
-        appeared = shown("Start research with this plan", timeout=60)
-        agreed = journey.run([str(dridh), "research", "agree", second, "--by", "Ada", "--project", str(project)], env=env)
-        gone = journey.wait_until(lambda: not server.forms(chat) and "Start research with this plan" not in screen(), 20)
-        step("8a-decided-elsewhere", appeared and agreed.returncode == 0 and gone, "a plan agreed on the command line takes its form away")
-
-        # The longest lists: the menu, 64 settings, a dossier with a note, and a design's checklist.
+        # The longest lists: the menu, the settings, and a design's checklist.
         command("/dridh-actions", "What would you like to do?")
         step("9-menu-fits", fits(), f"the menu, to its last choice ({last_choice()})")
         menu = server.form(chat, server.forms(chat)[0]["id"])["fields"][0]["options"]
@@ -190,13 +193,6 @@ def main() -> int:
         server.reply(chat, server.forms(chat)[0]["id"], {"answer": next(o["value"] for o in areas if o["label"].startswith("Research ("))})
         shown("Back to the areas")
         step("11-one-area-fits", fits(), f"one area's settings, to the last choice ({last_choice()})")
-        tmux("send-keys", "-t", "forms", "Escape")
-        journey.wait_until(lambda: not server.forms(chat), 15)
-
-        journey.seed_dossier(project, "Does enqueue() keep jobs in memory?")  # its Report Writer has nothing to write: the card says so
-        server.call("POST", f"/api/session/{chat}/prompt", {"text": 'ROUTE:{"calls": [], "reply": "again"}'})
-        shown("was not finished", timeout=60)
-        step("12-dossier-fits", fits() and "was not finished" in screen(), f"the dossier's card with a note, to its last choice ({last_choice()})")
         tmux("send-keys", "-t", "forms", "Escape")
         journey.wait_until(lambda: not server.forms(chat), 15)
 

@@ -16,7 +16,7 @@ export interface DecisionAnswer {
 }
 
 export interface PendingDecision {
-  readonly kind: string          // research.plan, research.budget, document.design, ...
+  readonly kind: string          // research.plan, research.continue, document.design, ...
   readonly subject: string       // RS-900, the design path
   readonly title: string         // one line: what it is
   readonly question: string      // what the person is asked
@@ -24,12 +24,10 @@ export interface PendingDecision {
   readonly revision?: number | string | null
   readonly sha256?: string
   readonly continues?: string    // what the Coordinator should do after an affirmative answer
-  readonly fields?: readonly string[]  // extra inputs this decision asks for (research.budget: "limit")
-  readonly report?: { readonly exists: boolean; readonly revision?: number | null }  // a dossier decision: is its readable report written?
+  readonly report?: { readonly exists: boolean; readonly revision?: number | null }  // a finished research: its report
   readonly suggested_reason?: string | null  // what to ask for, filled in when they request changes
   readonly checklist?: readonly string[]  // a document in review: the checklist items still open
   readonly detail?: string       // what is being decided, written by Dridh from its records (paragraphs and bullets)
-  readonly limit?: { readonly name?: string; readonly label?: string; readonly current: number; readonly suggested: number; readonly decimal?: boolean }  // research.budget: which limit, where it is, and a next one
   readonly inputs?: Record<string, readonly Record<string, unknown>[]>  // an action: what each answer still asks, in a follow-up form
   readonly offer?: boolean       // an action the person may choose at any time (/dridh-actions), not one that waits
   readonly about?: string        // what it is about in the person's words ("the use cases of Orders"): a session's id says nothing
@@ -37,7 +35,7 @@ export interface PendingDecision {
 }
 
 /** Answers that show something and decide nothing: the plugin answers them with a card, then posts the decision again. */
-export const SHOW_ANSWERS: readonly string[] = ["show-plan", "read-report", "next-section", "show-sources", "write-report", "show-all"]
+export const SHOW_ANSWERS: readonly string[] = ["read-report", "show-all"]
 
 /** The answers that need a reason: Python refuses an empty one for these, and the form shows the field only for them. */
 export const REASON_ANSWERS: readonly string[] = ["reject", "request-changes", "change"]
@@ -201,9 +199,8 @@ export function formFields(decision: PendingDecision, reviewer = "", note = "", 
   const whole = plain(decision.detail ?? "")
   let detail = whole ? pagesOf(whole, FORM_ROWS - taken) : []
   if (detail.length > 1) {  // the "…" takes a row, and so does the choice that shows the rest
-    const offered = decision.answers.some((answer) => answer.value === "show-plan")
-    detail = pagesOf(whole, Math.max(3, FORM_ROWS - taken - (offered ? 1 : 2)))
-    if (!offered) options.push({ value: "show-all", label: "Show all of it" })
+    detail = pagesOf(whole, Math.max(3, FORM_ROWS - taken - 2))
+    options.push({ value: "show-all", label: "Show all of it" })
   }
   options = carefulFirst(decision, options)
   if (reviewer) options.push({ value: CHANGE_NAME, label: "Change my name" })
@@ -218,15 +215,14 @@ export function formFields(decision: PendingDecision, reviewer = "", note = "", 
 }
 
 /** What an answer still needs from the person, asked in a short form of its own: a reason to reject or ask for changes
- *  (Python refuses an empty one), the new limit when raising it, or the new name. Null when the answer is complete. */
-export type Followup = "reason" | "limit" | "name" | "show" | "ticks" | "input"
+ *  (Python refuses an empty one) or the new name. Null when the answer is complete. */
+export type Followup = "reason" | "name" | "show" | "ticks" | "input"
 export function followupFor(decision: PendingDecision, answer: string): Followup | null {
   if (answer === CHANGE_NAME) return "name"
   if (answer === TICK) return "ticks"
   if (SHOW_ANSWERS.includes(answer)) return "show"
   if ((decision.inputs?.[answer] ?? []).length) return "input"  // an action's own follow-up (a story, a value, a reason)
   if (REASON_ANSWERS.includes(answer)) return "reason"
-  if (answer === "raise" && (decision.fields ?? []).includes("limit")) return "limit"
   return null
 }
 
@@ -243,13 +239,6 @@ function emptyFollowup(kind: Followup, decision: PendingDecision, answer: string
     const ask = answer === "reject" ? "Why are you rejecting it?" : "What should change?"
     return [{ key: "reason", type: "string", title: `${ask} (a reason is needed)`, required: true,
       ...(answer === "request-changes" && decision.suggested_reason ? { default: decision.suggested_reason } : {}) }]
-  }
-  if (kind === "limit") {
-    const { label = "token", current = 0, suggested = 0, decimal = false } = decision.limit ?? {}
-    const say = (value: number) => value.toLocaleString("en-US")
-    return [{ key: "limit", type: decimal ? "number" : "integer", title: current
-        ? `New ${label} limit (now ${say(current)}; must be higher, e.g. ${say(suggested)})`
-        : `New ${label} limit`, minimum: decimal ? current + 0.01 : current + 1, ...(current ? { maximum: current * 10 } : {}), required: true }]
   }
   if (kind === "ticks") {  // the open items, to tick: on one page when they fit
     return tickFields({ key: "ticked", type: "multiselect", title: "Tick what is true for you. All of them ticked approves it", required: true, minItems: 1,
@@ -350,14 +339,14 @@ export function isCurrent(replyMetadata: Record<string, unknown> | undefined, de
 
 /** The decision data the handler records, taken only from the settled form's own detail (`session.form.get`):
  *  the answer, the revision and hash it was posted against, the name given (or the remembered one), the reason and
- *  the limit when asked, and the form's id (what makes a second answer impossible). The server keeps the reply under
+ *  and the form's id (what makes a second answer impossible). The server keeps the reply under
  *  `state.answer` once `state.status` is "answered". An event payload can say anything - it is never read here.
- *  A decision form that needs a follow-up (a reason, a limit, a name) returns null here: `settledAnswer` says so.
+ *  A decision form that needs a follow-up (a reason, a name) returns null here: `settledAnswer` says so.
  *  A follow-up form carries its answer in its metadata and the one thing it asked in its reply. */
 export function decisionFrom(detail: { id?: string; metadata?: Record<string, unknown>;
                                        state?: { status?: string; answer?: Record<string, unknown> } } | undefined,
                              remembered: string): { form_id: string; kind: string; subject: string; revision?: number | string;
-                               sha256?: string; answer: string; reviewer: string; reason?: string; limit?: number; ticked?: string[];
+                               sha256?: string; answer: string; reviewer: string; reason?: string; ticked?: string[];
                                values?: Record<string, unknown> } | null {
   if (!detail || !detail.metadata || detail.state?.status !== "answered" || !detail.id) return null
   const answered = detail.state.answer && joined(detail.state.answer)
@@ -369,7 +358,6 @@ export function decisionFrom(detail: { id?: string; metadata?: Record<string, un
   const rawRevision = metadata.revision === undefined || metadata.revision === null || String(metadata.revision) === "" ? undefined : String(metadata.revision)
   const revision = rawRevision === undefined ? undefined : (Number.isFinite(Number(rawRevision)) ? Number(rawRevision) : rawRevision)
   const reason = String(answered?.reason ?? "").trim()
-  const limit = answered?.limit === undefined ? undefined : Number(answered.limit)
   const ticked = Array.isArray(answered?.ticked) ? (answered.ticked as unknown[]).map(String) : undefined
   // an action's follow-up: every value it asked for, as given (Dridh checks each against its own spec)
   const values = followup === "input" && answered
@@ -380,7 +368,6 @@ export function decisionFrom(detail: { id?: string; metadata?: Record<string, un
     answer: chosen,
     reviewer: String(answered?.name ?? "").trim() || remembered,
     ...(reason ? { reason } : {}),
-    ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
     ...(ticked ? { ticked } : {}),
     ...(values ? { values } : {}) }
 }
@@ -400,9 +387,10 @@ export function settledAnswer(detail: Parameters<typeof decisionFrom>[0], decisi
 /** The phone notification for a decision that waits: what it is, and its name. Never a key or a setting: it carries only the
  *  title Dridh wrote for the decision and its subject. */
 export function noticeFor(decision: PendingDecision): { title: string; body: string } {
-  const title = decision.kind === "research.plan" ? "Plan ready"
-    : decision.kind === "research.budget" ? "Research paused"
-    : decision.kind === "research.dossier" ? "Dossier ready"
+  const title = decision.kind === "research.start" ? "Plan ready"
+    : decision.kind === "research.question" ? "A question for you"
+    : decision.kind === "research.report" ? "Report ready"
+    : decision.kind === "models.pick" ? "Choose a model"
     : decision.kind.startsWith("document.") ? "Document waiting"
     : decision.kind === "execute.lot" ? "Lot to review"
     : decision.kind === "execute.run" ? "Ready to run"

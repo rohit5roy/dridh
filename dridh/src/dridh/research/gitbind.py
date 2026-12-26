@@ -1,4 +1,4 @@
-"""Read a file from a repository and bind what was read to Git (RESEARCH.md §5.1).
+"""Read a file from a repository and bind what was read to Git.
 
 The record proves which content was used: the full ``HEAD`` commit, the file's blob at that commit, and whether the
 content read from the working copy equals that blob (hashed as Git hashes it, with the repository's own filters). When

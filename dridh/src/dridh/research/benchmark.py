@@ -1,16 +1,15 @@
-"""A known-answer research corpus and accuracy benchmark (RESEARCH.md §12 R11).
+"""A known-answer research corpus and accuracy benchmark.
 
 Each case is a small repository with a question and what a correct investigation must find: the code location of each
 known answer and the classifications acceptable for it, plus **traps**: claims the code does not support, which must
-not appear as VERIFIED or CORROBORATED (or at all, when stated). A dossier is scored against its case:
+not appear as VERIFIED or CORROBORATED (or at all, when stated). What a research found is scored against its case:
 
 * **recall**: known answers found by a finding that cites evidence overlapping the answer's location, with an
   acceptable classification;
 * **precision**: findings that match a known answer, out of findings that cite evidence;
-* **traps**: trap claims stated with a forbidden classification (each one is a failure);
-* **mechanical**: whether the dossier's own mechanical validation passed.
+* **traps**: trap claims stated with a forbidden classification (each one is a failure).
 
-The scores measure the Researcher (model and prompt) on this corpus only. They are evidence for choosing a model, not a
+The scores measure the agents (models and prompts) on this corpus only. They are evidence for choosing a model, not a
 proof of accuracy on other questions.
 """
 
@@ -61,7 +60,7 @@ def _overlaps(a: list[int], b: list[int]) -> bool:
 
 
 def score(dossier: dict[str, Any], case_id: str) -> dict[str, Any]:
-    """Score a dossier's canonical JSON against a case. Besides recall and evidence precision, a case can expect a
+    """Score the records of a research (report.records) against a case. Besides recall and evidence precision, a case can expect a
     contradiction to be recorded (``kind: contested``) or an honest "cannot be established" (``kind: unknown``), and
     its traps catch overclaiming: a claim presented as fact that the evidence does not establish."""
     item = case(case_id)
@@ -92,9 +91,9 @@ def score(dossier: dict[str, Any], case_id: str) -> dict[str, Any]:
                 matched_expected.setdefault(expected["id"], finding["finding_id"])
                 matching_findings.add(finding["finding_id"])
         if kind == "unknown" and expected["id"] not in matched_expected:
-            limits = " ".join(str(x) for x in dossier.get("limitations", [])).lower()
+            limits = " ".join(str(x) for q in dossier.get("questions", []) if q["state"] != "proven" for x in (*q["missing"], q["answer"])).lower()
             if any(k in limits for k in expected["keywords"]):
-                matched_expected[expected["id"]] = "limitations"
+                matched_expected[expected["id"]] = "said to be open"
     traps = []
     for trap in item.get("traps", []):
         for finding in findings:
@@ -118,7 +117,6 @@ def score(dossier: dict[str, Any], case_id: str) -> dict[str, Any]:
         "overclaim_rate": round(len({t["finding"] for t in traps}) / len(asserted), 3) if asserted else 0.0,
         "findings": len(findings), "by_classification": {c: sum(1 for f in findings if f["classification"] == c)
                                                          for c in ("VERIFIED", "CORROBORATED", "INFERRED", "CONTESTED", "UNVERIFIED")},
-        "mechanical_validation": bool(dossier.get("validation", {}).get("mechanical", {}).get("ok")),
-        "researcher_model": dossier.get("reproducibility", {}).get("researcher_model", {}),
+        "models": sorted({u["model"] for u in dossier.get("work", {}).get("usage", [])}),
         "passed": len(matched_expected) == expected_count and not traps,
     }

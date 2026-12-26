@@ -1,15 +1,8 @@
-"""The shape of every research operation's payload, in one place (RESEARCH-GAPS.md item 14).
+"""The shape of every research operation's payload, and who may use it, in one place.
 
-One schema per operation drives three things, so they cannot drift apart:
-
-* the ``dridh_research`` tool definition the model sees (``tool_schema``, exported to the plugin by build_assets);
-* Dridh's own check before an operation runs (``check``): a refusal names the field's path, says what was expected,
-  and shows a valid example of the whole payload;
-* the dry run (``dry_run: true``) of the strict operations, which checks and computes everything and records nothing.
-
-The schemas are deliberately strict at the top level (an unknown field is refused, which catches a guessed name) and
-describe the nested parts the handlers check. The handlers keep their own deeper checks; these schemas never accept
-anything a handler would refuse for its shape.
+One schema per operation drives the ``dridh_research`` tool definition each agent sees (``tool_schema``, exported to the plugin by build_assets) and
+Dridh's own check before an operation runs (``check``): a refusal names each field to change and shows a valid example of the whole payload. An agent
+that Dridh started for a research never names it: its conversation says which one it is.
 """
 
 from __future__ import annotations
@@ -18,131 +11,175 @@ import json
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
-from dridh.research.sessions import SOURCES as _SOURCES
+from dridh.research.question import KINDS, SOURCES
+from dridh.research.schema import ABOUT, FINDING_RELATIONS, FINDING_TAG_KINDS
 
-SESSION = {"type": "string", "pattern": "^RS-[0-9]{3,}$", "description": "The research session, RS-NNN."}
-EXCERPT_REF = {"type": "string", "pattern": "^EV-[0-9]{3,}(@[0-9]+)?(\\.[0-9]+)?$",
-               "description": "Evidence Dridh issued: an excerpt EV-NNN.k (optionally EV-NNN@revision.k)."}
 TEXT = {"type": "string", "minLength": 1}
+STRINGS = {"type": "array", "items": {"type": "string"}}
+SESSION = {"type": "string", "pattern": "^RS-[0-9]{3,}$", "description": "The research, RS-NNN."}
+QUESTION = {"type": "string", "pattern": "^Q[0-9]+$", "description": "A question of the plan: Q1, Q2, ..."}
+EVIDENCE = {"type": "string", "pattern": "^EV-[0-9]{3,}(\\.[0-9]+)?$", "description": "A saved source, EV-NNN."}
+FINDING = {"type": "string", "pattern": "^Q[0-9]+-F[0-9]+$", "description": "A finding, Q1-F1."}
+FINDINGS = {"type": "array", "items": FINDING}
 CAL = {"type": "string", "pattern": "^CAL-[0-9]{3,}$"}
 DATE = {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
-FINDINGS = {"type": "array", "items": {"type": "string", "pattern": "^F-[0-9]{3,}$"}}
 AXIS = {"type": "object", "required": ["name", "low", "high"], "properties": {"name": TEXT, "low": TEXT, "high": TEXT}}
-STRINGS = {"type": "array", "items": {"type": "string"}}
-
+QUOTES = {"type": "array", "items": {"type": "object", "required": ["source", "words"], "additionalProperties": False, "properties": {
+    "source": EVIDENCE, "words": {**TEXT, "description": "The exact words on the page or in the code: one or two sentences, or one whole function; copied, not shortened."}}}}
 NUMBER = {"type": "object", "required": ["value", "unit"], "additionalProperties": False, "properties": {
     "value": {"type": ["string", "number"], "description": "A number or a range such as \"10..20\"."},
     "unit": {"type": "string", "description": "Its unit, for example USD/month, ms, request."},
-    "observation": {**EXCERPT_REF, "description": "An excerpt this finding cites that states the number."},
-    "calculation": {"type": "string", "pattern": "^CAL-[0-9]{3,}$", "description": "Or a calculation from research.calculate."},
-}}
-
+    "observation": {"type": "integer", "minimum": 1, "description": "Which of this finding's quotes states it: 1 is the first."},
+    "calculation": {**CAL, "description": "Or a calculation from research.calculate."}}}
 CALC_INPUT = {"type": "object", "required": ["name", "value", "unit"], "properties": {
-    "name": {"type": "string", "pattern": "^[a-z_][a-z0-9_]*$", "description": "The name used in the formula."},
-    "value": {"type": ["string", "number"]},
-    "unit": {"type": "string"},
-    "evidence_ref": {**EXCERPT_REF, "description": "The excerpt that states this value."},
-    "assumption": {"type": "boolean", "description": "true when the value is assumed; then give a rationale."},
-    "rationale": {"type": "string"},
-}}
+    "name": {"type": "string", "pattern": "^[a-z_][a-z0-9_]*$", "description": "The name used in the formula."}, "value": {"type": ["string", "number"]},
+    "unit": {"type": "string"}, "finding": {**FINDING, "description": "The finding that states this value."},
+    "assumption": {"type": "boolean", "description": "true when the value is assumed; then give a rationale."}, "rationale": {"type": "string"}}}
+CRITERION = {"type": "object", "required": ["id", "weight", "why"], "properties": {
+    "id": TEXT, "name": {"type": "string", "description": "What counts, in plain words."}, "weight": {"type": ["string", "number"], "description": "All weights together make 100."},
+    "why": {**TEXT, "description": "Why it has this weight."}, "based_on": {"type": "string", "description": "The person's own words it follows from, copied; or \"judgement\"."},
+    "template": {"type": "string", "description": "A ready-made criterion (research.capabilities lists them)."}, "kind": {"enum": ["numeric", "categorical"]},
+    "direction": {"enum": ["higher", "lower"], "description": "Whether higher or lower is better."}, "definition": {"type": "string"},
+    "evidence": {"type": "string", "description": "What counts as evidence for it."}, "unit": {"type": "string"}, "bounds": {"type": "string"},
+    "mapping": {"type": "object", "description": "For categorical: each possible answer to a score from 0 to 1."}}}
+PLANNED = {"type": "object", "required": ["text", "aspect", "done_when", "serves"], "properties": {
+    "text": TEXT, "kind": {"enum": list(KINDS), "description": "Which kind of research it belongs to; needed when there are several."},
+    "aspect": {**TEXT, "description": "What of its kind it finds out (research.capabilities lists them)."},
+    "also": {"type": "array", "items": TEXT, "description": "Other aspects the same look answers: \"tests\", or \"problem:causes\" for one of another kind."},
+    "done_when": {**TEXT, "description": "What is known when it is answered, so that anyone can check it."},
+    "serves": {**TEXT, "description": "The person's own words it answers to, copied exactly."},
+    "after": {"type": "array", "items": QUESTION, "description": "Questions that must be answered first."}}}
+CONCERN = {"type": "object", "required": ["what", "why"], "additionalProperties": False, "properties": {
+    "place": {"type": "string", "description": "The question (Q2); for the report leave it out."}, "what": {**TEXT, "description": "Exactly what has to change."},
+    "why": {**TEXT, "description": "Why it matters for the person's question."}}}
 
-CRITERION = {"type": "object", "required": ["id"], "properties": {
-    "id": {"type": "string"},
-    "template": {"type": "string", "description": "A ready-made criterion (see research.capabilities)."},
-    "kind": {"enum": ["numeric", "categorical"]},
-    "direction": {"enum": ["higher", "lower"], "description": "Whether higher or lower is better."},
-    "definition": {"type": "string"},
-    "evidence": {"type": "string", "description": "What counts as evidence for it."},
-    "unit": {"type": "string"},
-    "bounds": {"type": "string"},
-    "mapping": {"type": "object", "description": "For categorical: each answer to a score from 0 to 1."},
-}}
+CHAT, PLANS, LOOKS, REVIEWS, WRITES = ("coordinator",), ("researcher",), ("investigator",), ("reviewer",), ("reporter",)
 
 
-def _op(summary: str, properties: dict[str, Any], required: list[str], example: dict[str, Any], *,
-        dry_run: bool = False) -> dict[str, Any]:
-    props = dict(properties)
-    if dry_run:
-        props["dry_run"] = {"type": "boolean", "description": "Check and compute everything, record nothing."}
-    return {"summary": summary, "dry_run": dry_run, "example": example,
-            "schema": {"type": "object", "properties": props, "required": required, "additionalProperties": False}}
+def _op(who: tuple[str, ...], summary: str, properties: dict[str, Any], required: list[str], example: dict[str, Any]) -> dict[str, Any]:
+    return {"who": who, "summary": summary, "example": example,
+            "schema": {"type": "object", "properties": properties, "required": required, "additionalProperties": False}}
 
 
 OPERATIONS: dict[str, dict[str, Any]] = {
-    "research.capabilities": _op("What research is possible here: kinds, sources, budgets, templates.", {}, [], {}),
+    # ------------------------------------------------------------------------------------------ the chat
     "research.start": _op(
-        "Open a session for a question. Only on the person's explicit request.",
-        {"question": TEXT, "mode": {"enum": ["codebase", "problem", "build_vs_buy", "comparison", "technology", "feasibility",
-                                             "market", "competitive"]},
-         "sources": {"type": "array", "items": {"enum": list(_SOURCES)}}, "new": {"type": "boolean"}},
-        ["question", "mode"], {"question": "Why do refunds sometimes post twice?", "mode": "problem"}),
-    "research.status": _op("Where a session stands; without session_id, every session of this project.",
-                           {"session_id": SESSION}, [], {"session_id": "RS-001"}),
-    "research.pause": _op("Pause the session because what is left cannot be answered.",
-                          {"session_id": SESSION, "unanswered": STRINGS}, ["session_id"],
-                          {"session_id": "RS-001", "unanswered": ["Which version introduced the retry?"]}),
+        CHAT, "The person asks for research. Dridh keeps their own message as the question; you only point at it, and at their words for what the question must say.",
+        {"question": {**TEXT, "description": "The sentence of their message that asks for it, copied exactly."},
+         "kinds": {"type": "array", "minItems": 1, "items": {"enum": list(KINDS)}, "description": "The kinds of research it needs; several are possible."},
+         "parts": {"type": "object", "additionalProperties": TEXT, "description": "Part name to the person's own words that say it, copied exactly. Leave out what they did not say; never fill it in."},
+         "suggestions": {"type": "object", "additionalProperties": {"type": "array", "maxItems": 4, "items": TEXT},
+                         "description": "For each part they did not say: 2 to 4 short answers that would fit their case. Dridh shows them when it asks."},
+         "new": {"type": "boolean", "description": "true only for a question that no open research has."}},
+        ["question", "kinds"],
+        {"question": "compare job queues for our orders service", "kinds": ["comparison"], "parts": {"needs": "must run in our own data centre"},
+         "suggestions": {"decide": ["Which one to use from now on", "Whether to keep what we have"], "scale": ["Under 1,000 jobs a day", "Over 100,000 jobs a day"]}}),
+    "research.answer": _op(CHAT, "The person answered in the chat, not on the form, what Dridh asked about their question. Copy their words.",
+                           {"session_id": SESSION, "part": TEXT, "words": TEXT}, ["session_id", "part", "words"],
+                           {"session_id": "RS-001", "part": "scale", "words": "about 50,000 jobs a day"}),
+    "research.status": _op(CHAT, "Where a research stands; without session_id, all of them.", {"session_id": SESSION}, [], {"session_id": "RS-001"}),
+    "research.handoff.link": _op(CHAT, "A feature uses this approved research.", {"session_id": SESSION, "feature": TEXT}, ["session_id", "feature"],
+                                 {"session_id": "RS-001", "feature": "order-retries"}),
+    "research.handoff.context": _op((*CHAT, "ideator", "technical-designer"), "The findings the person accepted for a feature.", {"feature": TEXT}, ["feature"], {"feature": "order-retries"}),
+    # ------------------------------------------------------------------------------------------ everyone who works on it
+    "research.dossier": _op((*CHAT, *PLANS, *LOOKS, *REVIEWS), "The dossier: the person's question, the plan, and everything found so far. With question, only that part.",
+                            {"session_id": SESSION, "question": QUESTION, "page": {"type": "integer", "minimum": 1}}, [], {"question": "Q2"}),
+    "research.read": _op((*LOOKS, *REVIEWS), "Read a saved source again, a page at a time; with find, the places that have these words.",
+                         {"evidence": EVIDENCE, "find": {"type": "string"}, "page": {"type": "integer", "minimum": 1}}, ["evidence"], {"evidence": "EV-003", "find": "delivered twice"}),
+    # ------------------------------------------------------------------------------------------ the plan
+    "research.capabilities": _op((*CHAT, *PLANS), "What can be researched here: kinds with what each must find out, sources, ready-made criteria.", {}, [], {}),
     "research.plan": _op(
-        "Record the plan (a new revision).",
-        {"session_id": SESSION, "plan": {"type": "object", "required": ["questions", "method"], "properties": {
-            "questions": {"type": "array", "minItems": 1, "items": TEXT}, "method": TEXT,
-            "source_criteria": {"type": "string"}, "exclusions": {"type": ["string", "array"]}}}},
-        ["session_id", "plan"],
-        {"session_id": "RS-001", "plan": {"questions": ["Where is a refund posted?", "What retries it?"],
-                                          "method": "Read the refund path and its callers; check git history."}}),
-    "research.brief": _op(
-        "Propose the research brief (and later a change of course). The person agrees before any evidence is gathered.",
-        {"session_id": SESSION, "brief": {"type": "object",
-                                          "required": ["title", "restated", "questions", "sources", "deliverables", "method"],
-                                          "properties": {
-            "title": {"type": "string", "minLength": 1, "description": "A short title, at most 80 characters."},
-            "restated": {**TEXT, "description": "The question as you understand it, in one or two sentences."},
-            "questions": {"type": "array", "minItems": 1, "maxItems": 12, "items": TEXT,
-                          "description": "The sub-questions; Dridh numbers them Q1, Q2, ..."},
-            "scope": {"type": "object", "properties": {"in": STRINGS, "out": STRINGS}},
-            "sources": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["kind", "why"], "properties": {
-                "kind": {"enum": ["code", "web", "mcp", "browser", "provided"]}, "name": {"type": "string"}, "why": TEXT,
-                "page_actions": {"type": "boolean", "description": "Only for kind browser: the pages need a click to show everything "
-                                 "(Load more, Show replies), hide behind a cookie notice, or have a search without its own address."}}}},
-            "deliverables": {"type": "array", "minItems": 1, "items": TEXT,
-                             "description": "What the research will produce: a recommendation, a design, a list of corrections..."},
-            "method": TEXT, "assumptions": STRINGS,
-            "budget": {"type": "object", "description": "What you expect to use, e.g. {\"max_duration_minutes\": 30}."},
-            "clarifications": {"type": "array", "maxItems": 3, "items": {"type": "object"},
-                               "description": "Questions you asked the person and their answers."}}}},
-        ["session_id", "brief"],
-        {"session_id": "RS-001", "brief": {
-            "title": "Why refunds post twice", "restated": "Find why some refunds are posted twice and how to stop it.",
-            "questions": ["Where is a refund posted?", "What can retry it?", "How do we stop duplicates?"],
-            "scope": {"in": ["the refund code and its callers"], "out": ["chargebacks"]},
-            "sources": [{"kind": "code", "why": "the refund path is in this repository"}],
-            "deliverables": ["the cause, with the code", "a fix"], "method": "Read the refund path, its callers and its history."}}),
-    "research.checkpoint": _op(
-        "A progress note at a checkpoint (each sub-question answered, half the budget): found so far, what is left.",
-        {"session_id": SESSION, "found": TEXT, "left": TEXT, "proposal": {"type": "string"},
-         "question": {"type": "string", "pattern": "^Q[0-9]+$"}},
-        ["session_id", "found", "left"],
-        {"session_id": "RS-001", "found": "Refunds are retried by the queue worker without a key (F-002).",
-         "left": "How to stop duplicates (Q3).", "question": "Q2"}),
-    "research.excerpt": _op(
-        "Quote sentences, word for word, from an MCP or browser capture Dridh made of a tool's result, so findings can cite them.",
-        {"session_id": SESSION, "evidence_id": EXCERPT_REF, "excerpts": {"type": "array", "minItems": 1, "items": TEXT}},
-        ["session_id", "evidence_id", "excerpts"],
-        {"session_id": "RS-001", "evidence_id": "EV-014", "excerpts": ["Agents can drive the browser through the WebDriver BiDi protocol."]}),
-    "research.finding.tag": _op(
-        "Say what a finding is about, so the report can group it: an option, a criterion, a component, a step, a theme.",
-        {"session_id": SESSION, "finding_id": {"type": "string", "pattern": "^F-[0-9]{3,}$"},
-         "tags": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["kind", "value"], "properties": {
-             "kind": {"enum": ["option", "criterion", "component", "step", "theme"]}, "value": TEXT}}}},
-        ["session_id", "finding_id", "tags"],
-        {"session_id": "RS-001", "finding_id": "F-002", "tags": [{"kind": "component", "value": "refund worker"}]}),
-    "research.finding.link": _op(
-        "Relate two findings: one causes, contradicts, supports or supersedes the other (draws the cause chain).",
-        {"session_id": SESSION, "from": {"type": "string", "pattern": "^F-[0-9]{3,}$"}, "to": {"type": "string", "pattern": "^F-[0-9]{3,}$"},
-         "relation": {"enum": ["causes", "contradicts", "supports", "supersedes"]}},
-        ["session_id", "from", "to", "relation"], {"session_id": "RS-001", "from": "F-002", "to": "F-003", "relation": "causes"}),
+        PLANS, "Record the plan. The person sees it before anything starts.",
+        {"title": {**TEXT, "description": "At most 80 characters."}, "questions": {"type": "array", "minItems": 1, "items": PLANNED},
+         "sources": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["kind", "why"], "properties": {
+             "kind": {"enum": list(SOURCES)}, "name": {"type": "string", "description": "For mcp: the server."}, "why": TEXT,
+             "page_actions": {"type": "boolean", "description": "Only for browser: the pages need a click to show everything, or a search box."}}}},
+         "must_haves": {"type": "array", "items": TEXT, "description": "Comparisons: what every option must meet, from the person's words."},
+         "criteria": {"type": "array", "items": CRITERION, "description": "Comparisons: what the options are compared by."}, "assumptions": STRINGS},
+        ["title", "questions", "sources"],
+        {"title": "Can a job be delivered twice?", "questions": [{"text": "Where does our code send a job?", "aspect": "entry", "done_when": "We know the file and the function", "serves": "send the same job twice"}],
+         "sources": [{"kind": "code", "why": "the queue is in this repository"}]}),
+    # ------------------------------------------------------------------------------------------ investigating
+    "research.search": _op(
+        LOOKS, "Search the web. Results are places to look, never evidence.",
+        {"query": TEXT, "limit": {"type": "integer", "minimum": 1, "maximum": 20}, "filters": {"type": "object", "additionalProperties": False, "properties": {
+            "language": {"type": "string"}, "categories": {"type": ["string", "array"]}, "time_range": {"enum": ["day", "month", "year"]}, "pageno": {"type": ["integer", "string"]}}}},
+        ["query"], {"query": "job queue at least once delivery duplicates"}),
+    "research.open": _op(LOOKS, "Read a public web page. Dridh fetches and saves it (a page is fetched once) and says how far its site can be trusted. github: a repository's facts.",
+                         {"url": {"type": "string", "pattern": "^https?://[^/\\s]+"}, "github": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},
+                          "result": {"type": "string", "pattern": "^D-[0-9]{3,}#[0-9]+$", "description": "A result of a search, instead of url: D-001#3 is its third."},
+                          "found_in": {"type": "string", "pattern": "^D-[0-9]{3,}$"}, "find": {"type": "string", "description": "Show the places that have these words."}},
+                         [], {"result": "D-001#3", "find": "at least once"}),
+    "research.official": _op(LOOKS, "Find a product's official places by a second source (Wikidata, its package registry), so its own pages count as first-hand.",
+                             {"product": TEXT, "package": {"type": "string", "pattern": "^(npm|pypi|maven|cargo|go|nuget)/.+$"}}, ["product"], {"product": "Example Queue", "package": "npm/example-queue"}),
+    "research.owner": _op(LOOKS, "Record who is behind a site, from its own legal, about or imprint page.",
+                          {"source": EVIDENCE, "words": TEXT, "owner": {**TEXT, "description": "The owner's name as it stands in the words."}}, ["source", "words", "owner"],
+                          {"source": "EV-007", "words": "This site is operated by Example Labs GmbH", "owner": "Example Labs GmbH"}),
+    "research.code": _op(LOOKS, "Save lines of code you will quote.",
+                         {"path": TEXT, "lines": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2}, "repository": {"type": "string"}},
+                         ["path"], {"path": "orders/queue.py", "lines": [1, 40]}),
+    "research.code.calls": _op(LOOKS, "Save a function and who calls it, or what it calls.",
+                               {"symbol": TEXT, "direction": {"enum": ["callers", "callees", "both"]}, "depth": {"type": "integer", "minimum": 1, "maximum": 4}, "repository": {"type": "string"}},
+                               ["symbol"], {"symbol": "deliver", "direction": "callers", "depth": 2}),
+    "research.code.history": _op(LOOKS, "Find and save commits by file, message or a changed string.",
+                                 {"path": {"type": "string"}, "text": {"type": "string"}, "change": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                                  "repository": {"type": "string"}}, [], {"path": "orders/queue.py", "limit": 10}),
+    "research.finding": _op(
+        LOOKS, "Write one row of the evidence table, at once when you find it. Dridh refuses a claim whose words are not in the source.",
+        {"claim": {**TEXT, "description": "One plain sentence: what is so."}, "proves": {**TEXT, "description": "What follows from it for the question."},
+         "about": {"enum": list(ABOUT), "description": "product: what something does or costs; quality: how good it is; opinion: what users think; code; rule: a law or standard; market: a figure."},
+         "classification": {"enum": ["VERIFIED", "CORROBORATED", "INFERRED", "CONTESTED", "UNVERIFIED"],
+                            "description": "VERIFIED: a source says it. CORROBORATED: two independent ones do. INFERRED: your conclusion. CONTESTED: sources disagree. UNVERIFIED: not enough."},
+         "quotes": QUOTES, "claim_kind": {"enum": ["BEHAVIOUR", "INTENT", "FACT", "ABSENCE"]}, "notes": {"type": "string"}, "reasoning": {"type": "string", "description": "INFERRED: how it follows."},
+         "why_unverified": {"type": "string"}, "contradiction_id": {"type": "string", "pattern": "^C-[0-9]{3,}$"}, "limitations": STRINGS, "assumptions": STRINGS,
+         "numbers": {"type": "array", "items": NUMBER, "description": "Every quantity in the claim."}, "scope": {"type": "string", "description": "ABSENCE: where was searched."}},
+        ["claim", "proves", "about", "classification"],
+        {"claim": "The queue delivers a job at least once.", "proves": "Duplicates are possible by design", "about": "product", "classification": "VERIFIED",
+         "quotes": [{"source": "EV-003", "words": "Jobs are delivered at least once."}]}),
+    "research.withdraw": _op(LOOKS, "Take a finding back, with the reason.", {"finding": FINDING, "reason": TEXT}, ["finding", "reason"], {"finding": "Q1-F2", "reason": "The page is about an old version"}),
+    "research.disagree": _op(LOOKS, "Sources disagree: record both sides with their words, then a CONTESTED finding, and look for what settles it.",
+                             {"description": TEXT, "sides": {"type": "array", "minItems": 2, "items": {**QUOTES, "minItems": 1}}}, ["description", "sides"],
+                             {"description": "One page says once, the other at least once", "sides": [[{"source": "EV-001", "words": "exactly once"}], [{"source": "EV-003", "words": "at least once"}]]}),
+    "research.wrong": _op(LOOKS, "A source was proved wrong by a better one: its site's record goes down.",
+                          {"source": EVIDENCE, "by": FINDING, "why": TEXT}, ["source", "by", "why"], {"source": "EV-001", "by": "Q1-F3", "why": "The owner's documentation says the opposite"}),
+    "research.note": _op(LOOKS, "Keep a lead to check next, a place where you looked and found nothing, or a remark.",
+                         {"kind": {"enum": ["lead", "dead_end", "remark"]}, "text": TEXT, "source": {"type": "string", "pattern": "^(EV|D)-[0-9]{3,}$"}}, ["kind", "text"],
+                         {"kind": "dead_end", "text": "The changelog says nothing about duplicates"}),
+    "research.tip": _op(LOOKS, "Tell the Investigator of another question about a page that may answer it.", {"question": QUESTION, "source": EVIDENCE, "words": TEXT},
+                        ["question", "source", "words"], {"question": "Q3", "source": "EV-003", "words": "Each job has an id that can be checked"}),
+    "research.question": _op(LOOKS, "Add a question that has to be answered too. The person is not asked again.",
+                             {"text": TEXT, "done_when": TEXT, "serves": {**TEXT, "description": "The person's own words it answers to, copied exactly."}, "aspect": {"type": "string"}, "kind": {"enum": list(KINDS)},
+                              "after": {"type": "array", "items": QUESTION}}, ["text", "done_when", "serves"],
+                             {"text": "Does the retry use the same id?", "done_when": "We know from the code", "serves": "send the same job twice"}),
+    "research.candidate": _op(LOOKS, "Add an option (or a competitor) that you found. There is no limit.",
+                              {"name": TEXT, "url": {"type": "string"}, "line": {"type": "string", "description": "What it is, in one line."}, "found_in": {"type": "string"}}, ["name"],
+                              {"name": "Example Queue", "url": "https://example.com", "line": "A hosted job queue", "found_in": "D-002"}),
+    "research.decide": _op(LOOKS, "An option is out, in, or on the short list, with the reason and the finding that proves it.",
+                           {"name": TEXT, "stage": {"enum": ["out", "in", "short"]}, "why": TEXT, "finding": FINDING,
+                            "misses": {"type": "string", "pattern": "^M[0-9]+$", "description": "When it is out: the must-have it misses (M1, M2, ...)."}}, ["name", "stage", "why", "finding"],
+                           {"name": "Example Queue", "stage": "out", "why": "It cannot run in our own data centre", "finding": "Q2-F1", "misses": "M1"}),
+    "research.cell": _op(LOOKS, "One cell of the comparison: a value with the finding that proves it, or why there is none.",
+                         {"option": TEXT, "criterion": TEXT, "value": {"type": ["string", "number"]}, "unit": {"type": "string"}, "finding": FINDING, "calculation": CAL, "why": {"type": "string"}},
+                         ["option", "criterion"], {"option": "Example Queue", "criterion": "cost", "value": "1200", "unit": "USD", "finding": "Q3-F2"}),
+    "research.calculate": _op(LOOKS, "Dridh computes a number from inputs and a formula; never supply the result.",
+                              {"metric": TEXT, "formula": TEXT, "unit": TEXT, "inputs": {"type": "array", "minItems": 1, "items": CALC_INPUT}, "assumptions": STRINGS},
+                              ["metric", "formula", "unit", "inputs"],
+                              {"metric": "Cost over 3 years", "formula": "months * price", "unit": "USD",
+                               "inputs": [{"name": "months", "value": "36", "unit": "month", "assumption": True, "rationale": "three years"}, {"name": "price", "value": "40", "unit": "USD/month", "finding": "Q3-F1"}]}),
+    "research.done": _op(
+        LOOKS, "Your question is answered, or there is nowhere new to look: say the answer so far and what is missing. This ends your try.",
+        {"answer": {**TEXT, "description": "The answer so far, in one to three plain sentences; or that there is none."}, "missing": {"type": "string"},
+         "waits_for": {"enum": ["search", "browser"], "description": "Only when this service does not work and you cannot go on without it: the question waits and this is not a try."}},
+        ["answer"], {"answer": "Yes. A retry sends the job again and nothing remembers the first time.", "missing": ""}),
+    # ------------------------------------------------------------------------------------------ what charts are drawn from
+    "research.tag": _op(LOOKS, "Say what a finding is about, so the report can group and draw it.",
+                        {"finding": FINDING, "tags": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["kind", "value"], "properties": {
+                            "kind": {"enum": list(FINDING_TAG_KINDS)}, "value": TEXT}}}}, ["finding", "tags"], {"finding": "Q1-F2", "tags": [{"kind": "component", "value": "worker"}]}),
+    "research.link": _op(LOOKS, "Relate two findings (draws the chain of causes).", {"from": FINDING, "to": FINDING, "relation": {"enum": list(FINDING_RELATIONS)}},
+                         ["from", "to", "relation"], {"from": "Q1-F1", "to": "Q1-F2", "relation": "causes"}),
     "research.estimate": _op(
-        "One estimate with named scenarios (low, mid, high), each a calculation in the same unit; supersede an older one.",
-        {"session_id": SESSION, "estimate": {"type": "object", "required": ["metric", "unit", "scenarios"], "properties": {
+        LOOKS, "One estimate with named scenarios (low, mid, high), each a calculation in the same unit; supersede an older one.",
+        {"estimate": {"type": "object", "required": ["metric", "unit", "scenarios"], "properties": {
             "metric": TEXT, "unit": TEXT, "scenarios": {"type": "object", "properties": {
                 "low": {"type": "string", "pattern": "^CAL-[0-9]{3,}$"}, "mid": {"type": "string", "pattern": "^CAL-[0-9]{3,}$"},
                 "high": {"type": "string", "pattern": "^CAL-[0-9]{3,}$"}}},
@@ -151,76 +188,85 @@ OPERATIONS: dict[str, dict[str, Any]] = {
                       "additionalProperties": CAL},
             "years": {"type": "array", "description": "The value per year (cumulative cost line).",
                       "items": {"type": "object", "required": ["label", "calculation"], "properties": {"label": TEXT, "calculation": CAL}}}}}},
-        ["session_id", "estimate"],
-        {"session_id": "RS-001", "estimate": {"metric": "Three-year cost, build", "unit": "USD",
+        ["estimate"],
+        {"estimate": {"metric": "Three-year cost, build", "unit": "USD",
                                               "scenarios": {"low": "CAL-004", "mid": "CAL-005", "high": "CAL-006"}}}),
     "research.phases": _op(
-        "The phases of a plan or roadmap, with dates or days and what each follows: a Gantt chart and a dependency diagram. "
+        LOOKS, "The phases of a plan or roadmap, with dates or days and what each follows: a Gantt chart and a dependency diagram. "
         "Phases a source states cite their findings; phases the research proposes set proposal: true.",
-        {"session_id": SESSION, "phases": {"type": "object", "required": ["phases"], "properties": {
+        {"phases": {"type": "object", "required": ["phases"], "properties": {
             "title": {"type": "string"}, "proposal": {"type": "boolean"},
             "phases": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["name"], "properties": {
                 "id": {"type": "string"}, "name": TEXT, "start": DATE, "end": DATE, "days": {"type": "integer", "minimum": 1},
                 "after": {"type": "array", "items": {"type": "string"}}, "findings": FINDINGS}}}}}},
-        ["session_id", "phases"],
-        {"session_id": "RS-001", "phases": {"title": "Rollout", "proposal": True, "phases": [
+        ["phases"],
+        {"phases": {"title": "Rollout", "proposal": True, "phases": [
             {"id": "P1", "name": "Pilot", "days": 20}, {"id": "P2", "name": "Rollout", "days": 40, "after": ["P1"]}]}}),
     "research.events": _op(
-        "Dated events for a timeline; each cites a finding whose claim states the year.",
-        {"session_id": SESSION, "events": {"type": "object", "required": ["events"], "properties": {
+        LOOKS, "Dated events for a timeline; each cites a finding whose claim states the year.",
+        {"events": {"type": "object", "required": ["events"], "properties": {
             "title": {"type": "string"},
             "events": {"type": "array", "minItems": 2, "items": {"type": "object", "required": ["date", "text", "findings"], "properties": {
                 "date": {"type": "string", "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$"}, "text": TEXT, "findings": FINDINGS}}}}}},
-        ["session_id", "events"],
-        {"session_id": "RS-001", "events": {"events": [{"date": "2024-03", "text": "Version 2 released", "findings": ["F-002"]},
-                                                       {"date": "2025-01", "text": "Version 1 retired", "findings": ["F-005"]}]}}),
+        ["events"],
+        {"events": {"events": [{"date": "2024-03", "text": "Version 2 released", "findings": ["Q1-F2"]},
+                                                       {"date": "2025-01", "text": "Version 1 retired", "findings": ["Q1-F5"]}]}}),
     "research.positions": _op(
-        "Place items on two named axes (0 to 1), each placement citing its findings: a quadrant chart.",
-        {"session_id": SESSION, "positions": {"type": "object", "required": ["x", "y", "items"], "properties": {
+        LOOKS, "Place items on two named axes (0 to 1), each placement citing its findings: a quadrant chart.",
+        {"positions": {"type": "object", "required": ["x", "y", "items"], "properties": {
             "title": {"type": "string"}, "x": AXIS, "y": AXIS,
             "quadrants": {"type": "array", "maxItems": 4, "items": {"type": "string"},
                           "description": "Labels for the top right, top left, bottom left and bottom right quadrants."},
             "items": {"type": "array", "minItems": 2, "items": {"type": "object", "required": ["name", "x", "y", "findings"], "properties": {
                 "name": TEXT, "x": {"type": "number", "minimum": 0, "maximum": 1}, "y": {"type": "number", "minimum": 0, "maximum": 1},
                 "findings": FINDINGS}}}}}},
-        ["session_id", "positions"],
-        {"session_id": "RS-001", "positions": {"x": {"name": "Effort", "low": "little", "high": "a lot"},
+        ["positions"],
+        {"positions": {"x": {"name": "Effort", "low": "little", "high": "a lot"},
                                                "y": {"name": "Impact", "low": "small", "high": "large"},
-                                               "items": [{"name": "Option A", "x": 0.2, "y": 0.8, "findings": ["F-001"]},
-                                                         {"name": "Option B", "x": 0.7, "y": 0.4, "findings": ["F-003"]}]}}),
+                                               "items": [{"name": "Option A", "x": 0.2, "y": 0.8, "findings": ["Q1-F1"]},
+                                                         {"name": "Option B", "x": 0.7, "y": 0.4, "findings": ["Q1-F3"]}]}}),
     "research.walkthrough": _op(
-        "Who calls whom, step by step, each step citing its findings: a sequence diagram.",
-        {"session_id": SESSION, "walkthrough": {"type": "object", "required": ["steps"], "properties": {
+        LOOKS, "Who calls whom, step by step, each step citing its findings: a sequence diagram.",
+        {"walkthrough": {"type": "object", "required": ["steps"], "properties": {
             "title": {"type": "string"},
             "steps": {"type": "array", "minItems": 2, "items": {"type": "object", "required": ["from", "to", "text", "findings"], "properties": {
                 "from": TEXT, "to": TEXT, "text": TEXT, "findings": FINDINGS}}}}}},
-        ["session_id", "walkthrough"],
-        {"session_id": "RS-001", "walkthrough": {"steps": [
-            {"from": "Webhook", "to": "refund()", "text": "posts the refund", "findings": ["F-002"]},
-            {"from": "Queue worker", "to": "refund()", "text": "retries on timeout", "findings": ["F-004"]}]}}),
-    "research.source.tier": _op(
-        "Say what kind of source a capture is, so the report groups sources: the owner's own documentation, a standard, "
-        "third-party data, a community forum, code, or a person.",
-        {"session_id": SESSION, "evidence_id": EXCERPT_REF,
-         "tier": {"enum": ["owner", "standard", "third_party", "community", "code", "person"]}},
-        ["session_id", "evidence_id", "tier"], {"session_id": "RS-001", "evidence_id": "EV-012", "tier": "owner"}),
-    "research.report.context": _op(
-        "The report agent's input. Without a page: the dossier's table of contents, the parts its kind needs and the rules. "
-        "With page N (1 to pages): that page of the dossier at its latest revision. Read every page before writing.",
-        {"session_id": SESSION, "page": {"type": "integer", "minimum": 1, "description": "A page of the dossier, from the table of contents."}},
-        ["session_id"], {"session_id": "RS-001", "page": 1}),
+        ["walkthrough"],
+        {"walkthrough": {"steps": [
+            {"from": "Webhook", "to": "refund()", "text": "posts the refund", "findings": ["Q1-F2"]},
+            {"from": "Queue worker", "to": "refund()", "text": "retries on timeout", "findings": ["Q1-F4"]}]}}),
+    # ------------------------------------------------------------------------------------------ reviewing and writing
+    "research.review": _op(
+        REVIEWS, "Your verdict on a question: for every claim whether its words prove it, what has to be solved, and what would prove the answer wrong.",
+        {"claims": {"type": "array", "items": {"type": "object", "required": ["finding", "proven", "why"], "additionalProperties": False, "properties": {
+            "finding": FINDING, "proven": {"type": "boolean"}, "why": {**TEXT, "description": "From the words on the page."}}}},
+         "concerns": {"type": "array", "items": CONCERN}, "against": {"type": "string", "description": "The one thing that, if found, would prove the answer wrong; an Investigator looks for it."},
+         "questions": {"type": "array", "items": {"type": "object", "required": ["text", "done_when", "serves"], "properties": PLANNED["properties"]},
+                       "description": "Questions nobody asked but that the person's question needs."}},
+        [], {"claims": [{"finding": "Q1-F1", "proven": True, "why": "The line sends the job again without looking"}], "concerns": [], "against": "A check for the job's id before it is sent"}),
+    "research.second": _op(REVIEWS, "Your second opinion on the claims you were given: how likely the words prove each.",
+                           {"answers": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["finding", "probability"], "additionalProperties": False, "properties": {
+                               "finding": FINDING, "probability": {"type": "number", "minimum": 0, "maximum": 1}}}}}, ["answers"], {"answers": [{"finding": "Q1-F1", "probability": 0.95}]}),
+    "research.report.read": _op(REVIEWS, "The report as the person will read it.", {}, [], {}),
+    "research.report.review": _op(
+        REVIEWS, "What a newcomer understands from the report alone, and what has to change in it.",
+        {"understood": {"type": "object", "required": ["asked", "why", "found", "do"], "properties": {k: TEXT for k in ("asked", "why", "found", "do")},
+                        "description": "In your own words, from the report alone; \"not clear\" when it does not say."}, "concerns": {"type": "array", "items": CONCERN}},
+        ["understood"], {"understood": {"asked": "Whether a job can be sent twice", "why": "To fix or replace the queue", "found": "Yes, on a retry", "do": "Check the id first"}, "concerns": []}),
+    "research.report.context": _op(WRITES, "What the report is written from: the rules and the shape; with page, that page of the records.",
+                                   {"page": {"type": "integer", "minimum": 1}}, [], {"page": 1}),
     "research.report.write": _op(
-        "The report agent's synthesis; Dridh checks it against the dossier revision and composes the report.",
-        {"session_id": SESSION, "synthesis": {"type": "object",
-                                              "required": ["dossier_revision", "title", "answer", "actions"], "properties": {
-            "dossier_revision": {"type": "integer", "minimum": 1}, "title": TEXT,
+        WRITES, "The report's text; Dridh checks it against the records and puts the report together.",
+        {"synthesis": {"type": "object",
+                                              "required": ["title", "answer", "questions", "actions"], "properties": {
+            "title": TEXT,
             "answer": {"type": "object", "required": ["text", "sure", "why_sure"], "properties": {
                 "text": TEXT, "sure": {"enum": ["high", "medium", "low"]}, "why_sure": TEXT, "would_change": {"type": "string"}}},
             "actions": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["text"], "properties": {
                 "text": TEXT, "who": {"type": "string"}, "when": {"type": "string"}}}},
             "key_numbers": {"type": "array", "items": {"type": "object", "required": ["label", "value", "ref"], "properties": {
                 "label": TEXT, "value": {"type": ["string", "number"]}, "unit": {"type": "string"},
-                "ref": {"type": "string", "pattern": "^(F|CAL|EST)-[0-9]{3,}$"},
+                "ref": {"type": "string", "pattern": "^(Q[0-9]+-F|CAL-|EST-)[0-9]+$"},
                 "metric": {"type": "string", "description": "The recorded metric, when the record has one."}}}},
             "parts": {"type": "object", "description": "By part id: {paragraphs: [...]} for the parts written_by agent; for any "
                                                        "part with nothing to show, {state: not_applicable|not_available, why}; a "
@@ -230,164 +276,21 @@ OPERATIONS: dict[str, dict[str, Any]] = {
                 "facts": {"type": "string"}}}},
             "risks": {"type": "array", "items": {"type": "object", "required": ["text"], "properties": {
                 "text": TEXT, "likelihood": {"enum": ["low", "medium", "high"]}, "reduce": {"type": "string"}}}},
-            "deliverables": {"type": "array", "items": {"type": "object", "required": ["for", "title", "body"], "properties": {
-                "for": {**TEXT, "description": "The promised deliverable's id (D1, D2, ...) from research.report.context, or its full text."},
-                "title": TEXT, "body": TEXT, "proposal": {"type": "boolean"}}}},
-            "open_points": {"type": "array", "items": {"type": "object", "required": ["text"], "properties": {
-                "text": TEXT, "why": {"type": "string"}, "who": {"type": "string"},
-                "deliverable": {"type": "string", "pattern": "^D[0-9]+$",
-                                "description": "A promised deliverable this open point says could not be produced, and why."},
-                "question": {"type": "string", "pattern": "^Q[0-9]+$",
-                             "description": "An agreed question this open point is about, when it is not fully answered."}}}},
-            "coverage": {"type": "array", "description": "Questions answered less well than the records show: never better.",
-                         "items": {"type": "object", "required": ["question", "state"], "properties": {
-                             "question": {"type": "string", "pattern": "^Q[0-9]+$"},
-                             "state": {"enum": ["partial", "unanswered", "blocked"]},
-                             "missing": {"type": "string", "description": "For partial: what is not answered."},
-                             "why": {"type": "string", "description": "For unanswered or blocked: why."}}}}}}},
-        ["session_id", "synthesis"],
-        {"session_id": "RS-001", "synthesis": {
-            "dossier_revision": 1, "title": "Why refunds post twice",
-            "answer": {"text": "Refunds post twice because the queue worker retries them without an idempotency key [F-002].",
-                       "sure": "high", "why_sure": "The code shows it directly [F-002].", "would_change": "A key added upstream."},
-            "actions": [{"text": "Send an idempotency key with every refund call.", "who": "payments team"}]}}),
-    "research.capture_code": _op(
-        "Capture code lines you will cite; each excerpt becomes EV-NNN.k.",
-        {"session_id": SESSION, "path": TEXT, "lines": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2,
-                                                        "maxItems": 2},
-         "excerpts": {"type": "array", "minItems": 1, "items": {"type": "array", "items": {"type": "integer", "minimum": 1},
-                                                                "minItems": 2, "maxItems": 2}},
-         "repository": {"type": "string"}},
-        ["session_id", "path", "excerpts"],
-        {"session_id": "RS-001", "path": "app/refunds.py", "lines": [10, 40], "excerpts": [[12, 18], [30, 33]]}),
-    "research.code.call_paths": _op(
-        "Capture a symbol and its callers or callees as evidence.",
-        {"session_id": SESSION, "symbol": TEXT, "direction": {"enum": ["callers", "callees", "both"]},
-         "depth": {"type": "integer", "minimum": 1, "maximum": 4}, "repository": {"type": "string"}},
-        ["session_id", "symbol"], {"session_id": "RS-001", "symbol": "post_refund", "direction": "callers", "depth": 2}),
-    "research.git.history": _op(
-        "Find commits by file, message text or a changed string, and capture them.",
-        {"session_id": SESSION, "path": {"type": "string"}, "text": {"type": "string"}, "change": {"type": "string"},
-         "limit": {"type": "integer", "minimum": 1, "maximum": 50}, "repository": {"type": "string"}},
-        ["session_id"], {"session_id": "RS-001", "path": "app/refunds.py", "limit": 10}),
-    "research.search": _op(
-        "Ask the configured search provider; returns a discovery record D-NNN (never citable).",
-        {"session_id": SESSION, "query": TEXT, "limit": {"type": "integer", "minimum": 1, "maximum": 20},
-         "filters": {"type": "object", "additionalProperties": False, "properties": {
-             "language": {"type": "string"}, "categories": {"type": ["string", "array"]},
-             "time_range": {"enum": ["day", "month", "year"]}, "safesearch": {"type": ["integer", "string"]},
-             "pageno": {"type": ["integer", "string"]}}}},
-        ["session_id", "query"], {"session_id": "RS-001", "query": "payment provider idempotency keys refunds"}),
-    "research.capture": _op(
-        "Capture a web page (excerpts must appear word for word) or a repository's metadata (github).",
-        {"session_id": SESSION, "url": {"type": "string", "pattern": "^https?://"}, "excerpts": {"type": "array", "items": TEXT},
-         "discovery_id": {"type": "string", "pattern": "^D-[0-9]{3,}$"},
-         "github": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"}},
-        ["session_id"],
-        {"session_id": "RS-001", "url": "https://docs.example.com/refunds",
-         "excerpts": ["Refunds are idempotent when an idempotency key is sent."], "discovery_id": "D-001"}),
-    "research.evidence.get": _op("Read one captured excerpt back.", {"evidence_id": EXCERPT_REF,
-                                                                     "revision": {"type": "integer", "minimum": 1}},
-                                 ["evidence_id"], {"evidence_id": "EV-003.1"}),
-    "research.finding.record": _op(
-        "Record one finding, checked on write.",
-        {"session_id": SESSION, "claim": TEXT,
-         "classification": {"enum": ["VERIFIED", "CORROBORATED", "INFERRED", "CONTESTED", "UNVERIFIED"]},
-         "evidence": {"type": "array", "items": EXCERPT_REF},
-         "claim_kind": {"enum": ["BEHAVIOUR", "INTENT", "FACT", "ABSENCE"]},
-         "support": {"enum": ["DIRECT", "PARTIAL", "INDIRECT", "CONTRADICTORY", "NONE"]},
-         "question": {"type": "string", "description": "The brief question it answers, by its ID (Q1, Q2, ...)."},
-         "reasoning": {"type": "string"}, "why_unverified": {"type": "string"}, "contradiction_id": {"type": "string"},
-         "limitations": STRINGS, "assumptions": STRINGS, "numbers": {"type": "array", "items": NUMBER},
-         "scope": {"type": "string", "description": "For ABSENCE: where was searched."}},
-        ["session_id", "claim", "classification"],
-        {"session_id": "RS-001", "claim": "post_refund retries without an idempotency key.", "classification": "VERIFIED",
-         "evidence": ["EV-003.1"], "claim_kind": "BEHAVIOUR", "support": "DIRECT", "question": "Q2"},
-        dry_run=True),
-    "research.finding.withdraw": _op("Withdraw a finding, with the reason.",
-                                     {"session_id": SESSION, "finding_id": {"type": "string", "pattern": "^F-[0-9]{3,}$"},
-                                      "reason": TEXT}, ["session_id", "finding_id", "reason"],
-                                     {"session_id": "RS-001", "finding_id": "F-002", "reason": "Restated as F-004."}),
-    "research.contradiction.record": _op(
-        "Record a contradiction: two or more sides, each citing excerpts.",
-        {"session_id": SESSION, "description": TEXT,
-         "sides": {"type": "array", "minItems": 2, "items": {"type": "array", "minItems": 1, "items": EXCERPT_REF}}},
-        ["session_id", "description", "sides"],
-        {"session_id": "RS-001", "description": "The README says refunds are idempotent; the code does not send a key.",
-         "sides": [["EV-001.1"], ["EV-003.1"]]}),
-    "research.calculate": _op(
-        "Dridh computes a number from inputs and a formula; never supply the result.",
-        {"session_id": SESSION, "record": {"type": "object", "required": ["metric", "formula", "unit", "inputs"], "properties": {
-            "metric": TEXT, "formula": TEXT, "unit": TEXT, "inputs": {"type": "array", "minItems": 1, "items": CALC_INPUT},
-            "assumptions": STRINGS}}},
-        ["session_id", "record"],
-        {"session_id": "RS-001", "record": {"metric": "Monthly sending cost", "formula": "volume * price", "unit": "USD/month",
-                                            "inputs": [{"name": "volume", "value": "300000", "unit": "kemail/month",
-                                                        "assumption": True, "rationale": "Volume given in the question"},
-                                                       {"name": "price", "value": "0.10", "unit": "USD/kemail",
-                                                        "evidence_ref": "EV-012.1"}]}},
-        dry_run=True),
-    "research.comparison.define": _op(
-        "Propose a comparison (options, criteria, weights summing to 100, assumptions); the person confirms it.",
-        {"session_id": SESSION, "comparison": {"type": "object", "required": ["options", "criteria", "weights"], "properties": {
-            "options": {"type": "array", "minItems": 2, "items": {"type": "object", "required": ["id"], "properties": {
-                "id": {"type": "string"}, "kind": {"type": "string", "description": "build for building in house"},
-                "label": {"type": "string"}}}},
-            "criteria": {"type": "array", "minItems": 1, "items": CRITERION},
-            "weights": {"type": "object", "description": "One weight per criterion id; they sum to 100."},
-            "assumptions": {"type": "array", "items": {"type": "object", "required": ["id", "value", "unit", "rationale"]}}}}},
-        ["session_id", "comparison"],
-        {"session_id": "RS-001", "comparison": {
-            "options": [{"id": "build", "kind": "build", "label": "Build in house"}, {"id": "vendor_a", "kind": "buy"}],
-            "criteria": [{"id": "cost", "kind": "numeric", "direction": "lower", "unit": "USD", "definition": "Three-year cost",
-                          "evidence": "price pages and calculations"}, {"id": "lock_in", "template": "lock_in"}],
-            "weights": {"cost": 60, "lock_in": 40}}},
-        dry_run=True),
-    "research.comparison.map": _op(
-        "Fill the evidence map: one cell per option and criterion.",
-        {"session_id": SESSION, "cells": {"type": "array", "minItems": 1, "items": {"type": "object",
-                                                                                   "required": ["option", "criterion", "state"],
-                                                                                   "properties": {
-            "option": {"type": "string"}, "criterion": {"type": "string"}, "state": {"enum": ["SUPPORTED", "ASSUMPTION", "MISSING"]},
-            "value": {"type": ["string", "number"]}, "unit": {"type": "string"},
-            "findings": {"type": "array", "items": {"type": "string", "pattern": "^F-[0-9]{3,}$"}},
-            "assumption": {"type": "string"}, "reason": {"type": "string"}}}}},
-        ["session_id", "cells"],
-        {"session_id": "RS-001", "cells": [{"option": "vendor_a", "criterion": "cost", "state": "SUPPORTED", "value": "50000",
-                                            "unit": "USD", "findings": ["F-004"]},
-                                           {"option": "build", "criterion": "cost", "state": "MISSING", "reason": "no estimate yet"}]},
-        dry_run=True),
-    "research.comparison.score": _op("Score the confirmed comparison (Dridh computes it).", {"session_id": SESSION},
-                                     ["session_id"], {"session_id": "RS-001"}),
-    "research.evidence.view": _op("Evidence of a session, for review.", {"session_id": SESSION}, ["session_id"],
-                                  {"session_id": "RS-001"}),
-    "research.handoff.link": _op("Link an approved session to a feature.", {"session_id": SESSION, "feature": TEXT},
-                                 ["session_id", "feature"], {"session_id": "RS-001", "feature": "refund-retries"}),
-    "research.handoff.context": _op("Accepted findings for a feature.", {"feature": TEXT}, ["feature"],
-                                    {"feature": "refund-retries"}),
-    "research.validate": _op("Check the session mechanically before generating.", {"session_id": SESSION}, ["session_id"],
-                             {"session_id": "RS-001"}),
-    "research.generate": _op(
-        "Generate the dossier from the recorded work and these written sections.",
-        {"session_id": SESSION, "sections": {"type": "object", "required": ["brief", "method", "analysis", "conclusions"],
-                                             "description": "brief, method, analysis, conclusions, plus the kind's own sections."}},
-        ["session_id", "sections"],
-        {"session_id": "RS-001", "sections": {"brief": "Refunds post twice because …", "method": "…", "analysis": "…",
-                                              "conclusions": ["…"]}}),
-    "research.review.respond": _op(
-        "Answer Jev's advisory concerns: ADDRESSED or DISAGREE, with a note.",
-        {"session_id": SESSION, "review_id": {"type": ["integer", "string"]},
-         "responses": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["key", "response", "note"],
-                                                                 "properties": {"key": {"type": "string", "description":
-                                                                                        "The concern's key, exactly as the review lists it (F-001.support)."},
-                                                                                "response": {"enum": ["ADDRESSED", "DISAGREE"]},
-                                                                                "note": TEXT}}}},
-        ["session_id", "responses"],
-        {"session_id": "RS-001", "responses": [{"key": "F-001.support", "response": "ADDRESSED", "note": "Re-captured the page."}]}),
+            "questions": {"type": "array", "items": {"type": "object", "required": ["question", "text"], "properties": {"question": QUESTION, "text": TEXT}}},
+            "together": {"type": "object", "required": ["text"], "properties": {"text": TEXT, "disagree": {"type": "string"}}},
+            "words": {"type": "array", "items": {"type": "object", "required": ["word", "means"], "properties": {"word": TEXT, "means": TEXT}}},
+            "open_points": {"type": "array", "items": {"type": "object", "required": ["text", "why"], "properties": {
+                "question": QUESTION, "text": TEXT, "why": TEXT, "who": {"type": "string"}}}}}}},
+        ["synthesis"],
+        {"synthesis": {"title": "Can a job be delivered twice?",
+                       "answer": {"text": "Yes: a retry sends the job again [Q1-F1].", "sure": "high", "why_sure": "The code shows it directly [Q1-F1]."},
+                       "questions": [{"question": "Q1", "text": "The retry sends the job again and nothing checks it [Q1-F1]."}],
+                       "actions": [{"text": "Check the job's id before sending it."}]}}),
 }
 
-DRY_RUN_OPERATIONS = frozenset(op for op, spec in OPERATIONS.items() if spec["dry_run"])
-INJECTED = ("observation", "caller_model")  # added by the plugin from OpenCode, never by the model; not part of a schema
+RESEARCH_OPERATIONS = frozenset(OPERATIONS)
+ALLOWED: dict[str, frozenset[str]] = {op: frozenset(f"dridh/{name}" for name in spec["who"]) for op, spec in OPERATIONS.items()}
+INJECTED = ("person_messages",)  # added by the plugin from OpenCode, never by the model; not part of a schema
 
 
 # ------------------------------------------------------------------------------------------------- checking
@@ -453,6 +356,10 @@ def check(operation: str, payload: dict[str, Any]) -> None:
     spec = OPERATIONS.get(operation)
     if spec is None:
         return
+    known = spec["schema"].get("properties", {})
+    for name in ("session_id", "question"):  # Dridh knows both from the conversation; said anyway, they are no reason to refuse
+        if name not in known:
+            payload.pop(name, None)
     found = problems({k: v for k, v in payload.items() if k not in INJECTED}, spec["schema"])
     if found:
         raise DridhError(ErrorCode.VALIDATION_FAILED, f"{operation}: the payload does not fit ({len(found)} "
@@ -460,22 +367,39 @@ def check(operation: str, payload: dict[str, Any]) -> None:
                          recovery=f"Fix the fields named above. A valid payload looks like: {json.dumps(spec['example'])}")
 
 
-def tool_schema() -> dict[str, Any]:
-    """The dridh_research tool's input schema: the operation, and a payload whose shape depends on it (``anyOf``, one
-    branch per operation, each titled with its operation so the model can match them)."""
+def tool_schema(agent: str | None = None) -> dict[str, Any]:
+    """The dridh_research tool's input schema: the operation, and a payload whose shape depends on it (``anyOf``, one branch per operation, each
+    titled with its operation so the model can match them). With ``agent``, only what that agent may do."""
+    mine = {op: spec for op, spec in sorted(OPERATIONS.items()) if agent is None or agent in ALLOWED[op]}
     return {"type": "object", "additionalProperties": False, "required": ["operation"], "properties": {
-        "operation": {"type": "string", "enum": sorted(OPERATIONS), "description": "One research operation."},
+        "operation": {"type": "string", "enum": list(mine), "description": "One research operation."},
         "payload": {"description": "The operation's fields. Use the branch titled with your operation.",
-                    "anyOf": [{"title": op, "description": spec["summary"], **spec["schema"]} for op, spec in sorted(OPERATIONS.items())]},
+                    "anyOf": [{"title": op, "description": spec["summary"], **spec["schema"]} for op, spec in mine.items()]},
     }}
 
 
-def reference() -> str:
-    """One line per operation with its required and optional fields, for the tool's description and the agent's guide."""
+def reference(agent: str | None = None) -> str:
+    """One line per operation with its required and optional fields, for the tool's description."""
     lines = []
     for op, spec in sorted(OPERATIONS.items()):
-        schema = spec["schema"]
-        required = schema.get("required") or []
-        optional = [name for name in schema["properties"] if name not in required]
+        if agent is not None and agent not in ALLOWED[op]:
+            continue
+        required = spec["schema"].get("required") or []
+        optional = [name for name in spec["schema"]["properties"] if name not in required]
         lines.append(f"{op} {{{', '.join(required)}{(' | ' + ', '.join(optional)) if optional else ''}}}: {spec['summary']}")
     return "\n".join(lines)
+
+
+def agents() -> list[str]:
+    return sorted({agent for allowed in ALLOWED.values() for agent in allowed})
+
+
+WORKERS = frozenset({"dridh/researcher", "dridh/investigator", "dridh/reviewer", "dridh/reporter"})
+CODE_READS = frozenset({"code_reacher.lookup", "code_reacher.symbol", "code_reacher.dependencies", "code_reacher.code_for", "code_reacher.owners", "code_reacher.index_status"})
+
+
+def refuse_elsewhere(operation: str, agent: str | None) -> None:
+    """The agents of research reach nothing but research operations and read-only code lookups, whichever tool they use. Asked for every request, so it
+    loads nothing more."""
+    if agent in WORKERS and operation not in RESEARCH_OPERATIONS and operation not in CODE_READS and not operation.startswith(("runtime.", "hook.")):
+        raise DridhError(ErrorCode.AUTHORIZATION_DENIED, "This agent can use only research operations.", details=(operation,), recovery="Use the dridh_research tool.")

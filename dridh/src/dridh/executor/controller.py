@@ -4,7 +4,7 @@ Python owns every story status and every run state change; the model only edits 
 A run starts only after a human approved the plan *and* typed a per-run confirmation. Stories run in dependency
 order, at most ``max_parallel`` at a time. A story that passes its tests moves to ``IN_REVIEW``; its dependents
 start only once it is ``COMPLETED`` (released by a human whole-lot review, see ``review_lot``). A story that cannot be
-repaired within its budget becomes ``BLOCKED`` with its evidence.
+repaired within its tries becomes ``BLOCKED`` with its evidence.
 """
 
 from __future__ import annotations

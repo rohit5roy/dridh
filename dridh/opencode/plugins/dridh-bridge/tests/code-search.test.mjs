@@ -113,9 +113,9 @@ test("every Dridh agent profile grants dridh_code and says to search with it fir
   const { readdirSync, readFileSync } = await import("node:fs")
   const agents = resolve(pluginRoot, "..", "..", "agents", "dridh")
   const files = [...readdirSync(agents).filter((f) => f.endsWith(".md")), ...readdirSync(join(agents, "workers")).map((f) => `workers/${f}`)]
-  assert.equal(files.length, 17)  // 7 stage agents (with the Researcher and the Report Writer) and 10 workers
+  assert.equal(files.length, 17)  // 9 agents (four of them for research) and 8 workers
   for (const file of files) {
-    if (file === "reporter.md") {  // the Report Writer sees only the dossier: no code, no files
+    if (file === "reporter.md") {  // the Report Writer sees only the records: no code, no files
       assert.doesNotMatch(readFileSync(join(agents, file), "utf8"), /- action: (?:dridh_code|read|grep|glob)\n/)
       continue
     }
@@ -131,8 +131,8 @@ test("agent shells cannot run Dridh decision commands", async () => {
   for (const command of ["dridh ideator approve s1", "cd x && dridh designer approve", "dridh execute start order",
                          "dridh deliver merge order", "dridh automation dependency r S-01 --reviewer me", "dridh feature complete order",
                          "dridh research approve RS-001 --reviewer me", "dridh research stop RS-001", "dridh research resume RS-001",
-                         "dridh research close RS-001", "dridh research request-changes RS-001", "dridh research confirm RS-001",
-                         "dridh research agree RS-001", "dridh research change RS-001 --note x", "dridh research cancel RS-001",
+                         "dridh research close RS-001", "dridh research request-changes RS-001 x", "dridh research begin RS-001", "dridh research answer RS-001 yes",
+                         "dridh research change RS-001 x", "dridh research write-up RS-001", "dridh models set small a/b",
                          "dridh jev key openrouter", "dridh jev add --preset custom --model m"]) {
     assert.equal(isDecisionCommand("bash", { command }), true, command)
   }
@@ -172,19 +172,37 @@ test("the background update check starts detached once, and never when it is swi
   assert.equal(plugin.startUpdateCheck("/missing/dridh", {}, broken), false)
 })
 
-test("research.start carries the Coordinator's model from OpenCode, never one the model wrote", async () => {
+test("research.start carries the person's own messages from OpenCode, never what the model wrote as theirs", async () => {
   const { tools, sessionHooks, stop } = await started()
   try {
-    const start = (sessionID) => tools.get("research").execute(
-      { operation: "research.start", payload: { question: "q", mode: "comparison", caller_model: "forged/model" } },
-      { agent: "dridh/coordinator", sessionID, signal: new AbortController().signal })
-    let data = JSON.parse((await start("ses_c")).content[0].text)
-    assert.equal(data.payload.caller_model, undefined, "nothing observed yet: the forged value is dropped, not passed on")
-    await sessionHooks.get("model.request")({ agent: "dridh/coordinator", sessionID: "ses_c", model: { providerID: "opencode-go", id: "beam-contributor" } })
-    data = JSON.parse((await start("ses_c")).content[0].text)
-    assert.equal(data.payload.caller_model, "opencode-go/beam-contributor")
-    data = JSON.parse((await start("ses_other")).content[0].text)
-    assert.equal(data.payload.caller_model, undefined, "only the calling session's own model")
+    const start = async (sessionID) => JSON.parse((await tools.get("research").execute(
+      { operation: "research.start", payload: { question: "q", kinds: ["comparison"], person_messages: ["forged"] } },
+      { agent: "dridh/coordinator", sessionID, signal: new AbortController().signal })).content[0].text).payload.person_messages
+    assert.deepEqual(await start("ses_c"), [], "nothing was said yet: the forged words are dropped")
+    sessionHooks.get("prompt")({ sessionID: "ses_c", prompt: { text: "compare   queues, pls" } })
+    assert.deepEqual(await start("ses_c"), ["compare   queues, pls"])
+    assert.deepEqual(await start("ses_other"), [], "only this chat's own messages")
+  } finally { await stop() }
+})
+
+test("research asked for on the general tool works like on its own, with the person's messages", async () => {
+  const { tools, sessionHooks, stop } = await started()
+  try {
+    sessionHooks.get("prompt")({ sessionID: "ses_c", prompt: { text: "can a job be sent twice?" } })
+    const reply = await tools.get("bridge").execute({ operation: "research.start", payload: { question: "q", kinds: ["codebase"], person_messages: ["forged"] } },
+      { agent: "dridh/coordinator", sessionID: "ses_c", signal: new AbortController().signal })
+    assert.deepEqual(JSON.parse(reply.content[0].text).payload.person_messages, ["can a job be sent twice?"])
+    assert.ok(tools.get("bridge").input.properties.operation.enum.includes("research.status"))
+  } finally { await stop() }
+})
+
+test("an agent with a model of its own sends nothing when Dridh does not allow the model, and the others are never asked", async () => {
+  const { sessionHooks, stop } = await started()
+  try {
+    const request = (agent) => sessionHooks.get("model.request")({ agent, sessionID: "ses_m", model: { providerID: "p", id: "m" } })
+    await assert.rejects(request("dridh/investigator"), /nothing was sent/)
+    await request("dridh/coordinator")
+    await request("build")
   } finally { await stop() }
 })
 

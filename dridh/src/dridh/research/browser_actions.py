@@ -1,7 +1,7 @@
 """The few things research may do on a page in the person's browser: expand it, close what hides it, and search.
 
 Research reads. Some pages show the rest only after a click ("Load more", "Show replies"), hide everything behind a cookie
-notice, or have a search without an address of its own. For these the agreed brief can allow page actions
+notice, or have a search without an address of its own. For these the plan can allow page actions
 (``page_actions`` on its browser source). Everything else on a page stays refused: buying, posting, deleting, signing in.
 
 What a control is called is never taken from the model. A click names a control by its ref in the page's outline, and Dridh
@@ -125,7 +125,7 @@ def _last(connection: sqlite3.Connection, session_id: str, chat: str, tab: str) 
 def _note(connection: sqlite3.Connection, session_id: str, chat: str, tab: str, state: str, **more: Any) -> None:
     from dridh.research import sessions
 
-    sessions._event(connection, session_id, EVENT, "agent:dridh/researcher", detail={"chat": chat, "tab": tab, "state": state, **more})
+    sessions._event(connection, session_id, EVENT, "agent:dridh/investigator", detail={"chat": chat, "tab": tab, "state": state, **more})
 
 
 def before(connection: sqlite3.Connection, session_id: str, chat: str, name: str, arguments: dict[str, Any]) -> None:
@@ -136,7 +136,24 @@ def before(connection: sqlite3.Connection, session_id: str, chat: str, name: str
     if name == "snapshot":
         _note(connection, session_id, chat, tab, "reading")
     elif name == "navigate":
-        _note(connection, session_id, chat, tab, "changed")
+        _note(connection, session_id, chat, tab, "changed", **({"url": str(arguments["url"])} if arguments.get("url") else {}))
+
+
+def address(connection: sqlite3.Connection, session_id: str, chat: str, arguments: dict[str, Any]) -> str | None:
+    """Where this conversation's tab was last sent: the address a snapshot of it is quoted from. Unknown once something was pressed since."""
+    row = connection.execute("SELECT detail_json FROM research_session_event WHERE session_id=? AND event=? AND json_extract(detail_json,'$.chat')=? AND "
+                             "json_extract(detail_json,'$.tab')=? AND json_extract(detail_json,'$.state')='changed' ORDER BY id DESC LIMIT 1",
+                             (session_id, EVENT, chat, str(arguments.get("tab") or ""))).fetchone()
+    return None if row is None else json.loads(row[0]).get("url")
+
+
+def own_tab(connection: sqlite3.Connection, session_id: str, chat: str, arguments: dict[str, Any]) -> None:
+    """Investigators work at the same time in one browser: each keeps to its own tab."""
+    tab = str(arguments.get("tab") or "")
+    row = connection.execute("SELECT json_extract(e.detail_json,'$.chat') FROM research_session_event e WHERE e.session_id=? AND e.event=? AND "
+                             "json_extract(e.detail_json,'$.tab')=? ORDER BY e.id DESC LIMIT 1", (session_id, EVENT, tab)).fetchone() if tab else None
+    if row is not None and row[0] != chat and connection.execute("SELECT 1 FROM research_task WHERE opencode_session_id=? AND state='RUNNING'", (row[0],)).fetchone():
+        raise _error("Another Investigator is using that tab.", recovery="Open a tab of your own: navigate without naming a tab, or make a new one, then use its number.")
 
 
 def outlined(connection: sqlite3.Connection, session_id: str, chat: str, arguments: dict[str, Any], sha256: str) -> None:

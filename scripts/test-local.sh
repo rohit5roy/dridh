@@ -16,13 +16,12 @@
 #   ./scripts/test-local.sh desktop         # CI's desktop-e2e job, natively (the arm64 app on Apple silicon)
 #
 # Everything runs in containers for this machine's architecture (arm64 or amd64); DRIDH_TEST_ARCH=amd64|arm64 overrides.
-#   ./scripts/test-local.sh desktop-capture [PROJECT]  # every research screen of a real project in the desktop app
 #   ./scripts/test-local.sh site-media                 # the website's animations, from recordings (see cmd_site_media)
 #   ./scripts/test-local.sh searxng-up      # start a real SearXNG (JSON enabled) on 127.0.0.1:8888
 #   ./scripts/test-local.sh searxng-test    # run the live SearXNG test against it
 #   ./scripts/test-local.sh searxng-down    # stop it again
 #   ./scripts/test-local.sh live            # print the opt-in live-evaluation commands
-#   ./scripts/test-local.sh live-research [QUESTION]  # a real research session end to end, with screenshots (opt-in, costly)
+#   ./scripts/test-local.sh live-research CASE [MINUTES]  # whole researches with real models, in a container (opt-in, costs quota)
 #   ./scripts/test-local.sh full            # build + lint + mandatory pytest + plugin + wheel
 #   ./scripts/test-local.sh clean [--caches] # remove disposable containers (and, with --caches, the caches too)
 set -euo pipefail
@@ -113,14 +112,9 @@ cmd_ci_checks() {
 }
 
 cmd_research() {
-  cmd_py tests/unit/test_research_sessions.py tests/unit/test_research_dossier.py \
-    tests/unit/test_research_evidence.py tests/unit/test_research_findings.py \
-    tests/unit/test_research_calculator.py tests/unit/test_research_review.py \
-    tests/unit/test_migrations.py tests/unit/test_rollback_projects.py tests/unit/test_updates.py \
-    tests/integration/test_research_bridge.py tests/integration/test_research_web.py \
-    tests/integration/test_research_searxng_live.py tests/integration/test_research_routing.py \
-    tests/integration/test_research_codebase.py tests/integration/test_research_handoff.py \
-    tests/integration/test_research_benchmark.py "$@"
+  local file files=()
+  while IFS= read -r file; do files+=("$file"); done < <(cd "$ROOT/dridh" && ls tests/unit/test_research_*.py tests/integration/test_research_*.py)
+  cmd_py -q -rs "${files[@]}" tests/unit/test_migration_29.py tests/unit/test_leftovers.py "$@"
 }
 
 cmd_security() { cmd_py tests/security "$@"; }
@@ -173,24 +167,21 @@ cmd_e2e() {
 }
 
 cmd_site_media() {
-  # The website's four animations (docs/site/assets/media/), from recordings made by:
+  # Three of the website's animations (docs/site/assets/media/), from recordings made by:
   #   E2E_TUI_RECORD=1 E2E_EVIDENCE_DIR=$PWD/.local-evidence/e2e-media E2E_RUN_ID=media ./scripts/test-local.sh e2e
   #   ./scripts/test-local.sh desktop --dark --record   (the smoke reads buttons for the light theme: a dark run can stop
   #     after 18c; end the feature segment there, or at the last step it reached)
-  #   ./scripts/test-local.sh desktop-capture /repo/.local-evidence/live/project --dark --record
   compose run --rm --no-deps test bash -lc '
     set -euo pipefail
-    cd /repo; media=docs/site/assets/media; tui=.local-evidence/e2e-media/media/scenario; live=.local-evidence/live/screens-desktop
+    cd /repo; media=docs/site/assets/media; tui=.local-evidence/e2e-media/media/scenario;
     build() { uv run --no-project --quiet --with pillow==13.0.0 python3 scripts/site_media.py "$@"; }
     build tui --recording $tui/tui-recording.jsonl --steps $tui/tui-screens/steps.json \
       --segments 9-feature-overview:15-execution-lot-review,21a-run-running:22-automation-auto-release --out $media/feature-terminal.gif
     build tui --recording $tui/tui-recording.jsonl --steps $tui/tui-screens/steps.json \
-      --segments 23a-research-summary-on-overview:26-research-stopped,34-research-approved-reader:34-research-approved-confirmation \
+      --segments 23a-research-summary-on-overview:30-research-stopped \
       --out $media/research-terminal.gif
     build video --video .local-evidence/desktop/desktop.mp4 --steps .local-evidence/desktop/steps.json \
-      --segments 2-dridh-tab-overview:9-approved,18b-run-running:18d-run-resumed --out $media/feature-desktop.gif
-    build video --video $live/capture.mp4 --steps $live/shots.json --segments research-tab-01:dossier-10 \
-      --out $media/research-desktop.gif'
+      --segments 2-dridh-tab-overview:9-approved,18b-run-running:18d-run-resumed --out $media/feature-desktop.gif'
 }
 
 cmd_searxng_up() {
@@ -226,9 +217,8 @@ part of the mandatory suite (CI runs `-m "not live and not docker"`).
     python3 dridh/tests/e2e/routing_live_eval.py --dridh dridh/.venv/bin/dridh \
       --opencode "$(command -v opencode)" --model <model> --out <dir> --trials 5
 
-  R11 Researcher known-answer cases / R12 Jev review corpus:
-    python3 dridh/tests/e2e/research_live_eval.py --help
-    python3 dridh/tests/e2e/review_live_eval.py --help
+  Whole researches, the known-answer cases, and planted mistakes for the Reviewer and Jev:
+    OPENCODE_API_KEY=... ./scripts/test-local.sh live-research code|web|four|double-refund|review [MINUTES]
 
   Real SearXNG (needs ./scripts/test-local.sh searxng-up first):
     DRIDH_SEARXNG_URL=http://127.0.0.1:8888 pytest tests/integration/test_research_searxng_live.py
@@ -317,36 +307,23 @@ cmd_desktop() {
   # --dark (the app's dark theme), --record (the screen to desktop.mp4, each step's time in steps.json).
   desktop_run '
     out=/repo/.local-evidence/desktop; rm -rf "$out"
-    python3.13 dridh/tests/desktop/desktop_smoke.py --app "$app" --dridh /tmp/venv/bin/dridh --out "$out" '"$*"'
-    python3 .github/scripts/scan_secrets.py --paths "$out"'
-}
-
-cmd_desktop_capture() {
-  # Every research screen of a real research project (default: the live-research run) in the real desktop app.
-  local project="${1:-/repo/.local-evidence/live/project}"  # then --dark, --record (capture.mp4), --feature-only
-  # A project under /tmp is copied there from .local-evidence first (one built in a container, where SQLite works,
-  # keeps that path as its root): e.g. desktop-capture /tmp/auto-release --feature-only --dark
-  desktop_run '
-    out=/repo/.local-evidence/live/screens-desktop; rm -rf "$out"
-    case '"$project"' in /tmp/*) rm -rf '"$project"'; cp -a /repo/.local-evidence/$(basename '"$project"') '"$project"' ;; esac
-    python3.13 dridh/tests/desktop/desktop_capture.py --app "$app" --dridh /tmp/venv/bin/dridh --project '"$project"' --out "$out" '"${*:2}"'
+    python3.13 dridh/tests/desktop/rune_smoke.py --app "$app" --dridh /tmp/venv/bin/dridh --out "$out" '"$*"'
     python3 .github/scripts/scan_secrets.py --paths "$out"'
 }
 
 cmd_live_research() {
-  # A real research session end to end, in containers: real SearXNG, the real Coordinator and Researcher on your
-  # model, Jev on OpenCode Go, and every terminal screen saved for review. Needs your OpenCode auth file (mounted
-  # read-only, never copied into the evidence). Costly and opt-in.
-  local question="${1:-Which browser is best for agentic capabilities?}"
-  local auth="${DRIDH_OPENCODE_AUTH_FILE:-$HOME/.local/share/opencode/auth.json}"
-  test -f "$auth" || { echo "no OpenCode auth file at $auth (opencode auth login, or set DRIDH_OPENCODE_AUTH_FILE)" >&2; return 2; }
-  cmd_searxng_up
+  # Whole researches in the real OpenCode with real models, in a container with a home folder of its own; nothing of this machine's OpenCode or
+  # Dridh is read or written. Only Iceman Contributor Free, Beam Contributor and Jev are used (tests/e2e/research_live.py). Costs quota; opt-in.
+  #   live-research CASE [MINUTES] [--iceman-only]      CASE: code, web, four, or a known-answer case such as double-refund; or "review" (planted mistakes)
+  # The key comes from OPENCODE_API_KEY, passed on by name only: never printed, never written to a file of this repository.
+  local case="${1:-code}" minutes="${2:-60}"; shift || true; shift || true
+  test -n "${OPENCODE_API_KEY:-}" || { echo "set OPENCODE_API_KEY (your OpenCode Go key) in this shell first" >&2; return 2; }
+  local script="tests/e2e/research_live.py --case $case" extra=()
+  if [ "$case" = review ]; then script=tests/e2e/review_live.py; fi
+  if [ "$case" = web ] || [ "$case" = four ]; then cmd_searxng_up; extra=(--searxng http://searxng:8080); fi
   sync_container
-  compose run --rm --no-deps -v "$auth:/run/secrets/opencode-auth.json:ro" -w /repo/dridh test \
-    uv run --no-project --with pillow==13.0.0 --with pyyaml==6.0.2 python tests/e2e/live_research.py \
-      --question "$question" --model "${LIVE_MODEL:-opencode-go/beam-contributor}" \
-      --jev-model "${LIVE_JEV_MODEL:-subq-savant-1.4-free}" --out /repo/.local-evidence/live --decide
-  compose run --rm --no-deps -w /repo test python3 .github/scripts/scan_secrets.py --paths .local-evidence/live
+  compose run --rm --no-deps -e OPENCODE_API_KEY -e XDG_CONFIG_HOME= test bash -lc \
+    "uv run --no-sync python $script --opencode \"\$DRIDH_OPENCODE_BIN\" --dridh /opt/venv/bin/dridh --out /repo/.local-evidence/live-$case --minutes $minutes ${extra[*]:-} $*"
 }
 
 cmd_full() {
@@ -382,7 +359,6 @@ case "$command" in
   wheel) cmd_wheel ;;
   e2e) cmd_e2e ;;
   desktop) cmd_desktop "$@" ;;
-  desktop-capture) cmd_desktop_capture "$@" ;;
   site-media) cmd_site_media ;;
   searxng-up) cmd_searxng_up ;;
   searxng-test) cmd_searxng_test ;;

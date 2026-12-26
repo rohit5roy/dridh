@@ -9,8 +9,7 @@ Runs only in ``workflow.automation.mode: post_approval`` and only with a usable,
 * after the Technical Design approval, start the Planner and generate the plan;
 * evaluate plan readiness (``plan_readiness``: ``PLAN_EXECUTION_READY`` or a hold);
 * on a current ``PLAN_EXECUTION_READY``, start exactly one execution run (``EXECUTION_STARTED`` run event);
-* drive the run within its time budget; evaluate every lot awaiting release (``lot_release``: release or hold);
-* pause a run that exceeds its time budget, and notify.
+* drive the run; evaluate every lot awaiting release (``lot_release``: release or hold);
 
 Jobs are processed at least once: a job whose lease expired (its supervisor died) is claimed again. Model calls are
 not exactly-once; every Dridh-owned side effect is idempotent instead (job keys, system decision keys, the run-start
@@ -24,9 +23,12 @@ import asyncio
 import json
 import os
 import socket
+import sqlite3
+import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -91,7 +93,7 @@ class AutomationSupervisor:
                                    "last_error='recovered after the previous driver stopped', updated_at=? WHERE id=?", (now, job_id))
         return stale
 
-    def run_job(self, kind: str, feature_id: str, key: str, action: Callable[[], Any], *, lease_seconds: int = LEASE_SECONDS,
+    def run_job(self, kind: str, feature_id: str, key: str, action: Callable[[], Any], *,
                 max_attempts: int = 3, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """Create (once) and run one job. A SUCCEEDED job with the same key is not run again."""
         now = utc_now()
@@ -106,9 +108,10 @@ class AutomationSupervisor:
                     job["status"] in ("CLAIMED", "RUNNING") and job["lease_owner"] != self.owner and (job["lease_expires_at"] or "") > now):
                 return {**job, "ran": False}
             connection.execute("UPDATE automation_job SET status='RUNNING', attempt=attempt+1, lease_owner=?, lease_expires_at=?, updated_at=? WHERE id=?",
-                               (self.owner, _iso(_now() + timedelta(seconds=lease_seconds)), now, job["id"]))
+                               (self.owner, _iso(_now() + timedelta(seconds=LEASE_SECONDS)), now, job["id"]))
         try:
-            result = action()
+            with self._keeping(job["id"]):
+                result = action()
         except DridhError as exc:
             final = job["attempt"] + 1 >= job["max_attempts"]
             self._finish(job["id"], "FAILED" if final else "QUEUED", f"{exc.code}: {exc.message}")
@@ -117,6 +120,25 @@ class AutomationSupervisor:
             return {**job, "ran": True, "status": "FAILED" if final else "QUEUED", "error": exc.message}
         self._finish(job["id"], "SUCCEEDED", None)
         return {**job, "ran": True, "status": "SUCCEEDED", "result": result}
+
+    @contextmanager
+    def _keeping(self, job_id: str) -> Iterator[None]:
+        """Keep the claim on a job, if it is one, and the lead for as long as the work takes; there is no limit on how long that is."""
+        over = threading.Event()
+
+        def renew() -> None:
+            while not over.wait(LEASE_SECONDS / 4):
+                with suppress(DridhError, sqlite3.Error), self._store() as store, store.transaction() as connection:
+                    connection.execute("UPDATE automation_job SET lease_expires_at=? WHERE lease_owner=? AND (id=? OR idempotency_key=?)",
+                                       (_iso(_now() + timedelta(seconds=LEASE_SECONDS)), self.owner, job_id, LEADER_KEY))
+
+        thread = threading.Thread(target=renew, name="dridh-lease", daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            over.set()
+            thread.join(5)
 
     def _finish(self, job_id: str, status: str, error: str | None) -> None:
         with self._store() as store, store.transaction() as connection:
@@ -204,8 +226,7 @@ class AutomationSupervisor:
                     lifecycle.bind_session(feature["slug"], "planner_session_id", session, actor="system:DRIDH-AUTO")
                 actions.append({"feature": feature["slug"], "action": "planner_start", "status": job.get("status")})
             if session:
-                job = self.run_job("PLANNER_GENERATE", feature["id"], f"planner-generate:{session}", lambda: planner.generate(session),
-                                   lease_seconds=self._stage_seconds())
+                job = self.run_job("PLANNER_GENERATE", feature["id"], f"planner-generate:{session}", lambda: planner.generate(session))
                 actions.append({"feature": feature["slug"], "action": "planner_generate", "status": job.get("status")})
                 if job.get("status") == "SUCCEEDED" or planner._load(session).get("status") == "GENERATED":  # noqa: SLF001
                     digest = planner.plan_definition_digest(session)
@@ -232,40 +253,11 @@ class AutomationSupervisor:
                                        (self.workspace.workspace_id, feature_id)).fetchone()
         return dict(row) if row else None
 
-    def _stage_seconds(self) -> int:
-        from dridh.automation.settings import automation_config
-
-        return automation_config(self.workspace).budgets.max_stage_duration_minutes * 60
-
     def _drive(self, controller: Any, feature: dict[str, Any], run_id: str, lot_release: Any) -> list[dict[str, Any]]:
-        from dridh.automation.settings import automation_config
-        from dridh.notifications.inbox import notify
-
         actions: list[dict[str, Any]] = []
-        run = controller.status(run_id)["run"]
-        from dridh.automation.budget import exceeded
-
-        budgets = automation_config(self.workspace).budgets
-        budget = budgets.max_run_duration_minutes
-        started = datetime.fromisoformat(run["created_at"])
-        reason = None
-        if run["status"] == "RUNNING":
-            if _now() - started > timedelta(minutes=budget):
-                reason = f"time budget of {budget} minutes exhausted"
-            else:
-                reason = exceeded(self.workspace.project_root, run["created_at"], max_tokens=budgets.max_total_tokens,
-                                  max_cost_usd=budgets.max_model_cost_usd)
-        if reason:
-            controller._set_run(run_id, "PAUSED", f"Run {reason}.", "system:DRIDH-AUTO")  # noqa: SLF001
-            notify(self.workspace, feature_id=feature["id"], severity="ACTION_REQUIRED", kind="BUDGET_EXHAUSTED",
-                   title="A run hit its budget", message=f"Run {run_id[:8]} was paused: {reason}.",
-                   idempotency_key=f"notify:budget:{run_id}")
-            return [{"feature": feature["slug"], "action": "budget_pause", "run": run_id, "reason": reason}]
-        if run["status"] == "RUNNING":
-            try:
-                asyncio.run(asyncio.wait_for(controller.drive(run_id), timeout=self._stage_seconds()))
-            except TimeoutError:
-                actions.append({"feature": feature["slug"], "action": "drive_timeout", "run": run_id})
+        if controller.status(run_id)["run"]["status"] == "RUNNING":
+            with self._keeping(run_id):
+                asyncio.run(controller.drive(run_id))
             actions.append({"feature": feature["slug"], "action": "drive", "run": run_id})
         for lot in controller.status(run_id)["lots"]:
             if lot["status"] == "AWAITING_REVIEW":

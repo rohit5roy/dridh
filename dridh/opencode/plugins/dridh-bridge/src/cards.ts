@@ -46,7 +46,7 @@ export function decisionCard(decision: PendingDecision): Card {
   return { title: fit(decision.title, 120), description: fit(lines.join("\n")) }
 }
 
-/** The decision's own detail lines (the brief, the comparison, the limits), as the card lists them. */
+/** The decision's own detail lines (the plan, the comparison), as the card lists them. */
 function decisionDetails(decision: PendingDecision): string[] {
   const details = String((decision as { detail?: string }).detail ?? "").trim()
   return details ? details.split("\n").map((line) => `- ${line}`) : []

@@ -1,4 +1,4 @@
-"""R2: findings, classifications, independence and contradictions; R1's prune (RESEARCH.md §5.3, §5.4, §6; §14)."""
+"""Findings with their exact words, how sure they are, which sources are independent, contradictions, and what may be removed."""
 from __future__ import annotations
 
 import sqlite3
@@ -7,10 +7,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from research_driver import running
 
 from dridh.common.errors import DridhError
 from dridh.research import evidence, findings
-from dridh.state.store import StateStore, utc_now
+from dridh.state.store import StateStore
 from dridh.workspace.layout import init_workspace
 
 ACTOR = "agent:dridh/researcher"
@@ -33,12 +34,15 @@ def commit(root: Path, files: dict[str, str], message: str) -> None:
 
 
 @pytest.fixture
-def project(tmp_path: Path):
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A research that runs, in a repository with code, its test, its documentation and several copies."""
+    monkeypatch.setenv("DRIDH_SITE_RANKS", "off")
     root = tmp_path / "orders"
     root.mkdir()
     git(root, "init", "-q", "-b", "main")
     commit(root, {"orders/payments.py": IMPL}, "implementation")
     commit(root, {"tests/test_payments.py": TEST}, "test")
+    commit(root, {"docs/rate.md": "We see 40 refunds per hour.\n"}, "rate")
     commit(root, {"docs/payments.md": DOC}, "docs")
     commit(root, {"orders/same_change_a.py": "def alpha():\n    return 1\n", "orders/same_change_b.py": "ALPHA = alpha\n"},
            "one change")
@@ -49,16 +53,12 @@ def project(tmp_path: Path):
            "copied")
     commit(root, {"orders/unmarked_copy.py": IMPL}, "unmarked copy")
     info, _ = init_workspace(root, mode="existing")
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        now = utc_now()
-        connection.execute("INSERT INTO research_session (id, workspace_id, number, question, mode, folder, created_by, "
-                           "created_at, updated_at) VALUES ('RS-001', ?, 1, 'Refunds', 'codebase', '001-refunds', 'cli:t', ?, ?)",
-                           (info.workspace_id, now, now))
+    running(info)
     return info
 
 
 def index(info) -> None:
-    """Code Reacher's index of the project: whether a test exercises code is the call graph's to say (§5.4)."""
+    """Code Reacher's index of the project: whether a test exercises code is the call graph's to say."""
     import sys
 
     done = subprocess.run([str(Path(sys.executable).with_name("dridh")), "index", "--project", str(info.project_root)],
@@ -66,16 +66,26 @@ def index(info) -> None:
     assert done.returncode == 0, done.stderr[-500:]
 
 
-def cap(info, path: str, lines: tuple[int, int] | None = None, excerpts=None) -> str:
+def cap(info, path: str, lines: tuple[int, int] | None = None, excerpts=None) -> dict[str, str]:
+    """Saved lines of a file, as the quote a finding gives."""
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
         record = evidence.capture_code(connection, info, session_id="RS-001", repository="orders", root=info.project_root,
                                        path=path, lines=lines, excerpts=excerpts, actor=ACTOR)
-    return f"{record['evidence_id']}.1"
+    return quoted(info.project_root / path, record, (excerpts or [lines or (1, 10_000)])[0])
 
 
-def find(info, **kwargs):
+def quoted(file: Path, record: dict, lines: tuple[int, int]) -> dict[str, str]:
+    return {"source": record["evidence_id"], "words": "\n".join(file.read_text().splitlines()[lines[0] - 1:lines[1]])}
+
+
+def ref_of(info, quote: dict[str, str]) -> str:
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        return findings.record_finding(connection, info, session_id="RS-001", actor=ACTOR, **kwargs)
+        return evidence.quote(connection, info, quote["source"], quote["words"])["ref"]
+
+
+def find(info, *, evidence: list[dict[str, str]], **kwargs):
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        return findings.record_finding(connection, info, session_id="RS-001", question="Q1", proves="It settles the question", about="code", quotes=evidence, actor=ACTOR, **kwargs)
 
 
 # ------------------------------------------------------------------------------------------- classifications
@@ -85,42 +95,39 @@ def test_verified_needs_an_excerpt_found_in_its_capture(project) -> None:
     ref = cap(project, "orders/payments.py")
     finding = find(project, claim="refund() rejects amounts of zero or less.", classification="VERIFIED", evidence=[ref],
                    claim_kind="BEHAVIOUR")
-    assert finding["finding_id"] == "F-001" and finding["evidence"][0]["ref"] == "EV-001.1@1"
-    with pytest.raises(DridhError, match="VERIFIED"):
+    assert finding["finding_id"] == "Q1-F1" and finding["evidence"][0]["ref"].startswith("EV-001.")
+    with pytest.raises(DridhError, match="No claim without a quote"):
         find(project, claim="x", classification="VERIFIED", evidence=[])
 
 
 def test_the_same_claim_is_refused_and_a_wrong_finding_is_withdrawn_not_edited(project) -> None:
     """Seen with a real model: duplicates piled up, and one finding failing validation blocked the dossier for good."""
     ref = cap(project, "orders/payments.py")
-    find(project, claim="refund() runs 2 times per event.", classification="VERIFIED", evidence=[ref])
-    with pytest.raises(DridhError, match="already recorded as F-001"):
-        find(project, claim="  refund() RUNS 2 times   per event. ", classification="VERIFIED", evidence=[ref])
+    find(project, claim="refund() runs once per event.", classification="VERIFIED", evidence=[ref])
+    with pytest.raises(DridhError, match="recorded already as Q1-F1"):
+        find(project, claim="  refund() RUNS once   per event. ", classification="VERIFIED", evidence=[ref])
     with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
-        assert findings.validate(connection, project, "RS-001")["problems"][0]["code"] == "NUMBER_WITHOUT_SOURCE"
         with pytest.raises(DridhError, match="says why"):
-            findings.withdraw_finding(connection, session_id="RS-001", finding_id="F-001", reason=" ", actor=ACTOR)
-        withdrawn = findings.withdraw_finding(connection, session_id="RS-001", finding_id="F-001",
-                                              reason="The number cites no observation.", actor=ACTOR)
-        assert withdrawn["withdrawn"]["reason"] == "The number cites no observation."
+            findings.withdraw_finding(connection, session_id="RS-001", finding_id="Q1-F1", reason=" ", actor=ACTOR)
+        withdrawn = findings.withdraw_finding(connection, session_id="RS-001", finding_id="Q1-F1",
+                                              reason="The words say something else.", actor=ACTOR)
+        assert withdrawn["withdrawn"]["reason"] == "The words say something else."
         with pytest.raises(DridhError, match="already withdrawn"):
-            findings.withdraw_finding(connection, session_id="RS-001", finding_id="F-001", reason="again", actor=ACTOR)
+            findings.withdraw_finding(connection, session_id="RS-001", finding_id="Q1-F1", reason="again", actor=ACTOR)
         assert findings.list_findings(connection, "RS-001") == []
-        assert [f["finding_id"] for f in findings.list_findings(connection, "RS-001", withdrawn=True)] == ["F-001"]
+        assert [f["finding_id"] for f in findings.list_findings(connection, "RS-001", withdrawn=True)] == ["Q1-F1"]
         with pytest.raises(sqlite3.DatabaseError, match="immutable"):
             connection.execute("DELETE FROM research_finding_withdrawal")
-    corrected = find(project, claim="refund() runs 2 times per event.", classification="VERIFIED", evidence=[ref],
-                     numbers=[{"value": "2", "unit": "times", "observation": ref}])
-    assert corrected["finding_id"] == "F-002"
-    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
-        assert findings.validate(connection, project, "RS-001")["ok"]
+    corrected = find(project, claim="refund() runs again per event.", classification="VERIFIED", evidence=[ref])
+    assert corrected["finding_id"] == "Q1-F2"
 
 
-@pytest.mark.parametrize("ref", ["EV-999.1", "EV-001.7", "EV-001", "payments.py:2", "EV-001.1@5"])
-def test_unknown_or_unresolvable_references_are_rejected(project, ref: str) -> None:
+@pytest.mark.parametrize("quote", [{"source": "EV-999", "words": "return amount"}, {"source": "EV-001", "words": "return nothing"}, {"source": "payments.py:2", "words": "return amount"},
+                                   {"source": "EV-001", "words": ""}])
+def test_words_that_are_not_on_a_saved_source_prove_nothing(project, quote) -> None:
     cap(project, "orders/payments.py")
     with pytest.raises(DridhError):
-        find(project, claim="x", classification="VERIFIED", evidence=[ref])
+        find(project, claim="x", classification="VERIFIED", evidence=[quote])
 
 
 def test_inferred_needs_evidence_and_reasoning(project) -> None:
@@ -137,12 +144,13 @@ def test_contested_needs_a_contradiction_naming_the_opposing_evidence(project) -
     impl, doc = cap(project, "orders/payments.py"), cap(project, "docs/payments.md", excerpts=[(3, 3)])
     with pytest.raises(DridhError):
         find(project, claim="Zero amounts are accepted.", classification="CONTESTED", evidence=[impl])
+    code, docs = ref_of(project, impl), ref_of(project, doc)
     with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
         with pytest.raises(DridhError):
             findings.record_contradiction(connection, project, session_id="RS-001", description="one side only",
-                                          sides=[[impl]], actor=ACTOR)
+                                          sides=[[code]], actor=ACTOR)
         contradiction = findings.record_contradiction(connection, project, session_id="RS-001",
-                                                      description="The code and the docs disagree.", sides=[[impl], [doc]],
+                                                      description="The code and the docs disagree.", sides=[[code], [docs]],
                                                       actor=ACTOR)
     finding = find(project, claim="Zero amounts are accepted.", classification="CONTESTED", evidence=[impl, doc],
                    contradiction_id=contradiction["contradiction_id"])
@@ -239,7 +247,7 @@ def test_two_repositories_are_independent_unless_one_vendors_or_copies_the_other
         with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
             record = evidence.capture_code(connection, project, session_id="RS-001", repository="billing", root=other,
                                            path=path, actor=ACTOR)
-        return f"{record['evidence_id']}.1"
+        return quoted(other / path, record, (1, 10_000))
 
     impl = cap(project, "orders/payments.py")
     vendored = capture_other("vendor/orders/payments.py")
@@ -268,41 +276,33 @@ def test_every_corroborated_finding_stores_the_analysis_that_qualified_it(projec
 # ------------------------------------------------------------------------------------------------ validation
 
 
-def test_validation_passes_a_sound_session_and_reports_what_blocks(project) -> None:
-    with StateStore(project.state_db, project.workspace_id) as store:
-        empty = findings.validate(store.read(), project, "RS-001")
-    assert not empty["ok"] and empty["problems"][0]["code"] == "NO_FINDINGS"
+@pytest.mark.parametrize(("claim", "fine"), [("Refunds take 300 ms.", False), ("It costs 1,200 USD.", False), ("A refund of 0 USD is refused.", True), ("refund() rejects amounts of zero or less.", True)])
+def test_an_amount_in_a_claim_is_in_its_quotes_or_calculated(project, claim: str, fine: bool) -> None:
     ref = cap(project, "orders/payments.py")
-    find(project, claim="refund() rejects amounts of zero or less.", classification="VERIFIED", evidence=[ref])
-    with StateStore(project.state_db, project.workspace_id) as store:
-        report = findings.validate(store.read(), project, "RS-001")
-    assert report["ok"] and report["kind"] == "mechanical"
-    blob = next(evidence.blobs_dir(project).iterdir())
-    blob.write_bytes(b"corrupted")
-    with StateStore(project.state_db, project.workspace_id) as store:
-        broken = findings.validate(store.read(), project, "RS-001")
-    assert not broken["ok"] and broken["problems"][0]["code"] == "REFERENCE"
+    if fine:
+        assert find(project, claim=claim, classification="VERIFIED", evidence=[ref])["claim"] == claim
+    else:
+        with pytest.raises(DridhError, match="not in its quotes"):
+            find(project, claim=claim, classification="VERIFIED", evidence=[ref])
 
 
-def test_validation_flags_a_number_without_a_source(project) -> None:
-    ref = cap(project, "orders/payments.py")
-    find(project, claim="Refunds take 300 ms.", classification="VERIFIED", evidence=[ref])
-    with StateStore(project.state_db, project.workspace_id) as store:
-        report = findings.validate(store.read(), project, "RS-001")
-    assert [p["code"] for p in report["problems"]] == ["NUMBER_WITHOUT_SOURCE"]
+def test_a_file_that_changed_since_it_was_quoted_is_named_and_an_unquoted_one_is_not(project) -> None:
+    find(project, claim="refund() rejects amounts of zero or less.", classification="VERIFIED", evidence=[cap(project, "orders/payments.py")])
+    cap(project, "docs/payments.md")
 
+    def changed() -> list[str]:
+        with StateStore(project.state_db, project.workspace_id) as store:
+            return evidence.changed_since(store.read(), project, "RS-001")
 
-def test_superseded_and_stale_evidence_lists_the_findings_that_cite_it(project) -> None:
-    ref = cap(project, "orders/payments.py")
-    find(project, claim="refund() rejects amounts of zero or less.", classification="VERIFIED", evidence=[ref])
+    assert changed() == []
     path = project.project_root / "orders" / "payments.py"
     path.write_text(IMPL.replace("<= 0", "< 0"))
-    cap(project, "orders/payments.py")
-    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
-        evidence.check_freshness(connection, project, {"orders": project.project_root})
-        assert findings.citing_findings(connection, "EV-001", 1) == [{"session_id": "RS-001", "finding_id": "F-001"}]
-        report = findings.validate(connection, project, "RS-001")
-    assert {w["code"] for w in report["warnings"]} >= {"SUPERSEDED", "STALE"}
+    (project.project_root / "docs" / "payments.md").write_text("other")
+    assert changed() == ["orders/payments.py"]
+    path.write_text(IMPL)  # back as it was read
+    assert changed() == []
+    path.unlink()
+    assert changed() == ["orders/payments.py"]
 
 
 # ----------------------------------------------------------------------------------------------------- prune
@@ -342,17 +342,19 @@ def test_prune_removes_only_uncited_captures_of_sessions_closed_over_30_days(pro
 def test_a_finding_number_must_match_a_stored_calculation(project) -> None:
     from dridh.research import calculator
 
-    ref = cap(project, "orders/payments.py")
+    ref = cap(project, "docs/rate.md")
+    find(project, claim="There are 40 refunds an hour.", classification="VERIFIED", evidence=[ref],
+         numbers=[{"value": "40", "unit": "refund/h", "observation": 1}])
     with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
         with pytest.raises(DridhError, match="Do not supply the result"):
             calculator.record_calculation(connection, project, session_id="RS-001", actor=ACTOR, record={
-                "formula": "a", "unit": "1", "output": "5", "inputs": [{"name": "a", "value": "5", "unit": "1", "evidence_ref": ref}]})
+                "formula": "a", "unit": "1", "output": "5", "inputs": [{"name": "a", "value": "5", "unit": "1", "finding": "Q1-F1"}]})
         calc = calculator.record_calculation(connection, project, session_id="RS-001", actor=ACTOR, record={
             "metric": "refunds per day", "formula": "per_hour * hours", "unit": "refund/day", "inputs": [
-                {"name": "per_hour", "value": "40", "unit": "refund/h", "evidence_ref": ref},
+                {"name": "per_hour", "value": "40", "unit": "refund/h", "finding": "Q1-F1"},
                 {"name": "hours", "value": "24", "unit": "h/day", "assumption": True, "rationale": "the service runs all day"}]})
         assert calc["calculation_id"] == "CAL-001" and calc["output"] == {"value": "960", "unit": "refund/day"}
-        assert calc["uses_assumption"] and calculator.reproduce(connection, "RS-001", "CAL-001")
+        assert calc["uses_assumption"]
     good = find(project, claim="About 960 refunds a day.", classification="INFERRED", evidence=[ref],
                 reasoning="the hourly rate over a full day", numbers=[{"value": "960", "unit": "refund/day", "calculation": "CAL-001"}])
     assert good["numbers"][0]["calculation"] == "CAL-001"
@@ -362,8 +364,6 @@ def test_a_finding_number_must_match_a_stored_calculation(project) -> None:
     with pytest.raises(DridhError, match="exactly one source"):
         find(project, claim="Refunds take 300 ms.", classification="VERIFIED", evidence=[ref],
              numbers=[{"value": "300", "unit": "ms"}])
-    with StateStore(project.state_db, project.workspace_id) as store:
-        assert findings.validate(store.read(), project, "RS-001")["ok"]
 
 
 def test_support_is_stated_apart_from_classification_and_must_agree_with_it(project) -> None:
@@ -389,9 +389,12 @@ def test_an_absence_claim_states_where_was_searched(project) -> None:
     assert absent["scope"].startswith("every file under orders/")
 
 
-def test_a_word_after_a_number_is_not_a_currency_but_a_currency_code_is() -> None:
-    from dridh.research.findings import _has_quantity
-
-    assert not _has_quantity("Version 2 was released in 2023 with exactly-once delivery.")
-    assert not _has_quantity("In 2024 the order service moved to events.")
-    assert _has_quantity("It costs 120 USD per month.") and _has_quantity("It takes 60 days.")
+@pytest.mark.parametrize(("claim", "missing"), [("Version 2 was released in 2023 with exactly-once delivery.", False), ("In 2024 the order service moved to events.", False),
+                                                ("It costs 120 USD per month.", True), ("It takes 60 days.", True), ("The fee is 2.9 percent.", False)])
+def test_a_word_after_a_number_is_not_a_currency_but_a_currency_code_is(claim: str, missing: bool) -> None:
+    quotes = [{"text": "RATE = 0.029"}]
+    if missing:
+        with pytest.raises(DridhError):
+            findings._stated(claim, quotes, [])
+    else:
+        findings._stated(claim, quotes, [])

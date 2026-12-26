@@ -23,9 +23,8 @@ from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
 
-HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event", "hook.research_event",
-                             "hook.research_reconcile", "hook.research_model",
-                             "hook.mcp_check", "hook.mcp_capture", "hook.brief_answer"})
+HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event", "hook.model", "hook.research_next", "hook.research_began",
+                             "hook.research_ended", "hook.mcp_check", "hook.mcp_capture", "hook.mcp_failed"})
 MAX_CONTEXT_CHARS = 1400
 SETUP_QUESTION = "Set up Dridh here: is this a new codebase or an existing repository?"
 SETUP_CONTEXT = (
@@ -63,7 +62,7 @@ def research_line(capabilities: dict[str, Any] | None) -> str:
     if not capabilities:
         return ""
     if not capabilities.get("available"):
-        return ("Research: not available here (" + (capabilities.get("reason") or "the installed Dridh has no Researcher agent")
+        return ("Research: not available here (" + (capabilities.get("reason") or "the installed Dridh has no agents for research")
                 + "). Do not offer it; say this reason.")
     web = capabilities.get("web") or {}
     if web.get("available"):
@@ -72,7 +71,7 @@ def research_line(capabilities: dict[str, Any] | None) -> str:
     else:
         search = "no web search: " + (web.get("reason") or "none is configured")
     return ("Research: available (" + search + "). Pages and the person's browser (OpenCode Browse) are read by the "
-            "Researcher inside a research session, after the brief is agreed; the Coordinator never browses.")
+            "agents of a research, which Dridh starts itself; the Coordinator never browses.")
 
 
 def context_text(state: dict[str, Any], capabilities: dict[str, Any] | None = None) -> str:
@@ -103,9 +102,8 @@ def context_text(state: dict[str, Any], capabilities: dict[str, Any] | None = No
     if line:
         lines.append(line)
     for session in (state.get("research") or {}).get("sessions") or []:
-        if session.get("continue_requested"):
-            lines.append(f"{session['session_id']}: the person asked to continue; hand it to the Researcher now "
-                         "(the same session, never a new one).")
+        if session["state"] not in ("APPROVED", "CLOSED"):
+            lines.append(f"{session['session_id']} ({session['title'][:60]}): {session['says']}.")
     lines.append("Dridh's state is authoritative: read it with coordinator.get_context before acting. Approvals, checklist "
                  "ticks, starting execution and completing a feature are human-only; never claim them.")
     return "\n".join(lines)[:MAX_CONTEXT_CHARS]
@@ -181,14 +179,12 @@ def dispatch_hook(request: Any) -> dict[str, Any]:
             recorded = _record(request, operation=f"opencode.event:{event}", agent=agent, session_id=session_id,
                                ok=not failed, error_code="SESSION_FAILED" if failed else None, payload={}, duration_ms=0)
             return {"recorded": recorded}
-        if request.operation in ("hook.research_event", "hook.research_reconcile"):
-            return _research_hook(request, payload, session_id)
-        if request.operation == "hook.research_model":
-            return _research_model(request, payload, session_id)
-        if request.operation in ("hook.mcp_check", "hook.mcp_capture"):
+        if request.operation in ("hook.research_next", "hook.research_began", "hook.research_ended"):
+            return _research(request, payload, session_id)
+        if request.operation == "hook.model":
+            return _model(request, payload, agent, session_id)
+        if request.operation in ("hook.mcp_check", "hook.mcp_capture", "hook.mcp_failed"):
             return _mcp(request, payload, agent, session_id)
-        if request.operation == "hook.brief_answer":
-            return _brief_answer(request, payload, agent)
     except DridhError as exc:
         if exc.code is ErrorCode.VALIDATION_FAILED:
             raise
@@ -198,144 +194,118 @@ def dispatch_hook(request: Any) -> dict[str, Any]:
     raise DridhError(ErrorCode.VALIDATION_FAILED, "Unknown hook operation.")
 
 
-def _brief_answer(request: Any, payload: dict[str, Any], agent: str) -> dict[str, Any]:
-    """The person answered a research brief question in the conversation (OpenCode's `question` tool, which only the
-    person can answer): record it as their decision, source CHAT. Only Dridh's own question for a waiting revision counts."""
-    from dridh.research import brief
-    from dridh.state.store import StateStore
-
-    if agent not in ("dridh/coordinator", "dridh/researcher"):
-        return {"recorded": []}
-    info = _workspace(request)
-    if info is None:
-        return {"recorded": []}
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        return {"recorded": brief.answer(connection, payload.get("questions"), payload.get("answers"))}
-
-
 def _mcp(request: Any, payload: dict[str, Any], agent: str, session_id: str | None) -> dict[str, Any]:
-    """MCP tools for the Researcher (research/mcp.py): the check before a call answers allowed or not with the reason
-    (a refusal here must reach the plugin, which then refuses the call); the capture after it records the result."""
-    from dridh.research import mcp
+    """MCP tools for the agents of research (research/mcp.py): the check before a call answers allowed or not with the reason (a refusal here
+    must reach the plugin, which then refuses the call); the capture after it saves the result; a browser call that failed is repaired."""
+    from dridh.research import board, dossier, flow, mcp, ready
+    from dridh.research.operations import WORKERS
     from dridh.state.store import StateStore
 
-    if agent != "dridh/researcher" or not session_id:
-        return {"allowed": True, "reason": "not the Researcher"} if request.operation == "hook.mcp_check" else {"captured": False}
+    checking = request.operation == "hook.mcp_check"
+    if agent not in WORKERS or not session_id:
+        return {"allowed": True, "reason": "not an agent of research"} if checking else {"captured": False}
     info = _workspace(request)
     if info is None:
-        return {"allowed": False, "reason": "No Dridh workspace here."} if request.operation == "hook.mcp_check" else {"captured": False}
+        return {"allowed": False, "reason": "No Dridh workspace here."} if checking else {"captured": False}
     tool = _name(payload.get("tool"), "tool")
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        if request.operation == "hook.mcp_check":
+        if checking:
             try:
                 return mcp.check(connection, info, opencode_session=session_id, tool=tool, arguments=payload.get("arguments"), about_to_run=True)
             except DridhError as refused:
                 return {"allowed": False, "reason": refused.message, "details": list(refused.details), "recovery": refused.recovery}
+        task = flow.of_conversation(connection, session_id)
+        if request.operation == "hook.mcp_failed":
+            if task is None or not mcp.of_browser(info, tool):
+                return {"reconnect": False}
+            return ready.browser_failed(connection, task["session_id"], str(payload.get("error") or "it did not answer"))
         record = mcp.capture(connection, info, opencode_session=session_id, tool=tool, arguments=payload.get("arguments"),
                              output=str(payload.get("output") or ""), actor=f"agent:{agent}")
+        if record is not None and task is not None and task["role"] in flow.LOOKING and not record.get("unchanged"):
+            board.page_read(connection, info, task["session_id"], record["evidence_id"], str(payload.get("output") or ""), task["question"])
     if record is None:
         return {"captured": False}
+    dossier.write(info, str(record["session_id"]))
     return {"captured": True, "evidence_id": record["evidence_id"], "revision": record["revision"], "type": record["type"]}
 
 
-def _idle(value: object) -> dict[str, Any] | None:
-    """A ``time.idle`` observation as the plugin reports it: value, unset or unavailable (RESEARCH.md §3.2)."""
-    if not isinstance(value, dict) or value.get("state") not in ("value", "unset", "unavailable"):
-        return {"state": "unavailable"}
-    if value["state"] == "value":
-        number = value.get("value")
-        return {"state": "value", "value": number} if isinstance(number, int) and not isinstance(number, bool) else {"state": "unavailable"}
-    return {"state": value["state"]}
-
-
-def _turn(value: object) -> dict[str, Any]:
-    """OpenCode's record of the conversation's latest execution: when it began and ended, and how. Times and one word only."""
-    given = value if isinstance(value, dict) else {}
-    out: dict[str, Any] = {key: given[key] for key in ("busy", "idle") if isinstance(given.get(key), int) and not isinstance(given.get(key), bool)}
-    if given.get("outcome") in ("succeeded", "failed", "interrupted"):
-        out["outcome"] = given["outcome"]
-    return out
-
-
-def _research_model(request: Any, payload: dict[str, Any], session_id: str | None) -> dict[str, Any]:
-    """The Researcher's model is checked before each model call; the plugin blocks the call unless ``allowed``."""
-    from dridh.research import disclosure
+def _model(request: Any, payload: dict[str, Any], agent: str, session_id: str | None) -> dict[str, Any]:
+    """Before every single model request of an agent with a model of its own: is it the one the person chose? The plugin blocks the request
+    unless ``allowed``, before anything is sent."""
+    from dridh.observability import model_choice
+    from dridh.research import flow
+    from dridh.research.operations import WORKERS
     from dridh.state.store import StateStore
 
-    if session_id is None:
-        raise DridhError(ErrorCode.VALIDATION_FAILED, "session_id is required.")
     model = payload.get("model")
     if not isinstance(model, str) or "/" not in model:
         raise DridhError(ErrorCode.VALIDATION_FAILED, "model must be provider/model.")
     info = _workspace(request)
     if info is None:
-        return {"allowed": True, "reason": "no workspace"}
-    from dridh.research import executions, sessions
-
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        seen = disclosure.observe_model(connection, info, session_id, model)
-        if not seen["allowed"]:
-            return seen
-        # the budget is checked before each model call too, not only before the next research operation: a session
-        # past a limit (or with a tokens or cost limit it cannot check) pauses, and its model calls are stopped
-        bound = executions.bound_session(connection, session_id)
-        refused = bound and sessions.check_before_model_call(connection, bound, "opencode:model.request")
-        return {**seen, "allowed": False, "message": refused} if refused else seen
-
-
-def _step_figures(data: dict[str, Any]) -> dict[str, Any]:
-    """Only the numbers of a model step (its tokens and cost), never anything else it carries: what the budget needs."""
-    def number(value: Any) -> int | float | None:
-        return value if isinstance(value, int | float) and not isinstance(value, bool) else None
-
-    tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
-    cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
-    figures = {key: number(tokens.get(key)) for key in ("input", "output", "reasoning")}
-    figures["cache"] = {key: number(cache.get(key)) for key in ("read", "write")}
-    return {"tokens": figures, "cost": number(data.get("cost"))}
+        return {"allowed": True}
+    expected: str | None
+    with StateStore(info.state_db, info.workspace_id) as store:
+        task = flow.of_conversation(store.read(), session_id)
+    if task is not None:
+        expected = task["model"] or None
+        if task["state"] == "CANCELLED":  # a finished one may still say that it is done; every operation is refused to it
+            return {"allowed": False, "message": "This task of the research has ended."}
+    elif agent in WORKERS and not (agent == "dridh/reviewer" and payload.get("feature") is True):
+        return {"allowed": False, "message": "Dridh starts the agents of a research itself. Ask for research in the chat."}
+    else:
+        expected = model_choice.expected(info, agent)
+    if task is not None and expected is None:  # the plan runs on the chat's own model: say which one it was
+        with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+            connection.execute("UPDATE research_task SET model=? WHERE id=? AND model=''", (model, task["id"]))
+    if expected is None or expected == model:
+        return {"allowed": True}
+    return {"allowed": False, "expected": expected,
+            "message": f"{agent.removeprefix('dridh/')} was about to use {model}, but you chose {expected}. Dridh stopped the request; nothing was sent."}
 
 
-def _research_hook(request: Any, payload: dict[str, Any], session_id: str | None) -> dict[str, Any]:
-    """Execution events and reconciliation reads of OpenCode sessions bound to research sessions (§3.2)."""
-    from dridh.research import executions
+def _figures(value: Any) -> dict[str, float]:
+    """Only numbers of a conversation (its tokens and cost), never anything else it carries."""
+    given = value if isinstance(value, dict) else {}
+    return {key: float(given[key]) for key in ("tokens", "cost_usd", "cache_read_tokens")
+            if isinstance(given.get(key), int | float) and not isinstance(given.get(key), bool) and given[key] >= 0}
+
+
+def _research(request: Any, payload: dict[str, Any], session_id: str | None) -> dict[str, Any]:
+    """The plugin's side of a research: which agents to start now, the conversation it opened for each, and when a turn ended."""
+    from dridh.research import dossier, flow, view
+    from dridh.state import stamp
     from dridh.state.store import StateStore
 
-    if session_id is None:
-        raise DridhError(ErrorCode.VALIDATION_FAILED, "session_id is required.")
     info = _workspace(request)
     if info is None:
-        return {"recorded": False, "reason": "no workspace"}
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        # Turn events go to executions.on_event even before the conversation is bound: a turn starts before its first
-        # research call binds it, and that start is held until then. Everything else needs the binding.
-        unbound = executions.bound_session(connection, session_id) is None
-        if unbound and (request.operation == "hook.research_reconcile" or payload.get("type") == "tool.abort"):
-            return {"recorded": False, "reason": "not bound to a research session"}
-        if request.operation == "hook.research_reconcile":
-            busy = payload.get("busy")
-            return {"recorded": True, **executions.reconcile(
-                connection, opencode_session_id=session_id, idle=_idle(payload.get("idle")),
-                busy=busy if isinstance(busy, int) and not isinstance(busy, bool) else None, turn=_turn(payload.get("turn")))}
-        event = _name(payload.get("type"), "type")
-        if event == "tool.abort":  # the abort signal of a dridh_research call: its operation was rolled back
-            research_session = _name(payload.get("research_session"), "research_session")
-            executions.on_tool_abort(connection, research_session, session_id)
-            return {"recorded": True, "conclusion": "paused: interrupted"}
-        seq, continuous = payload.get("seq"), payload.get("continuous_from")
-        if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
-            raise DridhError(ErrorCode.VALIDATION_FAILED, "seq must be the event's durable sequence number.")
-        if continuous is not None and (not isinstance(continuous, int) or isinstance(continuous, bool)):
-            raise DridhError(ErrorCode.VALIDATION_FAILED, "continuous_from must be a sequence number.")
-        source = payload.get("source", "live")
-        if source not in ("live", "replay"):
-            raise DridhError(ErrorCode.VALIDATION_FAILED, "source must be live or replay.")
-        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-        safe = {"reason": data.get("reason")} if event.endswith("interrupted") else (
-            {"error": {"type": str((data.get("error") or {}).get("type", ""))[:80],
-                       "message": str((data.get("error") or {}).get("message", ""))[:500]}} if event.endswith("failed") else
-            _step_figures(data) if event == executions.STEP_ENDED else {})
-        return {"recorded": True, **executions.on_event(
-            connection, opencode_session_id=session_id, type_=event, seq=seq, event_id=_name(payload.get("event_id"), "event_id"),
-            continuous_from=continuous, source=source, data=safe,
-            totals=_step_figures(payload["totals"]) if isinstance(payload.get("totals"), dict) else None,
-            turn=_turn(payload.get("turn")))}
+        return {"start": [], "interrupt": [], "working": 0, "waiting": 0}
+    with StateStore(info.state_db, info.workspace_id) as store:
+        if request.operation == "hook.research_next":
+            # Asked every few seconds while agents work: it counts as a change only when it was one, or asking would lead to asking again.
+            with store.transaction(audit=True) as connection:
+                before = view.stamp(connection)
+                busy = [{"chat": str(b.get("chat")), "why": str(b.get("why"))} for b in payload.get("busy") or [] if isinstance(b, dict)]
+                found = flow.next_tasks(connection, info, _name(payload.get("owner"), "owner"), busy)
+                changed = view.stamp(connection) != before
+            if changed:
+                stamp.write(info.root, store.read())
+            return found
+        if session_id is None:
+            raise DridhError(ErrorCode.VALIDATION_FAILED, "session_id is required.")
+        with store.transaction() as connection:
+            if request.operation == "hook.research_began":
+                task = payload.get("task")
+                if not isinstance(task, int) or isinstance(task, bool):
+                    raise DridhError(ErrorCode.VALIDATION_FAILED, "task must be a number.")
+                flow.began(connection, task, session_id)
+                return {"recorded": True}
+            outcome = payload.get("outcome")
+            if outcome not in ("succeeded", "failed", "interrupted"):
+                raise DridhError(ErrorCode.VALIDATION_FAILED, "outcome must be succeeded, failed or interrupted.")
+            item = flow.of_conversation(connection, session_id)
+            if item is None:
+                return {"recorded": False}
+            flow.count(connection, item, _figures(payload.get("totals")))
+            reply = flow.ended(connection, session_id, outcome, str(payload.get("detail") or "")[:1000])
+    dossier.write(info, item["session_id"])
+    return {"recorded": True, "ended": True, **reply}

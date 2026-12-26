@@ -1,104 +1,139 @@
-"""How well each agreed research question is answered, from the records alone.
+"""When a question has enough evidence: the checks a script can do. Whether the quotes really prove the claims, and whether everything in
+"done when" is covered, is for the Reviewer and Jev (review.py).
 
-One finding attached to a question is not an answer. Dridh works out each question's state from what was recorded:
-
-* ``CONTRADICTED``: a contested finding, a ``contradicts`` link between its findings, or a recorded contradiction whose
-  evidence its findings cite.
-* ``UNANSWERED``: no verified, corroborated or inferred finding.
-* ``PARTIAL``: it rests only on inferred findings, or some of its findings are not confirmed.
-* ``ANSWERED``: verified or corroborated findings, and nothing above.
-
-The report writer may say a question is answered *less* well than the records show (partial, unanswered, or blocked
-when it could not be investigated), with what is missing or why; it can never say it is answered better. ``BLOCKED``
-comes only from the writer, because only the research knows a source was out of reach.
+1. every finding quotes words that are on the saved page (findings.py refuses anything else)
+2. the source is good enough for this kind of claim (trust.py)
+3. one first-hand source, or two independent ones; where the owners are not known, three separate sites
+4. no open disagreement
+5. recent enough: what a product costs or does, and market figures, within a year
 """
 
 from __future__ import annotations
 
+import itertools
+import sqlite3
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-STATES = ("ANSWERED", "PARTIAL", "CONTRADICTED", "UNANSWERED", "BLOCKED")
-WORDS = {"ANSWERED": "Answered", "PARTIAL": "Partly answered", "CONTRADICTED": "Contradicted", "UNANSWERED": "Not answered",
-         "BLOCKED": "Blocked"}
-STRONG = ("VERIFIED", "CORROBORATED")
-RESOLVING = ("VERIFIED", "CORROBORATED", "INFERRED")
-# What a writer may declare, by the state the records give: only ever lower, never higher.
-LOWER = {"ANSWERED": {"PARTIAL", "UNANSWERED"}, "PARTIAL": {"PARTIAL", "UNANSWERED", "BLOCKED"},
-         "UNANSWERED": {"UNANSWERED", "BLOCKED"}, "CONTRADICTED": set()}
+from dridh.research import comparison, findings, plan, trust
+from dridh.research import evidence as store
+
+RECENT_DAYS = 365
+DATED = ("product", "market")  # claims that grow old
+WORDS = {"proven": "✅ Enough evidence", "partly": "🟡 Partly answered", "unable": "⛔ Unable to find an answer", "open": "🔍 Not enough yet",
+         "disputed": "⚖️ Sources disagree"}
+SURE = {"VERIFIED": "The source says it", "CORROBORATED": "Several sources say it", "INFERRED": "Our conclusion", "CONTESTED": "Sources disagree",
+        "UNVERIFIED": "Not confirmed"}
 
 
-def questions(dossier: dict[str, Any]) -> list[tuple[str, str]]:
-    """(id, text) of each agreed question, Q1, Q2, ... unless the brief numbered them."""
-    plan = dossier.get("plan") or {}
-    texts = list(plan.get("questions") or [])
-    ids = list(plan.get("question_ids") or [])
-    return [(ids[i] if i < len(ids) else f"Q{i + 1}", str(text)) for i, text in enumerate(texts)]
+def verdicts(connection: sqlite3.Connection, session_id: str, finding_id: str) -> dict[str, Any]:
+    """What the Reviewer and Jev said last about the finding: ``proven``, ``rejected``, ``doubted`` (they differ) or ``""``."""
+    said: dict[str, sqlite3.Row] = {}
+    for row in connection.execute("SELECT * FROM research_verdict WHERE session_id=? AND finding_id=? ORDER BY id", (session_id, finding_id)):
+        said[row["judge"]] = row
+    reviewer, jev = said.get("reviewer"), said.get("jev")
+    if reviewer is None:
+        return {"state": "", "why": ""}
+    if jev is None or bool(jev["proven"]) == bool(reviewer["proven"]):
+        return {"state": "proven" if reviewer["proven"] else "rejected", "why": reviewer["why"]}
+    return {"state": "doubted", "why": reviewer["why"]}
 
 
-def _about(finding: dict[str, Any], qid: str, text: str, index: int) -> bool:
-    return finding.get("question") in (qid, text, f"Q{index}")
-
-
-def of_records(dossier: dict[str, Any], structure: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """Each question's state from the records: id, text, state, findings that bear on it, and why it is not answered."""
-    structure = structure if structure is not None else (dossier.get("structure") or {})
-    findings = dossier.get("findings") or []
-    links = structure.get("links") or []
-    contradictions = dossier.get("contradictions") or []
-    out = []
-    for index, (qid, text) in enumerate(questions(dossier), start=1):
-        mine = [f for f in findings if _about(f, qid, text, index)]
-        ids = {f["finding_id"] for f in mine}
-        cited = {str(e.get("ref", "")).split("@")[0] for f in mine for e in f.get("evidence") or []}
-        contested = sorted(f["finding_id"] for f in mine if f["classification"] == "CONTESTED")
-        linked = sorted({f"{link['from']} and {link['to']}" for link in links
-                         if link.get("relation") == "contradicts" and (link["from"] in ids or link["to"] in ids)})
-        disputes = sorted(c["contradiction_id"] for c in contradictions
-                          if any(str(ref).split("@")[0] in cited for side in c.get("sides") or [] for ref in side))
-        resolving = sorted(f["finding_id"] for f in mine if f["classification"] in RESOLVING)
-        strong = [f for f in mine if f["classification"] in STRONG]
-        unconfirmed = sorted(f["finding_id"] for f in mine if f["classification"] == "UNVERIFIED")
-        if contested or linked or disputes:
-            state = "CONTRADICTED"
-            why = "; ".join(x for x in (f"contested: {', '.join(contested)}" if contested else "",
-                                        f"contradict each other: {', '.join(linked)}" if linked else "",
-                                        f"recorded contradiction {', '.join(disputes)}" if disputes else "") if x)
-        elif not resolving:
-            state, why = "UNANSWERED", ("only unconfirmed findings: " + ", ".join(unconfirmed)) if unconfirmed else "no finding answers it"
-        elif not strong:
-            state, why = "PARTIAL", "it rests only on inferred findings"
-        elif unconfirmed:
-            state, why = "PARTIAL", "part of it is not confirmed: " + ", ".join(unconfirmed)
+def weigh(connection: sqlite3.Connection, workspace: Any, finding: dict[str, Any]) -> dict[str, Any]:
+    """How well one finding is proven: by ``first-hand`` or ``independent`` sources, or ``weak`` with what is missing."""
+    sources = []
+    for item in finding["evidence"]:
+        saved = store.get(connection, workspace, item["evidence_id"], item["revision"], verify=False)
+        sources.append({**trust.judge(connection, saved, finding["about"]), "key": (item["evidence_id"], item["revision"]),
+                        "published": str(saved["source"].get("published") or "")[:10]})
+    result: dict[str, Any] = {"sources": sources, "proof": "weak", "missing": "", "old": ""}
+    judged = verdicts(connection, finding["session_id"], finding["finding_id"])
+    result["judged"] = judged["state"]
+    if finding["classification"] in ("UNVERIFIED", "CONTESTED"):
+        result["missing"] = "proof" if finding["classification"] == "UNVERIFIED" else "a reason to believe one side"
+        return result
+    if judged["state"] == "rejected":
+        result["missing"] = f"a quote that really proves it ({judged['why']})"
+        return result
+    good = [s for s in sources if s["level"] != trust.LOW]
+    if any(s["first_hand"] and s["level"] == trust.HIGH for s in good):
+        result["proof"] = "first-hand"
+    else:
+        known, unknown = _apart(connection, good)
+        if known >= 2 or unknown >= 3:
+            result["proof"] = "independent"
+        elif not good:
+            result["missing"] = "a source that can be trusted for " + trust.ABOUT_WORDS[finding["about"]] + (f" ({sources[0]['why']})" if sources else "")
         else:
-            state, why = "ANSWERED", ""
-        out.append({"id": qid, "text": text, "state": state, "findings": resolving, "why": why})
-    return out
+            result["missing"] = "a second, independent source, or the owner's own" if finding["about"] != "quality" else "a second, independent test"
+    dates = [s["published"] for s in good if s["published"][:4].isdigit()]
+    if finding["about"] in DATED and dates and max(dates) < (datetime.now(UTC) - timedelta(days=RECENT_DAYS)).date().isoformat():
+        result["old"] = max(dates)
+    return result
 
 
-def declared(records: list[dict[str, Any]], said: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-    """The records' coverage with the writer's own (lower) statements applied, and every problem with them."""
-    problems: list[str] = []
-    by_id = {row["id"]: dict(row, missing="", said_why="") for row in records}
-    for index, item in enumerate(said):
-        where = f"coverage[{index}]"
-        qid, state = str(item.get("question", "")), str(item.get("state", "")).upper()
-        row = by_id.get(qid)
-        if row is None:
-            problems.append(f"{where}.question: {qid or 'missing'} is not an agreed question ({', '.join(by_id) or 'none'})")
-            continue
-        if state not in ("PARTIAL", "UNANSWERED", "BLOCKED"):
-            problems.append(f"{where}.state: partial, unanswered or blocked")
-            continue
-        if state not in LOWER.get(row["state"], set()):
-            problems.append(f"{where}: the records show {qid} as {WORDS[row['state']].lower()}"
-                            + (f" ({row['why']})" if row["why"] else "") + f"; it cannot be reported as {WORDS[state].lower()}")
-            continue
-        missing, why = str(item.get("missing", "")).strip(), str(item.get("why", "")).strip()
-        if state == "PARTIAL" and not missing:
-            problems.append(f"{where}.missing: say what part of {qid} is not answered")
-            continue
-        if state in ("BLOCKED", "UNANSWERED") and not why:
-            problems.append(f"{where}.why: say why {qid} could not be answered")
-            continue
-        row.update(state=state, missing=missing, said_why=why)
-    return list(by_id.values()), problems
+def _apart(connection: sqlite3.Connection, sources: list[dict[str, Any]]) -> tuple[int, int]:
+    """(sources with different, established owners; separate sites with no text in common)."""
+    unlike = {(a, b): trust.same_origin(connection, sources[a]["key"], sources[b]["key"])[0] for a, b in itertools.combinations(range(len(sources)), 2)}
+    known = separate = 1 if sources else 0
+    for size in range(len(sources), 1, -1):
+        for group in itertools.combinations(range(len(sources)), size):
+            pairs = [unlike[p] for p in itertools.combinations(group, 2)]
+            if all(p is False for p in pairs):
+                known = max(known, size)
+            if all(p is not True for p in pairs):
+                separate = max(separate, size)
+    return known, separate
+
+
+def checks(connection: sqlite3.Connection, workspace: Any, session_id: str, question_id: str) -> dict[str, Any]:
+    """``ok``: the scripts have nothing to add. ``solid``: at least something is proven. ``missing``: what the next try has to find."""
+    question = plan.find(connection, session_id, question_id)
+    rows = [f for f in findings.list_findings(connection, session_id) if f["question"] == question_id]
+    weighed = [(row, weigh(connection, workspace, row)) for row in rows]
+    proven = [row for row, w in weighed if w["proof"] != "weak"]
+    missing: list[str] = []
+    disputes = [row["finding_id"] for row in rows if row["classification"] == "CONTESTED"]
+    if disputes:
+        missing.append(f"What is right where sources disagree ({', '.join(disputes)})")
+    of_options = _options(connection, session_id, question)
+    if of_options is not None:
+        missing += of_options
+        if question["aspect"] == "deep":
+            missing += [f"Something newer than {w['old']} for {row['finding_id']}" for row, w in weighed if w["old"]]
+        solid = bool(proven) or bool(comparison.candidates(connection, session_id))
+    else:
+        solid = bool(proven)
+        if not rows:
+            missing.append(f"Everything: nothing is recorded yet. Done when: {question['done_when']}")
+        elif not proven:
+            missing += [f"{row['finding_id']}: {w['missing']}" for row, w in weighed if w["missing"]] or ["Proof that can be trusted"]
+        elif all(w["old"] for row, w in weighed if w["proof"] != "weak"):
+            missing.append(f"Something newer: the sources are from {max(w['old'] for _, w in weighed if w['old'])}")
+    return {"ok": not missing, "solid": solid, "missing": missing, "findings": len(rows)}
+
+
+def _options(connection: sqlite3.Connection, session_id: str, question: dict[str, Any]) -> list[str] | None:
+    """The finish line of the steps of a comparison (and of finding every competitor); None for any other question."""
+    listed, aspect = comparison.candidates(connection, session_id), question["aspect"]
+    from dridh.research.question import COMPARES, WIDE
+
+    if aspect == "wide" and question["kind"] in WIDE:
+        if len(listed) < 2:
+            return [f"Candidates: {len(listed)} found so far (research.candidate for each)"]
+        quiet = comparison.quiet_searches(connection, session_id)
+        return [] if quiet >= comparison.QUIET_SEARCHES else [
+            f"Is the list complete? {comparison.QUIET_SEARCHES} different searches in a row have to bring no new name; now it is {quiet}. Search again in other words "
+            "(another kind of source, another language, \"alternatives to …\"), and add every new name (research.candidate)"]
+    if question["kind"] not in COMPARES or aspect not in ("must", "deep"):
+        return None
+    if aspect == "must":
+        undecided = [c["name"] for c in listed if c["stage"] == "new"]
+        left = [f"In or out, with the reason (research.decide): {', '.join(undecided)}"] if undecided else []
+        if not undecided and not comparison.short_list(connection, session_id) and any(c["stage"] == "in" for c in listed):
+            left.append("The short list: the few that fit the person's case best (research.decide with stage short)")
+        return left
+    if not comparison.short_list(connection, session_id):
+        return ["An option on the short list to look at closely: none met every must-have"]
+    empty = comparison.missing_cells(connection, session_id)
+    return [f"A value, or why there is none (research.cell): {'; '.join(empty[:12])}" + (f" and {len(empty) - 12} more" if len(empty) > 12 else "")] if empty else []

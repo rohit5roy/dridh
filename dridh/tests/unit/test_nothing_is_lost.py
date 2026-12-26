@@ -17,7 +17,7 @@ from dridh.orchestration.steps import StepStore
 from dridh.state.usecases import validated_model
 from tests.unit.test_designer_service import FIXTURES, StubWorkers, approved_ideator, complete_designer, workspace
 
-GENERATOR, HANDOFF = "dridh/workers/designer-doc-generator", "dridh/workers/designer-handoff"
+GENERATOR, REVIEWER = "dridh/workers/designer-doc-generator", "dridh/reviewer"
 
 
 class Recording(StubWorkers):
@@ -170,15 +170,15 @@ def test_every_approved_rule_says_how_it_is_met_and_cannot_be_left_open() -> Non
     assert check(None, _Model2) == []  # a feature without rules needs none
 
 
-def test_contradictions_found_by_the_second_check_are_shown_first_on_the_card(tmp_path: Path) -> None:
+def test_what_the_reviewer_still_finds_wrong_is_shown_first_on_the_card(tmp_path: Path) -> None:
     from dridh.approvals.documents import card
 
     _, info = workspace(tmp_path)
     _, session_id = complete_designer(info)
     said = "The rule allows 50 items; section API Design says 100."
-    service = DesignerService(info, runner=Recording(HANDOFF, lambda reply: {**reply, "conflicts": [said]}))
+    service = DesignerService(info, runner=Recording(REVIEWER, lambda reply: {**reply, "must_fix": [{"where": "API Design", "what": said, "why": "The rule was approved"}]}))
     service.generate(session_id)
-    assert service._load(session_id)["handoff"]["conflicts"] == [said]
+    assert service._load(session_id)["handoff"]["conflicts"] == [f"API Design: {said} (because: The rule was approved)"]
     text = card("design", {"label": "Technical design", "review": {"ticked": 0, "total": 3}, "conflicts": [said], "concerns": ["Later."]})
     assert text.index(said) < text.index("Later.")
     many = card("design", {"label": "Technical design", "review": {"ticked": 0, "total": 3}, "conflicts": [said, "A second one."]})

@@ -1,4 +1,4 @@
-"""Web search through the configured provider, recorded as a discovery record (RESEARCH.md §16.3).
+"""Web search through the configured provider, recorded as a discovery record.
 
 * One interface, interchangeable providers: SearXNG (self-hosted, JSON API enabled), Brave Search API, Tavily, Exa.
 * **No silent fallback.** A query can reveal commercially sensitive plans, so only the first provider ever receives it,
@@ -182,51 +182,43 @@ def _results(provider: ResearchSearchProviderConfig, data: Any) -> list[dict[str
             for n, (u, t, s) in enumerate(rows[:MAX_RESULTS], start=1) if isinstance(u, str) and u.startswith(("http://", "https://"))]
 
 
-def search(connection: sqlite3.Connection, *, session_id: str, query: str, providers: list[ResearchSearchProviderConfig],
-           fallback: bool, actor: str, limit: int = 10, filters: dict[str, Any] | None = None,
-           transport: Transport = _transport) -> dict[str, Any]:
-    """Run one query and record the discovery record. Only the first provider is asked unless fallback is on."""
+def run(providers: list[ResearchSearchProviderConfig], *, fallback: bool, query: str, limit: int = 10, filters: dict[str, Any] | None = None,
+        transport: Transport = _transport) -> dict[str, Any]:
+    """Ask the search service. No database: Investigators search at the same time. Only the first provider is asked unless fallback is on."""
     if not providers:
-        raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "No web search provider is configured.",
-                         recovery="Add one under research.search.providers in dridh.yaml.")
+        raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "No web search provider is configured.", recovery="Add one under research.search.providers in dridh.yaml.")
     if not query.strip():
         raise DridhError(ErrorCode.VALIDATION_FAILED, "A search needs a query.")
-    tried: list[str] = []
     for index, provider in enumerate(providers if fallback else providers[:1]):
-        tried.append(provider.name)
         try:
-            raw = transport(_request(provider, query, max(1, min(limit, MAX_RESULTS)), filters), TIMEOUT_SECONDS)
-            data = json.loads(raw)
+            data = json.loads(transport(_request(provider, query, max(1, min(limit, MAX_RESULTS)), filters), TIMEOUT_SECONDS))
             results = _results(provider, data)
         except (OSError, ValueError) as exc:
             if fallback and index + 1 < len(providers):
                 continue
             what, todo = _failure(provider, exc)
             raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, what, details=(type(exc).__name__,),
-                             recovery=todo + ("" if fallback else " Dridh never asks another provider unless "
-                                                                  "research.search.fallback is true.")) from None
+                             recovery=todo + ("" if fallback else " Dridh never asks another provider unless research.search.fallback is true.")) from None
         engines = _unresponsive(data) if provider.kind == "searxng" else []
         warning = ("Some search engines did not answer: " + "; ".join(engines)) if engines else ""
         if not results:
             warning = "No results came back for this query." + (" " + warning if warning else "")
-        diagnostics = {"filters_applied": applied_filters(provider, filters), "engines_unresponsive": engines,
-                       "warning": warning}
-        rows = connection.execute("SELECT id FROM research_discovery WHERE session_id=?", (session_id,)).fetchall()
-        discovery_id = f"D-{max((int(r[0].split('-')[1]) for r in rows), default=0) + 1:03d}"
-        record = {"discovery_id": discovery_id, "query": query, "provider": provider.name, "kind": provider.kind,
-                  "filters": filters or {}, "results": results, "fallback_used": index > 0, "tried": tried,
-                  "searched_at": utc_now(), "diagnostics": diagnostics,
-                  "note": "Discovery data, not evidence: capture a result with research.capture to rely on it."}
-        connection.execute("INSERT INTO research_discovery (session_id, id, query, provider, filters_json, results_json, "
-                           "fallback_used, searched_by, searched_at, diagnostics_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                           (session_id, discovery_id, query, provider.name, canonical_json(filters or {}),
-                            canonical_json(results), int(index > 0), actor, record["searched_at"],
-                            canonical_json(diagnostics)))
-        append_ledger(connection, "RESEARCH_SEARCHED", actor, {"session_id": session_id, "discovery_id": discovery_id,
-                                                                "provider": provider.name, "results": len(results),
-                                                                "engines_unresponsive": len(engines)})
-        return record
-    raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "No search provider answered.", details=tuple(tried))
+        return {"query": query, "provider": provider.name, "filters": filters or {}, "results": results, "fallback_used": index > 0,
+                "diagnostics": {"filters_applied": applied_filters(provider, filters), "engines_unresponsive": engines, "warning": warning}}
+    raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "No search provider answered.")
+
+
+def save(connection: sqlite3.Connection, session_id: str, found: dict[str, Any], actor: str) -> dict[str, Any]:
+    """Keep a search with its results. They are places to look, not evidence."""
+    rows = connection.execute("SELECT id FROM research_discovery WHERE session_id=?", (session_id,)).fetchall()
+    discovery_id = f"D-{max((int(r[0].split('-')[1]) for r in rows), default=0) + 1:03d}"
+    connection.execute("INSERT INTO research_discovery (session_id, id, query, provider, filters_json, results_json, fallback_used, searched_by, searched_at, "
+                       "diagnostics_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (session_id, discovery_id, found["query"], found["provider"], canonical_json(found["filters"]), canonical_json(found["results"]),
+                        int(found["fallback_used"]), actor, utc_now(), canonical_json(found["diagnostics"])))
+    append_ledger(connection, "RESEARCH_SEARCHED", actor, {"session_id": session_id, "discovery_id": discovery_id, "provider": found["provider"],
+                                                            "results": len(found["results"])})
+    return {"discovery_id": discovery_id, **found}
 
 
 def discoveries(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:

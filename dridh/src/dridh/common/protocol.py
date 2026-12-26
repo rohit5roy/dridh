@@ -36,11 +36,10 @@ CODE_REACHER_OPERATIONS = frozenset({
 WORKSPACE_OPERATIONS = frozenset({"workspace.init", "workspace.status"})
 ORCHESTRATION_OPERATIONS = WORKSPACE_OPERATIONS | IDEATOR_OPERATIONS | DESIGNER_OPERATIONS | PLANNER_OPERATIONS | COORDINATOR_OPERATIONS
 # Called by the plugin's OpenCode hooks only (not in the agent tool's allow-list); see dridh.hooks.
-HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event", "hook.research_event",
-                             "hook.research_reconcile", "hook.research_model",
-                             "hook.mcp_check", "hook.mcp_capture", "hook.brief_answer"})
+HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event", "hook.model", "hook.research_next", "hook.research_began",
+                             "hook.research_ended", "hook.mcp_check", "hook.mcp_capture", "hook.mcp_failed"})
 from dridh.approvals.pending import APPROVAL_OPERATIONS  # noqa: E402
-from dridh.research.bridge_ops import RESEARCH_OPERATIONS  # noqa: E402
+from dridh.research.operations import RESEARCH_OPERATIONS  # noqa: E402
 
 ALLOWED_OPERATIONS = (RUNTIME_OPERATIONS | JEV_OPERATIONS | ORCHESTRATION_OPERATIONS | CODE_REACHER_OPERATIONS | HOOK_OPERATIONS
                       | RESEARCH_OPERATIONS | APPROVAL_OPERATIONS)
@@ -272,9 +271,9 @@ def dispatch(request: BridgeRequest) -> BridgeSuccess:
 
 def _dispatch(request: BridgeRequest) -> BridgeSuccess:
     workspace_root = validate_workspace_root(request.workspace_root)
-    from dridh.research.bridge_ops import refuse_researcher_elsewhere
+    from dridh.research.operations import refuse_elsewhere
 
-    refuse_researcher_elsewhere(request.operation, request.caller.agent if request.caller else None)
+    refuse_elsewhere(request.operation, request.caller.agent if request.caller else None)
     if request.operation == "runtime.ping":
         data: dict[str, Any] = {
             "status": "healthy",

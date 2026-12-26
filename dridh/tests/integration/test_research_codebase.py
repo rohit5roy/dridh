@@ -1,16 +1,16 @@
-"""R7: codebase and problem-investigation research with Code Reacher call paths and Git history, all producing R1
-evidence (RESEARCH.md §4, §12)."""
+"""Looking into a repository: call paths and Git history, each step saved as evidence."""
 from __future__ import annotations
 
 import subprocess
 from pathlib import Path
 
 import pytest
+from research_driver import running
 
 from dridh.code_reacher.embeddings import HashingEmbedder
 from dridh.code_reacher.indexer import CodeIndexer
 from dridh.common.errors import DridhError
-from dridh.research import codebase, dossier, evidence, findings, sessions
+from dridh.research import codebase, evidence, findings
 from dridh.state.store import StateStore
 from dridh.workspace.layout import init_workspace
 
@@ -51,8 +51,8 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     info, _ = init_workspace(root, mode="existing")
     monkeypatch.setattr("dridh.code_reacher.search.default_provider", lambda: HashingEmbedder())
     CodeIndexer(info, provider=HashingEmbedder()).index()
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        sessions.start(connection, info, question="Why do refunds post twice?", mode="problem", actor=ACTOR)
+    monkeypatch.setenv("DRIDH_SITE_RANKS", "off")
+    running(info)
     return info
 
 
@@ -88,34 +88,16 @@ def test_git_history_is_searched_and_each_commit_captured(project) -> None:
     with pytest.raises(DridhError):
         run(project, codebase.history, project, session_id="RS-001", repository="orders", root=project.project_root,
             path="../elsewhere", actor=ACTOR)
-    fresh = run(project, evidence.check_freshness, project, {"orders": project.project_root})
-    assert {r["freshness"] for r in fresh if r["evidence_id"] == by_text["captured"][0]["evidence_id"]} == {"FRESH"}
 
 
 def test_a_commit_and_the_lines_it_introduced_are_one_change(project) -> None:
     commit = run(project, codebase.history, project, session_id="RS-001", repository="orders", root=project.project_root,
                  text="retries", actor=ACTOR)["captured"][0]["ref"]
     handler = run(project, evidence.capture_code, project, session_id="RS-001", repository="orders",
-                  root=project.project_root, path="orders/webhooks.py", lines=(4, 5), excerpts=[(5, 5)], actor=ACTOR)
+                  root=project.project_root, path="orders/webhooks.py", lines=(4, 5), actor=ACTOR)
+    message = run(project, evidence.get, project, commit)["excerpts"][0]["text"]
     with pytest.raises(DridhError) as refused:
-        run(project, findings.record_finding, project, session_id="RS-001", claim="The webhook refunds on every delivery.",
-            classification="CORROBORATED", evidence=[commit, f"{handler['evidence_id']}.1"], claim_kind="BEHAVIOUR", actor=ACTOR)
+        run(project, findings.record_finding, project, session_id="RS-001", question="Q1", claim="The webhook refunds on every delivery.", proves="Where it comes from",
+            about="code", classification="CORROBORATED", claim_kind="BEHAVIOUR", actor=ACTOR,
+            quotes=[{"source": commit, "words": message}, {"source": handler["evidence_id"], "words": '    return refund(event["order"], event["amount"])'}])
     assert "same_change" in " ".join(refused.value.details)
-
-
-def test_a_problem_investigation_dossier_needs_its_mode_sections(project) -> None:
-    path = run(project, codebase.call_paths, project, session_id="RS-001", symbol="refund", direction="callers", depth=1,
-               repository="orders", root=project.project_root, actor=ACTOR)
-    caller = next(c for c in path["captured"] if c["side"] == "callers")
-    run(project, sessions.record_plan, "RS-001", {"questions": ["What calls refund()?"], "method": "call graph"}, ACTOR)
-    run(project, findings.record_finding, project, session_id="RS-001", claim="The payment webhook calls refund().",
-        classification="VERIFIED", evidence=[caller["ref"]], question="What calls refund()?", actor=ACTOR)
-    common = {"brief": "b", "method": "m", "analysis": "a", "conclusions": ["c"]}
-    with pytest.raises(DridhError) as missing:
-        run(project, dossier.generate, project, session_id="RS-001", sections=common, actor=ACTOR)
-    assert "the verified cause section is missing" in missing.value.details
-    result = run(project, dossier.generate, project, session_id="RS-001", actor=ACTOR, sections={
-        **common, "symptoms": ["Refunds post twice"], "hypotheses": ["The webhook is retried"],
-        "observations": ["on_webhook calls refund() directly"], "verified_cause": "Unconfirmed: retries not observed"})
-    text = (project.project_root / result["path"]).read_text()
-    assert "## Verified cause" in text and "orders/webhooks.py" in text and "at commit " in text  # location and revision shown

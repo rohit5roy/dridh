@@ -1,4 +1,4 @@
-"""R1: code evidence capture, Git provenance and the evidence store (RESEARCH.md §5.1, §5.2, §6; tests in §14)."""
+"""Code as evidence: what is read, the Git version it is from, and the store that keeps it unchanged."""
 from __future__ import annotations
 
 import hashlib
@@ -8,10 +8,11 @@ import zlib
 from pathlib import Path
 
 import pytest
+from research_driver import running
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.research import evidence
-from dridh.state.store import StateStore, utc_now
+from dridh.state.store import StateStore
 from dridh.workspace.layout import init_workspace
 
 ACTOR = "agent:dridh/researcher"
@@ -22,7 +23,8 @@ def git(root: Path, *args: str) -> str:
 
 
 @pytest.fixture
-def project(tmp_path: Path):
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DRIDH_SITE_RANKS", "off")
     root = tmp_path / "orders"
     (root / "src").mkdir(parents=True)
     (root / "src" / "payments.py").write_text("import os\n\n\ndef refund(order_id, amount):\n    return amount\n")
@@ -30,11 +32,7 @@ def project(tmp_path: Path):
     git(root, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "add", ".")
     git(root, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "first")
     info, _ = init_workspace(root, mode="existing")
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        now = utc_now()
-        connection.execute("INSERT INTO research_session (id, workspace_id, number, question, mode, folder, created_by, "
-                           "created_at, updated_at) VALUES ('RS-001', ?, 1, 'Why do refunds post twice?', 'codebase', "
-                           "'001-refunds', 'cli:test', ?, ?)", (info.workspace_id, now, now))
+    running(info)
     return info
 
 
@@ -169,35 +167,12 @@ def test_an_interrupted_capture_leaves_no_record_and_no_temporary_file(project, 
     assert not [p for p in evidence.blobs_dir(project).iterdir() if p.name.startswith(".")]
 
 
-def test_a_capture_needs_an_open_session(project) -> None:
+def test_a_capture_needs_a_running_research(project) -> None:
     with sqlite3.connect(project.state_db) as connection:
-        connection.execute("UPDATE research_session SET state='PAUSED', pause_reason='stopped'")
+        connection.execute("UPDATE research_session SET state='PAUSED'")
     with pytest.raises(DridhError) as refused:
         capture(project)
-    assert "open research session" in refused.value.message
-
-
-def test_freshness_is_recomputed_per_revision_and_independent_of_succession(project) -> None:
-    path = project.project_root / "src" / "payments.py"
-    capture(project)
-    original = path.read_text()
-    path.write_text(original.replace("return amount", "return -amount"))
-    capture(project)
-    roots = {"orders": project.project_root}
-    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
-        results = {(r["evidence_id"], r["revision"]): r for r in evidence.check_freshness(connection, project, roots)}
-    assert results[("EV-001", 1)]["freshness"] == "STALE" and results[("EV-001", 1)]["succession"] == "SUPERSEDED"
-    assert results[("EV-001", 2)]["freshness"] == "FRESH"
-    path.write_text(original)  # the source returns to revision 1's content
-    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
-        evidence.check_freshness(connection, project, roots)
-    assert read(project, "EV-001", 1)["freshness"]["state"] == "FRESH"  # freshness reverts ...
-    assert read(project, "EV-001", 1)["succession"] == "SUPERSEDED"  # ... succession never does
-    assert read(project, "EV-001", 2)["freshness"]["state"] == "STALE"
-    path.unlink()
-    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
-        evidence.check_freshness(connection, project, roots)
-    assert read(project, "EV-001")["freshness"]["state"] == "STALE"
+    assert "only while the research runs" in refused.value.message
 
 
 def test_backup_and_restore_keep_evidence_and_provenance(project, tmp_path: Path) -> None:

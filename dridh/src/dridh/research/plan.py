@@ -1,0 +1,209 @@
+"""The plan of a research: its questions, each with the line that says when it is answered, and how options will be compared.
+
+The Researcher writes it; the person sees it once, on the form "Start this research", and can have it changed there. After that nothing waits
+for them until the report. An Investigator may add a question it came across; that never asks the person again.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from dridh.common.errors import DridhError, ErrorCode
+from dridh.research import question as questions
+from dridh.research import sessions
+from dridh.state.store import append_ledger, canonical_json, utc_now
+
+BASES = ("words", "judgement")  # where a weight comes from; a finding (Q1-F2) is the third way
+
+
+def _error(message: str, *details: str, recovery: str | None = None) -> DridhError:
+    return DridhError(ErrorCode.VALIDATION_FAILED, message, details=details, recovery=recovery)
+
+
+def current(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    row = connection.execute("SELECT * FROM research_plan WHERE session_id=? ORDER BY revision DESC LIMIT 1", (session_id,)).fetchone()
+    return None if row is None else {**json.loads(row["plan_json"]), "revision": row["revision"], "sha256": row["plan_sha256"]}
+
+
+def questions_of(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    return list((current(connection, session_id) or {}).get("questions") or [])
+
+
+def find(connection: sqlite3.Connection, session_id: str, question_id: str) -> dict[str, Any]:
+    for item in questions_of(connection, session_id):
+        if item["id"] == question_id:
+            return item
+    raise _error("No such question.", question_id, "questions: " + ", ".join(q["id"] for q in questions_of(connection, session_id)))
+
+
+def _save(connection: sqlite3.Connection, session_id: str, body: dict[str, Any], actor: str) -> dict[str, Any]:
+    body = {k: v for k, v in body.items() if k not in ("revision", "sha256")}
+    text = canonical_json(body)
+    revision = connection.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM research_plan WHERE session_id=?", (session_id,)).fetchone()[0]
+    connection.execute("INSERT INTO research_plan (session_id, revision, plan_json, plan_sha256, recorded_by, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
+                       (session_id, revision, text, hashlib.sha256(text.encode()).hexdigest(), actor, utc_now()))
+    append_ledger(connection, "RESEARCH_PLAN_RECORDED", actor, {"session_id": session_id, "revision": revision})
+    return current(connection, session_id) or {}
+
+
+def record(connection: sqlite3.Connection, session_id: str, given: dict[str, Any], actor: str) -> dict[str, Any]:
+    """`research.plan`: every problem is named at once, so one correction is enough."""
+    problems: list[str] = []
+    kinds = sessions.kinds(connection, session_id)
+    theirs = sessions.everything_said(connection, session_id)
+    title = questions.flat(given.get("title") or "")
+    if not title or len(title) > 80:
+        problems.append("title: a short title of at most 80 characters")
+    planned = []
+    for index, item in enumerate(given.get("questions") or [], start=1):
+        planned.append(_question(item, f"Q{index}", len(given["questions"]), kinds, theirs, problems))
+    if not planned:
+        problems.append("questions: at least one")
+    problems += [f"questions: none finds out {what}" for what in questions.aspects_missing(kinds, planned)]
+    sources = [dict(s) for s in given.get("sources") or [] if isinstance(s, dict)]
+    if not sources:
+        problems.append("sources: where to look (web, code, browser, mcp)")
+    for source in sources:
+        if source.get("kind") not in questions.SOURCES:
+            problems.append(f"sources: {source.get('kind')!r} is not one of {', '.join(questions.SOURCES)}")
+        if source.get("kind") == "mcp" and not source.get("name"):
+            problems.append("sources: an mcp source has the server's name")
+    compares = any(kind in questions.COMPARES for kind in kinds)
+    must = [{"id": f"M{i}", "text": questions.flat(m.get("text") if isinstance(m, dict) else m)} for i, m in enumerate(given.get("must_haves") or [], start=1)]
+    criteria = _criteria(given.get("criteria") or [], theirs, problems) if compares else []
+    if compares and not criteria:
+        problems.append("criteria: what the options are compared by, each with its weight and why it has that weight")
+    assumed = [questions.flat(a) for a in given.get("assumptions") or [] if questions.flat(a)]
+    unknown = [part.asks for part in questions.parts_of(kinds) if not sessions.words(connection, session_id).get(part.key, {"known": True})["known"]]
+    if len(assumed) < len(unknown):
+        problems.append(f"assumptions: the person did not know this, so state what you assume for each: {' '.join(unknown)}")
+    if problems:
+        raise _error("The plan is not complete yet.", *problems[:20], recovery="Correct every point and send the whole plan again.")
+    return _save(connection, session_id, {"title": title, "questions": planned, "sources": sources, "must_haves": must, "criteria": criteria,
+                                          "assumptions": assumed}, actor)
+
+
+def _question(item: Any, qid: str, count: int, kinds: list[str], theirs: list[str], problems: list[str]) -> dict[str, Any]:
+    item = item if isinstance(item, dict) else {}
+    text, done, serves = (questions.flat(item.get(key) or "") for key in ("text", "done_when", "serves"))
+    kind, aspect = str(item.get("kind") or (kinds[0] if len(kinds) == 1 else "")), str(item.get("aspect") or "")
+    if aspect == "wide" and kind in questions.WIDE:  # Dridh's own finish line: what an option can do is asked in the next question, not of every name
+        done = questions.WIDE_DONE
+    if not text:
+        problems.append(f"{qid}.text: the question")
+    if not done:
+        problems.append(f"{qid}.done_when: what is known when it is answered, for example \"the yearly price of each option for 50 users\"")
+    if kind not in kinds:
+        problems.append(f"{qid}.kind: one of {', '.join(kinds)}")
+    elif aspect not in questions.ASPECTS[kind]:
+        problems.append(f"{qid}.aspect: one of {', '.join(questions.ASPECTS[kind])}")
+    if questions.said(serves, theirs) is None:
+        problems.append(f"{qid}.serves: the person's own words this question answers to, copied exactly")
+    after = [str(q) for q in item.get("after") or []]
+    allowed = {f"Q{n}" for n in range(1, count + 1)} - {qid}
+    if any(q not in allowed for q in after):
+        problems.append(f"{qid}.after: other questions of this plan (Q1, Q2, ...)")
+    also = []
+    for named in item.get("also") or []:
+        other = str(named) if ":" in str(named) else f"{kind}:{named}"
+        of, what = other.split(":", 1)
+        if of not in kinds or what not in questions.ASPECTS[of]:
+            problems.append(f"{qid}.also: {named} is no aspect of {', '.join(kinds)}")
+        elif (of in questions.WIDE or kind in questions.WIDE) and {what, aspect} & {"wide", "must", "deep"}:
+            problems.append(f"{qid}.also: finding the options, the must-haves and the details are questions of their own")
+        else:
+            also.append(other)
+    return {"id": qid, "text": text, "kind": kind, "aspect": aspect, "done_when": done, "serves": serves, "after": after, **({"also": also} if also else {})}
+
+
+def _criteria(given: list[Any], theirs: list[str], problems: list[str]) -> list[dict[str, Any]]:
+    from dridh.research import comparison
+
+    out, total = [], Decimal(0)
+    for index, item in enumerate(given, start=1):
+        where = f"criteria[{index}]"
+        criterion = comparison.with_template(dict(item) if isinstance(item, dict) else {})
+        criterion["id"] = str(criterion.get("id") or f"K{index}")
+        criterion["name"] = questions.flat(criterion.get("name") or criterion["id"])
+        criterion["definition"] = questions.flat(criterion.get("definition") or criterion["name"])
+        if criterion.get("kind") == "categorical":
+            criterion.setdefault("direction", "higher")  # its answers have their own scores
+        try:
+            comparison.check_criterion(criterion)
+        except DridhError as wrong:
+            problems.append(f"{where}: {wrong.message} {'; '.join(wrong.details)}")
+        try:
+            weight = Decimal(str(criterion.get("weight")))
+        except InvalidOperation:
+            weight = Decimal(-1)
+        if weight < 0:
+            problems.append(f"{where}.weight: a number, and all weights together make 100")
+        total += max(weight, Decimal(0))
+        if not questions.flat(criterion.get("why") or ""):
+            problems.append(f"{where}.why: why it has this weight")
+        basis = str(criterion.get("based_on") or "judgement")
+        if basis != "judgement" and questions.said(basis, theirs) is None:
+            problems.append(f"{where}.based_on: the person's own words for it, copied exactly, or \"judgement\"")
+        out.append({**criterion, "weight": str(weight), "based_on": basis})
+    if out and total != 100:
+        problems.append(f"criteria: the weights make {total}, not 100")
+    if len({c["id"] for c in out}) != len(out):
+        problems.append("criteria: each has an id of its own")
+    return out
+
+
+def add_question(connection: sqlite3.Connection, session_id: str, item: dict[str, Any], *, found_by: str, actor: str) -> dict[str, Any]:
+    """A question an Investigator or the Reviewer came across. It must serve the person's own words. A question that was itself added
+    cannot add another, so a research always ends."""
+    plan = current(connection, session_id) or {}
+    parent = next((q for q in plan.get("questions") or [] if q["id"] == found_by), None)
+    if parent is not None and parent.get("added_by"):
+        raise _error("A question that was added during the research does not add another.", found_by,
+                     recovery="Record what you know under your own question, and note the rest as a lead.")
+    text = questions.flat(item.get("text") or "")
+    if any(q["text"].casefold() == text.casefold() for q in plan["questions"]):
+        raise _error("This question is in the plan already.", text)
+    problems: list[str] = []
+    qid = f"Q{len(plan['questions']) + 1}"
+    base = parent or plan["questions"][0]
+    added = _question({"kind": base["kind"], "aspect": base["aspect"], **item}, qid, len(plan["questions"]) + 1, sessions.kinds(connection, session_id),
+                      sessions.everything_said(connection, session_id), problems)
+    if problems:
+        raise _error("The question is not complete.", *problems)
+    _save(connection, session_id, {**plan, "questions": [*plan["questions"], {**added, "added_by": found_by or "Reviewer"}]}, actor)
+    return added
+
+
+# ------------------------------------------------------------------------------------------------ the person starts it
+
+
+def begin(connection: sqlite3.Connection, session_id: str, *, revision: int, small: str, strong: str, actor: str) -> None:
+    """The person chose "Start this research", with the two models."""
+    from dridh.research import flow
+
+    plan = current(connection, session_id)
+    if plan is None or plan["revision"] != revision:
+        raise DridhError(ErrorCode.INVALID_TRANSITION, "The plan changed since it was shown; nothing was started.")
+    sessions.move(connection, session_id, "RUNNING", actor, allowed=("READY",))
+    connection.execute("UPDATE research_session SET models_json=? WHERE id=?", (canonical_json({"small": small, "strong": strong}), session_id))
+    sessions._event(connection, session_id, "begun", actor, detail={"plan": revision, "small": small, "strong": strong})
+    flow.plan_done(connection, session_id)
+
+
+def started(connection: sqlite3.Connection, session_id: str) -> bool:
+    return connection.execute("SELECT 1 FROM research_session_event WHERE session_id=? AND event='begun'", (session_id,)).fetchone() is not None
+
+
+def ask_for_change(connection: sqlite3.Connection, session_id: str, wanted: str, actor: str) -> None:
+    """The person wants another plan: their words go to the Researcher, which writes it again."""
+    from dridh.research import flow
+
+    if not wanted.strip():
+        raise _error("Say what should change.")
+    sessions.move(connection, session_id, "PLANNING", actor, allowed=("READY",))
+    sessions._say(connection, session_id, "plan_change", questions.flat(wanted), "form")
+    flow.add(connection, session_id, "plan", told=f"The person wants the plan changed. They wrote: {questions.flat(wanted)}")

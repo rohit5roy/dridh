@@ -282,10 +282,8 @@ def main() -> int:
             "reporter.md",
             "workers/code-summarizer.md",
             "workers/designer-doc-generator.md",
-            "workers/designer-handoff.md",
             "workers/designer-inquirer.md",
             "workers/ideator-doc-generator.md",
-            "workers/ideator-handoff.md",
             "workers/ideator-inquirer.md",
             "workers/planner-indexer.md",
             "workers/planner-component.md",
@@ -301,7 +299,7 @@ def main() -> int:
             and (plugin_dir / "dist" / "index.js").is_file()
             and (CONFIG / "agents" / "dridh" / "workers" / "designer-inquirer.md").is_file()
             and (CONFIG / "agents" / "dridh" / "workers" / "designer-doc-generator.md").is_file()
-            and (CONFIG / "agents" / "dridh" / "workers" / "designer-handoff.md").is_file()
+            and (CONFIG / "agents" / "dridh" / "workers" / "designer-inquirer.md").is_file()
         )
         FACTS["install"] = {
             "apply": first,
@@ -533,6 +531,7 @@ def multi_repository_merge_check(multi: dict[str, Any] | None) -> None:
 
 def tui_smoke_step(multi: dict[str, Any] | None = None) -> None:
     """Drive the packaged install through the real terminal UI and retain its screen evidence."""
+    set_control(look_seconds=40)  # a scripted Investigator works long enough to be seen, and stopped
     output = EVIDENCE / "tui-screens"
     project = PROJECTS / "planner-project"
     try:
@@ -880,6 +879,8 @@ def executor_plan_run(info: Any, planner: Any, session_id: str, project: Path) -
 
     class ScriptedAgent:
         async def run(self, **kwargs: Any) -> Any:
+            if kwargs["agent"] == "dridh/reviewer":  # it finds nothing wrong
+                return SimpleNamespace(text=json.dumps({"summary": "It does what the story asks.", "must_fix": [], "consider": []}), session_id="ses-reviewer")
             story_id = kwargs["title"].split()[-1]
             root = Path(kwargs["worktree_path"])
             for owned in stories[story_id]["file_ownership"] or [f"src/{story_id.lower()}"]:

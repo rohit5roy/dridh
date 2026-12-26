@@ -1,0 +1,131 @@
+"""What a research question must say before it is researched, and what each kind of research has to find out.
+
+The person's own message is the question: Dridh takes it from OpenCode, keeps it word for word, and never lets an agent change it. A part
+of it counts as said only when an agent can point at the person's own words for it. What is missing is asked, one part at a time.
+
+One list per kind, used by the agent (what to look for), the form (what is asked) and the check (what is missing), so they cannot
+differ. ``ASPECTS`` is the finish line of a kind: its plan has a question for each of them.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from dridh.common.errors import DridhError, ErrorCode
+
+KINDS: dict[str, str] = {
+    "market": "Market research", "competitive": "Competitive analysis", "technology": "Technology assessment",
+    "feasibility": "Feasibility study", "comparison": "Comparison", "build_vs_buy": "Build versus buy",
+    "codebase": "Codebase investigation", "problem": "Problem investigation",
+}
+# The order in which several kinds help each other: what one finds, the next one uses.
+ORDER = tuple(KINDS)
+SOURCES = {"web": "public web pages", "code": "this project's code", "browser": "your browser", "mcp": "a connected tool"}
+COMPARES = ("comparison", "build_vs_buy")
+WIDE = (*COMPARES, "competitive")  # every candidate is looked for before any is chosen
+WIDE_DONE = "Every name that can be found is listed, with its link and one line about it; two different searches in a row bring no new name. What each can do is the next question."
+
+
+@dataclass(frozen=True)
+class Part:
+    key: str
+    asks: str
+    optional: bool = False
+
+
+COMMON = (
+    Part("decide", "What will you decide or do with the answer?"),
+    Part("limits", "What must the answer respect (place, money, rules, technology)?"),
+    Part("known", "What do you know or have you tried already?", optional=True),
+)
+_COMPARE = (Part("needs", "What must it be able to do?"), Part("rules_out", "What rules an option out?"),
+            Part("options", "Which options are you considering already?", optional=True),
+            Part("scale", "How big is it (users, volume, years)?"), Part("matters", "What matters most to you?"))
+PARTS: dict[str, tuple[Part, ...]] = {
+    "comparison": _COMPARE,
+    "build_vs_buy": _COMPARE,
+    "codebase": (Part("area", "Which part or behaviour of the code?"), Part("change", "Do you want to understand it or change it, and if so, how?")),
+    "problem": (Part("symptom", "What happens, and what should happen?"), Part("since", "Since when, and how often?"),
+                Part("before", "What changed before it began?", optional=True), Part("seen", "How can it be seen or repeated?")),
+    "technology": (Part("use", "What would it be used for?"), Part("fits", "What must it work with?"), Part("runs", "Who will run it?")),
+    "feasibility": (Part("works", "What would \"it works\" look like?"), Part("by_when", "By when?"), Part("means", "With whom and what?")),
+    "market": (Part("product", "For which product or service?"), Part("place", "In which place?"), Part("customers", "For which customers?"),
+               Part("period", "For which period?")),
+    "competitive": (Part("yours", "Which product of yours is it about?"), Part("against", "Against whom, if you know?", optional=True),
+                    Part("place", "In which place?"), Part("better", "What do you want to be better at?")),
+}
+# What each kind has to find out, in the order an investigation takes. A plan has a question for each.
+ASPECTS: dict[str, dict[str, str]] = {
+    "comparison": {"wide": "every option there is", "must": "which options meet every must-have", "deep": "each criterion for the options that are left"},
+    "build_vs_buy": {"wide": "every option there is, building it ourselves among them", "must": "which options meet every must-have",
+                     "deep": "each criterion for the options that are left"},
+    "codebase": {"entry": "where it starts", "flow": "the path through the code from start to end", "tests": "what the tests say it does",
+                 "docs": "where code and documentation differ", "change": "where to change it, and what else that touches"},
+    "problem": {"symptom": "exactly what happens, and when", "causes": "every possible cause", "proof": "what speaks for and against each cause",
+                "fix": "how to fix it", "check": "how to see that the fix worked"},
+    "technology": {"claims": "what it says it does", "tests": "what independent users and tests say", "fit": "how it fits what is there",
+                   "limits": "its limits and its licence", "upkeep": "who maintains it, and how actively", "others": "the alternatives"},
+    "feasibility": {"conditions": "what must be true for it to work, and whether it is", "effort": "effort and dependencies", "risks": "what can go wrong",
+                    "test": "the smallest test that would settle what is open"},
+    "market": {"define": "what the market is", "size": "its size, from original studies", "second": "its size, calculated a second way",
+               "growth": "how it grows", "buyers": "who buys and why", "demand": "signs of demand"},
+    "competitive": {"wide": "every competitor there is", "groups": "how they group", "profile": "what each main one does, costs and is criticised for",
+                    "gaps": "what no one does well"},
+}
+
+
+def _error(message: str, *details: str, recovery: str | None = None) -> DridhError:
+    return DridhError(ErrorCode.VALIDATION_FAILED, message, details=details, recovery=recovery)
+
+
+def kinds_of(given: list[Any]) -> list[str]:
+    """The kinds in the order they help each other."""
+    asked = [str(kind).strip().lower().replace("-", "_").replace(" ", "_") for kind in given]
+    unknown = [kind for kind in asked if kind not in KINDS]
+    if unknown or not asked:
+        raise _error("Say which kind of research this is.", *(f"unknown: {kind}" for kind in unknown), f"one or more of {', '.join(KINDS)}")
+    return [kind for kind in ORDER if kind in asked]
+
+
+def parts_of(kinds: list[str]) -> list[Part]:
+    """What the question must say, each part once also when two kinds ask it."""
+    out: dict[str, Part] = {}
+    for part in (*COMMON[:1], *(p for kind in kinds for p in PARTS[kind]), *COMMON[1:]):
+        out.setdefault(part.key, part)
+    return list(out.values())
+
+
+def flat(text: str) -> str:
+    return " ".join(str(text).replace('\\"', '"').split())  # some models escape their quotation marks twice
+
+
+_NOTES = re.compile(r"\b(?:PLACEHOLDER|TODO|TBD|FIXME|XXX)\b|(?i:\blorem ipsum\b|\bplaceholder (?:note|text)\b|\b(?:delete|remove) this (?:\w+ )?(?:line|sentence|note|paragraph)\b)|"
+                    r"\bWait,? (?:I|no|this)\b|\bI(?:'ll| will| must| need to| should) (?:not |now |clean|write|fix|add|remove|rewrite|send|correct)|\blet me (?:clean|fix|rewrite|correct)\b")
+
+
+def own_notes(text: str) -> str:
+    """What reads like an agent's note to itself, outside of quoted words and code; empty when there is none."""
+    found = _NOTES.search(re.sub(r"`[^`]*`|\"[^\"]*\"|“[^”]*”", " ", str(text)))
+    return found.group(0) if found else ""
+
+
+def _loose(text: str) -> str:
+    return flat(re.sub(r"[\"'“”‘’`*_]", "", text)).casefold()
+
+
+def said(words: str, texts: list[str]) -> str | None:
+    """The text of the person that has these words in it, or None: capital letters, quote marks and spaces do not matter."""
+    wanted = _loose(words)
+    return next((text for text in texts if wanted and wanted in _loose(text)), None)
+
+
+def missing(kinds: list[str], have: set[str]) -> list[Part]:
+    return [part for part in parts_of(kinds) if part.key not in have and not part.optional]
+
+
+def aspects_missing(kinds: list[str], planned: list[dict[str, Any]]) -> list[str]:
+    """What the plan leaves out: ``market: its size, calculated a second way``."""
+    have = {(str(q.get("kind")), str(q.get("aspect"))) for q in planned} | {tuple(str(a).split(":", 1)) for q in planned for a in q.get("also") or []}
+    return [f"{kind}: {aspect} ({text})" for kind in kinds for aspect, text in ASPECTS[kind].items() if (kind, aspect) not in have]

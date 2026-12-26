@@ -1,4 +1,4 @@
-"""The evidence registry (RESEARCH.md §5.1, §5.2, §6).
+"""The evidence registry (docs/architecture/RESEARCH.md).
 
 Dridh, never the agent, captures evidence: it reads the source, stores the captured text content-addressed under
 ``state/research/blobs/<sha256>`` (zlib-compressed, the hash re-checked on every read), records provenance and returns
@@ -8,8 +8,7 @@ an ``EV-NNN`` identifier. The agent can cite only identifiers Dridh issued.
   range); capturing it again creates a new **revision**, never an overwrite.
 * **Succession** is derived, never stored: a revision is ``SUPERSEDED`` when a later revision of the same evidence
   exists, otherwise ``CURRENT``. It is permanent history.
-* **Freshness** (``FRESH``, ``STALE``, ``UNCHECKED``) is recomputed at every check, for every revision independently,
-  and recorded as an append-only check row; the latest row is the revision's freshness.
+* **Changed since:** quoted lines of code are compared with the file of today when the person decides on the report.
 * Excerpts are taken by Dridh from the captured text by location, so an excerpt is verbatim by construction.
 """
 
@@ -18,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import zlib
@@ -31,6 +31,7 @@ from dridh.workspace.layout import WorkspaceInfo
 
 MAX_CAPTURE_LINES = 2000
 MAX_EXCERPTS = 20
+PAGE_QUOTE_CHARS, CODE_QUOTE_CHARS = 700, 2500  # two sentences of a page, or a whole function
 
 
 def blobs_dir(workspace: WorkspaceInfo) -> Path:
@@ -82,13 +83,12 @@ def read_blob(workspace: WorkspaceInfo, digest: str) -> str:
 # --------------------------------------------------------------------------------------------------- capture
 
 
-def _require_open_session(connection: sqlite3.Connection, session_id: str) -> None:
-    row = connection.execute("SELECT state, pause_reason FROM research_session WHERE id=?", (session_id,)).fetchone()
+def require_running(connection: sqlite3.Connection, session_id: str) -> None:
+    row = connection.execute("SELECT state FROM research_session WHERE id=?", (session_id,)).fetchone()
     if row is None:
         raise DridhError(ErrorCode.VALIDATION_FAILED, "No such research session.", details=(session_id,))
-    if row["state"] != "OPEN":
-        raise DridhError(ErrorCode.INVALID_TRANSITION, "Evidence can be captured only in an open research session.",
-                         details=(f"{session_id} is {row['state']}" + (f" ({row['pause_reason']})" if row["pause_reason"] else ""),))
+    if row["state"] != "RUNNING":
+        raise DridhError(ErrorCode.INVALID_TRANSITION, "Evidence is collected only while the research runs.", details=(f"{session_id} is {row['state'].lower()}",))
 
 
 def _next_evidence_id(connection: sqlite3.Connection) -> tuple[str, int]:
@@ -97,8 +97,6 @@ def _next_evidence_id(connection: sqlite3.Connection) -> tuple[str, int]:
 
 
 def _excerpts(read: CodeRead, start: int, end: int, requested: list[tuple[int, int]]) -> list[dict[str, Any]]:
-    if not requested:
-        requested = [(start, end)]
     if len(requested) > MAX_EXCERPTS:
         raise DridhError(ErrorCode.VALIDATION_FAILED, f"At most {MAX_EXCERPTS} excerpts per capture.")
     excerpts = []
@@ -120,7 +118,7 @@ def capture_code(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, se
 
     Returns the evidence record. Capturing the same lines of the same file again returns the existing revision when
     nothing changed (same commit, blob, content and excerpts), otherwise records a new revision."""
-    _require_open_session(connection, session_id)
+    require_running(connection, session_id)
     read = read_code(repository, root, path)
     start, end = lines or (1, len(read.lines))
     if end - start + 1 > MAX_CAPTURE_LINES:
@@ -137,7 +135,7 @@ def capture_code(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, se
     if existing is not None:
         latest = get(connection, workspace, existing["id"], verify=False)
         if (latest["content_sha256"] == digest and latest["source"] == source
-                and [(e["locator"], e["sha256"]) for e in latest["excerpts"]] == [(e["locator"], e["sha256"]) for e in taken]):
+                and (not taken or [(e["locator"], e["sha256"]) for e in latest["excerpts"]] == [(e["locator"], e["sha256"]) for e in taken])):
             return {**latest, "unchanged": True}
         evidence_id, revision = existing["id"], latest["revision"] + 1
     else:
@@ -167,19 +165,58 @@ def capture_code(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, se
     return get(connection, workspace, evidence_id, revision, verify=False)
 
 
+# ------------------------------------------------------------------------------------------------------ quotes
+
+
+def locate(text: str, words: str) -> str | None:
+    """The exact piece of ``text`` that has these words: spaces, line ends and the kind of quote mark may differ, nothing else."""
+    wanted = words.strip().strip("\"“”").strip()
+    if not wanted:
+        return None
+    if wanted in text:
+        return wanted
+    marks = {"'": "['’‘`]", "’": "['’‘`]", "‘": "['’‘`]", '"': "[\"“”]", "“": "[\"“”]", "”": "[\"“”]", "-": "[-‐‑–—]", "–": "[-‐‑–—]", "—": "[-‐‑–—]"}
+    pattern = r"\s+".join("".join(marks.get(c, re.escape(c)) for c in word) for word in wanted.split())
+    found = re.search(pattern, text)
+    return found.group(0) if found else None
+
+
+def quote(connection: sqlite3.Connection, workspace: WorkspaceInfo, evidence_id: str, words: str) -> dict[str, Any]:
+    """The words as an excerpt of a saved source (EV-012.3), word for word. The same words of the same source are one excerpt."""
+    record = get(connection, workspace, evidence_id, with_text=True)
+    base, exact = record["evidence_id"], locate(record["text"], words)
+    if exact is None:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"These words are not in {base}, so they prove nothing.", details=(" ".join(words.split())[:240],),
+                         recovery=f"Copy the sentence exactly as research.read shows it (research.read {{evidence: \"{base}\", find: \"...\"}}), without \"...\" in it.")
+    most = CODE_QUOTE_CHARS if record["type"] == "CODE" else PAGE_QUOTE_CHARS
+    if len(exact) > most:
+        raise DridhError(ErrorCode.VALIDATION_FAILED, f"A quote is one or two sentences, or one function of code (at most {most} characters here).")
+    for known in record["excerpts"]:
+        if known["text"] == exact:
+            return {"ref": f"{known['id']}@{record['revision']}", "text": exact, "evidence_id": base, "revision": record["revision"], "excerpt_id": known["id"]}
+    ordinal = connection.execute("SELECT COALESCE(MAX(ordinal), 0) + 1 FROM research_excerpt WHERE evidence_id=? AND revision=?",
+                                 (base, record["revision"])).fetchone()[0]
+    excerpt_id = f"{base}.{ordinal}"
+    connection.execute("INSERT INTO research_excerpt (id, evidence_id, revision, ordinal, locator_json, text, sha256) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (excerpt_id, base, record["revision"], ordinal, canonical_json(_where(record, exact)), exact, _sha256(exact)))
+    return {"ref": f"{excerpt_id}@{record['revision']}", "text": exact, "evidence_id": base, "revision": record["revision"], "excerpt_id": excerpt_id}
+
+
+def _where(record: dict[str, Any], exact: str) -> dict[str, Any]:
+    at = record["text"].find(exact)
+    lines = record["source"].get("lines")
+    if record["type"] != "CODE" or not isinstance(lines, list) or len(lines) != 2:
+        return {"offset": at, "length": len(exact)}
+    first = lines[0] + record["text"][:at].count("\n")
+    return {"lines": [first, first + exact.rstrip("\n").count("\n")]}
+
+
 # ------------------------------------------------------------------------------------------------------- read
-
-
-def _freshness(connection: sqlite3.Connection, evidence_id: str, revision: int) -> dict[str, Any]:
-    row = connection.execute("SELECT freshness, detail, checked_at FROM research_freshness_check WHERE evidence_id=? "
-                             "AND revision=? ORDER BY id DESC LIMIT 1", (evidence_id, revision)).fetchone()
-    return {"state": "UNCHECKED", "detail": "", "checked_at": None} if row is None else {
-        "state": row["freshness"], "detail": row["detail"], "checked_at": row["checked_at"]}
 
 
 def get(connection: sqlite3.Connection, workspace: WorkspaceInfo, evidence_id: str, revision: int | None = None, *,
         verify: bool = True, with_text: bool = False) -> dict[str, Any]:
-    """One evidence revision (the latest when ``revision`` is None), with its excerpts, succession and freshness.
+    """One evidence revision (the latest when ``revision`` is None), with its excerpts, and whether a newer one exists.
 
     ``verify`` re-checks the stored capture against its hash; ``with_text`` includes the captured text."""
     base_id = evidence_id.split(".")[0]
@@ -200,8 +237,13 @@ def get(connection: sqlite3.Connection, workspace: WorkspaceInfo, evidence_id: s
         "source": json.loads(row["source_json"]), "content_sha256": row["content_sha256"], "byte_size": row["byte_size"],
         "uncommitted": bool(row["uncommitted"]), "captured_by": row["captured_by"], "captured_at": row["captured_at"],
         "excerpts": excerpts, "succession": "CURRENT" if wanted == latest else "SUPERSEDED",
-        "superseded_by": None if wanted == latest else wanted + 1, "freshness": _freshness(connection, base_id, wanted),
+        "superseded_by": None if wanted == latest else wanted + 1,
     }
+    if row["type"] == "BROWSER":
+        seen = connection.execute("SELECT json_extract(detail_json, '$.public') FROM research_session_event WHERE session_id=? AND event='public_check' AND "
+                                  "json_extract(detail_json, '$.evidence')=? ORDER BY id DESC LIMIT 1", (row["session_id"], f"{base_id}@{wanted}")).fetchone()
+        if seen is not None and not seen[0]:
+            record["source"]["needs_login"] = True  # others cannot check it: the page does not say it without signing in
     if verify or with_text:
         text = read_blob(workspace, row["content_sha256"])
         for excerpt in excerpts:
@@ -246,24 +288,20 @@ def _code_freshness(record: dict[str, Any], roots: dict[str, Path]) -> tuple[str
     return "STALE", "the captured lines have changed"
 
 
-def check_freshness(connection: sqlite3.Connection, workspace: WorkspaceInfo, roots: dict[str, Path],
-                    evidence_ids: list[str] | None = None) -> list[dict[str, Any]]:
-    """Recompute freshness for every revision of the given evidence (all evidence when None), record each result,
-    and return the revisions whose freshness or succession now affects findings. Call inside a write transaction."""
-    ids = evidence_ids or [r["id"] for r in connection.execute("SELECT id FROM research_evidence ORDER BY number")]
-    results = []
-    now = utc_now()
-    for evidence_id in ids:
-        revisions = [r[0] for r in connection.execute(
-            "SELECT revision FROM research_evidence_revision WHERE evidence_id=? ORDER BY revision", (evidence_id,))]
-        for revision in revisions:
-            record = get(connection, workspace, evidence_id, revision, verify=True)
-            state, detail = _code_freshness(record, roots) if record["type"] == "CODE" else ("UNCHECKED", "checked from R8")
-            connection.execute("INSERT INTO research_freshness_check (evidence_id, revision, freshness, detail, checked_at) "
-                               "VALUES (?, ?, ?, ?, ?)", (evidence_id, revision, state, detail, now))
-            results.append({"evidence_id": evidence_id, "revision": revision, "freshness": state, "detail": detail,
-                            "succession": record["succession"]})
-    return results
+def changed_since(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> list[str]:
+    """The files whose quoted lines are different now, or gone: the person reads that beside the report before they decide. Records nothing."""
+    from dridh.workspace import repositories
+
+    roots = {item.name: item.root for item in repositories.repositories(workspace)}
+    changed: list[str] = []
+    for row in connection.execute(
+            "SELECT DISTINCT l.evidence_id, l.revision FROM research_finding_evidence l JOIN research_evidence_revision r ON r.evidence_id=l.evidence_id AND r.revision=l.revision "
+            "WHERE l.session_id=? AND r.type='CODE' AND NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.session_id=l.session_id AND w.finding_id=l.finding_id)", (session_id,)):
+        record = get(connection, workspace, row["evidence_id"], row["revision"], verify=False)
+        name = str(record["source"].get("path") or record["source"].get("commit") or row["evidence_id"])
+        if name not in changed and _code_freshness(record, roots)[0] == "STALE":
+            changed.append(name)
+    return changed
 
 
 def verify_store(connection: sqlite3.Connection, workspace: WorkspaceInfo) -> dict[str, Any]:

@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
 """The "Dridh in the chat" journey, against a real OpenCode 2.6 server with Dridh installed.
 
-What is real: the OpenCode server and its HTTP API (what the desktop app, the web app and the phone app call), the Dridh
-plugin it loads, the bridge, the workspace and its database. Only the model is scripted (stub_provider.py): the
-Coordinator's turn is one tool call, which registers the session with Dridh, as any Coordinator turn does. The workspace is
-seeded with Dridh's own research code on a generic project ("Which job queue libraries suit a small Python service?").
+What is real: the OpenCode server and its HTTP API (what the desktop app, the web app and the phone app call), the Dridh plugin it loads, the agents it starts, the
+bridge, the workspace and its database. Only the model is scripted (stub_provider.py, research_script.py): the person types a question, and everything after it is
+Dridh's own flow.
 
-Each step drives one state through the API, as a person's client would, and checks what Dridh recorded:
+Each step does what a person's client would, and checks what Dridh recorded:
 
-  1. plan waiting      a form with the person's name filled in; one choice plus Submit starts the research
-  2. outdated form     the plan changes after the form was posted: the old form is refused and a fresh one is posted
-  3. dossier in review a form with a reason field for Reject / Request changes; approve is recorded
-  4. reject            Reject without a reason is refused by the server's own form check; with one it is recorded
-  5. second session    another session gets no duplicate form (one form per decision)
-  6. guards            an agent cannot answer a form, a replayed form id is refused, every decision is recorded with the person,
-                       the revision, the hash and the channel
+  1. a question        what is missing is asked one form at a time; nothing is asked that the message says
+  2. the start         the plan, the two models from the live list, an outdated form that is refused, then Start
+  3. the work          several agents at once, each on its own model, without anyone being asked
+  4. the report        read it, ask for other words, approve it
+  5. the rest          a second session, the person's name, an agent that tries to answer, a replayed form, a document, notifications
+  8. settings          changed from the chat
 
 `--on-step COMMAND` runs COMMAND after each step with JOURNEY_STEP, JOURNEY_SESSION, JOURNEY_BASE_URL and JOURNEY_AUTH_TOKEN in its
 environment: the phone-size screenshots reuse the journey this way. `--hold SECONDS` keeps the server up after the last step.
@@ -45,7 +43,6 @@ import yaml
 HERE = Path(__file__).resolve().parent
 STUB = HERE / "stub_provider.py"
 PASSWORD = "".join(secrets.choice("abcdef0123456789") for _ in range(24))  # made for this run
-ACTOR = "agent:dridh/researcher"
 PROMPT_TIMEOUT = 240
 
 steps: list[dict[str, object]] = []
@@ -114,7 +111,7 @@ def git(root: Path, *args: str) -> None:
 
 
 def seed_project(project: Path, env: dict[str, str]) -> None:
-    """A generic project, a Dridh workspace, and a research session whose brief waits for the person."""
+    """A generic project with a Dridh workspace."""
     (project / "app").mkdir(parents=True)
     (project / "app" / "jobs.py").write_text('"""A tiny job runner."""\n\n\ndef enqueue(queue, job):\n    queue.append(job)\n    return len(queue)\n')
     git(project, "init", "-q", "-b", "main")
@@ -125,38 +122,31 @@ def seed_project(project: Path, env: dict[str, str]) -> None:
         raise Failed(f"dridh init failed: {code.stderr[-400:]}")
 
 
-BRIEF = {"title": "Job queues for a small service", "restated": "Which job queue libraries suit a small Python service?",
-         "questions": ["Which libraries are maintained?", "Which fit Python and AWS?"],
-         "scope": {"in": ["app"], "out": ["mobile"]}, "sources": [{"kind": "web", "why": "the libraries' own docs"}],
-         "deliverables": ["a shortlist with reasons"], "method": "Read the docs and compare.",
-         # the options, criteria and suggested weights are proposed with the brief: one decision, not two
-         "comparison": {
-             "options": [{"id": "library-a", "label": "Library A", "kind": "buy"}, {"id": "library-b", "label": "Library B", "kind": "buy"},
-                         {"id": "build", "label": "Build in house", "kind": "build"}],
-             "criteria": [
-                 {"id": "maintenance", "label": "Maintenance", "kind": "categorical", "direction": "higher",
-                  "mapping": {"active": "1", "slow": "0.5", "stale": "0"}, "definition": "How actively it is maintained",
-                  "evidence": "release history"},
-                 {"id": "fit", "label": "Fit", "kind": "categorical", "direction": "higher",
-                  "mapping": {"native": "1", "adapter": "0.5", "none": "0"}, "definition": "Fit with Python and AWS",
-                  "evidence": "product documentation"},
-                 {"id": "latency", "label": "Latency", "kind": "numeric", "direction": "lower", "unit": "s",
-                  "definition": "Scheduling latency", "evidence": "documentation"}],
-             "weights": {"maintenance": "50", "fit": "30", "latency": "20"}}}
-QUESTION = "Which job queue libraries suit a small Python service?"
+QUESTION = "is our job queue safe?? we want to know if we keep it or replace it"
+SECOND = "can our queue lose a job? we will repair it if so, without a new service"
+MODELS = {"small": {"name": "Small", "tool_call": True, "cost": {"input": 0.1, "output": 0.2}}, "strong": {"name": "Strong", "tool_call": True, "cost": {"input": 3, "output": 15}}}
+SMALL, STRONG = "dridhtest/small", "dridhtest/strong"
 
 
-def seed_plan(project: Path) -> None:
-    """A research session whose brief waits for the person: made with Dridh's own research code, as the Coordinator's and
-    the Researcher's calls make it."""
-    from dridh.research import brief, sessions
+def asks(question: str, parts: dict[str, str], suggestions: dict[str, list[str]] | None = None) -> dict:
+    """What the Coordinator does with this message: it starts the research, pointing at the person's own words."""
+    return {"calls": [{"tool": "research", "operation": "research.start", "payload": {"question": question, "kinds": ["codebase"], "parts": parts, "suggestions": suggestions or {}, "new": True}}],
+            "reply": "The research is under way."}
+
+
+SAID = {QUESTION: asks(QUESTION, {"decide": "if we keep it or replace it", "area": "our job queue"}, {"change": ["Only understand it", "Change it when it is small"]}),
+        SECOND: asks(SECOND, {"decide": "we will repair it if so", "area": "our queue", "change": "repair it", "limits": "without a new service"})}
+
+
+def change_plan(project: Path) -> None:
+    """The person asks for another plan, from the command line or another window."""
+    from dridh.research import plan
     from dridh.state.store import StateStore
     from dridh.workspace.layout import open_workspace
 
     info = open_workspace(project)
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        sessions.start(connection, info, question=QUESTION, mode="technology", actor="agent:dridh/coordinator")
-        brief.record(connection, info, "RS-001", BRIEF, ACTOR)
+        plan.ask_for_change(connection, "RS-001", "Leave out what would change.", "human:Rohit Roy")
 
 
 def stub_entries(path: Path) -> list[dict]:
@@ -169,93 +159,6 @@ def database(project: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(project / ".opencode" / "dridh" / "state" / "dridh.sqlite")
     connection.row_factory = sqlite3.Row
     return connection
-
-
-def seed_second_plan(project: Path) -> None:
-    """A second research session with a brief waiting (revision 1)."""
-    from dridh.research import brief, sessions
-    from dridh.state.store import StateStore
-    from dridh.workspace.layout import open_workspace
-
-    info = open_workspace(project)
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        sessions.start(connection, info, question="Which job queue libraries run on a small AWS budget?", mode="technology",
-                       actor="agent:dridh/coordinator", new=True)
-        brief.record(connection, info, "RS-002", {**BRIEF, "title": "Queues on a small AWS budget"}, ACTOR)
-
-
-def seed_plan_for(project: Path, question: str) -> str:
-    """Another research session whose brief, with its comparison, waits for the person."""
-    from dridh.research import brief, sessions
-    from dridh.state.store import StateStore
-    from dridh.workspace.layout import open_workspace
-
-    info = open_workspace(project)
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        sid = sessions.start(connection, info, question=question, mode="technology", actor="agent:dridh/coordinator", new=True)["session_id"]
-        brief.record(connection, info, sid, {**BRIEF, "title": "Queues, with equal weights", "restated": question}, ACTOR)
-    return sid
-
-
-def change_plan(project: Path, session: str) -> None:
-    """The plan changes after its form was posted: a new revision of the brief."""
-    from dridh.research import brief
-    from dridh.state.store import StateStore
-    from dridh.workspace.layout import open_workspace
-
-    info = open_workspace(project)
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        brief.record(connection, info, session, {**BRIEF, "title": "Queues on a small AWS budget, narrowed",
-                                                   "questions": ["Which libraries run on AWS Lambda?"]}, ACTOR)
-
-
-def seed_budget_pause(project: Path) -> str:
-    """A session that reached its token limit and paused (Dridh measured it: the next call pauses it)."""
-    from dridh.research import sessions
-    from dridh.state.store import RecordedRefusal, StateStore
-    from dridh.workspace.layout import open_workspace
-
-    os.environ["DRIDH_RESEARCH_BRIEF"] = "auto"  # opened without a brief to agree: this state is about the limit
-    try:
-        info = open_workspace(project)
-        with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-            sid = sessions.start(connection, info, question="Which job queues have a hosted free tier?", mode="technology",
-                                 actor="agent:dridh/coordinator", new=True)["session_id"]
-            limit = json.loads(sessions.get(connection, sid)["budget_json"])["max_total_tokens"]
-            sessions.record_usage(connection, sid, "tokens", limit)
-            try:
-                sessions.require_open(connection, sid, ACTOR)
-            except RecordedRefusal:
-                pass
-        return sid
-    finally:
-        os.environ["DRIDH_RESEARCH_BRIEF"] = "wait"
-
-
-def seed_dossier(project: Path, question: str) -> str:
-    """A session whose dossier waits for the person's decision: one verified finding from the project's own code, written up
-    with Dridh's research code, as the Researcher's calls write it."""
-    from dridh.research import dossier, evidence, findings, sessions
-    from dridh.state.store import StateStore
-    from dridh.workspace.layout import open_workspace
-
-    os.environ["DRIDH_RESEARCH_BRIEF"] = "auto"
-    try:
-        info = open_workspace(project)
-        with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-            sid = sessions.start(connection, info, question=question, mode="codebase", actor="agent:dridh/coordinator",
-                                 new=True)["session_id"]
-            sessions.record_plan(connection, sid, {"questions": [question], "method": "read the code"}, ACTOR)
-            ref = evidence.capture_code(connection, info, session_id=sid, repository=project.name, root=project,
-                                        path="app/jobs.py", lines=(4, 6), actor=ACTOR)
-            findings.record_finding(connection, info, session_id=sid, claim="enqueue() appends the job and returns the queue length.",
-                                    classification="VERIFIED", evidence=[f"{ref['evidence_id']}.1"], question=question, actor=ACTOR)
-            dossier.generate(connection, info, session_id=sid, actor=ACTOR, sections={
-                "brief": question, "method": "Read the runner's code at HEAD.", "analysis": "enqueue() keeps jobs in a plain list.",
-                "conclusions": ["It is a minimal in-memory queue."], "code_locations": ["app/jobs.py"]})
-        return sid
-    finally:
-        os.environ["DRIDH_RESEARCH_BRIEF"] = "wait"
 
 
 def messages(server: Server, session: str) -> list[str]:
@@ -272,6 +175,15 @@ def open_coordinator(server: Server, title: str, calls: list[dict] | None = None
     server.call("POST", f"/api/session/{session}/agent", {"agent": "dridh/coordinator"})
     route = {"calls": calls or [{"tool": "bridge", "operation": "runtime.ping", "payload": {}}], "reply": "ready"}
     server.call("POST", f"/api/session/{session}/prompt", {"text": "ROUTE:" + json.dumps(route)})
+    return session
+
+
+def ask(server: Server, title: str, question: str) -> str:
+    """The person types a question to the Coordinator."""
+    _, made = server.call("POST", "/api/session", {"title": title})
+    session = str((made or {}).get("data", {}).get("id"))  # type: ignore[union-attr]
+    server.call("POST", f"/api/session/{session}/agent", {"agent": "dridh/coordinator"})
+    server.call("POST", f"/api/session/{session}/prompt", {"text": question})
     return session
 
 
@@ -293,14 +205,14 @@ def main() -> int:
         folder.mkdir(parents=True)
     stub_port, server_port = free_port(), free_port()
     control, stub_log = work / "control.json", out / "stub-provider.jsonl"
-    control.write_text("{}")
+    control.write_text(json.dumps({"said": SAID, "look_seconds": 4}))
     keep = ("PATH", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE",
             "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE")
     env = {k: v for k, v in os.environ.items() if k in keep}
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
                XDG_STATE_HOME=str(home / ".local/state"), XDG_CACHE_HOME=str(home / ".cache"), OPENCODE_CONFIG_DIR=str(config),
                OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_AUTOUPDATE="1", OPENCODE_SERVER_PASSWORD=PASSWORD,
-               DRIDH_SEARXNG="off", DRIDH_RESEARCH_BRIEF="wait", DRIDH_BIN=str(dridh), NO_COLOR="1", LANG="C.UTF-8",
+               DRIDH_SEARXNG="off", DRIDH_SITE_RANKS="off", DRIDH_BIN=str(dridh), NO_COLOR="1", LANG="C.UTF-8",
                DRIDH_PUSH_LOG=str(out / "push.jsonl"), DRIDH_REPORT_POLL_MS="2000")
     env["PATH"] = f"{dridh.parent}:{env.get('PATH', '')}"
     processes: list[subprocess.Popen] = []
@@ -323,16 +235,15 @@ def main() -> int:
 
     try:
         seed_project(project, env)
-        os.environ.update({k: env[k] for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "DRIDH_RESEARCH_BRIEF")})
-        seed_plan(project)
+        os.environ.update({k: env[k] for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")})
         installed = run([str(dridh), "install", "--config-dir", str(config)], env=env)
         if installed.returncode != 0:
             raise Failed(f"dridh install failed: {installed.stdout[-300:]} {installed.stderr[-300:]}")
         document = json.loads(next(config.glob("opencode.json*")).read_text())
-        document.update({"model": "dridhtest/scripted", "providers": {"dridhtest": {
+        document.update({"model": STRONG, "providers": {"dridhtest": {
             "name": "Journey stub (the model boundary only)", "package": "@opencode/ai/providers/openai-compatible",
             "settings": {"baseURL": f"http://127.0.0.1:{stub_port}/v1", "apiKey": "e2e-placeholder-not-a-credential"},
-            "models": {"scripted": {"name": "Scripted"}}}}})
+            "models": MODELS}}})
         next(config.glob("opencode.json*")).write_text(json.dumps(document, indent=2))
 
         processes.append(subprocess.Popen([sys.executable, str(STUB), str(stub_port), str(stub_log), str(control)],  # noqa: S603
@@ -359,30 +270,95 @@ def main() -> int:
 
         step("0a-plugin-ready", bool(wait_until(plugin_loaded, 90)), "the server loaded Dridh's plugin, and it started")
 
-        # 1 · the plan is waiting: a form, with the name asked once; one choice plus Submit starts the research
-        session = open_coordinator(server, "Research")
-        posted = wait_until(lambda: server.forms(session), PROMPT_TIMEOUT)
-        step("1-plan-form-posted", bool(posted), f"forms in the session: {[f.get('title') for f in posted or []]}", session)
-        plan = server.form(session, posted[0]["id"])
-        fields = {f["key"]: f for f in plan["fields"]}
-        step("1a-plan-form-shape", fields["answer"]["type"] == "string" and len(fields["answer"]["options"]) > 1
-             and fields["name"].get("required") is True and "when" not in fields["name"] and list(fields) == ["answer", "name"],
-             f"fields {list(fields)}; the name is asked the first time", session)
-        said = fields["answer"].get("description", "")
-        step("1a2-plan-says-what-is-approved", all(part in said for part in ("Which job queue libraries suit a small Python service?",
-             "Which libraries are maintained?", "In scope: app", "Out of scope: mobile", "Budget:",
-             "Compares: Library A, Library B, Build in house", "Weights (suggested): Maintenance 50, Fit 30, Latency 20"))
-             and [o["value"] for o in fields["answer"]["options"]][:2] == ["show-plan", "start"] and fields["answer"]["options"][-1]["value"] == "cancel",
-             "the form shows the question, sub-questions, scope in and out, comparison and budget; Enter alone only shows the whole plan", session)
-        server.reply(session, plan["id"], {"answer": "start", "name": "Rohit Roy"})
-        agreed = wait_until(lambda: database(project).execute(
-            "SELECT 1 FROM approval_form_use WHERE form_id=?", (plan["id"],)).fetchone(), 60)
-        step("1b-plan-recorded", bool(agreed), "the answer was recorded once, under the name typed", session)
-        confirmed = database(project).execute("SELECT confirmed_by, comparison_sha256 FROM research_confirmation WHERE session_id='RS-001'").fetchone()
-        step("1b2-one-decision-confirms-the-comparison", confirmed is not None and confirmed[0] == "human:Rohit Roy",
-             "agreeing the plan also confirmed the comparison shown with it: one stop, not two", session)
-        wake = wait_until(lambda: "you answered" in messages(server, session)[0], 60)
-        step("1c-wake-line", bool(wake), 'Dridh says in the chat: you answered "Start research with this plan" ... continuing', session)
+        chats: list[str] = []
+
+        def waiting(subject: str, *, not_ids: tuple[str, ...] = (), kind: str = "") -> list[tuple[str, dict]]:
+            return [(chat, f) for chat in chats for f in server.forms(chat)
+                    if f["metadata"].get("subject") == subject and f["id"] not in not_ids and "followup" not in f["metadata"] and kind in str(f["metadata"].get("kind"))]
+
+        def next_form(kind: str, subject: str = "RS-001", *, not_ids: tuple[str, ...] = (), timeout: float = PROMPT_TIMEOUT) -> tuple[str, dict]:
+            """The form of this kind, with its fields, and the chat it is in."""
+            found = wait_until(lambda: waiting(subject, not_ids=not_ids, kind=kind), timeout)
+            if not found:
+                raise Failed(f"no form {kind} for {subject}; {why()}")
+            return found[0][0], server.form(found[0][0], found[0][1]["id"])
+
+        def followup(chat: str, subject: str, kind: str) -> dict | None:
+            """The short form that asks for what only some answers need: the person's words, a new name."""
+            found = wait_until(lambda: [f for f in server.forms(chat) if f["metadata"].get("subject") == subject
+                                        and f["metadata"].get("followup") == kind], 60)
+            return server.form(chat, found[0]["id"]) if found else None
+
+        def one(sql: str, *values: object) -> object:
+            row = database(project).execute(sql, values).fetchone()
+            return None if row is None else row[0]
+
+        def why() -> str:
+            from dridh.approvals import pending as approvals
+            from dridh.workspace.layout import open_workspace
+
+            now = [(d["kind"], d["subject"], d["revision"]) for d in approvals.pending(open_workspace(project))["decisions"]]
+            tasks = [tuple(r) for r in database(project).execute("SELECT role, question, attempt, state FROM research_task ORDER BY id DESC LIMIT 6")]
+            return f"pending {now}; forms {[(c[-4:], f['metadata'].get('kind'), f['metadata'].get('subject')) for c in chats for f in server.forms(c)]}; tasks {tasks}"
+
+        def choices(form: dict) -> list[str]:
+            return [o["value"] for o in form["fields"][0]["options"]]
+
+        # 1 · the person asks. Their message says what to decide and which part; the rest is asked, one form at a time
+        session = ask(server, "Research", QUESTION)
+        chats.append(session)
+        chat, first = next_form("research.question")
+        fields = {f["key"]: f for f in first["fields"]}
+        step("1-question-form-posted", list(fields) == ["answer", "name"] and fields["name"].get("required") is True and QUESTION[:40] in fields["answer"]["description"],
+             f"{fields['answer'].get('title')}: {choices(first)}; the name is asked the first time", chat)
+        step("1a-only-what-is-missing", "understand it or change it" in fields["answer"]["title"] and choices(first) == ["own", "suggested-1", "suggested-2", "unknown"]
+             and "I don't know" in [o["label"] for o in fields["answer"]["options"]], "what the message says is not asked; Enter alone only asks for the person's own words", chat)
+        server.reply(chat, first["id"], {"answer": "suggested-2", "name": "Rohit Roy"})
+        chat, second = next_form("research.question", not_ids=(first["id"],))
+        step("1b-the-next-question-by-itself", "respect" in second["fields"][0]["title"], f"no agent had to do anything: {second['fields'][0]['title']}", chat)
+        server.reply(chat, second["id"], {"answer": "own"})
+        asked = followup(chat, "RS-001", "input")
+        words = "no new   services, please"
+        server.reply(chat, asked["id"], {"words": words})
+        wait_until(lambda: one("SELECT words FROM research_words WHERE part='limits'"), 30)
+        step("1c-words-kept", one("SELECT words FROM research_words WHERE part='question'") == QUESTION and one("SELECT words FROM research_words WHERE part='limits'") == words,
+             "the question and the answer are kept exactly as they were typed", chat)
+
+        # 2 · the plan is ready: the form that starts it
+        chat, start = next_form("research.start")
+        said = start["fields"][0]["description"]
+        step("2-start-form", all(part in said for part in ("Where does a job go when it is added?", "Small model: Small", "Strong model: Strong"))
+             and {"start", "models", "change", "cancel"} <= set(choices(start)) and choices(start)[0] in ("show-all", "models"),
+             f"question, plan and both models are on it, and Enter alone starts nothing; choices {choices(start)}: {said!r}", chat)
+        step("2a-name-remembered", len(start["fields"]) == 1 and said.endswith("Deciding as Rohit Roy."), "the name typed once is not asked again", chat)
+        server.reply(chat, start["id"], {"answer": "models"})
+        for size, model in (("small", SMALL), ("strong", STRONG)):
+            chat, pick = next_form("models.pick", size)
+            offered = pick["fields"][0]["options"]
+            if model not in choices(pick):  # a long list is chosen by provider first
+                server.reply(chat, pick["id"], {"answer": next(o["value"] for o in offered if o["label"].startswith("Journey stub"))})
+                chat, pick = next_form("models.pick", size, not_ids=(pick["id"],))
+                offered = pick["fields"][0]["options"]
+            step(f"2b-choose-the-{size}-model", model in choices(pick) and any("$" in o["label"] for o in offered), f"what OpenCode offers now: {[o['label'] for o in offered]}", chat)
+            server.reply(chat, pick["id"], {"answer": model})
+        chat, stale = next_form("research.start", not_ids=(start["id"],))
+        change_plan(project)  # from somewhere else, while its form is still open here
+        server.reply(chat, stale["id"], {"answer": "start"})
+        told = wait_until(lambda: [f for f in server.forms(chat) if f["metadata"].get("kind") == "card.note"], 60)
+        note = server.form(chat, told[0]["id"])["fields"][0].get("description", "") if told else ""
+        used = one("SELECT 1 FROM approval_form_use WHERE form_id=?", stale["id"])
+        step("2c-outdated-refused", used is None and "wasn't recorded" in note, f"nothing was recorded, and a card says so: {note[:80]!r}", chat)
+        server.reply(chat, told[0]["id"], {"answer": "ok"})
+        chat, fresh = next_form("research.start", not_ids=(start["id"], stale["id"]))
+        step("2d-the-changed-plan", "Narrowed" in str(one("SELECT plan_json FROM research_plan ORDER BY revision DESC LIMIT 1")) and "What would change if jobs were stored?" not in fresh["fields"][0]["description"],
+             "the Researcher wrote the plan again with the person's words", chat)
+        server.reply(chat, fresh["id"], {"answer": "start"})
+        step("2e-started", bool(wait_until(lambda: one("SELECT state FROM research_session WHERE id='RS-001'") == "RUNNING", 60))
+             and one("SELECT reviewer FROM approval_form_use WHERE form_id=?", fresh["id"]) == "Rohit Roy", "one choice, recorded once under the person's name", chat)
+
+        # 3 · it runs by itself: several agents at once, each on its own model
+        together = wait_until(lambda: one("SELECT COUNT(*) FROM research_task WHERE state='RUNNING' AND role='investigate' AND opencode_session_id<>''") == 2, 90)
+        step("3-side-by-side", bool(together), "two Investigators work at the same time, each on its own question", session)
 
         # 1d · /dridh-status: a read-only card in the chat where it is typed, from Dridh's own records
         def card(chat: str, command: str, kind: str) -> dict | None:
@@ -392,7 +368,7 @@ def main() -> int:
 
         status_card = card(session, "dridh-status", "card.status")
         text = (status_card or {}).get("fields", [{}])[0].get("description", "")
-        step("1d-status-card", bool(status_card) and "Research sessions: 1" in text and "Waiting for you: 0" in text,
+        step("1d-status-card", bool(status_card) and "Research: 1" in text and "Waiting for you: 0" in text,
              f"/dridh-status shows: {text[:90]!r}", session)
         if status_card:
             server.reply(session, status_card["id"], {"answer": "ok"})
@@ -426,197 +402,67 @@ def main() -> int:
         if key_card:
             server.reply(session, key_card[0]["id"], {"answer": "ok"})
 
-        # 2 · an outdated form: the plan changes after the form was posted; the old form is refused and a fresh card is posted.
-        # Dridh posts each decision's form once, to the session where the work started, else the latest Coordinator session.
-        seed_second_plan(project)
-        other = open_coordinator(server, "Second turn")  # a turn ends: Dridh posts what waits
-        chats = [session, other]
+        # 4 · the report: nobody was asked anything on the way
+        chat, ready = next_form("research.report")
+        said = ready["fields"][0]["description"]
+        tasks = [tuple(r) for r in database(project).execute("SELECT role, size, model, state FROM research_task WHERE session_id='RS-001'")]
+        step("4-report-form", "a job lives in a list in memory" in said and choices(ready)[:4] == ["read-report", "approve", "text", "facts"],
+             "the answer first; Read the report comes first, so a stray Enter approves nothing", chat)
+        wrong = [t for t in tasks if t[0] != "plan" and t[2] != (SMALL if t[1] == "small" else STRONG)]
+        seen = {(e["role"], e["model"]) for e in stub_entries(stub_log) if str(e.get("role")).startswith("dridh/")}
+        step("4a-each-agent-on-its-model", not wrong and all(t[3] == "DONE" for t in tasks) and ("dridh/investigator", "small") in seen and ("dridh/investigator", "strong") not in seen
+             and ("dridh/reviewer", "strong") in seen and ("dridh/reviewer", "small") not in seen, f"what the provider really got: {sorted(seen)}", chat)
+        folder = next((project / "docs" / "dridh" / "research").iterdir())
+        _, sessions = server.call("GET", "/api/session?limit=50")
+        listed_now = [x.get("title") for x in (sessions or {}).get("data", []) if not (x.get("time") or {}).get("archived")]  # type: ignore[union-attr]
+        woken = [e for e in stub_entries(stub_log) if "background-result" in str(e.get("user_head"))]
+        step("4a2-the-chat-is-left-alone", not woken and not any(str(t).startswith("RS-001") for t in listed_now), f"no model turn is spent on an agent that ended, and the list of sessions stays the person's: {listed_now}", chat)
+        step("4b-two-files", {"001-RESEARCH-DOSSIER.md", "002-RESEARCH-REPORT.md"} <= {f.name for f in folder.iterdir()} and QUESTION in (folder / "001-RESEARCH-DOSSIER.md").read_text(),
+             f"{sorted(f.name for f in folder.iterdir())}", chat)
+
+        # its parts to choose from, one at a time, then the decision again
+        server.reply(chat, ready["id"], {"answer": "read-report"})
+        parts = wait_until(lambda: [f for f in server.forms(chat) if f["metadata"].get("kind") == "menu.report"], 60)
+        listed = {o["label"]: o["value"] for o in server.form(chat, parts[0]["id"])["fields"][0]["options"]} if parts else {}
+        step("4c-report-parts", "In short" in listed and "Back to the decision" in listed, f"{list(listed)}", chat)
+        server.reply(chat, parts[0]["id"], {"answer": listed["In short"]})
+        read = wait_until(lambda: [f for f in server.forms(chat) if f["metadata"].get("kind") == "card.report-text"], 60)
+        text = server.form(chat, read[0]["id"])["fields"][0]["description"] if read else ""
+        step("4d-report-text", "a job lives in a list in memory" in text and "[Q" not in text and "|" not in text, "a part of the report as plain text, without internal numbers", chat)
+        server.reply(chat, read[0]["id"], {"answer": "ok"})
+        parts = wait_until(lambda: [f for f in server.forms(chat) if f["metadata"].get("kind") == "menu.report"], 60)
+        server.reply(chat, parts[0]["id"], {"answer": "back"})
+        chat, again = next_form("research.report", not_ids=(ready["id"],))
+        step("4e-back-to-the-decision", again["metadata"]["revision"] == ready["metadata"]["revision"], "reading decided nothing", chat)
+
+        # a change of the words needs the person's own: OpenCode's form check refuses an empty reply
+        server.reply(chat, again["id"], {"answer": "text"})
+        wish = followup(chat, "RS-001", "input")
+        status, refusal = server.reply(chat, wish["id"], {}, expect=())
+        step("4f-a-change-needs-words", status >= 400 and one("SELECT COUNT(*) FROM research_decision") == 0, f"the server answered {status}: {json.dumps(refusal)[:100]}", chat)
+        server.reply(chat, wish["id"], {"words": "Say it in fewer words."})
+        chat, approval = next_form("research.report", not_ids=(ready["id"], again["id"]))
+        step("4g-written-again", str(approval["metadata"]["revision"]) == "2" and "In fewer words" in (folder / "002-RESEARCH-REPORT.md").read_text()
+             and one("SELECT wanted FROM research_decision") == "Say it in fewer words.", f"revision {approval['metadata']['revision']}, back after the Report Writer and the Reviewer: {(folder / '002-RESEARCH-REPORT.md').read_text()[:80]!r}, wished {one('SELECT wanted FROM research_decision')!r}", chat)
+        server.reply(chat, approval["id"], {"answer": "approve"})
+        approve_chat = chat
+        step("4h-approved", bool(wait_until(lambda: one("SELECT state FROM research_session WHERE id='RS-001'") == "APPROVED", 60))
+             and one("SELECT decided_by FROM research_decision ORDER BY id DESC LIMIT 1") == "human:Rohit Roy", "approved under the person's name", chat)
+
+        # 5 · a second question, in a chat of its own: this message says everything, so nothing is asked
+        chats.append(ask(server, "Second question", SECOND))
 
         def turn(title: str) -> str:
             """Another Coordinator turn ends (a new chat): Dridh posts what waits, in the session where its work started."""
-            chat = open_coordinator(server, title)
-            chats.append(chat)
-            return chat
+            made = open_coordinator(server, title)
+            chats.append(made)
+            return made
 
-        def waiting(subject: str, *, not_ids: tuple[str, ...] = ()) -> list[tuple[str, dict]]:
-            return [(chat, f) for chat in chats for f in server.forms(chat)
-                    if f["metadata"].get("subject") == subject and f["id"] not in not_ids and "followup" not in f["metadata"]]
-
-        def followup(chat: str, subject: str, kind: str) -> dict | None:
-            """The short form that asks for what only some answers need: a reason, a limit, a new name."""
-            found = wait_until(lambda: [f for f in server.forms(chat) if f["metadata"].get("subject") == subject
-                                        and f["metadata"].get("followup") == kind], 60)
-            return server.form(chat, found[0]["id"]) if found else None
-
-        second = wait_until(lambda: waiting("RS-002"), PROMPT_TIMEOUT)
-        step("2-second-plan-form", bool(second), "a form for the second plan", session)
-        stale_chat, stale = second[0]
-        again = {f["key"]: f for f in server.form(stale_chat, stale["id"])["fields"]}
-        step("2-name-remembered", list(again) == ["answer"] and again["answer"].get("description", "").endswith("Deciding as Rohit Roy.")
-             and again["answer"]["options"][-1]["value"] == "change-name",
-             "the name typed once is not a page: the form says 'Deciding as Rohit Roy.' and offers Change my name", stale_chat)
-        change_plan(project, "RS-002")
-        server.reply(stale_chat, stale["id"], {"answer": "start"})
-        note = "Your answer wasn't recorded: it changed."
-        fresh_first = wait_until(lambda: waiting("RS-002", not_ids=(stale["id"],)), 60)
-        said = server.form(fresh_first[0][0], fresh_first[0][1]["id"])["fields"][0].get("description", "") if fresh_first else ""
-        row = database(project).execute("SELECT 1 FROM approval_form_use WHERE form_id=?", (stale["id"],)).fetchone()
-        step("2a-outdated-refused", bool(fresh_first) and said.startswith(note) and row is None
-             and "did not record" not in messages(server, stale_chat)[0],
-             "nothing was recorded; the fresh card says so at the top, and no message was posted to the chat", fresh_first[0][0] if fresh_first else stale_chat)
-
-        def why() -> str:
-            from dridh.approvals import pending as approvals
-            from dridh.workspace.layout import open_workspace
-
-            now = [(d["subject"], d["revision"], d["sha256"][:8]) for d in approvals.pending(open_workspace(project))["decisions"]]
-            return f"pending {now}; forms {[(c[-4:], f['metadata'].get('subject'), f['metadata'].get('revision')) for c in chats for f in server.forms(c)]}"
-
-        fresh = wait_until(lambda: waiting("RS-002", not_ids=(stale["id"],)), 60)
-        step("2b-fresh-card", bool(fresh) and fresh[0][1]["metadata"]["revision"] != stale["metadata"]["revision"],
-             "a fresh form for the new revision" if fresh else why(), fresh[0][0] if fresh else session)
-
-        # 3 · research paused at its limit: the form asks for the new limit (only when raising it); raise and continue
-        budget = seed_budget_pause(project)
-        turn("A turn ends")
-        raise_form = wait_until(lambda: waiting(budget), PROMPT_TIMEOUT)
-        step("3-budget-form", bool(raise_form), f"a form for {budget}, paused at its limit", raise_form[0][0] if raise_form else session)
-        budget_chat, raise_it = raise_form[0]
-        step("3a-decision-form-is-the-choice-alone", [f["key"] for f in server.form(budget_chat, raise_it["id"])["fields"]] == ["answer"],
-             "the form is the choice and Send: the limit is not one of its pages", budget_chat)
-        said = server.form(budget_chat, raise_it["id"])["fields"][0].get("description", "")
-        step("3a1-paused-card-says-which-limit", "Tokens: 4,000,000 of 4,000,000" in said and "Progress:" in said,
-             f"the form shows the limit, used of allowed, and progress: {said[:120]!r}", budget_chat)
-        step("3a1b-one-click-raises-it", [o["value"] for o in server.form(budget_chat, raise_it["id"])["fields"][0]["options"]][:3] == ["no", "raise-to", "raise"],
-             "one choice raises the limit and continues at once; another limit can be typed; Enter alone changes nothing", budget_chat)
-        server.reply(budget_chat, raise_it["id"], {"answer": "raise"})
-        limit_form = followup(budget_chat, budget, "limit")
-        step("3a2-limit-asked-after-raising", bool(limit_form) and limit_form["fields"][0]["type"] == "integer",
-             "raising it asks for the new limit in a short form of its own", budget_chat)
-        low = limit_form["fields"][0]
-        status, refusal = server.reply(budget_chat, limit_form["id"], {"limit": 4_000_000}, expect=())
-        step("3a3-limit-must-be-higher", "now 4,000,000" in low["title"] and low.get("default") is None and status == 400,
-             f"the form shows the current limit and suggests 8,000,000; 4,000,000 is refused ({status})", budget_chat)
-        server.reply(budget_chat, limit_form["id"], {"limit": 8_000_000})
-        raised = wait_until(lambda: json.loads(database(project).execute(
-            "SELECT budget_json FROM research_session WHERE id=?", (budget,)).fetchone()[0])["max_total_tokens"] == 8_000_000, 60)
-        state = database(project).execute("SELECT state FROM research_session WHERE id=?", (budget,)).fetchone()[0]
-        row3 = database(project).execute("SELECT state, pause_reason, pause_detail FROM research_session WHERE id=?", (budget,)).fetchone()
-        step("3b-raised-and-continued", bool(raised) and state == "OPEN", f"the limit is 8,000,000 and {budget} is {state} ({tuple(row3)}; forms {[(f['metadata'].get('subject'), f['fields'][0].get('description', '')[:90]) for c in chats for f in [server.form(c, g['id']) for g in server.forms(c)]]}; used {[tuple(r) for r in database(project).execute('SELECT kind, subject, answer FROM approval_form_use').fetchall()]})", session)
-
-        # 4 · a dossier in review: approve; a reason field exists, shown only for Reject and Request changes
-        approve_sid = seed_dossier(project, "Does enqueue() keep jobs in memory?")
-        from report_fixture import report_synthesis  # beside this script
-
-        control.write_text(json.dumps({"report_synthesis": {approve_sid: report_synthesis(project, approve_sid)},
-                                       "report_delay": 45 if args.on_step else 0}))  # time to photograph the form before the report exists
-        turn("A turn ends")
-        approve_form = wait_until(lambda: waiting(approve_sid), PROMPT_TIMEOUT)
-        step("4-dossier-form", bool(approve_form), f"a form for {approve_sid}, whose dossier is in review", approve_form[0][0] if approve_form else session)
-        approve_chat, approval = approve_form[0]
-        fields = server.form(approve_chat, approval["id"])["fields"]
-        step("4a0-no-approve-before-the-report", [o["value"] for o in fields[0]["options"]]
-             == ["write-report", "next-section", "show-sources", "request-changes", "reject", "show-all", "change-name"]
-             and "Readable report: not ready yet" in fields[0]["description"],
-             "Dridh started the Report Writer; the form offers 'Write the readable report', not Approve", approve_chat)
-        # the Report Writer runs (a session of its own); when its report exists the form is replaced by one with Approve
-        ready = wait_until(lambda: waiting(approve_sid, not_ids=(approval["id"],)), PROMPT_TIMEOUT)
-        written = database(project).execute("SELECT relative_path FROM research_report WHERE session_id=?", (approve_sid,)).fetchone()
-        step("4a1-report-written-before-the-decision", bool(ready) and written is not None and (project / written[0]).is_file(),
-             f"the Report Writer wrote {written[0] if written else None}; the decision is posted again", approve_chat)
-        reads = [e for e in stub_entries(stub_log) if e.get("role") == "dridh/reporter" and e.get("action") == "tool_calls"]
-        step("4a2-the-report-writer-read-every-page", len(reads) >= 3,
-             f"the Report Writer read the table of contents, every page, then wrote ({len(reads)} calls)", approve_chat)
-        approve_chat, approval = ready[0]
-        fields = server.form(approve_chat, approval["id"])["fields"]
-        step("4a-decision-form-is-the-choice-alone", [f["key"] for f in fields] == ["answer"]
-             and [o["value"] for o in fields[0]["options"]] == ["read-report", "approve", "next-section", "show-sources", "request-changes", "reject", "show-all", "change-name"]
-             and "Answer:" in fields[0]["description"] and "Readable report: written" in fields[0]["description"],
-             "the answer; Read the report first, so a stray Enter approves nothing; then Approve, Show next section, Show sources, Request changes, Reject, Show all of it, Change my name", approve_chat)
-
-        def reopen(kind: str, label: str, answer: str) -> dict:
-            """Answer with a show: a card appears, then the same decision is posted again (a new form of the same revision)."""
-            nonlocal approval, approve_chat
-            server.reply(approve_chat, approval["id"], {"answer": answer})
-            shown = wait_until(lambda: [f for f in server.forms(approve_chat) if f["metadata"].get("kind") == kind], 60)
-            card_form = server.form(approve_chat, shown[0]["id"]) if shown else {}
-            # the app shows one form at a time: while the card is open the decision is not posted again
-            hidden = not [f for f in waiting(approve_sid, not_ids=(approval["id"],))]
-            step(label, bool(shown) and hidden, f"{answer} showed a card; the decision is posted again once it is read", approve_chat)
-            if shown:
-                server.reply(approve_chat, shown[0]["id"], {"answer": "ok"})
-            fresh_decision = wait_until(lambda: waiting(approve_sid, not_ids=(approval["id"],)), 60)
-            if not fresh_decision:
-                raise Failed(f"{label}: the decision was not posted again")
-            approve_chat, approval = fresh_decision[0]  # the form may be posted to another chat of the project
-            return card_form
-
-        # the readable report: its parts to choose from, one at a time, then the decision again
-        server.reply(approve_chat, approval["id"], {"answer": "read-report"})
-        parts = wait_until(lambda: [f for f in server.forms(approve_chat) if f["metadata"].get("kind") == "menu.report"], 60)
-        listed = {o["label"]: o["value"] for o in server.form(approve_chat, parts[0]["id"])["fields"][0]["options"]} if parts else {}
-        asked = server.form(approve_chat, parts[0]["id"])["fields"][0]["description"] if parts else ""
-        step("4b1-report-parts", "which part?" in asked and "The answer" in listed and "Back to the decision" in listed and "Sources" not in listed, f"{list(listed)}", approve_chat)
-        server.reply(approve_chat, parts[0]["id"], {"answer": listed["The answer"]})
-        read = wait_until(lambda: [f for f in server.forms(approve_chat) if f["metadata"].get("kind") == "card.report-text"], 60)
-        text = server.form(approve_chat, read[0]["id"])["fields"][0]["description"] if read else ""
-        step("4b2-report-text", "The answer" in text and "[^" not in text and "|" not in text, "a part of the report as plain text, without citation marks", approve_chat)
-        server.reply(approve_chat, read[0]["id"], {"answer": "ok"})
-        parts = wait_until(lambda: [f for f in server.forms(approve_chat) if f["metadata"].get("kind") == "menu.report"], 60)
-        server.reply(approve_chat, parts[0]["id"], {"answer": "back"})
-        again = wait_until(lambda: waiting(approve_sid, not_ids=(approval["id"],)), 60)
-        step("4b3-back-to-the-decision", bool(again), "the decision is posted again; reading decided nothing", approve_chat)
-        approve_chat, approval = again[0]
-        section = reopen("card.dossier-section", "4c-next-section-card", "next-section")
-        step("4c2-section-text", "(1 of" in section["fields"][0]["description"] and "The question" in section["fields"][0]["description"],
-             "the first section, with its place in the dossier", approve_chat)
-        sources = reopen("card.dossier-sources", "4d-sources-card", "show-sources")
-        step("4d2-sources-text", "app/jobs.py" in sources["fields"][0]["description"], "the sources the findings rest on", approve_chat)
-        # the rest of the summary, which would push the choices off a terminal's screen, is read page by page
-        server.reply(approve_chat, approval["id"], {"answer": "show-all"})
-        pages, seen, choices = [], set(), ["next"]
-        while "next" in choices:
-            cards = wait_until(lambda: [f for f in server.forms(approve_chat) if f["metadata"].get("kind") == "card.detail" and f["id"] not in seen], 60)
-            if not cards:
-                break
-            seen.add(cards[0]["id"])
-            page = server.form(approve_chat, cards[0]["id"])["fields"][0]
-            pages.append(page["description"])
-            choices = [o["value"] for o in page["options"]]
-            server.reply(approve_chat, cards[0]["id"], {"answer": choices[0]})
-        whole = "\n".join(pages)
-        fresh_decision = wait_until(lambda: waiting(approve_sid, not_ids=(approval["id"],)), 60)
-        step("4e-all-of-it-page-by-page", len(pages) > 1 and bool(fresh_decision)
-             and all(part in whole for part in ("Answer:", "Top findings:", "(F-001; EV-001)", "Revision 1", "question answered")),
-             f"{len(pages)} pages, then the decision again", approve_chat)
-        approve_chat, approval = fresh_decision[0]
-        server.reply(approve_chat, approval["id"], {"answer": "approve"})
-        approved = wait_until(lambda: database(project).execute(
-            "SELECT 1 FROM approval_form_use WHERE form_id=?", (approval["id"],)).fetchone(), 60)
-        said = [m for m in __import__("re").findall(r"Dridh did not record that: ([^\"]{0,300})", messages(server, approve_chat)[0])]
-        step("4b-dossier-approved", bool(approved), "approved under the name typed" if approved else f"refused: {said[-1:] }", session)
-
-        # 5 · Reject needs its reason: the server's own form check refuses the reply without one
-        reject_sid = seed_dossier(project, "Does enqueue() return the job it was given?")
-        turn("A turn ends")
-        reject_form = wait_until(lambda: waiting(reject_sid), PROMPT_TIMEOUT)
-        reject_chat, rejection = reject_form[0]
-        server.reply(reject_chat, rejection["id"], {"answer": "reject"})
-        reason_form = followup(reject_chat, reject_sid, "reason")
-        step("5-reject-asks-for-its-reason", bool(reason_form) and not database(project).execute("SELECT 1 FROM human_decision").fetchall()[1:],
-             "choosing Reject asks for the reason in a short form of its own; nothing is recorded yet", reject_chat)
-        status, refusal = server.reply(reject_chat, reason_form["id"], {}, expect=())
-        step("5-reject-needs-a-reason", status >= 400 and "reason" in json.dumps(refusal),
-             f"the server answered {status} without a reason: {json.dumps(refusal)[:100]}", reject_chat)
-        server.reply(reject_chat, reason_form["id"], {"reason": "The conclusion is thinner than the question."})
-        rejected = wait_until(lambda: database(project).execute(
-            "SELECT 1 FROM approval_form_use WHERE form_id=?", (reason_form["id"],)).fetchone(), 60)
-        reasoned = database(project).execute("SELECT reason FROM human_decision WHERE decision='REJECTED'").fetchone()
-        step("5a-rejected-with-its-reason", bool(rejected) and reasoned is not None and "thinner" in reasoned[0],
-             "rejected, and the reason was recorded", session)
+        next_form("research.start", "RS-002")
+        step("5-nothing-asked", one("SELECT COUNT(*) FROM approval_form_use WHERE kind='research.question' AND subject='RS-002'") == 0, "a complete question goes straight to its plan", chats[-1])
 
         # 5b · Change my name: no decision, the name is kept, and the same decision is posted again saying who is deciding
-        before = database(project).execute("SELECT count(*) FROM human_decision").fetchone()[0]
+        before = database(project).execute("SELECT count(*) FROM approval_form_use").fetchone()[0]
         rename = wait_until(lambda: waiting("RS-002"), 60)
         server.reply(rename[0][0], rename[0][1]["id"], {"answer": "change-name"})
         name_form = followup(rename[0][0], "RS-002", "name")
@@ -624,13 +470,13 @@ def main() -> int:
         renamed = wait_until(lambda: waiting("RS-002", not_ids=(rename[0][1]["id"],)), 60)
         said = server.form(renamed[0][0], renamed[0][1]["id"])["fields"][0].get("description") if renamed else None
         step("5b-change-my-name", bool(renamed) and str(said).endswith("Deciding as R. Roy.")
-             and database(project).execute("SELECT count(*) FROM human_decision").fetchone()[0] == before,
+             and one("SELECT state FROM research_session WHERE id='RS-002'") == "READY",
              f"no decision recorded; the next form says: {said} | forms: " + str([
                  (c[-4:], f["id"][-4:], f["metadata"].get("subject"), f["metadata"].get("followup"))
                  for c in chats for f in server.forms(c)]) + f" | first {rename[0][1]['id'][-4:]}", renamed[0][0] if renamed else rename[0][0])
 
         # 5c · an agent cannot answer a form: the Coordinator's own call to approval.record is refused, and nothing is recorded
-        attempt = {"kind": "research.plan", "subject": "RS-002", "answer": "start", "reviewer": "Mallory", "form_id": "frm_by_an_agent"}
+        attempt = {"kind": "research.start", "subject": "RS-002", "answer": "start", "reviewer": "Mallory", "form_id": "frm_by_an_agent"}
         turn_chat = open_coordinator(server, "An agent answers", [{"tool": "bridge", "operation": "approval.record", "payload": attempt}])
         chats.append(turn_chat)
         # the tool offers no such operation: OpenCode refuses the call before it reaches Dridh, and the agent is told so
@@ -638,8 +484,7 @@ def main() -> int:
                                          for e in stub_entries(stub_log) for result in e.get("results") or []), 60)
         time.sleep(5)  # the turn's result is in; a late write would show now
         used = database(project).execute("SELECT 1 FROM approval_form_use WHERE form_id='frm_by_an_agent'").fetchone()
-        count = database(project).execute("SELECT count(*) FROM human_decision").fetchone()[0]
-        step("5c-an-agent-cannot-answer-a-form", bool(refused) and used is None and count == before and bool(waiting("RS-002")),
+        step("5c-an-agent-cannot-answer-a-form", bool(refused) and used is None and one("SELECT state FROM research_session WHERE id='RS-002'") == "READY" and bool(waiting("RS-002")),
              "approval.record from an agent was refused: nothing recorded, the plan still waits", turn_chat)
 
         # 5d · a replayed form id is refused: the settled form answers 409, and nothing more is recorded
@@ -660,40 +505,24 @@ def main() -> int:
         if decisions_card:
             server.reply(other_chat, decisions_card["id"], {"answer": "ok"})
 
-        # 5f · Use equal weights: one decision agrees the plan and confirms the comparison with the weights shared equally
-        equal_sid = seed_plan_for(project, "Which job queue libraries have an official Python client?")
-        turn("A turn ends")
-        equal_form = wait_until(lambda: waiting(equal_sid), PROMPT_TIMEOUT)
-        equal_chat, equal_plan = equal_form[0]
-        equal_options = [o["value"] for o in server.form(equal_chat, equal_plan["id"])["fields"][0]["options"]]
-        server.reply(equal_chat, equal_plan["id"], {"answer": "weights"})
-        equal_row = wait_until(lambda: database(project).execute(
-            "SELECT p.plan_json, c.confirmed_by FROM research_confirmation c JOIN research_plan p ON p.session_id=c.session_id AND p.revision=c.plan_revision "
-            "WHERE c.session_id=?", (equal_sid,)).fetchone(), 60)
-        weights = json.loads(equal_row[0])["comparison"]["weights"] if equal_row else {}
-        equal_state = database(project).execute("SELECT state FROM research_session WHERE id=?", (equal_sid,)).fetchone()[0]
-        step("5f-equal-weights-in-one-decision", "weights" in equal_options and weights == {"maintenance": "33.33", "fit": "33.33", "latency": "33.34"}
-             and equal_row[1] == "human:R. Roy" and equal_state == "OPEN",  # the name was changed in 5b
-             f"the plan is agreed and the comparison confirmed with equal weights {weights}", equal_chat)
-
         # 5g · phone notifications: one per decision that waited, sent with its form and cleared once decided; never a key
         pushes = [json.loads(line) for line in (out / "push.jsonl").read_text().splitlines() if line.strip()] if (out / "push.jsonl").exists() else []
         sent = {(p["kind"], p["subject"]): p for p in pushes if p["action"] == "send"}
         cleared = {p["id"] for p in pushes if p["action"] == "clear"}
         titles = {kind: item["title"] for (kind, _), item in sent.items()}
-        done = [sent[key]["id"] for key in sent if key[0] in ("research.plan", "research.budget", "research.dossier") and key[1] in ("RS-001", budget, approve_sid)]
-        step("5g-phone-notifications", titles.get("research.plan") == "Plan ready" and titles.get("research.budget") == "Research paused"
-             and titles.get("research.dossier") == "Dossier ready" and all(item["attention"] for item in sent.values()) and set(done) <= cleared
+        done = [sent[key]["id"] for key in sent if key[1] == "RS-001"]
+        step("5g-phone-notifications", titles.get("research.start") == "Plan ready" and titles.get("research.report") == "Report ready"
+             and all(item["attention"] for item in sent.values()) and set(done) <= cleared
              and not any(word in json.dumps(pushes).lower() for word in ("secret", "password", "api_key", "apikey")),
              f"sent {sorted(titles.values())}; cleared once decided: {len(set(done) & cleared)} of {len(done)}; nothing with a key in it", session)
 
         # 5h · a document in review (generic, from the repository's own fixture): its card, its checklist ticked on one page, then Approve
         from planner_test_helpers import seed_approved_baseline  # beside this script
 
-        # the app shows one form at a time, the oldest first: the second plan, still open from step 2, is answered so the document is next
+        # the app shows one form at a time, the oldest first: the second plan is cancelled so the document is next
         leftover = wait_until(lambda: waiting("RS-002"), 60)
         if leftover:
-            server.reply(leftover[0][0], leftover[0][1]["id"], {"answer": "start"})
+            server.reply(leftover[0][0], leftover[0][1]["id"], {"answer": "cancel"})
             wait_until(lambda: not waiting("RS-002"), 60)
 
         seed_approved_baseline(project, feature="order-intake", design_approved=False)
@@ -771,33 +600,33 @@ def main() -> int:
                                       and "followup" not in f["metadata"]], 60)
         first = server.form(actions_chat, setting[0]["id"])["fields"][0] if setting else {}
         said, areas = first.get("description", ""), [o["label"] for o in first.get("options", [])]
-        budget, choices, part = None, [], next((o["value"] for o in first.get("options", []) if o["label"].startswith("Research (")), None)
-        while part and not budget:  # the settings are chosen by area, and a long area in parts: no list is longer than the screen
+        tokens, choices, part = None, [], next((o["value"] for o in first.get("options", []) if o["label"].startswith("Delivery")), None)
+        while part and not tokens:  # the settings are chosen by area, and a long area in parts: no list is longer than the screen
             before = {f["id"] for f in server.forms(actions_chat)} | {setting[0]["id"]}
             server.reply(actions_chat, setting[0]["id"], {"answer": part})
             setting = wait_until(lambda seen=before: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "settings.edit" and f["id"] not in seen], 60)
             options = server.form(actions_chat, setting[0]["id"])["fields"][0]["options"] if setting else []
             choices += [o["label"] for o in options]
-            budget = next((o["value"] for o in options if o["value"] == "research.budget.max_total_tokens"), None)
+            tokens = next((o["value"] for o in options if o["value"] == "delivery.max_ci_repairs"), None)
             part = next((o["value"] for o in options if o["label"].startswith("More choices")), None)
-        step("8a-setting-form", bool(setting) and "never a setting" in said and budget is not None
-             and any(label.startswith("Token limit for a new session (now ") for label in choices)
+        step("8a-setting-form", bool(setting) and "never a setting" in said and tokens is not None
+             and any(label.startswith("Repair tries for failing CI (now ") for label in choices)
              and not any(label.split(" (now")[0].count(".") for label in choices),
              f"each setting is chosen by what it is for, with its value now (areas {areas}; no dotted key)", actions_chat)
-        server.reply(actions_chat, setting[0]["id"], {"answer": budget})
+        server.reply(actions_chat, setting[0]["id"], {"answer": tokens})
         asked = followup(actions_chat, "settings", "input")
         fields = {field["key"]: field for field in (asked or {}).get("fields", [])}
         value = fields.get("value", {})
-        step("8b-setting-values-asked", list(fields) == ["value", "scope"] and value.get("type") == "integer" and value.get("minimum") == 1000
-             and value.get("title") == "Token limit for a new session" and "pauses and asks you" in value.get("description", "")
-             and "Now: 4000000." in value.get("description", ""),
+        step("8b-setting-values-asked", list(fields) == ["value", "scope"] and value.get("type") == "integer" and value.get("minimum") == 0
+             and value.get("title") == "Repair tries for failing CI"
+             and "Now: 2." in value.get("description", ""),
              "the setting's own question: a whole number with its range, what it does, its value now, and for which projects", actions_chat)
-        server.reply(actions_chat, asked["id"], {"value": 9000000, "scope": "project"})
+        server.reply(actions_chat, asked["id"], {"value": 3, "scope": "project"})
         done = wait_until(lambda: [f for f in server.forms(actions_chat) if f["metadata"].get("kind") == "card.job"], 120)
         text = server.form(actions_chat, done[0]["id"])["fields"][0].get("description", "") if done else ""
         written = yaml.safe_load((project / ".opencode" / "dridh" / "dridh.yaml").read_text(encoding="utf-8")) or {}
-        step("8c-setting-changed", "done." in text and "Token limit for a new session is now 9000000" in text and "(now " not in text
-             and ((written.get("research") or {}).get("budget") or {}).get("max_total_tokens") == 9000000
+        step("8c-setting-changed", "done." in text and "Repair tries for failing CI is now 3" in text and "(now " not in text
+             and written["delivery"]["max_ci_repairs"] == 3
              and (project / ".opencode" / "dridh" / "dridh.yaml.bak").is_file(),
              f"the card says {text[:90]!r}; the project's settings hold the new value, the previous file is kept as .bak", actions_chat)
         if done:

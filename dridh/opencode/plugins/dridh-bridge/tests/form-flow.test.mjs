@@ -92,19 +92,28 @@ test("an OpenCode that Dridh started for an agent registers nothing, asks nothin
 })
 
 test("the name is asked once, also when the first answer only shows something", async () => {
-  const plan = { ...DOCUMENT, kind: "research.plan", subject: "RS-1", answers: [{ value: "start", label: "Start" }, { value: "show-plan", label: "Show the full plan" }] }
+  const plan = { ...DOCUMENT, kind: "research.report", subject: "RS-1", answers: [{ value: "approve", label: "Approve" }, { value: "read-report", label: "Read the report" }] }
   const app = await opencode({ decisions: [plan] }, { sessions: chat })
   try {
-    const first = await app.form(isDecision("research.plan"), "the form")
+    const first = await app.form(isDecision("research.report"), "the form")
     assert.deepEqual(first.fields.map((field) => field.key), ["answer", "name"])
-    app.answer(first, { answer: "show-plan", name: "Asha" })
-    app.answer(await app.form((form) => form.metadata.kind === "card.plan", "the plan"), { answer: "ok" })
-    const again = await app.form(isDecision("research.plan"), "the decision again")
+    app.answer(first, { answer: "read-report", name: "Asha" })
+    app.answer(await app.form((form) => form.metadata.kind === "card.report-text", "the report"), { answer: "ok" })
+    const again = await app.form(isDecision("research.report"), "the decision again")
     assert.deepEqual(again.fields.map((field) => field.key), ["answer"])
     assert.equal(app.read().reviewer, "Asha")  // and kept for the next start
-    app.answer(again, { answer: "start" })
+    app.answer(again, { answer: "approve" })
     await until(() => app.read().recorded?.length, "the decision to be recorded")
     assert.equal(app.read().recorded[0].reviewer, "Asha")
+  } finally { await app.stop() }
+})
+
+test("the next question comes right after an answer, without waiting for any agent", async () => {
+  const ask = (n) => ({ ...DOCUMENT, kind: "research.question", subject: "RS-1", revision: n, title: `Question ${n}`, question: `Question ${n}`, answers: [{ value: "unknown", label: "I don't know" }] })
+  const app = await opencode({ decisions: [ask(1)], reviewer: "Asha", next: [ask(2)] }, { sessions: chat })
+  try {
+    app.answer(await app.form((form) => form.title === "Question 1", "the first question"), { answer: "unknown" })
+    await app.form((form) => form.title === "Question 2", "the second question")
   } finally { await app.stop() }
 })
 

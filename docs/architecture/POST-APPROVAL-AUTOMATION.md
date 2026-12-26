@@ -22,11 +22,6 @@ execution:
 workflow:
   automation:
     mode: post_approval
-    budgets:
-      max_run_duration_minutes: 240
-      max_stage_duration_minutes: 90
-      max_total_tokens: 2000000
-      max_model_cost_usd: 10
 ```
 
 ## Two decision paths that never mix
@@ -151,9 +146,7 @@ What this mode does not do, stated plainly:
 - **Not a sandbox.** Story tests run in Docker containers, one per story, and each story has its own Git worktree. The
   OpenCode agents themselves (Coordinator, Planner, Executor and the workers) run as ordinary processes of your user on
   this machine, limited by their OpenCode permission rules, not by an operating-system boundary.
-- **Observed budgets, not provider caps.** Token and cost limits are read from Dridh's usage log between passes; a
-  request already sent is not stopped, and a subscription provider may report a cost of 0 (the token limit still holds).
-  Time limits are enforced by the supervisor.
+- **No limit on time, tokens or cost.** Tries are limited (three repairs for a story, two for CI). What a run used is shown in the Metrics tab.
 - **Guards, not authentication.** A person's approval is a confirmation with a typed name; Dridh records it, it
   does not verify who typed it. Agents are kept from decisions by the supported interfaces (approval commands refuse
   agent sessions; the plugin refuses decision commands in agent shells), not by an OS boundary against a process of the

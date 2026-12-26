@@ -34,6 +34,19 @@ def _number(value: object) -> float:
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0.0
 
 
+def when(value: object) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def entry_tokens(entry: dict[str, Any]) -> int:
+    """Input, output and reasoning tokens: cache reads are cheap re-reads and would swamp the figure."""
+    return sum(int(entry.get(key) or 0) for key in ("input", "output", "reasoning") if isinstance(entry.get(key), int | float))
+
+
 def empty_usage() -> dict[str, Any]:
     return {"steps": 0, **dict.fromkeys(COUNTERS, 0), "cost": 0.0}
 

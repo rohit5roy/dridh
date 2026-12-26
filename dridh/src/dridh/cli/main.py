@@ -3149,7 +3149,7 @@ def config_show(project: str = PROJECT_OPTION) -> None:
 
 
 @config_app.command("get")
-def config_get(key: str = typer.Argument(..., help="A dotted setting, for example research.budget.max_total_tokens."),
+def config_get(key: str = typer.Argument(..., help="A dotted setting, for example research.search.fallback."),
                project: str = PROJECT_OPTION) -> None:
     """One setting's value, as it is in force."""
     from dridh.config.dridh_yaml import CONFIG_FILENAME, load_config
@@ -3228,7 +3228,7 @@ SECRET_SETTING_PARTS = ("key", "keys", "api_key", "token", "secret", "password",
 
 
 @config_app.command("set")
-def config_set(key: str = typer.Argument(..., help="A dotted setting, for example research.budget.max_total_tokens."),
+def config_set(key: str = typer.Argument(..., help="A dotted setting, for example research.search.fallback."),
                value: str = typer.Argument(..., help="Its new value (a number, true/false, a word or a list as YAML)."),
                user: bool = typer.Option(False, "--user", help="Change your own settings file instead of the project's."),
                scope: str = typer.Option("project", "--scope", help="project (this project) or user (all your projects)."),
@@ -3826,28 +3826,15 @@ def automation_pilot(
     _emit(run_pilot(_workspace(project), corpus, output))
 
 
-from dridh.cli.research_cli import research_app  # noqa: E402
+from dridh.cli.research_cli import models_app, research_app  # noqa: E402
 
 app.add_typer(research_app, name="research")
-
-
-@ui_app.command("research")
-def ui_research(project: str = PROJECT_OPTION) -> None:
-    """Every research session's status and what this installation can research, for the panels (§8.4)."""
-    from dridh.research import sessions
-    from dridh.state.store import StateStore as _Store
-    from dridh.ui.state import dump
-
-    info = _workspace(project)
-    with _Store(info.state_db, info.workspace_id) as store:
-        typer.echo(dump({"sessions": sessions.list_sessions(store.read()), "capabilities": sessions.capabilities(info)}))
+app.add_typer(models_app, name="models")
 
 
 @ui_app.command("research-view")
 def ui_research_view(session: str = typer.Argument(...), project: str = PROJECT_OPTION) -> None:
-    """Everything both panels show about one research session, built once so they show the same thing: what needs
-    the person (with the one action that answers it), what is happening now, progress by sub-question, findings,
-    sources, budget, recent activity and files."""
+    """One research in full for the panels: its questions, findings, who works on what, and its files."""
     from dridh.research import view
     from dridh.state.store import StateStore as _Store
     from dridh.ui.state import dump
@@ -3876,52 +3863,26 @@ def ui_stamp(project: str = PROJECT_OPTION) -> None:
         typer.echo(json.dumps({"stamp": value}))
 
 
-@ui_app.command("research-dossier")
-def ui_research_dossier(session: str = typer.Argument(...),
-                        width: int | None = typer.Option(None, "--width", min=20, help="columns a diagram drawn as text may take"),
-                        project: str = PROJECT_OPTION) -> None:
-    """A session's latest dossier for the panels' reader: its text, status, staleness and the decision commands."""
-    from dridh.research import dossier as dossiers
-    from dridh.research import sessions
+@ui_app.command("research-read")
+def ui_research_read(session: str = typer.Argument(...),
+                     width: int | None = typer.Option(None, "--width", min=20, help="columns a diagram drawn as text may take"),
+                     project: str = PROJECT_OPTION) -> None:
+    """A research's report and dossier for the panels' reader, with diagrams also drawn as text."""
+    from dridh.research import dossier, report, view
     from dridh.state.store import StateStore as _Store
+    from dridh.ui.mermaid import render_markdown
     from dridh.ui.state import dump
 
     info = _workspace(project)
     with _Store(info.state_db, info.workspace_id) as store:
         connection = store.read()
-        latest = dossiers.latest_dossier(connection, session)
-        status = sessions.status(connection, session, info)
-        from dridh.research import report as _reports
+        head, found = view.summary(connection, info, session), dossier.render(connection, info, session)
+        written = report.read(connection, info, session)["report"] if head["report"] else ""
 
-        written = _reports.latest(connection, session, latest["revision"]) if latest else None
-        older = _reports.latest(connection, session) if latest and written is None else None
-    # A report written for an older dossier revision is never shown as this one's: the reader says so instead.
-    report_note = (f"The report was written from dossier revision {older['dossier_revision']}; none has been written for "
-                   f"revision {latest['revision']} yet, so read the dossier." if older else "")
-    text = (info.project_root / latest["path"]).read_text(encoding="utf-8") if latest and (info.project_root / latest["path"]).is_file() else ""
-    if text:  # Jev's advice follows the dossier as its own section; the decision still binds only the dossier file
-        from dridh.research import review as _review
+    def part(text: str) -> dict[str, Any]:
+        display, drawn, kept = render_markdown(text, width) if text else ("", 0, 0)
+        return {"text": text, "display": display, "diagrams": {"drawn": drawn, "source_only": kept},
+                "sections": [{"title": line.lstrip("#").strip(), "level": len(line) - len(line.lstrip("#")), "line": number}
+                             for number, line in enumerate(text.splitlines(), start=1) if line.startswith("#")]}
 
-        text += _review.review_markdown(status.get("review"))
-    sections = [{"title": line.lstrip("#").strip(), "level": len(line) - len(line.lstrip("#")), "line": number}
-                for number, line in enumerate(text.splitlines(), start=1) if line.startswith("#")]
-    commands = ([f"dridh research approve {session} --reviewer <your name>",
-                 f"dridh research request-changes {session} --reviewer <your name> --reason \"...\"",
-                 f"dridh research reject {session} --reviewer <your name> --reason \"...\""]
-                if latest and latest["status"] == "IN_REVIEW" else [])
-    from dridh.ui.mermaid import render_markdown
-
-    display, drawn, kept = render_markdown(text, width)  # the terminal reader: Mermaid drawn as text, as for feature documents
-    report_text = ""
-    if written is not None and (info.project_root / written["path"]).is_file():
-        report_text = (info.project_root / written["path"]).read_text(encoding="utf-8")
-    from dridh.research.report import for_readers
-
-    report_reader = for_readers(report_text) if report_text else ""  # the panels draw no footnotes
-    report_display, _, _ = render_markdown(report_reader, width) if report_text else ("", 0, 0)
-    report_sections = [{"title": line.lstrip("#").strip(), "level": len(line) - len(line.lstrip("#")), "line": number}
-                       for number, line in enumerate(report_reader.splitlines(), start=1) if line.startswith("#")]
-    typer.echo(dump({"session": status, "dossier": latest, "text": text, "display": display,
-                     "diagrams": {"drawn": drawn, "source_only": kept}, "sections": sections, "commands": commands,
-                     "report": written, "report_text": report_text, "report_reader": report_reader, "report_display": report_display,
-                     "report_sections": report_sections, "report_note": report_note}))
+    typer.echo(dump({"session": head, "report": part(written) if written else None, "dossier": part(found)}))

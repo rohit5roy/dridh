@@ -1,35 +1,32 @@
-"""The build-versus-buy comparison (RESEARCH.md §5.7).
+"""Comparing options, from wide to narrow.
 
-Six parts, all recorded: options, criteria (definition, what counts as evidence, direction, scoring rule, unit, optional
-fixed bounds), weights (summing to 100), the evidence map (one cell per option and criterion: SUPPORTED, ASSUMPTION or
-MISSING), the scoring rules, and the result, computed by Dridh as ranges, never by the model.
+1. **Wide**: every candidate that is found is written down; there is no most. It ends when two searches in a row bring no new name.
+2. **Must-haves**: each candidate is in or out, with the reason and the finding that proves it.
+3. **Short list**: the few that fit the person's case best, with why.
+4. **Deep**: for each of them, one cell per criterion: a proven value, or why it is missing.
+5. **Scores**: computed here, never by an agent, from the weights the person saw when they started the research.
 
-* The person confirms the exact options, criteria, rules, weights and assumptions **together**, bound by SHA-256 over
-  their canonical JSON for one plan revision (``dridh research confirm``). Any change is a new plan revision with a new
-  hash, and scoring refuses unless a confirmation exists whose hash equals the current one.
-* Missing data is never guessed: a MISSING cell counts as 0..1 in the option's range; a criterion every option misses is
-  reported unscored and totals are shown out of the scored weight, never silently re-weighted.
-* Currencies are never converted: a price in another currency is MISSING unless an exchange rate is a confirmed
-  assumption and the value comes from a calculation using it.
+A missing value is never guessed: it counts from worst to best in the option's range. Currencies are never converted.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
+import re
 import sqlite3
 from decimal import Decimal
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
-from dridh.research import sessions
+from dridh.research import question as questions
 from dridh.research.calculator import parse_unit, parse_value
-from dridh.state.store import append_ledger, canonical_json, utc_now
+from dridh.state.store import utc_now
 
-ENGINE_VERSION = "dridh-scorecard-1.0"
-CELL_STATES = ("SUPPORTED", "ASSUMPTION", "MISSING")
 SENSITIVITY_POINTS = Decimal(10)
-# Reusable criterion templates (R9): a criterion may name one and override any field.
+_UNSEEN = re.compile(r"\b(?:not|never) (?:yet )?(?:been )?(?:evaluated|assessed|examined|investigated|looked (?:at|into)|checked)\b|\bout of (?:the )?scope\b", re.IGNORECASE)
+_COMMON = frozenset({"queue", "job", "jobs", "task", "tasks", "the", "simple", "python", "module", "app", "tool", "open", "source"})
+QUIET_SEARCHES = 2  # searches in a row that bring no new name: the wide search is done
+# Criteria a plan can start from: it may name one (``template``) and change any field.
 TEMPLATES: dict[str, dict[str, Any]] = {
     "price": {"kind": "numeric", "direction": "lower", "definition": "The price at the stated volume",
               "evidence": "a published price list or a quote; 'on request' is MISSING"},
@@ -46,82 +43,18 @@ TEMPLATES: dict[str, dict[str, Any]] = {
 }
 
 
-def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED) -> DridhError:
-    return DridhError(code, message, details=details)
+def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED, recovery: str | None = None) -> DridhError:
+    return DridhError(code, message, details=details, recovery=recovery)
 
 
-def summary_text(definition: dict[str, Any]) -> str:
-    """What the person confirms, one line each and never cut: the options; each criterion with its direction, unit
-    and weight; each assumption with its value and unit. Never raw Python lists."""
-    options = definition.get("options") or []
-    criteria = definition.get("criteria") or []
-    weights = definition.get("weights") or {}
-    assumptions = definition.get("assumptions") or []
-    lines = ["Options: " + ", ".join(str(option.get("label") or option.get("id")) for option in options)]
-    lines.append(f"Criteria ({len(criteria)}):")
-    for criterion in criteria:
-        weight = weights.get(criterion.get("id"), criterion.get("weight"))
-        unit = f", in {criterion['unit']}" if criterion.get("unit") else ""
-        lines.append(f"- {criterion.get('id')}: weight {weight}, {criterion.get('direction') or 'no'} is better{unit}. "
-                     f"{criterion.get('definition') or ''}".rstrip())
-    if assumptions:
-        lines.append(f"Assumptions ({len(assumptions)}):")
-        for assumption in assumptions:
-            value, unit = assumption.get("value"), assumption.get("unit")
-            shown = f" = {value}{(' ' + str(unit)) if unit else ''}" if value is not None else ""
-            lines.append(f"- {assumption.get('id')}: {assumption.get('rationale')}{shown}")
-    return "\n".join(lines)
+def with_template(criterion: dict[str, Any]) -> dict[str, Any]:
+    name = criterion.pop("template", None)
+    if name is None:
+        return criterion
+    return {"id": name, "name": str(name).replace("_", " "), **TEMPLATES.get(str(name), {}), **criterion}
 
 
-def comparison_hash(comparison: dict[str, Any]) -> str:
-    return hashlib.sha256(canonical_json(comparison).encode()).hexdigest()
-
-
-def _apply_templates(criteria: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out = []
-    for criterion in criteria:
-        name = criterion.get("template")
-        if name is not None and name not in TEMPLATES:
-            raise _error("Unknown criterion template.", str(name), f"one of {', '.join(sorted(TEMPLATES))}")
-        out.append({**(TEMPLATES.get(name) or {}), **criterion})
-    return out
-
-
-def _check_definition(definition: dict[str, Any], *, require_build: bool = True) -> dict[str, Any]:
-    options = definition.get("options")
-    criteria = _apply_templates(list(definition.get("criteria") or [])) or None
-    weights = definition.get("weights")
-    if not isinstance(options, list) or len(options) < 2 or len({o.get("id") for o in options}) != len(options):
-        raise _error("A comparison has two or more options, each with its own id.")
-    if require_build and not any(o.get("kind") == "build" for o in options):
-        raise _error("Building in house is one of the options (kind: build).")
-    if not isinstance(criteria, list) or not criteria or len({c.get("id") for c in criteria}) != len(criteria):
-        raise _error("A comparison has criteria, each with its own id.")
-    problems: list[DridhError] = []  # every criterion is checked before refusing: one round trip, not one per mistake
-    for criterion in criteria:
-        try:
-            _check_criterion(criterion)
-        except DridhError as problem:
-            problems.append(problem)
-    if len(problems) == 1:
-        raise problems[0]
-    if problems:
-        raise _error(f"The comparison has {len(problems)} criteria to correct.",
-                     *(f"{problem.message} ({'; '.join(problem.details)})" for problem in problems))
-    if not isinstance(weights, dict) or set(weights) != {c["id"] for c in criteria}:
-        raise _error("Every criterion has exactly one weight.")
-    if sum(Decimal(str(w)) for w in weights.values()) != 100 or any(Decimal(str(w)) < 0 for w in weights.values()):
-        raise _error("Weights are not negative and sum to 100.")
-    for assumption in definition.get("assumptions") or []:
-        if not assumption.get("id") or not str(assumption.get("rationale", "")).strip():
-            raise _error("Each assumption has an id and a rationale.")
-        parse_value(assumption.get("value"))
-        parse_unit(str(assumption.get("unit", "")))
-    return {"options": options, "criteria": criteria, "weights": {k: str(v) for k, v in weights.items()},
-            "assumptions": list(definition.get("assumptions") or [])}
-
-
-def _check_criterion(criterion: dict[str, Any]) -> None:
+def check_criterion(criterion: dict[str, Any]) -> None:
     if criterion.get("direction") not in ("higher", "lower"):
         raise _error("Each criterion says whether higher or lower is better.", str(criterion.get("id")))
     if criterion.get("kind") not in ("numeric", "categorical"):
@@ -144,138 +77,127 @@ def _check_criterion(criterion: dict[str, Any]) -> None:
             raise _error("A categorical criterion maps each answer to a score from 0 to 1.", str(criterion["id"]))
 
 
-def define(connection: sqlite3.Connection, session_id: str, definition: dict[str, Any], actor: str) -> dict[str, Any]:
-    """`research.comparison.define`: a new plan revision carrying the proposed comparison; it needs confirming."""
-    mode = sessions.get(connection, session_id)["mode"]
-    comparison = _check_definition(definition, require_build=mode == "build_vs_buy")
-    plan = sessions.current_plan(connection, session_id) or {}
-    base = {k: v for k, v in plan.items() if k not in ("revision", "plan_sha256")}
-    if not base.get("questions"):
-        raise _error("Record the research plan first (research.plan).")
-    recorded = sessions.record_plan(connection, session_id, {**base, "comparison": comparison}, actor)
-    digest = comparison_hash(comparison)
-    return {**recorded, "comparison_sha256": digest, "confirmed": False,
-            "next": "The person confirms it on the form in their chat before anything is scored (it appears by itself; /dridh-decisions lists what waits)."}
+# ------------------------------------------------------------------------------------------------ candidates
 
 
-def current(connection: sqlite3.Connection, session_id: str) -> tuple[dict[str, Any], int, str]:
-    plan = sessions.current_plan(connection, session_id)
-    if not plan or "comparison" not in plan:
-        raise _error("This session has no comparison defined.", session_id)
-    return plan["comparison"], plan["revision"], comparison_hash(plan["comparison"])
+def key_of(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-")[:60]
 
 
-def confirmation(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
-    comparison, revision, digest = current(connection, session_id)
-    row = connection.execute("SELECT * FROM research_confirmation WHERE session_id=? AND plan_revision=?",
-                             (session_id, revision)).fetchone()
-    if row is None or row["comparison_sha256"] != digest:
-        return None
-    return {"plan_revision": revision, "comparison_sha256": digest, "confirmed_by": row["confirmed_by"],
-            "confirmed_at": row["confirmed_at"]}
+def candidates(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    """Every option found, with where it stands: ``new``, ``out``, ``in`` or ``short``."""
+    stands = {r["key"]: r for r in connection.execute("SELECT * FROM research_candidate_verdict WHERE session_id=? ORDER BY id", (session_id,))}
+    return [{"key": r["key"], "name": r["name"], "url": r["url"], "line": r["line"], "found_in": r["found_in"], "recorded_at": r["recorded_at"],
+             "stage": stands[r["key"]]["stage"] if r["key"] in stands else "new", "why": stands[r["key"]]["why"] if r["key"] in stands else "",
+             "finding": stands[r["key"]]["finding"] if r["key"] in stands else ""}
+            for r in connection.execute("SELECT * FROM research_candidate WHERE session_id=? ORDER BY recorded_at, key", (session_id,))]
 
 
-def confirmation_text(session_id: str, revision: int, digest: str) -> str:
-    return f"confirm {session_id} plan {revision} {digest[:12]}"
+def add_candidate(connection: sqlite3.Connection, session_id: str, *, name: str, url: str = "", line: str = "", found_in: str = "", actor: str) -> dict[str, Any]:
+    name = questions.flat(name)
+    if not name:
+        raise _error("A candidate has a name.")
+    known = connection.execute("SELECT name FROM research_candidate WHERE session_id=? AND key=?", (session_id, key_of(name))).fetchone()
+    if known is not None:
+        return {"candidate": known["name"], "new": False, "next": "It is on the list already."}
+    connection.execute("INSERT INTO research_candidate (session_id, key, name, url, line, found_in, recorded_by, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (session_id, key_of(name), name, questions.flat(url), questions.flat(line)[:300], found_in, actor, utc_now()))
+    return {"candidate": name, "new": True, "candidates": len(candidates(connection, session_id))}
 
 
-def confirm(connection: sqlite3.Connection, session_id: str, *, expected_revision: int, expected_sha256: str,
-            reviewer: str) -> dict[str, Any]:
-    """Human-only (the CLI takes the confirmation): record the person's confirmation of this exact comparison."""
-    from dridh.approvals.human_approval import check_reviewer, refuse_agent_session
-
-    refuse_agent_session()
-    _, revision, digest = current(connection, session_id)
-    if revision != expected_revision or not digest.startswith(expected_sha256):
-        raise _error("The confirmation names another plan revision; nothing was recorded.", code=ErrorCode.APPROVAL_REQUIRED)
-    name = check_reviewer(reviewer)
-    connection.execute("INSERT INTO research_confirmation (session_id, plan_revision, comparison_sha256, confirmed_by, "
-                       "confirmed_at) VALUES (?, ?, ?, ?, ?)", (session_id, revision, digest, f"human:{name}", utc_now()))
-    append_ledger(connection, "RESEARCH_COMPARISON_CONFIRMED", f"human:{name}",
-                  {"session_id": session_id, "plan_revision": revision, "comparison_sha256": digest})
-    return confirmation(connection, session_id) or {}
+def names_it(finding: dict[str, Any], name: str) -> bool:
+    called = [w for w in re.split(r"[^a-z0-9]+", name.casefold()) if len(w) > 1 and w not in _COMMON]
+    said = json.dumps(finding, default=str).casefold()
+    return not called or any(w in said for w in called)
 
 
-def change_asked(connection: sqlite3.Connection, session_id: str, revision: int) -> bool:
-    """Whether the person asked for this comparison to be changed (it then waits for the Researcher, not for them)."""
-    return connection.execute("SELECT 1 FROM ledger WHERE event_type='RESEARCH_COMPARISON_CHANGE_ASKED' AND "
-                              "json_extract(payload, '$.session_id')=? AND json_extract(payload, '$.plan_revision')=? LIMIT 1",
-                              (session_id, revision)).fetchone() is not None
-
-
-def ask_for_change(connection: sqlite3.Connection, session_id: str, *, expected_revision: int, reviewer: str, note: str) -> dict[str, Any]:
-    """Human-only: the person wants other options, criteria or weights. The Researcher reads the note and proposes again."""
-    from dridh.approvals.human_approval import check_reviewer, refuse_agent_session
-    from dridh.research import brief
-
-    refuse_agent_session()
-    if not note.strip():
-        raise _error("Say what should change in the comparison.")
-    _, revision, digest = current(connection, session_id)
-    if revision != expected_revision:
-        raise _error("The comparison changed since it was shown; nothing was recorded.", code=ErrorCode.APPROVAL_REQUIRED)
-    name = check_reviewer(reviewer)
-    asked = brief.decide(connection, session_id, "CHANGES_ASKED", actor=f"human:{name}", source="CHAT", note=f"The comparison: {note.strip()}")
-    append_ledger(connection, "RESEARCH_COMPARISON_CHANGE_ASKED", f"human:{name}",
-                  {"session_id": session_id, "plan_revision": revision, "comparison_sha256": digest, "note": note.strip()[:2000]})
-    return {"changes_asked": True, "note": note.strip(), "brief": asked}
-
-
-# --------------------------------------------------------------------------------------------------- the map
-
-
-def record_map(connection: sqlite3.Connection, session_id: str, cells: list[dict[str, Any]], actor: str) -> dict[str, Any]:
-    """`research.comparison.map`: every option and criterion has exactly one cell in one of the three states."""
+def about_it(connection: sqlite3.Connection, session_id: str, finding: str, name: str) -> None:
+    """Refuse a finding that never names the option it is used for. An option without a page of its own (building it ourselves) is not checked."""
     from dridh.research.findings import get_finding
 
-    comparison, plan_revision, _ = current(connection, session_id)
-    options = {o["id"] for o in comparison["options"]}
-    criteria = {c["id"]: c for c in comparison["criteria"]}
-    assumptions = {a["id"]: a for a in comparison["assumptions"]}
-    seen: dict[tuple[str, str], dict[str, Any]] = {}
-    for cell in cells:
-        key = (cell.get("option"), cell.get("criterion"))
-        if key[0] not in options or key[1] not in criteria:
-            raise _error("A cell names an unknown option or criterion.", json.dumps(key),
-                         f"options: {', '.join(sorted(options))}", f"criteria: {', '.join(criteria)}")
-        if key in seen:
-            raise _error("A cell appears twice.", json.dumps(key))
-        state = cell.get("state")
-        if state not in CELL_STATES:
-            raise _error("A cell is SUPPORTED, ASSUMPTION or MISSING.", json.dumps(key))
-        criterion = criteria[key[1]]
-        if state == "SUPPORTED":
-            if not cell.get("findings"):
-                raise _error("A supported value cites the findings it rests on.", json.dumps(key))
-            for finding_id in cell["findings"]:
-                get_finding(connection, session_id, finding_id)
-            _check_value(connection, session_id, criterion, cell)
-        elif state == "ASSUMPTION":
-            if cell.get("assumption") not in assumptions:
-                raise _error("An assumption cell names a confirmed assumption of the comparison.", json.dumps(key))
-            assumption = assumptions[cell["assumption"]]
-            cell = {**cell, "value": assumption["value"], "unit": assumption.get("unit")}
-            _check_value(connection, session_id, criterion, cell)
-        elif not str(cell.get("reason", "")).strip():
-            raise _error("A missing cell says why there is no usable value.", json.dumps(key))
-        seen[key] = cell
-    absent = [f"{o}/{c}" for o in sorted(options) for c in sorted(criteria) if (o, c) not in seen]
-    if absent:
-        raise _error("Every option and criterion needs a cell.", *absent)
-    revision = connection.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM research_comparison_map WHERE session_id=?",
-                                  (session_id,)).fetchone()[0]
-    ordered = [seen[k] for k in sorted(seen)]
-    connection.execute("INSERT INTO research_comparison_map (session_id, revision, plan_revision, cells_json, recorded_by, "
-                       "recorded_at) VALUES (?, ?, ?, ?, ?, ?)", (session_id, revision, plan_revision,
-                                                                  canonical_json(ordered), actor, utc_now()))
-    return {"session_id": session_id, "map_revision": revision, "plan_revision": plan_revision, "cells": len(ordered)}
+    page = connection.execute("SELECT url FROM research_candidate WHERE session_id=? AND key=?", (session_id, key_of(name))).fetchone()
+    if page and page[0] and not names_it(get_finding(connection, session_id, finding), name):
+        raise _error(f"{finding} says nothing about {name}.", recovery=f"Record a finding about {name} itself.")
+
+
+def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage: str, why: str, finding: str = "", misses: str = "") -> dict[str, Any]:
+    """An option goes out only for a must-have it misses, and every verdict rests on a finding about that very option."""
+    from dridh.research import plan
+
+    if stage not in ("out", "in", "short"):
+        raise _error("A candidate is out, in, or on the short list.", stage, "one of out, in, short")
+    if not questions.flat(why):
+        raise _error("Say why: the must-have it misses or meets, or why it fits the person's case best.")
+    if connection.execute("SELECT 1 FROM research_candidate WHERE session_id=? AND key=?", (session_id, key_of(name))).fetchone() is None:
+        raise _error("No such candidate.", name, recovery="Add it first with research.candidate.")
+    must = {m["id"]: m["text"] for m in (plan.current(connection, session_id) or {}).get("must_haves") or []}
+    if stage == "out" and must and misses not in must:
+        raise _error("An option goes out only for a must-have that it misses (`misses`).", *(f"{i}: {text}" for i, text in must.items()),
+                     recovery="Look into it first. If it meets them all, it is in. How many options there are is no reason.")
+    if _UNSEEN.search(why):
+        raise _error("This option was not looked into yet, so it is neither in nor out.", f"{name}: {questions.flat(why)[:160]}", recovery="Look into it (its own page or repository), then decide.")
+    if not finding:
+        raise _error("Name the finding that shows it.", recovery="Record it first with research.finding.")
+    about_it(connection, session_id, finding, name)
+    why = f"{why} (misses {misses})" if stage == "out" and misses and misses not in why else why
+    connection.execute("INSERT INTO research_candidate_verdict (session_id, key, stage, why, finding, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
+                       (session_id, key_of(name), stage, questions.flat(why), finding, utc_now()))
+    return {"candidate": name, "stage": stage}
+
+
+def short_list(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    return [c for c in candidates(connection, session_id) if c["stage"] == "short"]
+
+
+def quiet_searches(connection: sqlite3.Connection, session_id: str) -> int:
+    """Searches since the last new name."""
+    last = connection.execute("SELECT MAX(recorded_at) FROM research_candidate WHERE session_id=?", (session_id,)).fetchone()[0] or ""
+    return int(connection.execute("SELECT COUNT(DISTINCT lower(query)) FROM research_discovery WHERE session_id=? AND searched_at>?", (session_id, last)).fetchone()[0])
+
+
+# ------------------------------------------------------------------------------------------------ cells
+
+
+def cells(connection: sqlite3.Connection, session_id: str) -> dict[tuple[str, str], dict[str, Any]]:
+    return {(r["option"], r["criterion"]): dict(r) for r in connection.execute("SELECT * FROM research_cell WHERE session_id=? ORDER BY id", (session_id,))}
+
+
+def criteria(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    from dridh.research import plan
+
+    return list((plan.current(connection, session_id) or {}).get("criteria") or [])
+
+
+def record_cell(connection: sqlite3.Connection, session_id: str, *, option: str, criterion: str, value: Any = None, unit: str = "", finding: str = "",
+                calculation: str = "", why: str = "") -> dict[str, Any]:
+    """One cell: a value with the finding that proves it, or why there is none."""
+    chosen = {c["key"]: c for c in short_list(connection, session_id)}
+    known = {c["id"]: c for c in criteria(connection, session_id)}
+    key = key_of(option)
+    if key not in chosen or criterion not in known:
+        raise _error("A cell is for an option on the short list and a criterion of the plan.", f"options: {', '.join(c['name'] for c in chosen.values()) or 'none yet'}",
+                     f"criteria: {', '.join(known)}")
+    if value in (None, "") and not calculation:
+        if not questions.flat(why):
+            raise _error("A missing value says why there is none.")
+        state, value, unit, finding = "MISSING", "", "", ""
+    else:
+        state = "SUPPORTED"
+        if not finding:
+            raise _error("A value needs the finding that proves it.", recovery="Record it with research.finding first, then give its number here (Q3-F2).")
+        about_it(connection, session_id, finding, chosen[key]["name"])
+        cell = {"value": value, "unit": unit, "calculation": calculation}
+        _check_value(connection, session_id, known[criterion], cell)
+        value, unit = cell["value"], cell["unit"]
+    connection.execute("INSERT INTO research_cell (session_id, option, criterion, state, value, unit, finding, why, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (session_id, key, criterion, state, str(value), unit or "", finding, questions.flat(why), utc_now()))
+    return {"option": chosen[key]["name"], "criterion": criterion, "state": state, "left": missing_cells(connection, session_id)}
 
 
 def _check_value(connection: sqlite3.Connection, session_id: str, criterion: dict[str, Any], cell: dict[str, Any]) -> None:
     if criterion["kind"] == "categorical":
         if str(cell.get("value")) not in criterion["mapping"]:
-            raise _error("A categorical value must be one of the criterion's answers.", str(cell.get("value")),
-                         f"{criterion['id']}: {', '.join(criterion['mapping'])}")
+            raise _error("The value must be one of the criterion's answers.", str(cell.get("value")), f"{criterion['id']}: {', '.join(criterion['mapping'])}")
         return
     if cell.get("calculation"):
         from dridh.research.calculator import get_calculation
@@ -284,9 +206,24 @@ def _check_value(connection: sqlite3.Connection, session_id: str, criterion: dic
         cell["value"], cell["unit"] = output["value"], output["unit"]
     parse_value(cell.get("value"))
     if parse_unit(str(cell.get("unit", ""))) != parse_unit(str(criterion.get("unit", ""))):
-        raise _error("A value's unit is not the criterion's unit (a price in another currency is MISSING unless an "
-                     "exchange rate is a confirmed assumption used in a calculation).",
-                     f"{cell.get('unit')} vs {criterion.get('unit')}")
+        raise _error("The value's unit is not the criterion's (a price in another currency is a missing value, never a converted one).",
+                     f"{cell.get('unit')} instead of {criterion.get('unit')}")
+
+
+def missing_cells(connection: sqlite3.Connection, session_id: str) -> list[str]:
+    have = cells(connection, session_id)
+    return [f"{o['name']}: {c['name']}" for o in short_list(connection, session_id) for c in criteria(connection, session_id) if (o["key"], c["id"]) not in have]
+
+
+def shares(connection: sqlite3.Connection, session_id: str, aspect: str) -> list[list[str]]:
+    """The options that still need work in this step, split so that several can work side by side: a dozen names each for the must-haves, one or two options for the details."""
+    if aspect == "must":
+        left, size = [c["name"] for c in candidates(connection, session_id) if c["stage"] == "new"], 12
+    else:
+        have, asked = cells(connection, session_id), criteria(connection, session_id)
+        left = [o["name"] for o in short_list(connection, session_id) if any((o["key"], c["id"]) not in have for c in asked)]
+        size = 1 if len(left) <= 6 else 2
+    return [left[at:at + size] for at in range(0, len(left), size)]
 
 
 # ---------------------------------------------------------------------------------------------- scoring
@@ -318,73 +255,43 @@ def _score_numeric(criterion: dict[str, Any], values: dict[str, tuple[Decimal, D
     return out, note
 
 
-def score(connection: sqlite3.Connection, session_id: str, actor: str) -> dict[str, Any]:
-    """`research.comparison.score`: the reproducible scorecard over the latest evidence map, only when the person's
-    confirmation matches the current comparison exactly."""
-    comparison, plan_revision, digest = current(connection, session_id)
-    confirmed = confirmation(connection, session_id)
-    if confirmed is None:
-        raise _error("The comparison is not confirmed by the person (or changed since it was).",
-                     f"plan revision {plan_revision}, {digest[:12]}", code=ErrorCode.APPROVAL_REQUIRED)
-    row = connection.execute("SELECT * FROM research_comparison_map WHERE session_id=? AND plan_revision=? ORDER BY revision "
-                             "DESC LIMIT 1", (session_id, plan_revision)).fetchone()
-    if row is None:
-        raise _error("Record the evidence map for this comparison first (research.comparison.map).")
-    cells = {(c["option"], c["criterion"]): c for c in json.loads(row["cells_json"])}
-    options = [o["id"] for o in comparison["options"]]
-    weights = {k: Decimal(v) for k, v in comparison["weights"].items()}
-    totals = {o: [Decimal(0), Decimal(0)] for o in options}
-    per_criterion = []
-    scored_weight = Decimal(0)
-    for criterion in comparison["criteria"]:
-        cid = criterion["id"]
-        present = {o: cells[(o, cid)] for o in options if cells[(o, cid)]["state"] != "MISSING"}
+def score(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    """The scores of the short list from its cells; None while there is nothing to compare."""
+    options = short_list(connection, session_id)
+    rules, have = criteria(connection, session_id), cells(connection, session_id)
+    if not options or not rules or not any(cell["state"] == "SUPPORTED" for cell in have.values()):
+        return None
+    keys = [o["key"] for o in options]
+    totals = {key: [Decimal(0), Decimal(0)] for key in keys}
+    per_criterion, scored = [], Decimal(0)
+    for rule in rules:
+        weight = Decimal(rule["weight"])
+        present = {key: have[(key, rule["id"])] for key in keys if have.get((key, rule["id"]), {}).get("state") == "SUPPORTED"}
         if not present:
-            per_criterion.append({"criterion": cid, "unscored": True, "weight": str(weights[cid])})
+            per_criterion.append({"criterion": rule["id"], "weight": str(weight), "unscored": True})
             continue
-        scored_weight += weights[cid]
-        if criterion["kind"] == "numeric":
-            scores, note = _score_numeric(criterion, {o: parse_value(c["value"]) for o, c in present.items()})
+        scored += weight
+        if rule["kind"] == "numeric":
+            scores, note = _score_numeric(rule, {key: parse_value(cell["value"]) for key, cell in present.items()})
         else:
-            scores = {o: (Decimal(str(criterion["mapping"][str(c["value"])])),) * 2 for o, c in present.items()}
-            note = "categorical mapping"
-        row_scores = {}
-        for option in options:
-            lo, hi = scores.get(option, (Decimal(0), Decimal(1)))  # MISSING: from worst to best, never guessed
-            totals[option][0] += weights[cid] * lo
-            totals[option][1] += weights[cid] * hi
-            row_scores[option] = {"score": [str(lo), str(hi)], "state": cells[(option, cid)]["state"]}
-        per_criterion.append({"criterion": cid, "weight": str(weights[cid]), "note": note, "scores": row_scores})
-    ranked = sorted(options, key=lambda o: totals[o][0] + totals[o][1], reverse=True)
+            scores, note = {key: (Decimal(str(rule["mapping"][cell["value"]])),) * 2 for key, cell in present.items()}, "by the answers the plan names"
+        row = {}
+        for key in keys:
+            low, high = scores.get(key, (Decimal(0), Decimal(1)))  # missing: from worst to best, never guessed
+            totals[key][0] += weight * low
+            totals[key][1] += weight * high
+            row[key] = {"score": [str(low), str(high)], "state": "SUPPORTED" if key in present else "MISSING"}
+        per_criterion.append({"criterion": rule["id"], "weight": str(weight), "note": note, "scores": row})
+    ranked = sorted(keys, key=lambda key: totals[key][0] + totals[key][1], reverse=True)
     leader = ranked[0]
-    results = []
-    for option in options:
-        lo, hi = totals[option]
-        uses_assumption = any(cells[(option, c["id"])]["state"] == "ASSUMPTION" for c in comparison["criteria"])
-        results.append({"option": option, "total": [str(lo.quantize(Decimal("0.01"))), str(hi.quantize(Decimal("0.01")))],
-                        "out_of": str(scored_weight), "uses_assumptions": uses_assumption,
-                        "missing": [c["id"] for c in comparison["criteria"] if cells[(option, c["id"])]["state"] == "MISSING"],
-                        "not_separable_from_leader": option != leader and hi >= totals[leader][0]})
-    sensitivity = _sensitivity(comparison, per_criterion, options, leader)
-    lead_lo = totals[leader][0]
-    depends = any(r["uses_assumptions"] for r in results if r["option"] == leader) and any(
-        Decimal(r["total"][1]) >= lead_lo for r in results if r["option"] != leader)
-    scorecard = {"engine_version": ENGINE_VERSION, "plan_revision": plan_revision, "comparison_sha256": digest,
-                 "confirmed": confirmed, "map_revision": row["revision"], "options": options, "criteria": per_criterion,
-                 "results": results, "leader": leader, "lead_depends_on_assumptions": depends,
-                 "scored_weight": str(scored_weight), "sensitivity": sensitivity,
-                 "note": "Ranges are conservative; missing cells count from worst (0) to best (1). Scores are computed by "
-                         "Dridh from the confirmed comparison, never by the model."}
-    revision = connection.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM research_scorecard WHERE session_id=?",
-                                  (session_id,)).fetchone()[0]
-    connection.execute("INSERT INTO research_scorecard (session_id, revision, plan_revision, map_revision, scorecard_json, "
-                       "computed_by, computed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                       (session_id, revision, plan_revision, row["revision"], canonical_json(scorecard), actor, utc_now()))
-    return {**scorecard, "revision": revision}
+    results = [{"option": key, "total": [str(value.quantize(Decimal("0.01"))) for value in totals[key]],
+                "missing": [c["criterion"] for c in per_criterion if c.get("unscored") or c["scores"][key]["state"] == "MISSING"],
+                "close_to_leader": key != leader and totals[key][1] >= totals[leader][0]} for key in ranked]
+    return {"names": {o["key"]: o["name"] for o in options}, "criteria": per_criterion, "results": results, "leader": leader, "out_of": str(scored),
+            "sensitivity": _sensitivity(per_criterion, keys, leader)}
 
 
-def _sensitivity(comparison: dict[str, Any], per_criterion: list[dict[str, Any]], options: list[str],
-                 leader: str) -> list[dict[str, Any]]:
+def _sensitivity(per_criterion: list[dict[str, Any]], options: list[str], leader: str) -> list[dict[str, Any]]:
     """Whether the leader changes when one criterion's weight moves by 10 points either way, the other scored weights
     absorbing the difference in proportion. Compared on range midpoints; missing cells count at 0.5."""
     scored = [c for c in per_criterion if not c.get("unscored")]
@@ -407,42 +314,3 @@ def _sensitivity(comparison: dict[str, Any], per_criterion: list[dict[str, Any]]
     return out
 
 
-def latest_scorecard(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
-    row = connection.execute("SELECT scorecard_json, revision FROM research_scorecard WHERE session_id=? ORDER BY revision "
-                             "DESC LIMIT 1", (session_id,)).fetchone()
-    return None if row is None else {**json.loads(row[0]), "revision": row[1]}
-
-
-def current_scorecard(connection: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
-    """The latest scorecard, only while it still describes the comparison: computed from the current plan revision's
-    comparison, which the person confirmed, over the latest evidence map. Anything changed since needs scoring again."""
-    plan = sessions.current_plan(connection, session_id)
-    card = latest_scorecard(connection, session_id)
-    if card is None or not plan or "comparison" not in plan or confirmation(connection, session_id) is None:
-        return None
-    latest_map = connection.execute("SELECT MAX(revision) FROM research_comparison_map WHERE session_id=? AND plan_revision=?",
-                                    (session_id, plan["revision"])).fetchone()[0]
-    fresh = (card["plan_revision"] == plan["revision"] and card["comparison_sha256"] == comparison_hash(plan["comparison"])
-             and card["map_revision"] == latest_map)
-    return card if fresh else None
-
-
-def scorecard_markdown(card: dict[str, Any]) -> list[str]:
-    """The scorecard as a Markdown table, with what the reader must know about its ranges."""
-    lines = ["| Option | Score (of " + card["scored_weight"] + ") | Missing | Assumptions | |", "|---|---|---|---|---|"]
-    for r in card["results"]:
-        flag = "leader" if r["option"] == card["leader"] else ("not separable from the leader" if r["not_separable_from_leader"] else "")
-        lines.append(f"| {r['option']} | {r['total'][0]}–{r['total'][1]} | {', '.join(r['missing']) or '–'} | "
-                     f"{'yes' if r['uses_assumptions'] else 'no'} | {flag} |")
-    unscored = [c["criterion"] for c in card["criteria"] if c.get("unscored")]
-    lines += ["", card["note"]]
-    if unscored:
-        lines.append(f"Unscored (every option missing): {', '.join(unscored)}.")
-    if card["lead_depends_on_assumptions"]:
-        lines.append("The lead depends on assumptions.")
-    flips = [f"{s['criterion']} {s['weight_change']}" for s in card.get("sensitivity", []) if s["leader_changes"]]
-    lines.append("Sensitivity: the leader changes when these weights move by 10 points: " + ", ".join(flips) + "."
-                 if flips else "Sensitivity: the leader holds when any single weight moves by 10 points.")
-    lines.append(f"Confirmed by {card['confirmed']['confirmed_by']} for plan revision {card['plan_revision']}; "
-                 f"engine {card['engine_version']}.")
-    return lines

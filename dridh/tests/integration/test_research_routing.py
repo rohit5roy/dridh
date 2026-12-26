@@ -1,4 +1,4 @@
-"""Coordinator routing scenarios (RESEARCH.md §3.1, §14), checked on persisted state with the scripted model.
+"""Coordinator routing scenarios, checked on persisted state with the scripted model.
 
 The model is the deterministic stub provider (tests/e2e/stub_provider.py); OpenCode, the Dridh plugin, its tools, the
 bridge and the workspace all run for real. Each scenario scripts what the Coordinator (or the Ideator) chooses to do
@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -22,6 +21,7 @@ import time
 from pathlib import Path
 
 import pytest
+import research_driver
 
 OPENCODE = os.environ.get("DRIDH_OPENCODE_BIN", "")
 pytestmark = [pytest.mark.skipif(not OPENCODE or not Path(OPENCODE).exists(), reason="needs DRIDH_OPENCODE_BIN"),
@@ -67,6 +67,8 @@ def project(tmp_path: Path, rig) -> Path:
     root = tmp_path / "app"
     (root / "app").mkdir(parents=True)
     (root / "app" / "orders.py").write_text("def refund(order_id, amount):\n    return amount\n")
+    (root / "orders").mkdir()
+    (root / "orders" / "queue.py").write_text(research_driver.QUEUE)
     for args in (["init", "-q", "-b", "main"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "app"]):
         subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
     subprocess.run([str(DRIDH), "init", "--mode", "existing"], cwd=root, env=rig["env"], check=True, capture_output=True)
@@ -128,27 +130,24 @@ def bridge(operation: str, **payload) -> dict:
 
 
 def researched(project: Path, *, approve: bool = False, pause: bool = False) -> str:
-    """A codebase research session with a dossier in review (or approved), or paused before it."""
-    from dridh.research import dossier, evidence, findings, sessions
+    """A research the person started: written up and waiting, or approved, or stopped at once."""
+    from dridh.research import sessions
 
-    actor = "agent:dridh/researcher"
+    work = research_driver.running(info_of(project))
+    if pause:
+        in_process(project, lambda c, info: sessions.stop(c, "RS-001", "human:Sam"))
+        return "RS-001"
+    work.run()
+    if approve:
+        work.answer("approve")
+    return "RS-001"
 
-    def build(c, info):
-        sid = sessions.start(c, info, question="Why do refunds post twice?", mode="codebase", actor=actor)["session_id"]
-        if pause:
-            sessions.stop(c, sid, "cli:person")
-            return sid
-        sessions.record_plan(c, sid, {"questions": ["Is refund() idempotent?"], "method": "read"}, actor)
-        ref = evidence.capture_code(c, info, session_id=sid, repository=project.name, root=project, path="app/orders.py", actor=actor)
-        findings.record_finding(c, info, session_id=sid, claim="refund() takes no idempotency key.", classification="VERIFIED",
-                                evidence=[f"{ref['evidence_id']}.1"], question="Is refund() idempotent?", actor=actor)
-        dossier.generate(c, info, session_id=sid, actor=actor, sections={
-            "brief": "No idempotency key.", "method": "read", "analysis": "a", "conclusions": ["add one"], "code_locations": ["app/orders.py"]})
-        if approve:
-            dossier.decide(c, info, session_id=sid, decision="APPROVED", reviewer="Ada")
-        return sid
 
-    return in_process(project, build)
+QUEUE = "can our queue send the same job twice? we fix it if so"
+
+
+def starts(question: str = QUEUE, kinds: tuple[str, ...] = ("codebase",), **more) -> dict:
+    return research("research.start", question=question, kinds=list(kinds), **more)
 
 
 # ------------------------------------------------------------------------------------------- the routing table
@@ -173,58 +172,45 @@ def test_yes_to_a_feature_creates_it_and_starts_the_ideator(rig, project) -> Non
 
 
 def test_a_research_problem_described_is_asked_about_and_nothing_is_created(rig, project) -> None:
-    route(rig, project, [research("research.capabilities")], reply="Research this first?", said="Refunds sometimes post twice.")
+    route(rig, project, [research("research.capabilities")], reply="Research this first?", said="Jobs sometimes arrive twice.")
     assert sessions_of(project) == [] and features_of(project) == []
 
 
-def test_yes_to_research_starts_a_research_session_only(rig, project) -> None:
-    results = route(rig, project, [research("research.start", question="Why do refunds post twice?", mode="codebase")],
-                    reply="Research RS-001 started.", said="Yes, research it.")
-    assert sessions_of(project) == [("RS-001", "OPEN")] and features_of(project) == []
-    assert "recipients" in results[0]  # the disclosure comes back with the start, before the Researcher runs
+def test_a_request_for_research_starts_one_and_the_rest_is_dridhs(rig, project) -> None:
+    results = route(rig, project, [starts()], reply="Research RS-001 started.", said=QUEUE)
+    assert sessions_of(project) == [("RS-001", "ASKING")] and features_of(project) == []
+    assert '"created":true' in results[0] and "Dridh asks" in results[0]  # it is told not to ask the question itself
 
 
-def test_research_is_handed_to_the_researcher_which_records_its_plan(rig, project) -> None:
-    """The Coordinator starts research and runs the Researcher as a subagent (OpenCode's `subagent` tool, allowed for
-    dridh/researcher only); the Researcher's own calls reach Dridh and are bound to its conversation."""
-    researcher = {"calls": [research("research.plan", session_id="RS-001",
-                                     plan={"questions": ["Is refund() idempotent?"], "method": "read the code"})],
-                  "reply": "Plan recorded."}
-    route(rig, project, [research("research.start", question="Why do refunds post twice?", mode="codebase"),
-                         {"tool": "subagent", "arguments": {"agent": "dridh/researcher", "description": "Research refunds",
-                                                            "prompt": f"Investigate research session RS-001.\nROUTE64:{b64(researcher)}"}}],
-          reply="RS-001 is with the Researcher.", said="Yes, research it.")
-    from dridh.research import sessions
+def test_the_question_is_the_persons_own_whatever_the_coordinator_writes(rig, project) -> None:
+    results = route(rig, project, [starts("Investigate the idempotency characteristics of the delivery subsystem")], reply="RS-001.", said=QUEUE)
+    kept = in_process(project, lambda c, info: [r[0] for r in c.execute("SELECT words FROM research_words ORDER BY id")])
+    assert not any("idempotency" in words.split("ROUTE:")[0] for words in kept), (kept, results)
 
-    plan = in_process(project, lambda c, info: sessions.current_plan(c, "RS-001"))
-    bound = in_process(project, lambda c, info: c.execute("SELECT agent FROM research_binding WHERE session_id='RS-001'").fetchall())
-    assert plan and plan["revision"] == 1 and [tuple(b) for b in bound] == [("dridh/researcher",)]
+
+def test_the_coordinator_cannot_start_an_agent_or_do_its_work(rig, project) -> None:
+    results = route(rig, project, [starts(), research("research.plan", title="x", questions=[]),
+                                   {"tool": "subagent", "arguments": {"agent": "dridh/investigator", "description": "Look", "prompt": "Look into Q1"}}],
+                    reply="Dridh does that.", said=QUEUE)
+    assert "not available to dridh/coordinator" in results[1]
+    assert in_process(project, lambda c, info: c.execute("SELECT count(*) FROM research_task WHERE starts>0").fetchone()[0]) == 0
 
 
 def test_research_then_implementation_starts_research_first_and_no_feature(rig, project) -> None:
-    route(rig, project, [research("research.start", question="Which export formats do customers use?", mode="codebase")],
-          reply="Research first; I will ask about the feature once you choose.", said="Research export formats, then build it.")
-    assert sessions_of(project) == [("RS-001", "OPEN")] and features_of(project) == []
+    route(rig, project, [starts()], reply="Research first; I will ask about the feature with its report.", said=f"{QUEUE}, then build it")
+    assert sessions_of(project) == [("RS-001", "ASKING")] and features_of(project) == []
 
 
-def test_an_approved_dossier_creates_no_feature(rig, project) -> None:
+def test_an_approved_report_creates_no_feature(rig, project) -> None:
     researched(project, approve=True)
     route(rig, project, [research("research.status", session_id="RS-001"), bridge("coordinator.status")],
-          reply="The dossier is approved. Start a feature from it, or more research?", said="I approved the dossier.")
+          reply="The report is approved. Start a feature from it?", said="I approved the report.")
     assert features_of(project) == [] and sessions_of(project) == [("RS-001", "APPROVED")]
 
 
 def test_a_declined_suggestion_starts_nothing(rig, project) -> None:
     route(rig, project, [], reply="Understood; nothing started.", said="No, don't research it.")
     assert sessions_of(project) == [] and features_of(project) == []
-
-
-def test_the_research_command_starts_a_session_without_a_routing_question(rig, project) -> None:
-    """/dridh-research runs this command in the terminal panel; the desktop's Start research runs the same."""
-    started = subprocess.run([str(DRIDH), "research", "start", "Why do refunds post twice?", "--mode", "codebase", "--json"],
-                             cwd=project, env=rig["env"], capture_output=True, text=True, check=True)
-    assert json.loads(started.stdout)["created"] is True and sessions_of(project) == [("RS-001", "OPEN")]
-    assert features_of(project) == []
 
 
 def test_the_feature_command_creates_a_feature_without_a_routing_question(rig, project) -> None:
@@ -235,8 +221,7 @@ def test_the_feature_command_creates_a_feature_without_a_routing_question(rig, p
 
 
 def test_the_ideators_own_research_start_is_refused(rig, project) -> None:
-    results = route(rig, project, [research("research.start", question="Which formats do customers use?", mode="codebase")],
-                    agent="dridh/ideator", reply="I will ask the Coordinator to propose research.", said="Which formats?")
+    results = route(rig, project, [starts()], agent="dridh/ideator", reply="I will ask the Coordinator to propose research.", said=QUEUE)
     assert sessions_of(project) == [] and "research.start is not available to dridh/ideator" in results[0]
 
 
@@ -253,11 +238,10 @@ def test_mid_feature_research_declined_records_the_topic_as_unresolved(rig, proj
     assert re.search(r'"unresolved_questions":\s*\["Q-001"\]', results[1])  # recorded as unresolved, no answer invented
 
 
-def test_a_matching_open_session_is_resumed_not_duplicated(rig, project) -> None:
-    route(rig, project, [research("research.start", question="Why do refunds post twice?", mode="codebase")], reply="Started.")
-    results = route(rig, project, [research("research.start", question="Why do refunds post twice?", mode="codebase")],
-                    reply="RS-001 is already open; continuing it.", said="Research refunds posting twice.")
-    assert sessions_of(project) == [("RS-001", "OPEN")] and re.search(r'"created":\s*false', results[0])
+def test_another_question_while_one_is_open_needs_the_persons_yes(rig, project) -> None:
+    route(rig, project, [starts()], reply="Started.", said=QUEUE)
+    results = route(rig, project, [starts("which way of storing jobs is best?")], reply="RS-001 is open; a new one?", said="which way of storing jobs is best?")
+    assert sessions_of(project) == [("RS-001", "ASKING")] and '"created":false' in results[0] and "RS-001" in results[0]
 
 
 def test_an_ambiguous_request_creates_nothing(rig, project) -> None:
@@ -265,11 +249,9 @@ def test_an_ambiguous_request_creates_nothing(rig, project) -> None:
     assert sessions_of(project) == [] and features_of(project) == []
 
 
-def test_web_research_without_a_provider_is_refused_and_codebase_research_offered(rig, project) -> None:
-    results = route(rig, project, [research("research.capabilities"),
-                                   research("research.start", question="Buy or build search?", mode="build_vs_buy")],
-                    reply="Web research needs a search provider; codebase research is available.", said="Compare vendors.")
-    assert sessions_of(project) == [] and "not available" in results[1]
+def test_what_research_can_use_here_is_said_before_it_is_offered(rig, project) -> None:
+    results = route(rig, project, [research("research.capabilities")], reply="Searching the web does not work here now.", said="Compare vendors.")
+    assert sessions_of(project) == [] and '"kinds"' in results[0] and '"web"' in results[0]
 
 
 def test_an_interest_starts_nothing(rig, project) -> None:
@@ -278,35 +260,15 @@ def test_an_interest_starts_nothing(rig, project) -> None:
     assert sessions_of(project) == [] and features_of(project) == []
 
 
-def test_an_unambiguous_research_request_starts_and_is_announced(rig, project) -> None:
-    results = route(rig, project, [research("research.start", question="What can the payment code's retry helper do, and what not?",
-                                            mode="technology", sources=["code"])],
-                    reply="Started RS-001: technology research from this codebase, default budget, model disclosed above.",
-                    said="Research what our payment retry helper can and cannot do.")
-    assert sessions_of(project) == [("RS-001", "OPEN")] and "recipients" in results[0] and '"sources":["code"]' in results[0]
+def test_several_kinds_are_one_research(rig, project) -> None:
+    results = route(rig, project, [starts(kinds=("technology", "feasibility"))], reply="Started RS-001.", said=QUEUE)
+    kinds = in_process(project, lambda c, info: json.loads(c.execute("SELECT kinds_json FROM research_session").fetchone()[0]))
+    assert sessions_of(project) == [("RS-001", "ASKING")] and set(kinds) == {"technology", "feasibility"}, results
 
 
-def test_an_explicit_comparison_from_the_codebase_starts_a_comparison_session(rig, project) -> None:
-    results = route(rig, project, [research("research.start", question="Which of our two retry helpers should payments use?",
-                                            mode="comparison", sources=["code"])],
-                    reply="Started RS-001: a comparison from this codebase.", said="Compare our two retry helpers for payments.")
-    assert sessions_of(project) == [("RS-001", "OPEN")] and '"created":true' in results[0]
-    from dridh.state.store import StateStore
-
-    info = info_of(project)
-    with StateStore(info.state_db, info.workspace_id) as store:
-        assert store.read().execute("SELECT mode FROM research_session").fetchone()[0] == "comparison"
-
-
-def test_a_comparison_needing_the_web_without_a_provider_opens_nothing_and_says_how_to_add_one(rig, project) -> None:
-    """Which browser is best for agentic development: outside products, so public web pages; none can be found here."""
-    results = route(rig, project, [research("research.capabilities"),
-                                   research("research.start", question="Which browser is best for agentic development?",
-                                            mode="comparison", sources=["web"])],
-                    reply="This needs web sources and no web search provider is configured; add one under research.search.",
-                    said="Research which browser is best for agentic development.")
-    assert sessions_of(project) == [] and "no web search provider is configured" in results[1]
-    assert "research.search" in results[1]
+def test_an_unknown_kind_is_refused_with_the_known_ones(rig, project) -> None:
+    results = route(rig, project, [starts(kinds=("mystery",))], reply="Which kind?", said=QUEUE)
+    assert sessions_of(project) == [] and "comparison" in results[0]
 
 
 def test_a_matching_active_feature_is_continued_not_duplicated(rig, project) -> None:
@@ -322,25 +284,16 @@ def test_a_question_about_an_active_features_subject_is_answered_without_resumin
     assert features_of(project) == ["order-export"] and sessions_of(project) == []
 
 
-def test_a_matching_paused_session_is_offered_back_not_duplicated(rig, project) -> None:
+def test_a_stopped_research_is_offered_back(rig, project) -> None:
     researched(project, pause=True)
-    results = route(rig, project, [research("research.start", question="Why do refunds post twice?", mode="codebase")],
-                    reply="RS-001 is paused; resume it?", said="Research refunds posting twice.")
-    assert sessions_of(project) == [("RS-001", "PAUSED")] and re.search(r'"created":\s*false', results[0])
+    results = route(rig, project, [starts("look into the queue again")], reply="RS-001 is stopped; go on with it?", said="look into the queue again")
+    assert sessions_of(project) == [("RS-001", "PAUSED")] and '"created":false' in results[0]
 
 
-def test_a_matching_dossier_in_review_continues_its_review(rig, project) -> None:
+def test_a_report_that_waits_is_named_before_another_research(rig, project) -> None:
     researched(project)
-    results = route(rig, project, [research("research.start", question="Why do refunds post twice?", mode="codebase")],
-                    reply="RS-001's dossier is in review.", said="Research refunds posting twice.")
-    assert sessions_of(project) == [("RS-001", "IN_REVIEW")] and re.search(r'"created":\s*false', results[0])
-
-
-def test_a_matching_approved_dossier_creates_nothing_until_the_person_answers(rig, project) -> None:
-    researched(project, approve=True)
-    route(rig, project, [research("research.status", session_id="RS-001")],
-          reply="RS-001 is approved. A new research session, or a feature?", said="Research refunds posting twice.")
-    assert sessions_of(project) == [("RS-001", "APPROVED")] and features_of(project) == []
+    results = route(rig, project, [starts("look into the queue again")], reply="The report of RS-001 waits for you.", said="look into the queue again")
+    assert sessions_of(project) == [("RS-001", "REVIEW")] and '"created":false' in results[0]
 
 
 def test_no_research_capability_offers_nothing_and_start_refuses(rig, project) -> None:
@@ -348,15 +301,7 @@ def test_no_research_capability_offers_nothing_and_start_refuses(rig, project) -
     kept = researcher.read_bytes()
     researcher.unlink()
     try:
-        results = route(rig, project, [research("research.capabilities"),
-                                       research("research.start", question="Why do refunds post twice?", mode="codebase")],
-                        reply="Research is not available here.", said="Research refunds posting twice.")
+        results = route(rig, project, [research("research.capabilities"), starts()], reply="Research is not available here.", said=QUEUE)
     finally:
         researcher.write_bytes(kept)
-    assert re.search(r'"available":\s*false', results[0]) and "not available" in results[1] and sessions_of(project) == []
-
-
-def test_the_scenarios_cover_the_design_table() -> None:
-    names = [n for n in globals() if n.startswith("test_") and n != "test_the_scenarios_cover_the_design_table"]
-    assert len(names) == 26  # one per row of §14's routing table, the hand-off to the Researcher, and mode and sources
-    assert shutil.which("git")
+    assert re.search(r'"available":\s*false', results[0]) and "no researcher agent" in results[1] and sessions_of(project) == []

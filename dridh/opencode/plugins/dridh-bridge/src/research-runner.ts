@@ -1,0 +1,145 @@
+/**
+ * Dridh's side of a running research in OpenCode. Dridh's records say which agent works next (research/flow.py); this opens a conversation for
+ * each, with the model the person chose, gives it its task, and tells Dridh when its turn ended. No agent starts another one, and nothing here
+ * decides what comes next. Pure of the host, so it is tested without one.
+ */
+
+export interface TaskToStart { task: number; session_id: string; agent: string; model: string; title: string; prompt: string; chat?: string | null }
+export interface Next { start: TaskToStart[]; interrupt: string[]; running?: { chat: string; starts: number }[]; working: number; waiting: number }
+export interface Totals { tokens: number; cost_usd: number; cache_read_tokens: number }
+
+export interface RunnerHost {
+  /** What to do next. `busy`: the conversations whose provider refuses for now, and what it says. */
+  next(busy: { chat: string; why: string }[]): Promise<Next | undefined>
+  began(agent: string, sessionID: string, task: number): Promise<unknown>
+  ended(agent: string, sessionID: string, outcome: string, detail: string, totals?: Totals): Promise<{ go_on?: string | null } | undefined>
+  create(input: Record<string, unknown>): Promise<string>
+  prompt(sessionID: string, text: string): Promise<unknown>
+  interrupt(sessionID: string): Promise<unknown>
+  /** Out of the person's list of sessions; it can still be read there. */
+  archive(sessionID: string): Promise<unknown>
+  info(sessionID: string): Promise<unknown>
+  /** Something changed: what waits for the person is worth asking again. */
+  changed(): void
+}
+
+/** A conversation from which nothing came for this long hangs: it is ended and begins again. Each new start is given that much more, for slow models. */
+export const SILENCE_MS = 5 * 60_000
+
+/** The agents Dridh starts for research. */
+export const RESEARCH_AGENTS: ReadonlySet<string> = new Set(["dridh/researcher", "dridh/investigator", "dridh/reviewer", "dridh/reporter"])
+
+/** "provider/model" as OpenCode takes it; the model's own name may have slashes. */
+export function modelRef(model: string): { providerID: string; id: string } | undefined {
+  const at = model.indexOf("/")
+  return at > 0 && at < model.length - 1 ? { providerID: model.slice(0, at), id: model.slice(at + 1) } : undefined
+}
+
+/** The model a conversation is on. */
+export function modelOf(info: unknown): { providerID: string; id: string } | undefined {
+  const model = (((info as { data?: unknown } | undefined)?.data ?? info) as { model?: { providerID?: unknown; id?: unknown } } | undefined)?.model
+  return typeof model?.providerID === "string" && typeof model.id === "string" ? { providerID: model.providerID, id: model.id } : undefined
+}
+
+/** What the conversation has used so far, as OpenCode keeps it. */
+export function totalsOf(info: unknown): Totals | undefined {
+  const found = ((info as { data?: unknown } | undefined)?.data ?? info) as { tokens?: Record<string, unknown>; cost?: unknown } | undefined
+  if (!found?.tokens || typeof found.tokens !== "object") return undefined
+  const n = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0)
+  return { tokens: n(found.tokens.input) + n(found.tokens.output) + n(found.tokens.reasoning), cost_usd: n(found.cost),
+    cache_read_tokens: n((found.tokens.cache as { read?: unknown } | undefined)?.read) }
+}
+
+export class ResearchRunner {
+  private readonly mine = new Map<string, string>()  // conversation -> agent
+  private readonly lastHeard = new Map<string, number>()  // conversation -> when something came from it
+  private readonly hung = new Map<string, string>()  // conversation ended for its silence -> why
+  private readonly refused = new Map<string, string>()  // conversation -> what its provider said
+  private busy: Promise<void> = Promise.resolve()
+  private stopped = false
+  /** Whether anything runs or waits to run: only then is Dridh asked again without a change of its records. */
+  active = false
+
+  constructor(private readonly host: RunnerHost, private readonly now: () => number = Date.now) {}
+
+  /** Something came from this conversation: a word, a thought, a tool's result. */
+  heard(sessionID: string): void {
+    this.refused.delete(sessionID)
+    if (this.lastHeard.has(sessionID)) this.lastHeard.set(sessionID, this.now())
+  }
+
+  /** The provider refused (too many requests, not reachable); OpenCode asks it again at `at`. */
+  retrying(sessionID: string, why: string, at: number): void {
+    if (!this.lastHeard.has(sessionID) && !this.mine.has(sessionID)) return
+    this.refused.set(sessionID, why)
+    this.lastHeard.set(sessionID, Math.max(this.now(), at))
+  }
+
+  /** Start what Dridh says. One run at a time, so two events never open two conversations for one task. */
+  tick(): Promise<void> {
+    this.busy = this.busy.then(() => (this.stopped ? undefined : this.run())).catch(() => undefined)
+    return this.busy
+  }
+
+  private async run(): Promise<void> {
+    const next = await this.host.next([...this.refused].map(([chat, why]) => ({ chat, why })))
+    if (!next) return
+    this.active = next.working + next.waiting > 0
+    for (const sessionID of next.interrupt) { this.mine.delete(sessionID); await this.host.interrupt(sessionID).catch(() => undefined); await this.host.archive(sessionID).catch(() => undefined) }
+    await this.endHung(next.running ?? [])
+    await Promise.all(next.start.map((task) => this.open(task)))
+    if (next.start.length || next.interrupt.length) this.host.changed()
+  }
+
+  /** End what hangs. Its end is reported like any other failed turn, so Dridh begins the same try again; it does not count. */
+  private async endHung(running: { chat: string; starts: number }[]): Promise<void> {
+    const going = new Set(running.map((item) => item.chat))
+    for (const chat of this.lastHeard.keys()) if (!going.has(chat)) { this.lastHeard.delete(chat); this.refused.delete(chat) }
+    for (const { chat, starts } of running) {
+      const heard = this.lastHeard.get(chat)
+      if (heard === undefined) { this.lastHeard.set(chat, this.now()); continue }
+      if (this.now() - heard < SILENCE_MS * Math.max(1, starts)) continue
+      this.lastHeard.delete(chat)
+      const said = this.refused.get(chat)
+      this.hung.set(chat, said ? `The provider refused again and again: ${said}` : "The model stopped answering")
+      await this.host.interrupt(chat).catch(() => undefined)
+    }
+  }
+
+  private async open(task: TaskToStart): Promise<void> {
+    let sessionID = ""
+    try {
+      const model = modelRef(task.model) ?? modelOf(task.chat ? await this.host.info(task.chat).catch(() => undefined) : undefined)  // none chosen yet: the chat's own
+      // Not a child of the person's chat: OpenCode wakes a parent with a model turn each time a child ends, and nobody needs that turn.
+      sessionID = await this.host.create({ title: task.title, agent: task.agent, ...(model ? { model } : {}) })
+      if (!sessionID) throw new Error("OpenCode opened no conversation")
+      this.mine.set(sessionID, task.agent)
+      await this.host.began(task.agent, sessionID, task.task)
+      await this.host.prompt(sessionID, task.prompt)
+    } catch (error) {
+      // it is taken up again a little later, as the same try
+      const known = sessionID || `none-${task.task}-${Date.now()}`
+      this.mine.delete(known)
+      await this.host.began(task.agent, known, task.task).catch(() => undefined)
+      await this.host.ended(task.agent, known, "failed", String((error as Error).message ?? error)).catch(() => undefined)
+    }
+  }
+
+  /** The turn of a conversation ended (any conversation: only those of a research matter here). */
+  async ended(sessionID: string, outcome: "succeeded" | "failed" | "interrupted", detail = "", agent?: string): Promise<void> {
+    const who = this.mine.get(sessionID) ?? agent
+    if (!who || !RESEARCH_AGENTS.has(who) || this.stopped) return
+    const totals = totalsOf(await this.host.info(sessionID).catch(() => undefined))
+    const why = this.hung.get(sessionID) ?? detail
+    this.hung.delete(sessionID)
+    const reply = await this.host.ended(who, sessionID, outcome, why, totals).catch(() => undefined)
+    if (reply?.go_on) { await this.host.prompt(sessionID, reply.go_on).catch(() => undefined); return }
+    this.mine.delete(sessionID)
+    await this.host.archive(sessionID).catch(() => undefined)
+    this.active = true
+    await this.tick()
+    this.host.changed()
+  }
+
+  stop(): void { this.stopped = true }
+}

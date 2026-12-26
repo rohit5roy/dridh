@@ -1,4 +1,4 @@
-"""Source relationships decided with Code Reacher (RESEARCH.md §5.4): a test exercises a symbol when the call graph says
+"""Source relationships decided with Code Reacher: a test exercises a symbol when the call graph says
 it calls it, not when it merely names it; code is copied when Code Reacher's duplicate detection finds it
 near-identical, not when it is merely similar. Each relationship records how it was decided."""
 
@@ -9,9 +9,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from research_driver import running
 
 from dridh.research import evidence, findings, relationships
-from dridh.state.store import StateStore, utc_now
+from dridh.state.store import StateStore
 from dridh.workspace.layout import init_workspace
 
 ACTOR = "agent:dridh/researcher"
@@ -56,7 +57,8 @@ def git(root: Path, *args: str) -> None:
 
 
 @pytest.fixture
-def indexed(tmp_path: Path):
+def indexed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DRIDH_SITE_RANKS", "off")
     root = tmp_path / "shop"
     files = {"orders/payments.py": "LEDGER = []\n\n\n" + REFUND, "orders/legacy.py": "LEDGER = []\n\n\n" + COPY,
              "orders/billing.py": SIMILAR, "tests/test_payments.py": CALLING_TEST, "tests/test_docs.py": NAMING_TEST,
@@ -72,11 +74,7 @@ def indexed(tmp_path: Path):
     info, _ = init_workspace(root, mode="existing")
     done = subprocess.run([str(DRIDH), "index", "--project", str(root)], capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stderr[-500:]
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        now = utc_now()
-        connection.execute("INSERT INTO research_session (id, workspace_id, number, question, mode, folder, created_by, "
-                           "created_at, updated_at) VALUES ('RS-001', ?, 1, 'Refunds', 'codebase', '001-refunds', 'cli:t', ?, ?)",
-                           (info.workspace_id, now, now))
+    running(info)
     return info
 
 
@@ -133,11 +131,8 @@ def test_without_an_index_the_name_match_is_used_and_says_so(tmp_path: Path) -> 
     git(root, "add", "tests")
     git(root, "commit", "-q", "-m", "tests")
     info, _ = init_workspace(root, mode="existing")
+    running(info)
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        now = utc_now()
-        connection.execute("INSERT INTO research_session (id, workspace_id, number, question, mode, folder, created_by, "
-                           "created_at, updated_at) VALUES ('RS-001', ?, 1, 'R', 'codebase', '001-r', 'cli:t', ?, ?)",
-                           (info.workspace_id, now, now))
         a = evidence.capture_code(connection, info, session_id="RS-001", repository="plain", root=root,
                                   path="orders/payments.py", lines=(1, 7), actor=ACTOR)
         b = evidence.capture_code(connection, info, session_id="RS-001", repository="plain", root=root,

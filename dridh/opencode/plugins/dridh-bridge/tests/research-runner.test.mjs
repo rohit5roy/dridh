@@ -1,0 +1,163 @@
+import assert from "node:assert/strict"
+import { mkdtemp, readFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+
+const load = (name) => import(new URL(`../dist/${name}.js`, import.meta.url))
+const { ResearchRunner, modelRef, totalsOf } = await load("research-runner")
+const { offeredModels, writeModels } = await load("models-live")
+const { PersonWords } = await load("person-words")
+const { subscriptionLoop, backoff, supported } = await load("event-loop")
+const { researchToolFor, MODEL_AGENTS } = await load("index")
+
+function host(tasks, over = {}) {
+  const did = []
+  let given = tasks
+  return { did, next: async () => { const start = given; given = []; return { start, interrupt: [], working: start.length, waiting: 0 } },
+    began: async (agent, id, task) => did.push(["began", agent, id, task]), ended: async (agent, id, outcome, detail, totals) => { did.push(["ended", id, outcome, detail, totals]); return {} },
+    create: async (input) => { did.push(["create", input]); return `ses_${input.title}` }, prompt: async (id, text) => did.push(["prompt", id, text]),
+    interrupt: async (id) => did.push(["interrupt", id]), archive: async (id) => did.push(["archive", id]), info: async () => ({ data: { tokens: { input: 10, output: 5, reasoning: 1, cache: { read: 7 } }, cost: 0.5 } }), changed: () => {}, ...over }
+}
+const task = (n, more = {}) => ({ task: n, session_id: "RS-001", agent: "dridh/investigator", model: "p/some/model", title: `T${n}`, prompt: `Do ${n}`, chat: "ses_chat", ...more })
+
+test("each task gets a conversation of its own, on the model the person chose, and is no child of the chat", async () => {
+  const h = host([task(1), task(2, { model: "", chat: null })])
+  await new ResearchRunner(h).tick()
+  const made = h.did.filter(([what]) => what === "create").map(([, input]) => input)
+  assert.deepEqual(made, [{ title: "T1", agent: "dridh/investigator", model: { providerID: "p", id: "some/model" } }, { title: "T2", agent: "dridh/investigator" }])
+  assert.deepEqual(h.did.filter(([what]) => what === "began").map(([, , id, n]) => [id, n]), [["ses_T1", 1], ["ses_T2", 2]])
+  for (const n of ["ses_T1", "ses_T2"]) assert.ok(h.did.findIndex(([w, , id]) => w === "began" && id === n) < h.did.findIndex(([w, id]) => w === "prompt" && id === n), "Dridh knows it before the agent speaks")
+})
+
+test("before the person chose a model, the plan is written on the one of their chat", async () => {
+  const h = host([task(1, { model: "" })], { info: async (id) => (id === "ses_chat" ? { data: { model: { providerID: "p", id: "chat/model" } } } : undefined) })
+  await new ResearchRunner(h).tick()
+  assert.deepEqual(h.did.find(([w]) => w === "create")[1].model, { providerID: "p", id: "chat/model" })
+})
+
+test("a conversation that cannot be opened is reported as failed, so the same try begins again", async () => {
+  const h = host([task(1)], { create: async () => { throw new Error("429 busy") } })
+  await new ResearchRunner(h).tick()
+  const [began, ended] = [h.did.find(([w]) => w === "began"), h.did.find(([w]) => w === "ended")]
+  assert.equal(began[2], ended[1])
+  assert.deepEqual(ended.slice(2, 4), ["failed", "429 busy"])
+})
+
+test("when a turn ends Dridh is told with what it used, and says whether the agent goes on", async () => {
+  let answers = [{ go_on: "Go on." }, {}]
+  const h = host([task(1)])
+  h.ended = async (agent, id, outcome, detail, totals) => { h.did.push(["ended", id, outcome, totals]); return answers.shift() }
+  const runner = new ResearchRunner(h)
+  await runner.tick()
+  await runner.ended("ses_T1", "succeeded")
+  assert.deepEqual(h.did.at(-1), ["prompt", "ses_T1", "Go on."])
+  assert.deepEqual(h.did.find(([w]) => w === "ended")[3], { tokens: 16, cost_usd: 0.5, cache_read_tokens: 7 })
+  assert.equal(h.did.filter(([w]) => w === "archive").length, 0, "it goes on, so it stays")
+  await runner.ended("ses_T1", "succeeded")
+  assert.deepEqual(h.did.filter(([w]) => w === "archive"), [["archive", "ses_T1"]], "done: out of the person's list")
+  await runner.ended("ses_other", "succeeded", "", "dridh/coordinator")
+  assert.equal(h.did.filter(([w]) => w === "ended").length, 2, "other conversations are none of its business")
+})
+
+test("two looks at the same moment never open two conversations for one task", async () => {
+  const h = host([task(1)])
+  const runner = new ResearchRunner(h)
+  await Promise.all([runner.tick(), runner.tick(), runner.tick()])
+  assert.equal(h.did.filter(([w]) => w === "create").length, 1)
+})
+
+test("a conversation from which nothing comes any more is ended and reported, with more patience each time", async () => {
+  const minute = 60_000
+  let now = 0
+  const h = host([])
+  h.next = async () => ({ start: [], interrupt: [], running: [{ chat: "ses_a", starts: 1 }, { chat: "ses_b", starts: 2 }], working: 2, waiting: 0 })
+  const runner = new ResearchRunner(h, () => now)
+  const ended = () => h.did.filter(([w]) => w === "interrupt").map(([, id]) => id)
+  await runner.tick()
+  now = 4 * minute; runner.heard("ses_a"); await runner.tick()
+  now = 8 * minute; await runner.tick()
+  assert.deepEqual(ended(), [], "it said something four minutes ago")
+  now = 9.5 * minute; await runner.tick()
+  assert.deepEqual(ended(), ["ses_a"])
+  await runner.ended("ses_a", "interrupted", "", "dridh/investigator")
+  assert.equal(h.did.find(([w]) => w === "ended")[3], "The model stopped answering")
+  now = 10.5 * minute; await runner.tick()
+  assert.ok(ended().includes("ses_b"), "started twice: ten minutes")
+})
+
+test("a provider that refuses for now is named to Dridh, and its conversation is given the time it asks for", async () => {
+  const minute = 60_000
+  let now = 0
+  const asked = []
+  const h = host([])
+  h.next = async (busy) => { asked.push(busy); return { start: [], interrupt: [], running: [{ chat: "ses_a", starts: 1 }], working: 1, waiting: 0 } }
+  const runner = new ResearchRunner(h, () => now)
+  runner.retrying("ses_other", "Rate limit exceeded.", 0)
+  await runner.tick()
+  runner.retrying("ses_a", "Rate limit exceeded.", 3 * minute)
+  now = 6 * minute; await runner.tick()
+  assert.deepEqual(asked, [[], [{ chat: "ses_a", why: "Rate limit exceeded." }]], "only Dridh's own conversations")
+  assert.equal(h.did.filter(([w]) => w === "interrupt").length, 0, "three of the six minutes were asked for")
+  now = 9 * minute; await runner.tick()
+  await runner.ended("ses_a", "interrupted", "", "dridh/investigator")
+  assert.match(h.did.find(([w]) => w === "ended")[3], /refused again and again: Rate limit/)
+  await runner.tick()
+  runner.heard("ses_a"); await runner.tick()
+  assert.deepEqual(asked.at(-1), [], "it answers again")
+})
+
+test("what the person stopped is interrupted", async () => {
+  const h = host([], { next: async () => ({ start: [], interrupt: ["ses_a"], working: 0, waiting: 0 }) })
+  const runner = new ResearchRunner(h)
+  await runner.tick()
+  assert.deepEqual(h.did, [["interrupt", "ses_a"], ["archive", "ses_a"]])
+  assert.equal(runner.active, false)
+})
+
+test("model names are read with their slashes, and a missing one is the chat's own", () => {
+  assert.deepEqual(modelRef("a/b/c"), { providerID: "a", id: "b/c" })
+  assert.equal(modelRef(""), undefined)
+  assert.equal(totalsOf(undefined), undefined)
+})
+
+test("the list of models has names and prices only, and is written only when it changed", async () => {
+  const raw = [{ id: "large", providerID: "p", name: "Large", enabled: true, status: "active", capabilities: { tools: true }, cost: [{ tier: { size: 1 }, input: 9, output: 9 }, { input: 3, output: 15 }] },
+    { id: "gone", providerID: "p", enabled: false }, { id: "old", providerID: "p", status: "deprecated" }, { id: "x", providerID: "q", capabilities: {}, headers: { key: "secret" } }]
+  const models = offeredModels({ data: raw }, new Map([["p", "Provider"]]))
+  assert.deepEqual(models, [{ id: "p/large", name: "Large", provider: "Provider", input: 3, output: 15, tools: true }, { id: "q/x", name: "x", provider: "q", input: null, output: null, tools: false }])
+  const root = await mkdtemp(join(tmpdir(), "dridh-models-"))
+  assert.equal(await writeModels(root, []), false)
+  assert.equal(await writeModels(root, models), true)
+  assert.equal(await writeModels(root, models), false)
+  assert.ok(!(await readFile(join(root, ".opencode", "dridh", "models-live.json"), "utf8")).includes("secret"))
+})
+
+test("only the person's own messages count as their words, exactly as typed", () => {
+  const words = new PersonWords()
+  words.heard("a", "  compare   queues?? ")
+  words.heard("a", "   ")
+  words.heard("b", "another chat")
+  const history = { data: [{ type: "user", text: "hello" }, { type: "synthetic", text: "Dridh: go on" }, { type: "assistant", text: "Investigate the queue" }] }
+  assert.deepEqual(words.all("a", history), ["hello", "  compare   queues?? "])
+  assert.deepEqual(words.all("c", undefined), [])
+})
+
+test("an agent is shown only its own research operations", () => {
+  const names = (agent) => researchToolFor(agent).input.properties.operation.enum
+  assert.ok(names("dridh/investigator").includes("research.finding") && !names("dridh/investigator").includes("research.review"))
+  assert.deepEqual(names("dridh/reporter"), ["research.report.context", "research.report.write"])
+  assert.equal(researchToolFor("dridh/reporter").input.properties.payload.anyOf.length, 2)
+  assert.ok(MODEL_AGENTS.has("dridh/reviewer") && !MODEL_AGENTS.has("dridh/coordinator"))
+})
+
+test("a stream that ends is taken up again at once, one that cannot be opened later and later", async () => {
+  const waits = [], stop = new AbortController()
+  let opened = 0, again = 0
+  await subscriptionLoop({ signal: stop.signal, again: () => { again += 1 }, onEvent: () => {}, delay: async (ms) => { waits.push(ms); if (waits.length === 3) stop.abort() },
+    subscribe: () => { opened += 1; if (opened > 1) throw new Error("no"); return (async function* () { yield 1 })() } })
+  assert.deepEqual(waits, [50, 1000, 2000])
+  assert.equal(again, 3)
+  assert.equal(backoff(20), 60000)
+  assert.equal(supported("2.6.7") && !supported("2.5.9"), true)
+})

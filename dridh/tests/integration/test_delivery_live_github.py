@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 import pytest
+from reviewer_double import reviewed
 
 from dridh.config.dridh_yaml import DeliveryConfig, ExecutionConfig
 from dridh.delivery.engine import DeliveryEngine
@@ -80,6 +81,8 @@ def cleanup(project: Path) -> list[str]:
 def agent(fail_story: str):
     class Scripted:
         async def run(self, **kwargs):
+            if (reply := reviewed(kwargs)) is not None:
+                return reply
             from types import SimpleNamespace
 
             story_id = kwargs["title"].split()[-1]
@@ -170,6 +173,8 @@ def repairing_agent():
             self.prompts: list[str] = []
 
         async def run(self, **kwargs):
+            if (reply := reviewed(kwargs)) is not None:
+                return reply
             from types import SimpleNamespace
 
             self.prompts.append(kwargs["prompt"])

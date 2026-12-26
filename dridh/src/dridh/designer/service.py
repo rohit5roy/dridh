@@ -24,7 +24,9 @@ from dridh.document_contracts.validator import (
     validate_tdd,
 )
 from dridh.ideator.service import ANSWER_CHARS, IdeatorService, _atomic_pair, _atomic_write, added_answer
-from dridh.integrations.opencode import AgentRunError, OpenCodeRunner
+from dridh.integrations.opencode import OpenCodeRunner
+from dridh.observability import model_choice
+from dridh.orchestration import reviewer as second_look
 from dridh.orchestration.repair import call_with_repair
 from dridh.orchestration.steps import StepStore
 from dridh.research.handoff import research_references
@@ -220,7 +222,7 @@ def _approved_use_case(workspace: WorkspaceInfo, session_id: str | None) -> dict
 _WORKER_LABELS = {
     "dridh/workers/designer-inquirer": "Technical Inquirer",
     "dridh/workers/designer-doc-generator": "Technical Design Document Generator",
-    "dridh/workers/designer-handoff": "Designer Handoff",
+    second_look.AGENT: "Reviewer",
 }
 
 
@@ -410,7 +412,7 @@ class DesignerService:
 
         def run(call_prompt: str, **kwargs: Any) -> Any:
             return self._runner().run_sync(
-                agent=agent, prompt=call_prompt, model=model, title=f"Dridh Technical Designer: {agent}", **kwargs,
+                agent=agent, prompt=call_prompt, model=model_choice.expected(self.workspace, agent) or model, title=f"Dridh Technical Designer: {agent}", **kwargs,
             )
 
         with doing(self.workspace, agent):
@@ -430,15 +432,6 @@ class DesignerService:
         _strings(inquirer.get("gaps", []), "inquirer.gaps")
         if not isinstance(inquirer.get("recommended_questions", []), list):
             raise DridhError(ErrorCode.WORKER_FAILED, "Technical Inquirer recommended_questions must be an array.")
-
-    @staticmethod
-    def _check_handoff(handoff: dict[str, Any]) -> None:
-        if not isinstance(handoff.get("summary"), str):
-            raise DridhError(ErrorCode.WORKER_FAILED, "Designer Handoff output is missing summary.",
-                             details=("required keys: summary (string), concerns and open_blockers (string arrays)",))
-        _strings(handoff.get("concerns", []), "handoff.concerns")
-        _strings(handoff.get("open_blockers", []), "handoff.open_blockers")
-        _strings(handoff.get("conflicts", []), "handoff.conflicts")
 
     def _open_session(self, ideator_session_id: str) -> dict[str, Any] | None:
         """The design of these use cases that is still being worked on: it is continued, never started a second time."""
@@ -1120,8 +1113,7 @@ class DesignerService:
         steps = StepStore(self._directory(session_id))
         changes = payload.get("changes_requested") or []
         rules = [{"flow_id": item.flow_id, "rule": f"{item.action_text}: {item.result_text}"} for item in source["model"].flows if item.flow_type in RULE_TYPES]
-        generated = self._worker(
-            "dridh/workers/designer-doc-generator",
+        instructions = (
             "Generate a complete technical design proposal from the approved Use Case baseline and technical inquiry. "
             "Return JSON only with sections (object mapping section keys to concise Markdown text), components, decisions, risks and traceability. "
             "When they matter, the sections Architecture Rules, Bounded Contexts, Domain Model, Interfaces, Glossary and Engineering Standards hold the "
@@ -1149,11 +1141,20 @@ class DesignerService:
                 "flows": [{"id": item.flow_id, "uc": item.parent_use_case_id} for item in source["model"].flows],
                 "actors": [{"id": item.actor_id, "name": item.actor_name} for item in source["model"].actors],
             }}, ensure_ascii=False)
-            + "\nINQUIRY:\n" + json.dumps(payload, ensure_ascii=False),
-            model=model,
-            validate=lambda reply: self._validate_document(reply, payload, source, names),
-            steps=steps,
-        )
+            + "\nINQUIRY:\n" + json.dumps(payload, ensure_ascii=False))
+        approved = {"rules": rules, "use_cases": [{"id": item.flow_id, "what": f"{item.action_text}: {item.result_text}"} for item in source["model"].flows],
+                    "answers": [{k: q.get(k) for k in ("topic", "question", "answer")} for q in payload.get("questions") or []], "changes_asked_for": [c["wanted"] for c in changes]}
+
+        def write(again: str) -> dict[str, Any]:
+            return self._worker(
+                "dridh/workers/designer-doc-generator",
+                instructions + again,
+                model=model, validate=lambda reply: self._validate_document(reply, payload, source, names), steps=steps)
+
+        def look(work: Any, earlier: list[str], number: int) -> dict[str, Any]:
+            return self._worker(second_look.AGENT, second_look.prompt("design", approved, json.dumps(work, ensure_ascii=False), earlier, number), model=model, validate=second_look.check, steps=steps)
+
+        generated, reviewed = second_look.back_and_forth(write, look)
         with StateStore(self.workspace.state_db, self.workspace.workspace_id) as store:
             layout = session_layout(store.connection, self.workspace.workspace_id, designer=payload["session_id"], ideator=payload["ideator_session_id"])
         target_rel = (payload.get("generated") or {}).get("path") or layout.design()
@@ -1243,7 +1244,8 @@ class DesignerService:
                     "counts": counts,
                 }
                 payload["review_id"] = review_id
-                payload["handoff"] = None
+                # what the Reviewer still finds wrong is what the person reads first; the rest is worth knowing
+                payload["handoff"] = {"summary": reviewed["summary"], "conflicts": reviewed["must_fix"], "concerns": reviewed["consider"], "open_blockers": []}
                 payload["status"] = "IN_REVIEW"
                 payload["generated_at"] = _now()
                 payload["checking"] = os.getpid()  # its form waits for what the check below finds, while this process lives
@@ -1257,42 +1259,8 @@ class DesignerService:
                 target.write_bytes(previous)
             raise
         steps.clear()
-        # The document is written and recorded as IN_REVIEW. What follows is advisory (the handoff review and Jev): a
-        # failure there, a provider error included, is recorded on the review and never removes the document.
+        # The document is written and recorded as IN_REVIEW. Jev's opinion follows: a failure there never removes the document.
         try:
-            try:
-                handoff = self._worker(
-                    "dridh/workers/designer-handoff",
-                    "Review this TDD and its traceability against the checklist. Return JSON only with summary(string), concerns(string array), open_blockers(string array) and conflicts(string array). "
-                    "conflicts: every place where the PROGRAM would behave differently from an approved use case, an approved rule or an answer in the "
-                    "inquiry, where two parts of the design describe different behaviour or data, or where something an answer settled is left OPEN. Each is "
-                    "one plain sentence a person without technical knowledge can follow, the most serious first. Where only the document disagrees with itself "
-                    "(tables, lists of IDs, sections marked N/A) and the program would be the same, say it in concerns instead, never leave it out. "
-                    "Empty when there is none. "
-                    "Do not approve. Deterministic validation and human review are authoritative. "
-                    "Dridh has already checked and passed the format, the identifiers, the references and the validator: raise nothing about them. A concern is "
-                    "something the person should know about what the document says.\nCHECKLIST:\n"
-                    + json.dumps([*CHECKED_BY_DRIDH, *REVIEW_CHECKLIST])
-                    + "\nAPPROVED RULES:\n" + json.dumps(rules, ensure_ascii=False)
-                    + "\nAPPROVED USE CASES:\n" + json.dumps([{"id": item.flow_id, "what": f"{item.action_text}: {item.result_text}"} for item in source["model"].flows], ensure_ascii=False)
-                    + "\nTDD:\n" + document
-                    + "\nINQUIRY:\n" + json.dumps(payload, ensure_ascii=False),
-                    model=model,
-                    validate=self._check_handoff,
-                )
-                payload["handoff"] = {
-                    "summary": handoff["summary"][:5000],
-                    "concerns": _strings(handoff.get("concerns", []), "handoff.concerns"),
-                    "open_blockers": _strings(handoff.get("open_blockers", []), "handoff.open_blockers"),
-                    "conflicts": _strings(handoff.get("conflicts", []), "handoff.conflicts"),
-                }
-            except (DridhError, AgentRunError) as exc:
-                reason = f"{exc.code.value if isinstance(exc, AgentRunError) else exc.code.name}: {exc.message}"
-                payload["handoff"] = {
-                    "summary": "Automated Handoff review did not complete; human review remains mandatory.",
-                    "concerns": [reason[:500]],
-                    "open_blockers": ["Handoff worker evidence unavailable; reviewers must inspect all checklist items."],
-                }
             if self._repair_log:
                 payload["repair_history"] = list(self._repair_log)
             from dridh.jev.checkpoints import run_checkpoint

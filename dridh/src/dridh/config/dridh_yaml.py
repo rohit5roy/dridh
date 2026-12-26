@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from pathlib import Path
 from typing import Literal
@@ -30,6 +31,10 @@ class ModelsConfig(BaseModel):
     default: str = "deepseek-v4.1-flash-free"
     provider: str | None = None
     fallback_policy: str = "prompt-user"
+    # The two models the person chose (provider/model): the small one for narrow work, the strong one for judgement
+    # (models/choice.py says which agent uses which). None: every agent uses OpenCode's own choice.
+    small: str | None = None
+    strong: str | None = None
 
 
 class IndexingConfig(BaseModel):
@@ -301,29 +306,6 @@ class RepositoryConfig(BaseModel):
         return value
 
 
-class AutomationBudgetConfig(BaseModel):
-    """Limits for one unattended run, enforced by the supervisor between passes: wall time, and tokens and cost as
-    recorded in Dridh's usage log (automation/budget.py). These are observed limits, not provider-side caps: a request
-    already sent is not stopped, and a subscription provider may report a cost of 0."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    max_run_duration_minutes: int = Field(default=240, ge=1, le=24 * 60)
-    max_stage_duration_minutes: int = Field(default=90, ge=1, le=24 * 60)
-    max_model_cost_usd: float = Field(default=10.0, gt=0, le=1000)
-    max_total_tokens: int = Field(default=2_000_000, ge=1000)
-
-
-class QualificationBudgetConfig(BaseModel):
-    """Caps for a local model-variant qualification run (about 20-45 minutes and 60k-150k tokens expected)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    max_duration_minutes: int = Field(default=45, ge=1, le=600)
-    max_model_cost_usd: float = Field(default=5.0, gt=0, le=1000)
-    max_total_tokens: int = Field(default=225_000, ge=1000)  # 1.5x the upper estimate, so a normal run is not cut off
-
-
 class AutomationConfig(BaseModel):
     """``manual`` (default) keeps every human step. ``post_approval`` keeps the two document approvals human and lets
     Dridh's automation mark plans ready, start runs and release eligible lots as DRIDH-AUTO decisions."""
@@ -331,8 +313,6 @@ class AutomationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["manual", "post_approval"] = "manual"
-    budgets: AutomationBudgetConfig = Field(default_factory=AutomationBudgetConfig)
-    qualification: QualificationBudgetConfig = Field(default_factory=QualificationBudgetConfig)
 
 
 class WorkflowConfig(BaseModel):
@@ -341,24 +321,8 @@ class WorkflowConfig(BaseModel):
     automation: AutomationConfig = Field(default_factory=AutomationConfig)
 
 
-class ResearchBudgetConfig(BaseModel):
-    """Per research session (RESEARCH.md §11). At a limit the session pauses with reason ``budget`` and says which
-    questions remain unanswered; it never continues silently. Tokens and cost are as recorded in Dridh's usage log.
-    ``max_duration_minutes`` counts research time: the Researcher's turns while the session is open, never waiting."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    max_total_tokens: int = Field(default=4_000_000, ge=1000)
-    max_model_cost_usd: float = Field(default=5.0, gt=0, le=1000)
-    max_duration_minutes: int = Field(default=120, ge=1, le=24 * 60)
-    max_turn_minutes: int = Field(default=30, ge=1, le=24 * 60)
-    max_captures: int = Field(default=200, ge=1, le=10_000)
-    max_captured_bytes: int = Field(default=20_000_000, ge=10_000, le=2_000_000_000)
-    max_operations: int = Field(default=1000, ge=10, le=100_000)
-
-
 class ResearchSearchProviderConfig(BaseModel):
-    """One web search service (RESEARCH.md §16.3). Keys are never stored, only the variable that holds one."""
+    """One web search service. Keys are never stored, only the variable that holds one."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -395,29 +359,9 @@ class ResearchWebConfig(BaseModel):
     github_token_env: str | None = Field(default=None, pattern=r"^[A-Z_][A-Z0-9_]{0,63}$")
 
 
-class ResearchReviewConfig(BaseModel):
-    """Jev's advisory review of a dossier (RESEARCH.md §5.6, R12). It runs only when a Jev provider is configured, and
-    only for a session whose disclosure named Jev. It is advice: it never approves, rejects or blocks anything."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    enabled: bool = True
-    max_rounds: int = Field(default=2, ge=0, le=5)  # dossier revisions reviewed automatically per session
-    max_findings: int = Field(default=16, ge=1, le=60)  # findings sent to Jev per review, most consequential first
-
-
-class ResearchModelDeclaration(BaseModel):
-    """What the person declares about a model's locality; shown as declared, never as verified (§3.1)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    upstream: Literal["local", "remote", "unknown"] = "unknown"
-    proxy: bool | None = None
-
-
 class ResearchMcpConfig(BaseModel):
     """MCP servers and the browser for research (research/mcp.py). ``read_only`` lists tools, as ``server.tool``, the
-    person knows only read; ``deny`` refuses tools even when they read. ``accept_cookies``: where a brief allows page
+    person knows only read; ``deny`` refuses tools even when they read. ``accept_cookies``: where a plan allows page
     actions, a cookie notice may also be accepted, not only refused or closed."""
 
     model_config = ConfigDict(extra="forbid")
@@ -431,14 +375,9 @@ class ResearchMcpConfig(BaseModel):
 class ResearchConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    budget: ResearchBudgetConfig = Field(default_factory=ResearchBudgetConfig)
     search: ResearchSearchConfig = Field(default_factory=ResearchSearchConfig)
     web: ResearchWebConfig = Field(default_factory=ResearchWebConfig)
-    review: ResearchReviewConfig = Field(default_factory=ResearchReviewConfig)
-    models: dict[str, ResearchModelDeclaration] = Field(default_factory=dict)
-    # wait: a new session starts with a brief the person agrees before any evidence is gathered (the default).
-    # auto: the brief is still recorded and shown, but agreed at once.
-    brief: Literal["wait", "auto"] = "wait"
+    parallel: int = Field(default=3, ge=1, le=5)  # Investigators at work at the same time, each on its own question
     mcp: ResearchMcpConfig = Field(default_factory=ResearchMcpConfig)
 
 
@@ -592,6 +531,23 @@ def load_config(path: Path) -> DridhConfig:
     return known[1].model_copy(deep=True)
 
 
+# Settings that no longer exist. Every project's file has them, so they are taken out the first time it is read.
+RETIRED = (("research", "budget"), ("research", "brief"), ("research", "review"), ("research", "models"), ("workflow", "automation", "budgets"),
+           ("workflow", "automation", "qualification"))
+
+
+def _drop_retired(raw: dict[str, object]) -> bool:
+    found = False
+    for *parents, name in RETIRED:
+        section: object = raw
+        for parent in parents:
+            section = section.get(parent) if isinstance(section, dict) else None
+        if isinstance(section, dict) and name in section:
+            del section[name]
+            found = True
+    return found
+
+
 def _read_config(path: Path) -> DridhConfig:
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -600,6 +556,10 @@ def _read_config(path: Path) -> DridhConfig:
                                    recovery=f"Fix {path}.") from None
     if not isinstance(raw, dict):
         raise ConfigurationInvalid(ErrorCode.CONFIGURATION_ERROR, f"{path.name} must be a mapping.", recovery=f"Fix {path}.")
+    if _drop_retired(raw):
+        with contextlib.suppress(OSError):  # written again without them, once; the file as it was is kept beside it
+            path.with_name(path.name + ".bak").write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+            path.write_text(yaml.safe_dump(raw, sort_keys=False, default_flow_style=False), encoding="utf-8")
     try:
         return DridhConfig.model_validate(raw)
     except ValidationError as exc:

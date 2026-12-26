@@ -45,11 +45,12 @@ const dossier = { kind: "research.dossier", subject: "RS-7", title: "The dossier
   answers: [{ value: "approve", label: "Approve the dossier" }, { value: "request-changes", label: "Request changes" }, { value: "reject", label: "Reject it" }],
   revision: 1, sha256: "c".repeat(64), continues: "Carry on after RS-7's decision." }
 
-const budget = { kind: "research.budget", subject: "RS-3", title: "Paused at a limit", question: "Raise the limit?",
-  answers: [{ value: "raise", label: "Raise the limit and continue" }, { value: "no", label: "Leave it paused" }], fields: ["limit"] }
+const stuck = { kind: "research.continue", subject: "RS-3", title: "Nothing new found", question: "How should it go on?",
+  answers: [{ value: "continue", label: "Continue the research" }, { value: "wrap-up", label: "Write the dossier" }, { value: "no", label: "Leave it" }],
+  continues: "Continue RS-3: hand the same session to the Researcher now." }
 
 test("what only some answers need is asked in a short form of its own, never as a field of the decision form", () => {
-  for (const [item, answer, kind] of [[dossier, "reject", "reason"], [dossier, "request-changes", "reason"], [budget, "raise", "limit"],
+  for (const [item, answer, kind] of [[dossier, "reject", "reason"], [dossier, "request-changes", "reason"],
                                       [decision, "change-name", "name"]]) {
     assert.equal(forms.followupFor(item, answer), kind, `${item.kind} ${answer}`)
     const fields = forms.followupFields(kind, item, answer)
@@ -59,10 +60,10 @@ test("what only some answers need is asked in a short form of its own, never as 
     assert.equal(fields[0].when, undefined)
   }
   assert.equal(forms.followupFor(dossier, "approve"), null)  // approving needs nothing more
-  assert.equal(forms.followupFor(budget, "no"), null)
+  for (const answer of ["continue", "wrap-up", "no"]) assert.equal(forms.followupFor(stuck, answer), null)  // one answer each
+  assert.match(forms.wakeText(stuck, "wrap-up"), /hand the same session to the Researcher now/)
+  assert.equal(forms.wakeText(stuck, "no"), null)
   assert.equal(forms.followupFor(decision, "start"), null)
-  assert.equal(forms.followupFor({ ...budget, fields: [] }, "raise"), null)
-  assert.equal(field(forms.followupFields("limit", budget, "raise"), "limit").type, "integer")
   assert.equal(field(forms.followupFields("reason", dossier, "reject"), "reason").title, "Why are you rejecting it? (a reason is needed)")
   assert.equal(field(forms.followupFields("reason", dossier, "request-changes"), "reason").title, "What should change? (a reason is needed)")
   assert.deepEqual(forms.followupMetadata(dossier, "reason", "reject"),
@@ -81,8 +82,6 @@ test("a choice that needs a follow-up records nothing yet; a complete answer, or
   assert.equal(taken.reason, "The conclusion outruns the evidence.")
   assert.equal(taken.reviewer, "Rohit Roy")
   assert.equal(taken.form_id, "frm_1")
-  const raised = forms.decisionFrom(settled(forms.followupMetadata(budget, "limit", "raise"), { limit: 8000000 }), "R")
-  assert.equal(raised.limit, 8000000)
   const renamed = forms.decisionFrom(settled(forms.followupMetadata(decision, "name", "change-name"), { name: "R. Roy" }), "Rohit Roy")
   assert.deepEqual([renamed.answer, renamed.reviewer], ["change-name", "R. Roy"])
 })
@@ -167,37 +166,18 @@ test("the form says what is being decided: Dridh's own summary, then who is deci
   serverAccepts(forms.formFields(detailed, "Rohit Roy", "note"))
 })
 
-test("raising a limit shows where it is, suggests a next one and refuses one that is not higher: tokens, cost or time", () => {
-  const tokens = { ...budget, limit: { name: "max_total_tokens", label: "token", current: 4000000, suggested: 8000000 } }
-  const fields = forms.followupFields("limit", tokens, "raise")
-  serverAccepts(fields)
-  assert.equal(fields[0].title, "New token limit (now 4,000,000; must be higher, e.g. 8,000,000)")
-  assert.equal(fields[0].type, "integer")
-  assert.equal(fields[0].minimum, 4000001)  // the server refuses 4,000,000 and below
-  assert.equal(fields[0].default, undefined)  // empty: what is typed is added to a filled-in number (800 and 500 became 800500)
-  assert.equal(fields[0].maximum, 40000000)  // a limit only goes up, so a digit too many is refused
-  const cost = { ...budget, limit: { name: "max_model_cost_usd", label: "cost in USD", current: 5, suggested: 10, decimal: true } }
-  const money = forms.followupFields("limit", cost, "raise")
-  serverAccepts(money)
-  assert.equal(money[0].type, "number")
-  assert.equal(money[0].title, "New cost in USD limit (now 5; must be higher, e.g. 10)")
-  assert.equal(money[0].minimum, 5.01)
-  const time = { ...budget, limit: { name: "max_duration_minutes", label: "time in minutes", current: 120, suggested: 240 } }
-  assert.equal(forms.followupFields("limit", time, "raise")[0].title, "New time in minutes limit (now 120; must be higher, e.g. 240)")
-})
-
 test("the answers that only show a card are followed by a card, never recorded", () => {
   for (const answer of forms.SHOW_ANSWERS) assert.equal(forms.followupFor({ ...dossier, answers: [...dossier.answers] }, answer), "show")
-  const detail = { id: "frm_s", metadata: forms.formMetadata(dossier), state: { status: "answered", answer: { answer: ["next-section"] } } }
-  assert.deepEqual(forms.settledAnswer(detail, dossier), { step: "followup", kind: "show", answer: "next-section" })
+  const detail = { id: "frm_s", metadata: forms.formMetadata(dossier), state: { status: "answered", answer: { answer: ["read-report"] } } }
+  assert.deepEqual(forms.settledAnswer(detail, dossier), { step: "followup", kind: "show", answer: "read-report" })
 })
 
-test("a phone notification says what waits and its name: plan ready, research paused, dossier ready, document waiting", () => {
-  assert.deepEqual(forms.noticeFor(decision), { title: "Plan ready", body: "RS-900: The research plan" })
-  assert.equal(forms.noticeFor(budget).title, "Research paused")
-  assert.equal(forms.noticeFor(dossier).title, "Dossier ready")
+test("a phone notification says what waits and its name: plan ready, a question, report ready, document waiting", () => {
+  assert.deepEqual(forms.noticeFor({ ...decision, kind: "research.start" }), { title: "Plan ready", body: "RS-900: The research plan" })
+  assert.equal(forms.noticeFor({ ...stuck, kind: "research.question" }).title, "A question for you")
+  assert.equal(forms.noticeFor({ ...dossier, kind: "research.report" }).title, "Report ready")
   assert.equal(forms.noticeFor({ ...decision, kind: "document.use_cases", subject: "docs/use-cases.md", title: "The use cases are waiting for you" }).title, "Document waiting")
-  for (const item of [decision, budget, dossier]) assert.doesNotMatch(JSON.stringify(forms.noticeFor(item)), /key|token|password|secret/i)
+  for (const item of [decision, stuck, dossier]) assert.doesNotMatch(JSON.stringify(forms.noticeFor(item)), /key|token|password|secret/i)
 })
 
 test("a document's checklist is ticked on one page: the open items as a multiselect, and ticking is no decision", () => {
@@ -218,10 +198,10 @@ test("a document's checklist is ticked on one page: the open items as a multisel
   assert.equal(forms.followupFor(document, "reject"), "reason")  // rejecting or asking for changes needs a reason, like a dossier
 })
 
-test("a decision with no revision (a paused limit) carries none: a null is not the text 'null'", () => {
-  const paused = { ...budget, revision: null, sha256: null }
-  assert.deepEqual(forms.formMetadata(paused), { kind: "research.budget", subject: "RS-3" })
-  const detail = { id: "frm_b", metadata: forms.followupMetadata(paused, "limit", "raise"), state: { status: "answered", answer: { limit: 8000000 } } }
+test("a decision with no revision (research that waits) carries none: a null is not the text 'null'", () => {
+  const paused = { ...stuck, revision: null, sha256: null }
+  assert.deepEqual(forms.formMetadata(paused), { kind: "research.continue", subject: "RS-3" })
+  const detail = { id: "frm_b", metadata: forms.formMetadata(paused), state: { status: "answered", answer: { answer: ["continue"] } } }
   assert.equal("revision" in forms.decisionFrom(detail, "R"), false)
 })
 
@@ -313,8 +293,8 @@ test("a decision made somewhere else takes its form out of the chat, and nothing
 test("Enter on a decision never approves, starts or merges: the first choice commits to nothing", () => {
   const first = (answers, more = {}) => forms.formFields({ ...decision, kind: "x", ...more, answers: answers.map((value) => ({ value, label: value })) }, "Rohit")[0].options[0].value
   assert.equal(first(["approve", "request-changes", "reject"]), "request-changes")               // it asks for a reason first
-  assert.equal(first(["approve", "next-section", "request-changes"]), "next-section")
-  assert.equal(first(["start", "change", "show-plan", "cancel"]), "show-plan")
+  assert.equal(first(["approve", "read-report", "request-changes"]), "read-report")
+  assert.equal(first(["start", "models", "change", "cancel"], { inputs: { change: [{ key: "words", type: "string" }] } }), "change")
   assert.equal(first(["complete", "not-now"]), "not-now")
   assert.equal(first(["approved", "rework"], { inputs: { rework: [{ key: "reason", type: "string" }] } }), "rework")
   assert.equal(first(["approve", "reject"], { detail: "A long text.\n".repeat(60) }), "show-all")

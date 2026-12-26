@@ -1,346 +1,466 @@
-"""Research operations reached through the restricted ``dridh_research`` tool (RESEARCH.md §7, §8.2).
+"""The research operations, reached through the ``dridh_research`` tool.
 
-Dridh checks every call a second time, independently of the OpenCode agent profile:
-
-* the caller must be a Dridh plugin request from an agent allowed for that operation (below);
-* every operation on a session first pairs the call with the Researcher's current execution (§3.2) and checks the
-  session is open and within budget (§11); a refusal writes nothing but its own record;
-* the model disclosure is checked: when the model or provider changed since it was disclosed, the call is refused
-  and the new disclosure returned, so it is shown before the new model receives anything;
-* stop, resume, close, decisions and confirmations are not operations at all: they are human commands.
+Dridh checks every call itself, whatever the OpenCode profile says: the agent must be allowed for the operation (operations.py), and an agent
+that works on a research can only touch its own task: which research and which question it is comes from its conversation (flow.py), not from
+what it says. What uses the network (searching, reading a page, asking Jev) runs with no database open, so agents that work at the same time never
+wait for each other. After every step the dossier is written again. Decisions are not operations: only the person makes them, on a form.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sqlite3
+from pathlib import Path
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.common.guidance import SWITCH_TO_COORDINATOR
+from dridh.research import board, comparison, coverage, evidence, findings, flow, operations, plan, ready, report, review, search, sessions, structure, trust, web_evidence
+from dridh.research import dossier as dossiers
+from dridh.research import question as questions
 from dridh.workspace.layout import WorkspaceInfo
 
-RESEARCHER = "dridh/researcher"
 COORDINATOR = "dridh/coordinator"
-REPORTER = "dridh/reporter"
-ALLOWED: dict[str, frozenset[str]] = {
-    "research.capabilities": frozenset({RESEARCHER, COORDINATOR}),
-    "research.start": frozenset({RESEARCHER, COORDINATOR}),
-    "research.status": frozenset({RESEARCHER, COORDINATOR}),
-    "research.pause": frozenset({RESEARCHER}),
-    "research.plan": frozenset({RESEARCHER}),
-    "research.brief": frozenset({RESEARCHER}),
-    "research.checkpoint": frozenset({RESEARCHER}),
-    "research.excerpt": frozenset({RESEARCHER}),
-    "research.finding.tag": frozenset({RESEARCHER}),
-    "research.finding.link": frozenset({RESEARCHER}),
-    "research.estimate": frozenset({RESEARCHER}),
-    "research.source.tier": frozenset({RESEARCHER}),
-    "research.phases": frozenset({RESEARCHER}),
-    "research.events": frozenset({RESEARCHER}),
-    "research.positions": frozenset({RESEARCHER}),
-    "research.walkthrough": frozenset({RESEARCHER}),
-    "research.report.context": frozenset({REPORTER}),
-    "research.report.write": frozenset({REPORTER}),
-    "research.capture_code": frozenset({RESEARCHER}),
-    "research.code.call_paths": frozenset({RESEARCHER}),
-    "research.git.history": frozenset({RESEARCHER}),
-    "research.search": frozenset({RESEARCHER}),
-    "research.capture": frozenset({RESEARCHER}),
-    "research.evidence.get": frozenset({RESEARCHER, COORDINATOR}),
-    "research.finding.record": frozenset({RESEARCHER}),
-    "research.finding.withdraw": frozenset({RESEARCHER}),
-    "research.contradiction.record": frozenset({RESEARCHER}),
-    "research.calculate": frozenset({RESEARCHER}),
-    "research.comparison.define": frozenset({RESEARCHER}),
-    "research.comparison.map": frozenset({RESEARCHER}),
-    "research.comparison.score": frozenset({RESEARCHER, COORDINATOR}),
-    "research.evidence.view": frozenset({RESEARCHER, COORDINATOR}),
-    "research.handoff.link": frozenset({COORDINATOR}),
-    "research.handoff.context": frozenset({COORDINATOR, "dridh/ideator", "dridh/technical-designer"}),
-    "research.validate": frozenset({RESEARCHER, COORDINATOR}),
-    "research.generate": frozenset({RESEARCHER, COORDINATOR}),
-    "research.review.respond": frozenset({RESEARCHER}),  # a person asks for a review with `dridh research review`
-}
-RESEARCH_OPERATIONS = frozenset(ALLOWED)
-# Operations that change a session and therefore pass the execution, open-session and budget checks first.
-SESSION_WRITES = frozenset({"research.plan", "research.checkpoint", "research.excerpt", "research.finding.tag", "research.finding.link",
-                            "research.estimate", "research.source.tier", "research.phases", "research.events", "research.positions",
-                            "research.walkthrough", "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture",
-                            "research.finding.record", "research.finding.withdraw", "research.contradiction.record",
-                            "research.calculate", "research.comparison.define", "research.comparison.map", "research.comparison.score",
-                            "research.generate", "research.pause"})
-# Read-only Code Reacher operations the Researcher may use (through dridh_code); everything else is refused to it.
-RESEARCHER_CODE_READS = frozenset({"code_reacher.lookup", "code_reacher.symbol", "code_reacher.dependencies",
-                                   "code_reacher.code_for", "code_reacher.owners", "code_reacher.index_status"})
+RESEARCH_OPERATIONS = operations.RESEARCH_OPERATIONS
+# Read-only code lookups an agent of research may use (through dridh_code); everything else is refused to it.
+ROLE_OF = {"research.plan": ("plan",), "research.review": ("review",), "research.second": ("second",), "research.report.read": ("review-report",),
+           "research.report.review": ("review-report",), "research.report.context": ("write",), "research.report.write": ("write",)}
+READS = frozenset({"research.dossier", "research.read", "research.capabilities"})
+AT_MOST = 24_000  # characters of a page in one answer
 
 
-def refuse_researcher_elsewhere(operation: str, agent: str | None) -> None:
-    """The Researcher reaches nothing but research operations and read-only code lookups, whichever tool it uses."""
-    if agent == RESEARCHER and operation not in RESEARCH_OPERATIONS and operation not in RESEARCHER_CODE_READS \
-            and not operation.startswith(("runtime.", "hook.")):
-        raise DridhError(ErrorCode.AUTHORIZATION_DENIED, "The Researcher can use only research operations.",
-                         details=(operation,), recovery="Use the dridh_research tool for research operations.")
+def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED, recovery: str | None = None) -> DridhError:
+    return DridhError(code, message, details=details, recovery=recovery)
 
 
 def _caller(request: Any) -> tuple[str, str | None]:
     caller = request.caller
     if caller is None or caller.source != "plugin" or not caller.agent:
-        raise DridhError(ErrorCode.AUTHORIZATION_DENIED, "Research operations are available only to Dridh agents in OpenCode.",
-                         recovery="Research is started by the Coordinator or the Researcher; people use `dridh research`. " + SWITCH_TO_COORDINATOR)
-    allowed = ALLOWED[request.operation]
+        raise _error("Research operations are available only to Dridh agents in OpenCode.", code=ErrorCode.AUTHORIZATION_DENIED,
+                     recovery="Research is started in the chat. " + SWITCH_TO_COORDINATOR)
+    allowed = operations.ALLOWED[request.operation]
     if caller.agent not in allowed:
-        raise DridhError(ErrorCode.AUTHORIZATION_DENIED, f"{request.operation} is not available to {caller.agent}.",
-                         details=(f"allowed: {', '.join(sorted(allowed))}",),
-                         recovery=(SWITCH_TO_COORDINATOR if caller.agent != COORDINATOR and not caller.agent.startswith("dridh/") else
-                                   "Ask the Coordinator to propose research to the person." if caller.agent != COORDINATOR else None))
+        raise _error(f"{request.operation} is not available to {caller.agent}.", f"allowed: {', '.join(sorted(allowed))}", code=ErrorCode.AUTHORIZATION_DENIED,
+                     recovery=None if caller.agent == COORDINATOR else SWITCH_TO_COORDINATOR)
     return caller.agent, caller.session_id
 
 
-def _session_id(payload: dict[str, Any]) -> str:
-    value = payload.get("session_id")
-    if not isinstance(value, str) or not value.startswith("RS-"):
-        raise DridhError(ErrorCode.VALIDATION_FAILED, "session_id (RS-NNN) is required.")
-    return value
-
-
-def _check_disclosure(connection: Any, workspace: WorkspaceInfo, session_id: str, agent: str) -> None:
-    """A model or provider change is disclosed again before it receives anything."""
-    from dridh.research import disclosure, sessions
-    from dridh.state.store import RecordedRefusal, canonical_json
-
-    row = sessions.get(connection, session_id)
-    stored = json.loads(row["model_json"] or "{}")
-    current = disclosure.disclosure(workspace, stored.get("observed_model"))  # the model OpenCode actually calls, once seen
-    if stored.get("fingerprint") == current["fingerprint"]:
-        return
-    connection.execute("UPDATE research_session SET model_json=?, updated_at=updated_at WHERE id=?",
-                       (canonical_json(current), session_id))
-    sessions._event(connection, session_id, "disclosed", f"agent:{agent}", detail={"disclosure": current})
-    raise RecordedRefusal(ErrorCode.INVALID_TRANSITION,
-                          "The model or provider that receives this research changed. Show the person this disclosure, "
-                          "then repeat the call.", details=(json.dumps(current["recipients"]),),
-                          recovery="Tell the person which model and provider will receive the research data now.")
-
-
-class _DryRun(Exception):  # noqa: N818 - control flow: everything was checked and computed; roll it all back
-    def __init__(self, result: dict[str, Any]) -> None:
-        super().__init__("dry run")
-        self.result = result
-
-
-def _record_refusal(workspace: WorkspaceInfo, operation: str, agent: str, error: DridhError) -> None:
-    """Count a refused payload in the ledger (operation and the fields named), so the next change is measured."""
+def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
     from dridh.state.store import StateStore, append_ledger
 
-    try:
-        with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
-            append_ledger(connection, "RESEARCH_PAYLOAD_REFUSED", f"agent:{agent}",
-                          {"operation": operation, "problems": [d.split(":")[0] for d in error.details][:12]})
-    except Exception:  # noqa: BLE001,S110 - counting must never hide the refusal itself
-        pass
-
-
-def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
-    """Run a research operation. A generated dossier is then reviewed by Jev when its advisory review applies, after the
-    operation's transaction has closed (the Jev calls take time and must not hold the database), and the concerns come
-    back in the same result for the Researcher. The review never fails the call that generated the dossier."""
-    result = _dispatch_research(request, workspace)
-    if request.operation == "research.generate" and isinstance(result, dict):
-        from dridh.research import review
-
-        outcome = review.after_generate(workspace, str((request.payload or {}).get("session_id", "")))
-        if outcome is not None:
-            result = {**result, "review": outcome}
-    return result
-
-
-def _dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
-    from dridh.research import calculator, disclosure, dossier, evidence, executions, findings, operations, sessions
-    from dridh.state.store import StateStore, canonical_json
-    from dridh.workspace import repositories
-
-    agent, opencode_session = _caller(request)
+    agent, chat = _caller(request)
     operation, payload = request.operation, dict(request.payload or {})
-    observation = payload.pop("observation", None)
-    caller_model = payload.pop("caller_model", None)  # set by the plugin from OpenCode's model.request, never by a model
-    actor = f"agent:{agent}"
+    messages = [str(m) for m in payload.pop("person_messages", None) or [] if str(m).strip()]
     try:
         operations.check(operation, payload)
     except DridhError as refused:
-        _record_refusal(workspace, operation, agent, refused)
+        with contextlib.suppress(Exception), StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
+            append_ledger(connection, "RESEARCH_PAYLOAD_REFUSED", f"agent:{agent}", {"operation": operation, "problems": [d.split(":")[0] for d in refused.details][:12]})
         raise
-    dry = payload.pop("dry_run", None) is True and operation in operations.DRY_RUN_OPERATIONS
     if operation == "research.capabilities":
-        from dridh.research import mcp
-
-        return {**sessions.capabilities(workspace), "disclosure": disclosure.disclosure(workspace),
-                "operations": operations.reference(), "mcp_servers": mcp.servers(workspace.project_root),
-                "browse": mcp.browse_capability(workspace.project_root)}
-
-    def _handle(connection: Any) -> dict[str, Any] | None:
-        if operation == "research.start":
-            shown = disclosure.disclosure(workspace, disclosure.started_model(agent, caller_model))
-            result = sessions.start(connection, workspace, question=str(payload.get("question", "")),
-                                    mode=str(payload.get("mode", "")), actor=actor, new=payload.get("new") is True,
-                                    model=shown, sources=[str(x) for x in payload.get("sources") or []])
-            if result.get("created"):
-                sessions._event(connection, result["session_id"], "disclosed", actor, detail={"disclosure": shown})
-                if agent == RESEARCHER and opencode_session:
-                    executions.bind(connection, result["session_id"], opencode_session, agent)
-                budget = sessions.research_config_budget(connection, result["session_id"])
-                result["announce"] = (f"Research {result['session_id']} started: \"{payload.get('question')}\" · mode "
-                                      f"{payload.get('mode', 'codebase')} · budget {budget['max_operations']} operations, "
-                                      f"{budget['max_duration_minutes']} min · {'web search' if shown['web']['available'] else 'no web'}"
-                                      f" · {shown['recipients'][0]['model']} ({shown['recipients'][0]['label']})")
-            return {**result, "disclosure": shown}
-        if operation == "research.evidence.get":
-            ref = str(payload.get("evidence_id", ""))
-            revision = payload.get("revision")
-            return evidence.get(connection, workspace, ref, int(revision) if revision else None, with_text=True)
-        if operation == "research.handoff.context":
-            from dridh.research import handoff
-
-            return handoff.context(connection, str(payload.get("feature", "")))
-        if operation == "research.status" and not payload.get("session_id"):
-            # Existing state first (§3.1): every research session of this project, so the Coordinator can offer one back
-            # instead of starting a duplicate.
-            return {"sessions": [{k: r[k] for k in ("session_id", "question", "mode", "state", "pause_reason", "shown_as", "step")}
-                                 for r in sessions.list_sessions(connection, workspace)],
-                    "next": "Offer a matching session back (resume it, or review its dossier); start another only for a "
-                            "genuinely different question."}
-        session_id = _session_id(payload)
-        if operation == "research.handoff.link":
-            from dridh.research import handoff
-
-            return handoff.link(connection, feature=str(payload.get("feature", "")), session_id=session_id, actor=actor)
-        if operation == "research.evidence.view":
-            from dridh.research import handoff
-
-            return handoff.evidence_view(connection, workspace, session_id)
-        if operation == "research.status":
-            # A Researcher handed an open session reads it first. From here its conversation is that session's, so its next
-            # call may be the browser: nothing it would have to write comes before that.
-            if agent == RESEARCHER and opencode_session and not dry and executions.bound_session(connection, opencode_session) is None \
-                    and sessions.get(connection, session_id)["state"] == "OPEN":
-                executions.on_operation(connection, session_id=session_id, opencode_session_id=opencode_session,
-                                        agent=agent, idle=observation if isinstance(observation, dict) else None)
-            return sessions.status(connection, session_id, workspace)
-        if operation == "research.review.respond":
-            from dridh.research import review
-
-            return review.respond(connection, session_id, list(payload.get("responses") or []), actor, payload.get("review_id"))
-        if operation == "research.validate":
-            roots = {r.name: r.root for r in repositories.repositories(workspace)}
-            evidence.check_freshness(connection, workspace, roots)
-            return findings.validate(connection, workspace, session_id)
-        if operation == "research.brief":  # before and during the research; Dridh checks the state itself
-            from dridh.research import brief
-
-            if agent == RESEARCHER and opencode_session:
-                executions.on_operation(connection, session_id=session_id, opencode_session_id=opencode_session,
-                                        agent=agent, idle=observation if isinstance(observation, dict) else None)
-            _check_disclosure(connection, workspace, session_id, agent)
-            return brief.record(connection, workspace, session_id, dict(payload.get("brief") or {}), actor)
-        if operation in SESSION_WRITES:
-            if agent == RESEARCHER and opencode_session:
-                executions.on_operation(connection, session_id=session_id, opencode_session_id=opencode_session,
-                                        agent=agent, idle=observation if isinstance(observation, dict) else None)
-            _check_disclosure(connection, workspace, session_id, agent)
-            if operation == "research.pause":
-                unanswered = payload.get("unanswered") or []
-                return sessions.agent_pause(connection, session_id, actor, [str(q) for q in unanswered][:50])
-            sessions.require_open(connection, session_id, actor)
-        if operation == "research.plan":
-            return sessions.record_plan(connection, session_id, dict(payload.get("plan") or {}), actor)
-        if operation in ("research.report.context", "research.report.write"):
-            from dridh.research import report
-
-            report.claim(connection, session_id, opencode_session)
-            if operation == "research.report.context":
-                return report.context(connection, session_id, page=payload.get("page"))
-            return report.write(connection, workspace, session_id, dict(payload.get("synthesis") or {}), actor)
-        if operation in ("research.phases", "research.events", "research.positions", "research.walkthrough"):
-            from dridh.research import structure
-
-            kind = operation.split(".", 1)[1]
-            return getattr(structure, kind)(connection, session_id, dict(payload.get(kind) or {}), actor)
-        if operation in ("research.finding.tag", "research.finding.link", "research.estimate", "research.source.tier"):
-            from dridh.research import structure
-
-            if operation == "research.finding.tag":
-                return structure.tag(connection, session_id, str(payload.get("finding_id", "")), list(payload.get("tags") or []), actor)
-            if operation == "research.finding.link":
-                return structure.link(connection, session_id, str(payload.get("from", "")), str(payload.get("to", "")),
-                                      str(payload.get("relation", "")), actor)
-            if operation == "research.estimate":
-                return structure.estimate(connection, session_id, dict(payload.get("estimate") or {}), actor)
-            return structure.tier(connection, session_id, str(payload.get("evidence_id", "")), str(payload.get("tier", "")), actor)
-        if operation == "research.excerpt":
-            from dridh.research import mcp
-
-            return mcp.add_excerpts(connection, workspace, session_id=session_id, evidence_id=str(payload.get("evidence_id", "")),
-                                    excerpts=[str(x) for x in payload.get("excerpts") or []], actor=actor)
-        if operation == "research.checkpoint":
-            from dridh.research import brief
-
-            return brief.checkpoint(connection, session_id, dict(payload), actor)
-        if operation == "research.capture_code":
-            repository = repositories.get(workspace, payload.get("repository"))
-            lines = payload.get("lines")
-            return evidence.capture_code(connection, workspace, session_id=session_id, repository=repository.name,
-                                         root=repository.root, path=str(payload.get("path", "")),
-                                         lines=tuple(lines) if isinstance(lines, list) and len(lines) == 2 else None,
-                                         excerpts=[tuple(e) for e in payload.get("excerpts") or []], actor=actor)
-        if operation == "research.code.call_paths":
-            from dridh.research import codebase
-
-            repository = repositories.get(workspace, payload.get("repository"))
-            return codebase.call_paths(connection, workspace, session_id=session_id, symbol=str(payload.get("symbol", "")),
-                                       direction=str(payload.get("direction", "callers")), depth=int(payload.get("depth", 2)),
-                                       repository=repository.name, root=repository.root, actor=actor)
-        if operation == "research.git.history":
-            from dridh.research import codebase
-
-            repository = repositories.get(workspace, payload.get("repository"))
-            return codebase.history(connection, workspace, session_id=session_id, repository=repository.name,
-                                    root=repository.root, path=payload.get("path"), text=payload.get("text"),
-                                    change=payload.get("change"), limit=int(payload.get("limit", 10)), actor=actor)
-        if operation == "research.finding.record":
-            fields = {k: payload.get(k) for k in ("claim", "classification", "claim_kind", "reasoning", "why_unverified",
-                                                  "contradiction_id", "limitations", "assumptions", "numbers", "question", "support", "scope")
-                      if payload.get(k) is not None}
-            return findings.record_finding(connection, workspace, session_id=session_id,
-                                           evidence=[str(e) for e in payload.get("evidence") or []], actor=actor,
-                                           **{"claim": "", "classification": "", **fields})
-        if operation == "research.finding.withdraw":
-            return findings.withdraw_finding(connection, session_id=session_id, finding_id=str(payload.get("finding_id", "")),
-                                             reason=str(payload.get("reason", "")), actor=actor)
-        if operation == "research.contradiction.record":
-            return findings.record_contradiction(connection, workspace, session_id=session_id,
-                                                 description=str(payload.get("description", "")),
-                                                 sides=[list(side) for side in payload.get("sides") or []], actor=actor)
-        if operation == "research.calculate":
-            return calculator.record_calculation(connection, workspace, session_id=session_id,
-                                                 record=dict(payload.get("record") or {}), actor=actor)
-        if operation == "research.generate":
-            roots = {r.name: r.root for r in repositories.repositories(workspace)}
-            evidence.check_freshness(connection, workspace, roots)
-            row = sessions.get(connection, session_id)
-            return dossier.generate(connection, workspace, session_id=session_id, sections=dict(payload.get("sections") or {}),
-                                    actor=actor, model=json.loads(row["model_json"] or "{}"))
-        if operation in ("research.search", "research.capture", "research.comparison.define", "research.comparison.map",
-                         "research.comparison.score"):
-            from dridh.research import web_ops
-
-            return web_ops.dispatch(connection, workspace, operation, session_id, payload, actor)
-    try:
-        with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
-            result = _handle(connection)
-            if result is not None and dry:
-                raise _DryRun(result)
-    except _DryRun as done:
-        return {"dry_run": True, "recorded": False, "would_record": done.result,
-                "next": "Nothing was recorded. Send the same payload without dry_run to record it."}
-    if result is None:
-        raise DridhError(ErrorCode.VALIDATION_FAILED, "Unknown research operation.", details=(operation, canonical_json({})))
+        return _capabilities(workspace, agent)
+    with StateStore(workspace.state_db, workspace.workspace_id) as store:
+        if agent == COORDINATOR or operation == "research.handoff.context":
+            with store.transaction() as connection:
+                result = _from_the_chat(connection, workspace, operation, payload, messages, chat, f"agent:{agent}")
+            session_id = str(result.get("session_id") or payload.get("session_id") or "")
+        else:
+            with store.transaction() as connection:
+                task = _task(connection, operation, agent, chat)
+            result = _work(store, workspace, operation, payload, task, f"agent:{agent}")
+            session_id = task["session_id"]
+    if session_id and operation not in READS:
+        dossiers.write(workspace, session_id)
     return result
+
+
+def _task(connection: sqlite3.Connection, operation: str, agent: str, chat: str | None) -> dict[str, Any]:
+    """The task this conversation was started for. It must still be the agent's, and be of the kind the operation is for."""
+    task = flow.of_conversation(connection, chat)
+    if task is None or flow.AGENTS[task["role"]] != agent:
+        raise _error("This conversation works on no research.", code=ErrorCode.INVALID_TRANSITION, recovery="Dridh starts the agents of a research itself. End your turn.")
+    if task["state"] != "RUNNING":
+        raise _error("This task has ended.", code=ErrorCode.INVALID_TRANSITION, recovery="End your turn: say nothing more.")
+    if operation in ROLE_OF and task["role"] not in ROLE_OF[operation]:
+        raise _error(f"{operation} is not for this task ({task['role']}).", code=ErrorCode.INVALID_TRANSITION)
+    return task
+
+
+def _capabilities(workspace: WorkspaceInfo, agent: str) -> dict[str, Any]:
+    from dridh.research import mcp
+
+    if agent == COORDINATOR:  # what it needs to start one; how to plan it is the Researcher's
+        return {**sessions.capabilities(workspace), "asked_of_the_person": {kind: {p.key: p.asks for p in questions.parts_of([kind])} for kind in questions.KINDS},
+                "mcp_servers": [s["name"] for s in mcp.servers(workspace.project_root)], "browse": mcp.browse_capability(workspace.project_root)}
+
+    return {**sessions.capabilities(workspace), "must_find_out": questions.ASPECTS, "criteria": comparison.TEMPLATES,
+            "mcp_servers": [{"name": s["name"], "browser": s["browser"]} for s in mcp.servers(workspace.project_root)], "browse": mcp.browse_capability(workspace.project_root)}
+
+
+# ------------------------------------------------------------------------------------------------- the chat
+
+
+def _from_the_chat(connection: sqlite3.Connection, workspace: WorkspaceInfo, operation: str, payload: dict[str, Any], messages: list[str], chat: str | None,
+                   actor: str) -> dict[str, Any]:
+    from dridh.research import handoff, view
+
+    if operation == "research.start":
+        return sessions.start(connection, workspace, messages=messages, question=payload["question"], given_kinds=payload["kinds"], parts=payload.get("parts"),
+                              suggestions=payload.get("suggestions"), actor=actor, chat=chat, new=payload.get("new") is True)
+    if operation == "research.answer":
+        if questions.said(payload["words"], messages) is None:
+            raise _error("These are not the person's words.", recovery="Copy what they wrote in the chat exactly.")
+        return sessions.answer(connection, payload["session_id"], payload["part"], payload["words"], said_in="chat", actor=actor)
+    if operation == "research.status":
+        listed = view.summaries(connection, workspace)
+        return {"researches": [r for r in listed if payload.get("session_id") in (None, r["session_id"])]}
+    if operation == "research.dossier":
+        if not payload.get("session_id"):
+            raise _error("Which research? Give its session_id (research.status lists them).")
+        return dossiers.read(connection, workspace, payload["session_id"], payload.get("question"), payload.get("page") or 1)
+    if operation == "research.handoff.link":
+        return handoff.link(connection, feature=payload["feature"], session_id=payload["session_id"], actor=actor)
+    if operation == "research.handoff.context":
+        return handoff.context(connection, payload["feature"])
+    raise _error("Unknown research operation.", operation)
+
+
+# ------------------------------------------------------------------------------------------------- the agents of a research
+
+
+def _work(store: Any, workspace: WorkspaceInfo, operation: str, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
+    outside = {"research.search": _search, "research.open": _open, "research.official": _official, "research.finding": _finding, "research.plan": _plan,
+               "research.review": _review}.get(operation)
+    if outside is not None:
+        result = outside(store, workspace, payload, task, actor)
+    else:
+        with store.transaction() as connection:
+            result = _inside(connection, workspace, operation, payload, task, actor)
+    if task["role"] in flow.LOOKING and operation != "research.done":
+        with store.transaction() as connection:
+            heard = board.tips(connection, task["session_id"], task["question"])
+        if heard:
+            result = {**result, "tips": heard, "about_tips": "These saved pages may answer your question too (research.read). Check them; a tip is not proof."}
+    return result
+
+
+def _inside(connection: sqlite3.Connection, workspace: WorkspaceInfo, operation: str, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
+    from dridh.research import calculator, codebase
+    from dridh.workspace import repositories
+
+    session_id, question = task["session_id"], task["question"]
+    if operation == "research.dossier":
+        return dossiers.read(connection, workspace, session_id, payload.get("question"), payload.get("page") or 1)
+    if operation == "research.read":
+        return _read(connection, workspace, payload["evidence"], payload.get("find"), payload.get("page") or 1)
+    if operation == "research.second":
+        return review.second(connection, task, payload["answers"])
+    if operation == "research.report.read":
+        return report.read(connection, workspace, session_id)
+    if operation == "research.report.review":
+        return review.record_report(connection, task, payload)
+    if operation == "research.report.context":
+        return report.context(connection, workspace, session_id, payload.get("page"))
+    if operation == "research.report.write":
+        return report.write(connection, workspace, task, payload["synthesis"], actor)
+    evidence.require_running(connection, session_id)
+    if operation == "research.done":
+        return _done(connection, workspace, payload, task, actor)
+    if operation == "research.owner":
+        return _owner(connection, workspace, payload)
+    if operation in ("research.code", "research.code.calls", "research.code.history"):
+        repository = repositories.get(workspace, payload.get("repository"))
+        where = {"session_id": session_id, "repository": repository.name, "root": repository.root, "actor": actor}
+        if operation == "research.code":
+            lines = payload.get("lines")
+            saved = evidence.capture_code(connection, workspace, path=payload["path"], lines=tuple(lines) if lines else None, excerpts=[], **where)
+            return {"evidence": saved["evidence_id"], "place": dossiers.title_of(saved), "text": evidence.read_blob(workspace, saved["content_sha256"])[:AT_MOST]}
+        if operation == "research.code.calls":
+            return codebase.call_paths(connection, workspace, symbol=payload["symbol"], direction=payload.get("direction", "callers"), depth=payload.get("depth", 2), **where)
+        return codebase.history(connection, workspace, path=payload.get("path"), text=payload.get("text"), change=payload.get("change"), limit=payload.get("limit", 10), **where)
+    if operation == "research.withdraw":
+        return findings.withdraw_finding(connection, session_id=session_id, finding_id=payload["finding"], reason=payload["reason"], actor=actor)
+    if operation == "research.disagree":
+        sides = [[evidence.quote(connection, workspace, q["source"], q["words"])["ref"] for q in side] for side in payload["sides"]]
+        return findings.record_contradiction(connection, workspace, session_id=session_id, description=payload["description"], sides=sides, actor=actor)
+    if operation == "research.wrong":
+        return _wrong(connection, workspace, payload, session_id)
+    if operation == "research.note":
+        sessions.note(connection, session_id, payload["kind"], payload["text"], actor, question=question, source=payload.get("source") or "")
+        return {"noted": True}
+    if operation == "research.tip":
+        return board.tip_from_agent(connection, session_id, payload["question"], payload["source"], payload["words"], f"the Investigator of {question}")
+    if operation == "research.question":
+        return {"added": plan.add_question(connection, session_id, payload, found_by=question, actor=actor)["id"]}
+    if operation == "research.candidate":
+        return comparison.add_candidate(connection, session_id, name=payload["name"], url=payload.get("url") or "", line=payload.get("line") or "",
+                                        found_in=payload.get("found_in") or "", actor=actor)
+    if operation == "research.decide":
+        return comparison.decide(connection, session_id, name=payload["name"], stage=payload["stage"], why=payload["why"], finding=payload.get("finding") or "",
+                                 misses=payload.get("misses") or "")
+    if operation == "research.cell":
+        return comparison.record_cell(connection, session_id, **{k: payload[k] for k in payload})
+    if operation == "research.calculate":
+        return calculator.record_calculation(connection, workspace, session_id=session_id, record=payload, actor=actor)
+    if operation == "research.tag":
+        return structure.tag(connection, session_id, payload["finding"], payload["tags"], actor)
+    if operation == "research.link":
+        return structure.link(connection, session_id, payload["from"], payload["to"], payload["relation"], actor)
+    if operation in ("research.estimate", "research.phases", "research.events", "research.positions", "research.walkthrough"):
+        name = operation.split(".")[1]
+        return getattr(structure, name)(connection, session_id, dict(payload[name]), actor)
+    raise _error("Unknown research operation.", operation)
+
+
+def _read(connection: sqlite3.Connection, workspace: WorkspaceInfo, evidence_id: str, find: str | None, page: int) -> dict[str, Any]:
+    saved = evidence.get(connection, workspace, evidence_id, with_text=True)
+    head = {"evidence": saved["evidence_id"], "title": dossiers.title_of(saved), "address": dossiers.address_of(saved), "saved": saved["captured_at"][:10]}
+    if find:
+        return {**head, "found": places(saved["text"], find) or "These words are not in it."}
+    parts = dossiers.pages(saved["text"])
+    if not 1 <= page <= len(parts):
+        raise _error(f"There is no page {page}: this source has {len(parts)}.")
+    return {**head, "page": page, "pages": len(parts), "text": parts[page - 1]}
+
+
+def places(text: str, find: str) -> list[str]:
+    """The parts of a saved page around the words that are looked for; without the exact words, the paragraph that has most of them."""
+    out, low, start = [], text.casefold(), 0
+    wanted = " ".join(find.split()).casefold()
+    while wanted and len(out) < 6 and (at := low.find(wanted, start)) >= 0:
+        out.append(text[max(0, at - 300):at + len(wanted) + 500].strip())
+        start = at + len(wanted) + 500
+    if out:
+        return out
+    paragraph, share = board.best_paragraph(text, find)
+    return [paragraph] if share >= 0.5 else []
+
+
+def _done(connection: sqlite3.Connection, workspace: WorkspaceInfo, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
+    if payload.get("waits_for"):
+        service = payload["waits_for"]
+        known = ready.latest(connection, task["session_id"]).get(service)
+        if known is None or known["ok"]:
+            raise _error(f"{ready.NAMES[service]} worked when it was last used.", recovery="Try it once more, or go another way.")
+        return {**ready.wait_for(connection, task, service, known["detail"]), "next": "The question waits and is taken up again. End your turn."}
+    if note := questions.own_notes(payload["answer"]):
+        raise _error("The answer goes into the dossier as it is; this reads like a note to yourself.", note)
+    if payload.get("missing"):
+        sessions.note(connection, task["session_id"], "lead", f"Still missing: {payload['missing']}", actor, question=task["question"])
+    missing = coverage.checks(connection, workspace, task["session_id"], task["question"])["missing"] if task["role"] == "investigate" and task["question"] else []
+    if (mine := flow.share_of(task)) and missing:  # only its own options count here
+        left = {name for share in comparison.shares(connection, task["session_id"], plan.find(connection, task["session_id"], task["question"])["aspect"]) for name in share}
+        missing = [f"Not settled yet: {', '.join(name for name in mine if name in left)}"] if left & set(mine) else []
+    if missing and not sessions.happened(connection, task["session_id"], "not_yet", task["id"]):
+        sessions._event(connection, task["session_id"], "not_yet", "dridh", detail={"task": task["id"]})
+        return {"done": False, "missing": missing, "next": "This is not enough yet. Go on in this same try. If there is really nowhere new to look, call research.done again."}
+    flow.done(connection, task["id"], questions.flat(payload["answer"]), actor)
+    return {"done": True, "next": "Your try is recorded. End your turn."}
+
+
+def _owner(connection: sqlite3.Connection, workspace: WorkspaceInfo, payload: dict[str, Any]) -> dict[str, Any]:
+    quoted = evidence.quote(connection, workspace, payload["source"], payload["words"])
+    saved = evidence.get(connection, workspace, quoted["evidence_id"], verify=False)
+    owner, address = questions.flat(payload["owner"]), dossiers.address_of(saved)
+    if owner.casefold() not in " ".join(quoted["text"].split()).casefold():
+        raise _error("The owner's name must stand in the words you quote.", owner)
+    if not address:
+        raise _error("The owner of a site is quoted from a page of that site.")
+    trust.learn(connection, trust.site_of(address), [{"fact": "owner", "value": owner, "basis": "its own legal page", "detail": quoted["ref"]}])
+    return {"site": trust.site_of(address), "owner": owner}
+
+
+def _wrong(connection: sqlite3.Connection, workspace: WorkspaceInfo, payload: dict[str, Any], session_id: str) -> dict[str, Any]:
+    """A site's record goes down only when a finding that is well proven, by another site, says the opposite."""
+    saved, better = evidence.get(connection, workspace, payload["source"], verify=False), findings.get_finding(connection, session_id, payload["by"])
+    address, weighed = dossiers.address_of(saved), coverage.weigh(connection, workspace, better)
+    site = trust.site_of(address) if address else ""
+    if not site or weighed["proof"] == "weak" or site in {s["site"] for s in weighed["sources"]}:
+        raise _error("Only a finding that is well proven by another site can show that this one was wrong.", payload["by"])
+    trust.judged(connection, site, -1, questions.flat(payload["why"]), f"{session_id}:{payload['by']}")
+    return {"site": site, "record": trust.record(connection, site)}
+
+
+# ------------------------------------------------------------------------------------------------- what uses the network
+
+
+@contextlib.contextmanager
+def _in_turn(workspace: WorkspaceInfo, name: str) -> Any:
+    """One at a time over all processes: several Investigators asking a search engine at once would be refused as a robot."""
+    import fcntl
+
+    path = Path(workspace.root) / "state" / f"{name}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _search(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
+    from dridh.research import searxng_local
+
+    session_id = task["session_id"]
+    _allowed(store, session_id, "web")
+    with _in_turn(workspace, "search"):
+        with store.transaction() as connection:
+            same = board.same_search(connection, session_id, payload["query"])
+        if same:
+            return {**same, "note": "This search was done already; these are its results."}
+        found = failed = None
+        for again in (False, True):
+            try:
+                providers, why = sessions.search_providers(workspace)
+                if not providers:
+                    raise _error("Web search does not work here.", why, code=ErrorCode.DEPENDENCY_UNAVAILABLE)
+                found = search.run([searxng_local.resolve(p) for p in providers], fallback=sessions.research_config(workspace).search.fallback, query=payload["query"],
+                                   limit=payload.get("limit", 10), filters=payload.get("filters"))
+                if found["results"] or not found["diagnostics"]["engines_unresponsive"]:
+                    break
+            except DridhError as error:
+                failed = error
+            if not again:
+                with contextlib.suppress(Exception):
+                    if providers and searxng_local.is_managed(providers[0]):
+                        searxng_local.stop()  # it is started afresh for the second attempt
+    if found is None:
+        with store.transaction() as connection:  # kept also though the call is refused
+            ready.record(connection, session_id, "search", False, failed.message if failed else "no answer", did="the browser is used to search, when the plan has it")
+        raise _error("Web search does not work now, also after Dridh started it again.", *(failed.details if failed else ()), code=ErrorCode.DEPENDENCY_UNAVAILABLE,
+                     recovery="Search in the browser instead when the plan has one, or go on with what you have. If you cannot: research.done with waits_for \"search\".")
+    with store.transaction() as connection:
+        if not ready.latest(connection, session_id).get("search", {}).get("ok"):
+            ready.record(connection, session_id, "search", True, f"{found['provider']} answers")
+        return search.save(connection, session_id, found, actor)
+
+
+def _allowed(store: Any, session_id: str, kind: str) -> None:
+    with store.transaction() as connection:
+        evidence.require_running(connection, session_id)
+        kinds = {s["kind"] for s in (plan.current(connection, session_id) or {}).get("sources") or []}
+    if kind not in kinds:
+        raise _error(f"The plan does not use {questions.SOURCES[kind]}.", code=ErrorCode.AUTHORIZATION_DENIED, recovery=f"The plan has: {', '.join(sorted(kinds))}.")
+
+
+def _result(connection: sqlite3.Connection, session_id: str, name: str) -> str:
+    """The address of a search result, so that no agent has to copy it."""
+    search_id, rank = name.split("#")
+    row = connection.execute("SELECT results_json FROM research_discovery WHERE session_id=? AND id=?", (session_id, search_id)).fetchone()
+    found = {str(r["rank"]): r["url"] for r in json.loads(row[0])} if row else {}
+    if rank not in found:
+        raise _error(f"There is no result {name}.", f"{search_id} has: {', '.join(found) or 'no results'}")
+    return str(found[rank])
+
+
+def _open(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
+    session_id = task["session_id"]
+    _allowed(store, session_id, "web")
+    url = payload.get("url") or (f"https://github.com/{payload['github']}" if payload.get("github") else "")
+    if payload.get("result"):
+        with store.transaction() as connection:
+            url = _result(connection, session_id, payload["result"])
+        payload = {**payload, "found_in": payload["result"].split("#")[0]}
+    if not url:
+        raise _error("Name a search result (result), a page (url) or a repository (github).")
+    with store.transaction() as connection:
+        known = None if payload.get("github") else board.saved_page(connection, session_id, url)
+        look_up = trust.to_look_up(connection, url)
+    config = sessions.research_config(workspace)
+    if known is None:
+        page = web_evidence.read_repository(payload["github"], config.web.github_token_env) if payload.get("github") else web_evidence.read_page(config, url, look_up=look_up)
+        with store.transaction() as connection:
+            saved = web_evidence.save(connection, workspace, session_id=session_id, page=page, actor=actor, found_in=payload.get("found_in"))
+            if not saved.get("unchanged"):
+                board.page_read(connection, workspace, session_id, saved["evidence_id"], page.text, task["question"])
+        known = saved["evidence_id"]
+    with store.transaction() as connection:
+        saved = evidence.get(connection, workspace, known, with_text=True)
+        judged = {about: trust.judge(connection, saved, about) for about in ("product", "quality")}
+        answer = _read(connection, workspace, known, payload.get("find"), 1)
+    return {**answer, "published": saved["source"].get("published") or "not stated", "author": saved["source"].get("author") or "not stated",
+            "trust": {"for what a product does or costs": f"{judged['product']['level']}: {judged['product']['why']}", "for how good something is": f"{judged['quality']['level']}: {judged['quality']['why']}"},
+            "next": "Write what matters down now (research.finding), with the exact words. Then go on."}
+
+
+def _official(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
+    from dridh.research.web_capture import proxy_from_config
+
+    _allowed(store, task["session_id"], "web")
+    found = trust.official(payload["product"], payload.get("package") or "", proxy=proxy_from_config(sessions.research_config(workspace)))
+    with store.transaction() as connection:
+        for item in found:
+            learned = [{"fact": "official", "value": payload["product"], "basis": item["basis"]}]
+            if item.get("owner"):
+                learned.append({"fact": "owner", "value": item["owner"], "basis": "directory", "detail": "Wikidata; can be out of date"})
+            trust.learn(connection, trust.site_of(item["url"]), learned)
+    return {"product": payload["product"], "official": [{"url": i["url"], "says": i["basis"]} for i in found]
+            or "Neither Wikidata nor the package registry knows it. Its own repository or package page may name the official site."}
+
+
+def _finding(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
+    _open_to_all(store, workspace, [q["source"] for q in payload.get("quotes") or []], payload.get("quotes") or [])
+    fields = {**{k: v for k, v in payload.items() if k != "quotes"}, "quotes": payload.get("quotes") or []}
+    with store.transaction() as connection:
+        kept = findings.record_finding(connection, workspace, session_id=task["session_id"], question=task["question"], actor=actor, **fields)
+        weighed = coverage.weigh(connection, workspace, kept)
+        left = coverage.checks(connection, workspace, task["session_id"], task["question"])
+    return {"finding": kept["finding_id"], "proof": weighed["proof"], **({"needs": weighed["missing"]} if weighed["missing"] else {}),
+            "sources": [f"{s['level']}: {s['why']}" for s in weighed["sources"]], "your_question_still_needs": left["missing"] or "nothing a script can see; check \"done when\" yourself"}
+
+
+def _open_to_all(store: Any, workspace: WorkspaceInfo, sources: list[str], quotes: list[dict[str, Any]]) -> None:
+    """A page quoted from the person's browser is opened once without their sign-in: words that are not there are marked as visible after login."""
+    todo = []
+    with store.transaction() as connection:
+        for quote in quotes:
+            with contextlib.suppress(DridhError):
+                saved = evidence.get(connection, workspace, quote["source"], verify=False)
+                address, key = dossiers.address_of(saved), f"{saved['evidence_id']}@{saved['revision']}"
+                if saved["type"] == "BROWSER" and address.startswith("http") and connection.execute(
+                        "SELECT 1 FROM research_session_event WHERE session_id=? AND event='public_check' AND json_extract(detail_json, '$.evidence')=?",
+                        (saved["session_id"], key)).fetchone() is None:
+                    todo.append((saved["session_id"], key, address, quote["words"]))
+    for session_id, key, address, words in todo:
+        try:
+            public = evidence.locate(web_evidence.read_page(sessions.research_config(workspace), address, look_up=False).text, words) is not None
+        except DridhError:
+            public = False
+        with store.transaction() as connection:
+            sessions._event(connection, session_id, "public_check", "dridh", detail={"evidence": key, "public": public})
+
+
+def _plan(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
+    """Keep the plan, and check for real that what it needs works, so the person sees both on "Start this research"."""
+    session_id = task["session_id"]
+    kinds = {str(s.get("kind")) for s in payload.get("sources") or []}
+    with store.transaction() as connection:
+        if "browser" in kinds and "browser" not in ready.latest(connection, session_id):
+            raise _error("Try the browser before you plan with it.", recovery="Open any public page with the browser tool once (navigate, then a snapshot), then send the plan again. "
+                                                                               "If it fails, send the plan all the same: Dridh tells the person what to do.")
+        recorded = plan.record(connection, session_id, payload, actor)
+    checked = ready.check(workspace, kinds)
+    from dridh.research import ranks
+
+    if "web" in kinds:
+        ranks.refresh_in_background()
+    with store.transaction() as connection:
+        for service, seen in checked.items():
+            ready.record(connection, session_id, service, seen["ok"], seen["detail"], did=seen["did"])
+        flow.done(connection, task["id"], "", actor)
+        sessions.move(connection, session_id, "READY", actor, allowed=("PLANNING",))
+    return {"plan": recorded["revision"], "next": "The plan goes to the person now. End your turn."}
+
+
+def _review(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
+    with store.transaction() as connection:
+        recorded = review.record(connection, workspace, task, payload)
+        if recorded["left"]:
+            return {"done": False, "left": recorded["left"], "next": "Your verdicts are saved; do not send them again. Still left is what `left` names: claims to judge, a few in each "
+                    "call, and with the last ones `concerns` (or an empty list) and `against`. What you sent of those two now is not kept."}
+        claims = review.quotes_of(connection, workspace, recorded["ask_jev"])
+    jev = review.judge(workspace, claims) if claims else {"answers": {}, "by": "", "detail": ""}
+    with store.transaction() as connection:
+        return review.after_jev(connection, task, claims, jev)

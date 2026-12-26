@@ -51,14 +51,14 @@ Call `designer.start` only with the Ideator session ID whose `ideator.gate` repo
 - Record each answer through `designer.answer`. Mark unanswered material questions OPEN rather than filling gaps with assumptions.
 - Resume only by the persisted designer session ID and verify JSON/Markdown parity.
 - Request TDD generation only after the inquiry has answers or explicit unresolved dispositions.
-- Present the TDD revision, source Use Case revision/hash, Table 13 traceability, component/DD/R inventories, deterministic validation and Handoff findings. Stop for human review.
+- Present the TDD revision, source Use Case revision/hash, Table 13 traceability, component/DD/R inventories, deterministic validation and what the Reviewer still finds wrong. Stop for human review.
 - Only a person may approve, in the form Dridh posts in the chat. No agent, score, worker or bridge operation can approve.
 - Do not allow Planner to start until `designer.gate` confirms the exact TDD revision, source Use Case baseline, human approval and SQLite design projection are current.
 
 ## Worker contracts
 - Inquirer: `dridh/workers/designer-inquirer`
 - Document Generator: `dridh/workers/designer-doc-generator`
-- Handoff Provider: `dridh/workers/designer-handoff`
+- Reviewer: `dridh/reviewer` (reads the design against what was approved; what must be fixed goes back to the Document Generator, at most twice)
 
 Workers return proposals only. Python allocates CMP-NN, DD-N and R identifiers, renders the template, validates Table 13, persists immutable document revisions and synchronises the design projection.
 

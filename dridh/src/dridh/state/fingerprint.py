@@ -1,4 +1,4 @@
-"""The stable database fingerprint (RESEARCH.md §2.1).
+"""The stable database fingerprint (MIGRATIONS.md §1).
 
 A SHA-256 over a database's **logical content and behaviour**, never its file bytes (recent writes may sit in the WAL,
 and SQLite may lay out identical content differently). It covers every schema object, every table's rows (including

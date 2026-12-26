@@ -14,7 +14,6 @@ import pytest
 
 from dridh.common.protocol import handle_request
 from dridh.jev import providers
-from dridh.research import sessions
 from dridh.state.store import StateStore
 from dridh.workspace.layout import init_workspace
 from tests.unit.test_jev_key_resolution import SystemOne
@@ -83,7 +82,7 @@ def test_a_failing_jev_condition_is_reported_by_a_live_check_and_no_research_ses
         server.close()
     # The Coordinator's prompt makes that result a gate: it calls no research.start, so no session was created.
     with StateStore(project.state_db, project.workspace_id) as store:
-        assert sessions.existing_research(store.read()) == []
+        assert store.read().execute("SELECT COUNT(*) FROM research_session").fetchone()[0] == 0
 
 
 def test_a_jev_check_before_any_choice_sends_nothing_and_says_so(project) -> None:
@@ -95,6 +94,5 @@ def test_the_prompt_carries_the_gate_and_the_honest_wording() -> None:
     text = (ROOT / "opencode/agents/dridh/coordinator.md").read_text()
     flat = re.sub(r"\s+", " ", text)
     assert "A condition the person sets is a gate" in flat and "`jev.check`" in flat
-    assert "do not call `research.start`" in flat and "do not start the Researcher" in flat and "do not ask for the brief's approval" in flat
-    assert "explicitly waives" in flat and "stop at the brief stage" in flat
-    assert "RS-NNN created, brief drafted, nothing gathered yet" in flat
+    assert "do not call `research.start`" in flat and "or the person waives the condition" in flat
+    assert "Never reword it, never add to it" in flat and "never fill it in, never guess" in flat

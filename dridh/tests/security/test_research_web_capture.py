@@ -1,4 +1,4 @@
-"""R8 security: address-pinned web capture, redirects, proxies and limits (RESEARCH.md §7; tests in §14)."""
+"""R8 security: address-pinned web capture, redirects, proxies and limits."""
 from __future__ import annotations
 
 import io

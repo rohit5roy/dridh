@@ -1,4 +1,4 @@
-"""Forward-only migrations, crash recovery and the stable fingerprint (RESEARCH.md §2.1, §2.4; acceptance tests in §14).
+"""Forward-only migrations, crash recovery and the stable fingerprint (MIGRATIONS.md §1, §4).
 
 The fixture ``workspace-v20.zip`` is a real Dridh backup of a schema-20 workspace with a feature, approved Use Cases and
 Technical Design, a plan, an execution run, human and system decisions and a ledger: built by the supervisor E2E

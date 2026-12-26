@@ -16,7 +16,7 @@ SECONDS = {
     "integration/test_research_routing.py": 67,
     "integration/test_approval_operations.py": 62,
     "integration/test_story_containers.py": 46,
-    "integration/test_research_report.py": 31,
+    "integration/test_research_whole.py": 60,
     "integration/test_delivery_engine.py": 31,
     "integration/test_multi_repo_end_to_end.py": 23,
     "unit/test_migrations.py": 23,
@@ -29,7 +29,8 @@ SECONDS = {
     "integration/test_jev_cli.py": 12,
     "integration/test_finished_program.py": 12,
     "unit/test_jev_kinds_and_keys.py": 10,
-    "unit/test_research_sessions.py": 10,
+    "unit/test_research_findings.py": 45,
+    "integration/test_research_trust.py": 25,
     "integration/test_searxng_container.py": 10,
     "unit/test_health.py": 9,
 }

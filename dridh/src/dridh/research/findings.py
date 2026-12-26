@@ -1,19 +1,14 @@
-"""Findings, contradictions and the mechanical validation of research (RESEARCH.md §5.3, §5.4, §5.6, §6).
-
-A finding is one claim with a classification and the exact excerpts it relies on, checked when it is written:
+"""Findings and disagreements: the rows of each question's evidence table.
 
 =============  ============================================================================================
-VERIFIED       at least one cited excerpt, found verbatim in its capture
-CORROBORATED   two or more cited excerpts from sources that are independent for this kind of claim (§5.4);
-               the analysis that qualified them is stored with the finding
-INFERRED       cites its evidence and gives its reasoning
-CONTESTED      cites a contradiction record naming the opposing evidence
-UNVERIFIED     says why the evidence is insufficient
+VERIFIED       the quoted words of a saved source say it
+CORROBORATED   the quoted words of two or more independent sources say it
+INFERRED       our conclusion from the quotes, with the reasoning
+CONTESTED      sources disagree; it names the recorded disagreement
+UNVERIFIED     not enough evidence, and why
 =============  ============================================================================================
 
-VERIFIED means verified against the captured source, not proven true. Mechanical validation proves what Dridh can
-prove (references resolve, excerpts are in their captures, captures match their hashes, required parts are present);
-whether an excerpt supports a claim is a person's review.
+No claim without a quote: a quote is found word for word in what Dridh itself saved, or the finding is refused.
 """
 
 from __future__ import annotations
@@ -29,7 +24,7 @@ from typing import Any
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.research import evidence as evidence_store
 from dridh.research.relationships import independence
-from dridh.research.schema import CLAIM_KINDS, CLASSIFICATIONS, SUPPORT
+from dridh.research.schema import ABOUT, CLAIM_KINDS, CLASSIFICATIONS, SUPPORT
 from dridh.state.store import append_ledger, canonical_json, utc_now
 from dridh.workspace.layout import WorkspaceInfo
 
@@ -37,7 +32,7 @@ _REF = re.compile(r"^(EV-\d{3,})\.(\d+)(?:@(\d+))?$")
 PRUNE_AFTER_DAYS = 30
 
 
-def _invalid(message: str, *details: str) -> DridhError:
+def _invalid(message: str, *details: str, recovery: str | None = None) -> DridhError:
     return DridhError(ErrorCode.VALIDATION_FAILED, message, details=details)
 
 
@@ -45,9 +40,8 @@ def _require_writable(connection: sqlite3.Connection, session_id: str) -> None:
     row = connection.execute("SELECT state FROM research_session WHERE id=?", (session_id,)).fetchone()
     if row is None:
         raise _invalid("No such research session.", session_id)
-    if row["state"] != "OPEN":
-        raise DridhError(ErrorCode.INVALID_TRANSITION, "Findings can be recorded only in an open research session.",
-                         details=(f"{session_id} is {row['state']}",))
+    if row["state"] != "RUNNING":
+        raise DridhError(ErrorCode.INVALID_TRANSITION, "Findings are recorded only while the research runs.", details=(f"{session_id} is {row['state'].lower()}",))
 
 
 def _next_id(connection: sqlite3.Connection, table: str, session_id: str, prefix: str) -> str:
@@ -104,92 +98,82 @@ def _corroboration(connection: sqlite3.Connection, cited: list[dict[str, Any]], 
             "qualified_by": qualifying[0] if qualifying else None}
 
 
-def _question_id(connection: sqlite3.Connection, session_id: str, question: str | None) -> str | None:
-    """A finding names the brief question it answers by its ID (Q1, Q2, ...). Its text is accepted and turned into the
-    ID; anything else is refused with the IDs, so every finding counts towards its question."""
-    if question is None or not str(question).strip():
-        return None
-    from dridh.research.sessions import current_plan
-
-    plan = current_plan(connection, session_id) or {}
-    ids, texts = plan.get("question_ids") or [], plan.get("questions") or []
-    if not ids:  # a plan recorded without a brief: questions are named by their text, as before
-        return str(question).strip()
-    value = str(question).strip()
-    if value in ids:
-        return value
-    for qid, text in zip(ids, texts, strict=False):
-        if value == text:
-            return qid
-    raise _invalid("A finding names the brief question it answers by its ID.", f"got {value!r}",
-                   "questions: " + "; ".join(f"{qid} {text}" for qid, text in zip(ids, texts, strict=False)))
+def _own_id(connection: sqlite3.Connection, session_id: str, question: str) -> str:
+    """Q1-F1, Q1-F2, ...: a finding is numbered within its question."""
+    rows = connection.execute("SELECT id FROM research_finding WHERE session_id=? AND question=?", (session_id, question)).fetchall()
+    return f"{question}-F{max((int(r[0].split('-F')[1]) for r in rows), default=0) + 1}"
 
 
-def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id: str, claim: str,
-                   classification: str, evidence: list[str], claim_kind: str = "FACT", reasoning: str | None = None,
-                   why_unverified: str | None = None, contradiction_id: str | None = None,
-                   limitations: list[str] | None = None, assumptions: list[str] | None = None,
-                   numbers: list[dict[str, Any]] | None = None, question: str | None = None, support: str | None = None,
-                   scope: str | None = None, actor: str) -> dict[str, Any]:
-    """Record one finding, checked on write (§5.3). Numbers are checked by the calculator's rules (§5.5)."""
-    question = _question_id(connection, session_id, question)
+def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id: str, question: str, claim: str, proves: str,
+                   about: str, classification: str, quotes: list[dict[str, Any]], claim_kind: str = "FACT", notes: str = "",
+                   reasoning: str | None = None, why_unverified: str | None = None, contradiction_id: str | None = None,
+                   limitations: list[str] | None = None, assumptions: list[str] | None = None, numbers: list[dict[str, Any]] | None = None,
+                   support: str | None = None, scope: str | None = None, actor: str) -> dict[str, Any]:
+    """One row of a question's evidence table, checked when it is written: what was found, what it proves, and the exact words of the
+    saved source for it (``quotes``: ``[{source: EV-012, words: "..."}]``)."""
+    from dridh.research import plan
+
     _require_writable(connection, session_id)
-    classification, claim_kind = classification.upper(), claim_kind.upper()
-    if classification not in CLASSIFICATIONS:
-        raise _invalid("Unknown classification.", classification, f"one of {', '.join(CLASSIFICATIONS)}")
-    if claim_kind not in CLAIM_KINDS:
-        raise _invalid("Unknown claim kind.", claim_kind, f"one of {', '.join(CLAIM_KINDS)}")
+    plan.find(connection, session_id, question)
+    classification, claim_kind, about = classification.upper(), claim_kind.upper(), about.lower()
+    for what, given, allowed in (("classification", classification, CLASSIFICATIONS), ("claim_kind", claim_kind, CLAIM_KINDS), ("about", about, ABOUT)):
+        if given not in allowed:
+            raise _invalid(f"Unknown {what}.", given, f"one of {', '.join(allowed)}")
     if not claim.strip():
-        raise _invalid("A finding needs a claim.")
+        raise _invalid("A finding needs its claim: one plain sentence.")
+    if not proves.strip():
+        raise _invalid("A finding says what it proves: what follows from it for the question.")
     support = _support(classification, support)
     if claim_kind == "ABSENCE" and not (scope or "").strip():
-        raise _invalid("A claim that something is absent states where was searched (`scope`): the files, folders or "
-                       "patterns, so the reader knows how far the absence is established.")
-    cited = [resolve_ref(connection, workspace, ref) for ref in evidence]
-    if len({c["ref"] for c in cited}) != len(cited):
-        raise _invalid("An excerpt is cited twice.")
+        raise _invalid("A claim that something is absent states where was searched (`scope`): the files, folders, pages or searches, so the "
+                       "reader knows how far the absence is established.")
+    if claim_kind != "ABSENCE" and classification != "UNVERIFIED" and _ABSENT.search(claim):
+        raise _invalid("This says that something is not there. No quote can prove that: say where you looked.", claim.strip()[:200],
+                       recovery='Send it again with claim_kind "ABSENCE" and `scope`: the files, pages or searches you went through. Quote what is there instead, if anything.')
+    cited: list[dict[str, Any]] = []
+    for item in quotes:
+        found = evidence_store.quote(connection, workspace, str(item.get("source") or ""), str(item.get("words") or ""))
+        if found["ref"] not in {c["ref"] for c in cited}:
+            cited.append(found)
+    if classification in ("VERIFIED", "INFERRED", "CORROBORATED") and not cited:
+        raise _invalid("No claim without a quote: give the source and its exact words.", 'quotes: [{"source": "EV-012", "words": "..."}]')
     analysis = None
-    if classification == "VERIFIED" and not cited:
-        raise _invalid("A VERIFIED finding cites at least one excerpt found in its capture.")
     if classification == "CORROBORATED":
         if len({(c["evidence_id"], c["revision"]) for c in cited}) < 2:
-            raise _invalid("A CORROBORATED finding cites excerpts from two or more sources.")
+            raise _invalid("CORROBORATED needs the words of two or more sources.")
         analysis = _corroboration(connection, cited, claim_kind)
         if not analysis["qualifies"]:
-            reasons = "; ".join(f"{p['a']} and {p['b']}: {p['reason']}" for p in analysis["pairs"])
-            raise _invalid("The cited sources are not independent for this claim, so it cannot be CORROBORATED. "
-                           "Record it as VERIFIED (or INFERRED), or cite an independent source.", reasons)
-    if classification == "INFERRED" and (not cited or not (reasoning or "").strip()):
-        raise _invalid("An INFERRED finding cites its evidence and gives its reasoning.")
-    if classification == "CONTESTED":
-        row = None if not contradiction_id else connection.execute(
-            "SELECT id FROM research_contradiction WHERE session_id=? AND id=?", (session_id, contradiction_id)).fetchone()
-        if row is None:
-            raise _invalid("A CONTESTED finding cites a contradiction record of this session.", str(contradiction_id))
+            raise _invalid("These sources are not independent, so together they count as one. Record it as VERIFIED, or quote an independent source.",
+                           "; ".join(f"{p['a']} and {p['b']}: {p['reason']}" for p in analysis["pairs"]))
+    if classification == "INFERRED" and not (reasoning or "").strip():
+        raise _invalid("An INFERRED finding gives its reasoning: how it follows from the quotes.")
+    if classification == "CONTESTED" and (not contradiction_id or connection.execute(
+            "SELECT 1 FROM research_contradiction WHERE session_id=? AND id=?", (session_id, contradiction_id)).fetchone() is None):
+        raise _invalid("A CONTESTED finding names the disagreement (research.disagree gives its C number).", str(contradiction_id))
     if classification == "UNVERIFIED" and not (why_unverified or "").strip():
-        raise _invalid("An UNVERIFIED finding says why the evidence is insufficient.")
+        raise _invalid("An UNVERIFIED finding says why the evidence is not enough.")
     checked_numbers = _check_numbers(connection, session_id, numbers or [], cited)
+    if classification != "UNVERIFIED" and not (about == "code" and classification == "INFERRED"):  # what was counted in the code is no quote
+        _stated(claim, cited, checked_numbers)
     same = " ".join(claim.split()).casefold()
     for existing in list_findings(connection, session_id):
-        if " ".join(existing["claim"].split()).casefold() == same:
-            raise _invalid(f"This claim is already recorded as {existing['finding_id']}. To change it, withdraw "
-                           f"{existing['finding_id']} with research.finding.withdraw and record the corrected finding.")
-    finding_id = _next_id(connection, "research_finding", session_id, "F")
+        if existing["question"] == question and " ".join(existing["claim"].split()).casefold() == same:
+            raise _invalid(f"This is recorded already as {existing['finding_id']}. To change it, withdraw {existing['finding_id']} and record it again.")
+    finding_id = _own_id(connection, session_id, question)
     connection.execute(
-        "INSERT INTO research_finding (session_id, id, claim, claim_kind, classification, reasoning, why_unverified, "
-        "contradiction_id, limitations_json, assumptions_json, numbers_json, independence_json, question, support, scope, "
-        "recorded_by, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (session_id, finding_id, claim.strip(), claim_kind, classification, (reasoning or "").strip() or None,
-         (why_unverified or "").strip() or None, contradiction_id if classification == "CONTESTED" else None,
+        "INSERT INTO research_finding (session_id, id, question, claim, proves, about, notes, claim_kind, classification, reasoning, why_unverified, "
+        "contradiction_id, limitations_json, assumptions_json, numbers_json, independence_json, support, scope, recorded_by, recorded_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (session_id, finding_id, question, claim.strip(), proves.strip(), about, " ".join(notes.split()), claim_kind, classification,
+         (reasoning or "").strip() or None, (why_unverified or "").strip() or None, contradiction_id if classification == "CONTESTED" else None,
          canonical_json(_texts(limitations)), canonical_json(_texts(assumptions)), canonical_json(checked_numbers),
-         canonical_json(analysis) if analysis else None, question, support, (scope or "").strip() or None, actor, utc_now()))
+         canonical_json(analysis) if analysis else None, support, (scope or "").strip() or None, actor, utc_now()))
     for ordinal, ref in enumerate(cited, start=1):
         connection.execute("INSERT INTO research_finding_evidence (session_id, finding_id, ordinal, evidence_id, revision, "
                            "excerpt_id) VALUES (?, ?, ?, ?, ?, ?)",
                            (session_id, finding_id, ordinal, ref["evidence_id"], ref["revision"], ref["excerpt_id"]))
     append_ledger(connection, "RESEARCH_FINDING_RECORDED", actor,
-                  {"session_id": session_id, "finding_id": finding_id, "classification": classification,
-                   "evidence": [c["ref"] for c in cited]})
+                  {"session_id": session_id, "finding_id": finding_id, "classification": classification, "evidence": [c["ref"] for c in cited]})
     return get_finding(connection, session_id, finding_id)
 
 
@@ -241,7 +225,7 @@ def _texts(value: Any) -> list[str]:
 
 def _check_numbers(connection: sqlite3.Connection, session_id: str, numbers: list[dict[str, Any]],
                    cited: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Every number cites a captured observation among the finding's excerpts, or a calculation of this session (§5.5)."""
+    """Every number cites a captured observation among the finding's excerpts, or a calculation of this session."""
     checked = []
     refs = {c["ref"] for c in cited} | {c["ref"].split("@")[0] for c in cited}
     for number in numbers:
@@ -251,10 +235,13 @@ def _check_numbers(connection: sqlite3.Connection, session_id: str, numbers: lis
         if bool(observation) == bool(calculation):
             raise _invalid("Every number cites exactly one source: a captured observation or a calculation.",
                            json.dumps(number, default=str),
-                           'Write it as {"value": ..., "unit": ..., "observation": "EV-NNN.k"} (an excerpt this finding '
-                           'cites) or {"value": ..., "unit": ..., "calculation": "CAL-NNN"} (from research.calculate).')
+                           'Write it as {"value": ..., "unit": ..., "observation": 1} (the first quote of this finding) or '
+                           '{"value": ..., "unit": ..., "calculation": "CAL-NNN"} (from research.calculate).')
+        if observation and str(observation).isdigit() and 1 <= int(observation) <= len(cited):
+            observation = cited[int(observation) - 1]["ref"]
+            number = {**number, "observation": observation}
         if observation and observation not in refs:
-            raise _invalid("A number's observation must be one of the finding's cited excerpts.", str(observation))
+            raise _invalid("A number's observation must be one of the finding's quotes.", str(observation))
         if calculation:
             from dridh.research.calculator import check_number_against_calculation
 
@@ -272,12 +259,13 @@ def get_finding(connection: sqlite3.Connection, session_id: str, finding_id: str
     refs = connection.execute("SELECT evidence_id, revision, excerpt_id FROM research_finding_evidence WHERE session_id=? "
                               "AND finding_id=? ORDER BY ordinal", (session_id, finding_id)).fetchall()
     return {
-        "finding_id": row["id"], "session_id": session_id, "claim": row["claim"], "claim_kind": row["claim_kind"],
+        "finding_id": row["id"], "session_id": session_id, "question": row["question"], "claim": row["claim"], "proves": row["proves"],
+        "about": row["about"], "notes": row["notes"], "claim_kind": row["claim_kind"],
         "classification": row["classification"], "reasoning": row["reasoning"], "why_unverified": row["why_unverified"],
         "contradiction_id": row["contradiction_id"], "limitations": json.loads(row["limitations_json"]),
         "assumptions": json.loads(row["assumptions_json"]), "numbers": json.loads(row["numbers_json"]),
         "independence": json.loads(row["independence_json"]) if row["independence_json"] else None,
-        "question": row["question"], "support": row["support"], "scope": row["scope"], "recorded_by": row["recorded_by"], "recorded_at": row["recorded_at"],
+        "support": row["support"], "scope": row["scope"], "recorded_by": row["recorded_by"], "recorded_at": row["recorded_at"],
         "evidence": [{"ref": f"{r['excerpt_id']}@{r['revision']}", "evidence_id": r["evidence_id"],
                       "revision": r["revision"]} for r in refs],
         "withdrawn": dict(withdrawn) if withdrawn else None,
@@ -289,7 +277,7 @@ def list_findings(connection: sqlite3.Connection, session_id: str, *, withdrawn:
     ids = [r[0] for r in connection.execute(
         "SELECT id FROM research_finding f WHERE session_id=? AND "
         f"{'' if withdrawn else 'NOT '}EXISTS (SELECT 1 FROM research_finding_withdrawal w "
-        "WHERE w.session_id=f.session_id AND w.finding_id=f.id) ORDER BY id", (session_id,))]
+        "WHERE w.session_id=f.session_id AND w.finding_id=f.id) ORDER BY rowid", (session_id,))]
     return [get_finding(connection, session_id, finding_id) for finding_id in ids]
 
 
@@ -299,78 +287,32 @@ def list_contradictions(connection: sqlite3.Connection, session_id: str) -> list
             for r in connection.execute("SELECT * FROM research_contradiction WHERE session_id=? ORDER BY id", (session_id,))]
 
 
-def citing_findings(connection: sqlite3.Connection, evidence_id: str, revision: int) -> list[dict[str, str]]:
-    """The findings that cite an evidence revision: listed when it becomes SUPERSEDED or STALE (§5.2)."""
-    return [{"session_id": r[0], "finding_id": r[1]} for r in connection.execute(
-        "SELECT DISTINCT session_id, finding_id FROM research_finding_evidence WHERE evidence_id=? AND revision=? "
-        "ORDER BY session_id, finding_id", (evidence_id, revision))]
-
-
-# ------------------------------------------------------------------------------------------------ validation
-
-
-def validate(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> dict[str, Any]:
-    """Mechanical validation of a session (§3 step 7, §5.6). Problems block the dossier; nothing here judges whether
-    an excerpt supports its claim (that is the person's review, which Jev's advisory review may inform but never replaces)."""
-    problems: list[dict[str, str]] = []
-    warnings: list[dict[str, str]] = []
-
-    def problem(code: str, message: str, subject: str = "") -> None:
-        problems.append({"code": code, "subject": subject, "message": message})
-
-    findings = list_findings(connection, session_id)
-    if not findings:
-        problem("NO_FINDINGS", "The session has no findings.")
-    for finding in findings:
-        subject = finding["finding_id"]
-        for cited in finding["evidence"]:
-            try:
-                resolve_ref(connection, workspace, cited["ref"])
-            except DridhError as exc:
-                problem("REFERENCE", f"{cited['ref']}: {exc.message}", subject)
-        if finding["classification"] in ("VERIFIED", "CORROBORATED", "INFERRED") and not finding["evidence"]:
-            problem("NO_EVIDENCE", "The finding cites no evidence.", subject)
-        if finding["classification"] == "CORROBORATED":
-            sources = sorted({(c["evidence_id"], c["revision"]) for c in finding["evidence"]})
-            again = _corroboration(connection, [{"evidence_id": e, "revision": r} for e, r in sources], finding["claim_kind"])
-            if not again["qualifies"]:
-                problem("NOT_INDEPENDENT", "The cited sources no longer count as independent.", subject)
-        for cited in finding["evidence"]:
-            record = evidence_store.get(connection, workspace, cited["evidence_id"], cited["revision"], verify=False)
-            if record["uncommitted"]:
-                warnings.append({"code": "UNCOMMITTED", "subject": subject,
-                                 "message": f"{cited['ref']} is uncommitted code; it is listed under limitations"})
-            if record["freshness"]["state"] == "STALE":
-                warnings.append({"code": "STALE", "subject": subject, "message": f"{cited['ref']} is stale"})
-            if record["succession"] == "SUPERSEDED":
-                warnings.append({"code": "SUPERSEDED", "subject": subject,
-                                 "message": f"{cited['ref']} is superseded by revision {record['superseded_by']}"})
-        if re.search(r"\d", finding["claim"]) and not finding["numbers"] and _has_quantity(finding["claim"]):
-            problem("NUMBER_WITHOUT_SOURCE", "The claim states a number but cites no observation or calculation.", subject)
-    for contradiction in list_contradictions(connection, session_id):
-        if not any(f["contradiction_id"] == contradiction["contradiction_id"] for f in findings):
-            warnings.append({"code": "UNUSED_CONTRADICTION", "subject": contradiction["contradiction_id"],
-                             "message": "No CONTESTED finding cites this contradiction."})
-    return {"session_id": session_id, "ok": not problems, "problems": problems, "warnings": warnings,
-            "findings": len(findings), "validated_at": utc_now(), "kind": "mechanical"}
-
-
+_ABSENT = re.compile(r"^(?:no|none|nothing|nobody|nowhere)\b|\bthere (?:is|are) (?:no|none|nothing)\b|\bno other\b|\bonly caller", re.IGNORECASE)  # "refund() takes no key" is seen in its words
 _QUANTITY = re.compile(r"(?<![A-Za-z_\-./])\d+(?:[.,]\d+)?\s*(?:%|percent|ms|s\b|seconds|minutes|hours|days|times|x\b|"
                        r"users|requests|rows|bytes|KB|MB|GB)", re.IGNORECASE)
 # A currency code is three capital letters (USD, EUR): matched with case, so "version 2 was" or "in 2024 the" is no quantity.
 _CURRENCY = re.compile(r"(?<![A-Za-z_\-./])\d+(?:[.,]\d+)?\s*[A-Z]{3}\b")
 
 
-def _has_quantity(claim: str) -> bool:
-    """A number with a unit or a count in the claim (not an identifier like EV-007, a version or a line number)."""
-    return bool(_QUANTITY.search(claim) or _CURRENCY.search(claim))
+def _stated(claim: str, cited: list[dict[str, Any]], numbers: list[dict[str, Any]]) -> None:
+    """An amount in the claim ("300 ms", "40 USD") is in its quotes, or Dridh calculated it."""
+    words = {_digits(found) for item in cited for found in re.findall(r"\d[\d.,]*", item["text"])}
+    known = words | {_digits(str(n["value"])) for n in numbers} | {_digits(f"{float(word) * 100:.6f}") for word in words if word.startswith("0.")}  # 0.029 is 2.9 percent
+    missing = [m.group(0).strip() for pattern in (_QUANTITY, _CURRENCY) for m in pattern.finditer(claim) if _digits(re.findall(r"\d[\d.,]*", m.group(0))[0]) not in known]
+    if missing:
+        raise _invalid("An amount in the claim is not in its quotes.", *missing, recovery="Quote the words that state it, or let Dridh work it out (research.calculate) and name the calculation in `numbers`.")
+
+
+def _digits(number: str) -> str:
+    plain = number.rstrip(".,").replace(",", "")
+    return plain.rstrip("0").rstrip(".") if "." in plain else plain
 
 
 # ----------------------------------------------------------------------------------------------------- prune
 
 
 def prune_candidates(connection: sqlite3.Connection, *, now: datetime | None = None) -> list[dict[str, Any]]:
-    """Captures eligible for removal (§6): never cited by any finding, and their session closed more than 30 days
+    """Captures eligible for removal: never cited by any finding, and their session closed more than 30 days
     ago. A capture shared by an ineligible revision is kept."""
     cutoff = (now or datetime.now(UTC)) - timedelta(days=PRUNE_AFTER_DAYS)
     pruned = {r[0] for r in connection.execute("SELECT content_sha256 FROM research_capture_pruned")}
@@ -409,3 +351,6 @@ def prune(connection: sqlite3.Connection, workspace: WorkspaceInfo, candidates: 
 def remove_pruned(workspace: WorkspaceInfo, digests: list[str]) -> None:
     for digest in digests:
         Path(evidence_store.blobs_dir(workspace) / digest).unlink(missing_ok=True)
+    from dridh.research import dossier
+
+    dossier.remove_texts(workspace, digests)

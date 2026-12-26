@@ -67,6 +67,7 @@ include = ["src/dridh", "tests", "opencode", "scripts/build_assets.py", "hatch_b
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests", "tests/e2e"]
 addopts = "-ra --strict-markers"
 markers = [
   "live: Category B - live OpenCode model execution; needs DRIDH_REAL_OPENCODE=1, a configured credential and a disposable configuration. Never enabled in ordinary CI.",

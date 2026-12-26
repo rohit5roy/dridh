@@ -20,10 +20,9 @@ from tests.unit.test_ideator_service import complete_discovery, workspace
 INVALID = json.dumps({"unexpected": True})  # valid JSON that violates every worker's output contract
 IDEATOR_DOC = "dridh/workers/ideator-doc-generator"
 IDEATOR_INQUIRER = "dridh/workers/ideator-inquirer"
-IDEATOR_HANDOFF = "dridh/workers/ideator-handoff"
 DESIGNER_INQUIRER = "dridh/workers/designer-inquirer"
 DESIGNER_DOC = "dridh/workers/designer-doc-generator"
-DESIGNER_HANDOFF = "dridh/workers/designer-handoff"
+REVIEWER = "dridh/reviewer"
 
 
 class FlakyWorkers(StubWorkers):
@@ -64,20 +63,20 @@ def test_ideator_repairs_a_bad_document_proposal_and_records_it(tmp_path):
     assert history[0]["agent"] == IDEATOR_DOC and len(history[0]["attempts"]) == 2
 
 
-def test_ideator_repairs_the_inquirer_and_handoff_replies(tmp_path):
-    workers = flaky(**{IDEATOR_INQUIRER: 1, IDEATOR_HANDOFF: 1})
+def test_ideator_repairs_the_inquirers_and_the_reviewers_replies(tmp_path):
+    workers = flaky(**{IDEATOR_INQUIRER: 1, REVIEWER: 1})
     _, service, session_id = _ideator(tmp_path, workers)
     assert service.generate(session_id, model="m")["status"] == "IN_REVIEW"
-    assert len(workers.prompts[IDEATOR_INQUIRER]) == 2 and len(workers.prompts[IDEATOR_HANDOFF]) == 2
+    assert len(workers.prompts[IDEATOR_INQUIRER]) == 2 and len(workers.prompts[REVIEWER]) == 2
 
 
 def test_ideator_stops_after_three_repairs_and_writes_nothing(tmp_path):
-    workers = flaky(**{IDEATOR_HANDOFF: 99})
+    workers = flaky(**{IDEATOR_DOC: 99})
     project, service, session_id = _ideator(tmp_path, workers)
     with pytest.raises(DridhError) as exc_info:
         service.generate(session_id, model="m")
     assert exc_info.value.code is ErrorCode.WORKER_FAILED and "after 3 repair attempts" in exc_info.value.message
-    assert len(workers.prompts[IDEATOR_HANDOFF]) == 4 and "Human intervention" in exc_info.value.recovery
+    assert len(workers.prompts[IDEATOR_DOC]) == 4 and "Human intervention" in exc_info.value.recovery
     assert not (project / "docs/dridh/000-UNASSIGNED/001-USE-CASES.md").exists()
 
 
@@ -113,12 +112,38 @@ def test_designer_stops_after_three_repairs_and_writes_no_tdd(tmp_path):
     assert not (project / "docs/dridh/000-UNASSIGNED/002-TECHNICAL-DESIGN.md").exists()
 
 
-def test_designer_handoff_exhaustion_degrades_to_mandatory_human_review(tmp_path):
-    workers = flaky(**{DESIGNER_HANDOFF: 99})
+def test_work_the_reviewer_could_not_look_at_is_kept_and_says_so(tmp_path):
+    workers = flaky(**{REVIEWER: 99})
     _, designer, session_id = _designer(tmp_path, workers)
-    generated = designer.generate(session_id, model="m")
-    assert generated["status"] == "IN_REVIEW" and len(workers.prompts[DESIGNER_HANDOFF]) == 4
-    assert "human review remains mandatory" in designer._load(session_id)["handoff"]["summary"]
+    assert designer.generate(session_id, model="m")["status"] == "IN_REVIEW" and len(workers.prompts[REVIEWER]) == 4
+    kept = designer._load(session_id)["handoff"]
+    assert kept["summary"] == "The Reviewer could not look at this." and kept["concerns"][0].startswith("Nobody else checked this")
+
+
+FIX = {"where": "SF-01.1", "what": "Say what the customer sees when it is accepted", "why": "They asked for a clear confirmation"}
+
+
+@pytest.mark.parametrize("times", [1, 99])
+@pytest.mark.parametrize("stage", ["use_cases", "design"])
+def test_what_must_be_fixed_goes_back_to_its_author_at_most_twice(tmp_path, stage, times):
+    """Once solved, nothing of it is shown; still open after two rewrites, the person reads it where they decide."""
+    class Strict(FlakyWorkers):
+        def run_sync(self, *, agent, prompt, model=None, title=None):
+            if agent == REVIEWER and len(self.prompts[REVIEWER]) < times:
+                self.prompts[agent].append(prompt)
+                return SimpleNamespace(text=json.dumps({"summary": "One thing is missing.", "must_fix": [FIX], "consider": ["The name is long."]}))
+            return super().run_sync(agent=agent, prompt=prompt, model=model, title=title)
+
+    workers = Strict({})
+    _, service, session_id = (_ideator if stage == "use_cases" else _designer)(tmp_path, workers)
+    assert service.generate(session_id, model="m")["status"] == "IN_REVIEW"
+    author = workers.prompts[IDEATOR_DOC if stage == "use_cases" else DESIGNER_DOC]
+    rewrites = min(times, 2)
+    assert len(author) == 1 + rewrites and FIX["what"] in author[1] and "YOUR LAST VERSION" in author[1]
+    assert len(workers.prompts[REVIEWER]) == 1 + rewrites and FIX["what"] in workers.prompts[REVIEWER][1]
+    kept = service._load(session_id)["handoff"]
+    shown = [*kept.get("conflicts", []), *kept["concerns"]]
+    assert (any(FIX["what"] in item for item in shown)) is (times > 2)
 
 
 def test_designer_repairs_its_inquirer(tmp_path):

@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from dridh.research.review import FINDING_QUESTIONS, _item
 from dridh.ui.now import doing, now
 
 
@@ -20,7 +19,7 @@ def workspace(tmp_path):
 def test_long_work_names_its_step_while_it_runs_and_never_afterwards(workspace) -> None:
     with doing(workspace, "dridh/workers/designer-doc-generator"):
         line = now(workspace.root, {"human_action": {"kind": "approve", "text": "Approve it."}})
-        assert line["kind"] == "working" and line["text"] == "Design: writing it (step 1 of 2)" and line["since"]
+        assert line["kind"] == "working" and line["text"] == "Design: writing it" and line["since"]
     assert now(workspace.root, {"human_action": {"kind": "approve", "text": "Approve it."}}) == {"kind": "needs_you", "text": "Approve it.", "since": None}
 
 
@@ -39,25 +38,15 @@ def test_a_step_whose_process_died_is_not_shown(workspace) -> None:
 
 
 @pytest.mark.parametrize(("state", "kind", "text"), [
-    ({"research": {"sessions": [{"session_id": "RS-001", "state": "BRIEFING", "brief": {}}]}}, "idle", "Nothing needs you."),
-    ({"research": {"sessions": [{"session_id": "RS-001", "state": "BRIEFING", "brief": {"revision": 1}}]}}, "needs_you", "RS-001: the plan waits for you"),
-    ({"research": {"sessions": [{"session_id": "RS-001", "state": "IN_REVIEW", "report": {"exists": False, "being_written": True, "writing_since": "t"}}]}},
-     "working", "RS-001: writing the report"),
+    ({"research": {"sessions": [{"session_id": "RS-001", "state": "PLANNING", "says": "the plan is being written", "running": []}]}}, "idle", "Nothing needs you."),
+    ({"research": {"sessions": [{"session_id": "RS-001", "state": "READY", "says": "the plan waits for you"}]}}, "needs_you", "RS-001: the plan waits for you"),
+    ({"research": {"sessions": [{"session_id": "RS-001", "state": "RUNNING", "says": "looking into Q1", "running": ["Q1"]}]}}, "working", "RS-001: looking into Q1"),
     ({"runs": [{"status": "RUNNING", "built": {"done": 4, "total": 19}}], "human_action": {"kind": "wait", "text": "x"}}, "working", "Building the stories (4 of 19 built)"),
     ({"runs": [{"status": "RUNNING", "built": {"done": 4, "total": 19}}], "human_action": {"kind": "lot", "text": "Review lot 2."}}, "needs_you", "Review lot 2."),
     ({"activity": {"state": "working", "label": "Searching the web", "at": "t"}}, "working", "Searching the web")])
 def test_what_the_line_says(workspace, state, kind, text) -> None:
     line = now(workspace.root, state)
     assert (line["kind"], line["text"]) == (kind, text)
-
-
-def test_an_evaluator_that_is_not_sure_is_never_shown_as_fine() -> None:
-    spec = FINDING_QUESTIONS["support"]
-    read = lambda confidence, choice="supports": _item("F-001", "F-001", spec, {"choice": choice, "confidence": confidence}, "p", "m")  # noqa: E731
-    assert read(0.9)["severity"] == "ok" and read(None)["severity"] == "ok"
-    unsure = read(0.4)
-    assert unsure["outcome"] == "not_sure" and unsure["severity"] == "suggestion" and "not sure" in unsure["explanation"]
-    assert read(0.3, "not_supported")["severity"] == "suggestion"  # nor as a finding
 
 
 def test_opencode_go_has_its_own_address_and_key() -> None:

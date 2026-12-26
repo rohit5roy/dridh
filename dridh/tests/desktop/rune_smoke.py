@@ -20,7 +20,6 @@ import argparse
 import json
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -37,9 +36,9 @@ PLUS = (566, 118)
 LAUNCHER_DRIDH = (606, 152)
 PLUS_WITH_TAB = (664, 118)  # beside the Dridh panel's own tab
 LAUNCHER_RESEARCH = (740, 152)
-OPEN_SESSION = (573, 252)
+OPEN_SESSION = (573, 269)
 DOCUMENT_BACK = (580, 171)  # "← Back" above a document: OCR reads the arrow and the word as one
-OPEN_REPORT = (594, 271)
+OPEN_REPORT = (733, 294)
 
 
 class Failed(Exception):
@@ -415,15 +414,6 @@ def main() -> int:
         researched = run([python, str(repo / "tests" / "e2e" / "research_fixture.py"), "report", str(project)], env=env, timeout=120)
         if researched.returncode != 0:
             raise Failed(f"seeding the research failed: {researched.stderr[-600:]}")
-        # as long as a real one: a page of fourteen sub-questions does not fit the panel
-        with sqlite3.connect(project / ".opencode" / "dridh" / "state" / "dridh.sqlite") as state_db:
-            found = state_db.execute("SELECT * FROM research_plan ORDER BY rowid DESC LIMIT 1")
-            plan = dict(zip([column[0] for column in found.description], found.fetchone(), strict=True))
-            longer = json.loads(plan["plan_json"])
-            longer["questions"] += [f"Sub-question {n}: what does each part of the refund flow do when a call is repeated, and which records show that it "
-                                    "happened, how often, for which orders and at what cost to the shop and its customers?" for n in range(3, 15)]
-            plan.update(plan_json=json.dumps(longer), revision=plan["revision"] + 1)  # a plan is never changed: the next revision
-            state_db.execute(f"INSERT INTO research_plan({', '.join(plan)}) VALUES({', '.join('?' * len(plan))})", tuple(plan.values()))  # noqa: S608
         time.sleep(8)  # the panel reads the new state
 
         # The Research tab: a session's page is longer than the panel, so it scrolls; and its report opens from there.
@@ -438,17 +428,17 @@ def main() -> int:
         step("14a-launcher", "Research" in text(), "the + menu lists the Research panel")
         click(LAUNCHER_RESEARCH, 6)
         listed = panel_words()
-        step("14-research-tab", "RS-001" in listed and "Open report" in listed, f"the Research tab lists the session, with its report (read: {listed[:120]!r})")
+        step("14-research-tab", "report waits for you" in listed and "Open report" in listed, f"the Research tab lists the session, with its report (read: {listed[:120]!r})")
         click(OPEN_SESSION, 6)
         top = panel_words()
-        step("15-research-page", "guard against a repeated call" in top and "Raise budget" not in top, f"the session's page is longer than the panel (read: {top[:120]!r})")
+        step("15-research-page", "Can a job be delivered twice" in top and "Answer in the chat" in top, f"the research, its question and what can be done (read: {top[:120]!r})")
         scroll(60)
         bottom = panel_words()
-        step("16-research-page-scrolls", "Raise budget" in bottom and "guard against a repeated call" not in bottom, "its end is reached by scrolling")
+        step("16-research-page-scrolls", "What about the change" in bottom and "Answer in the chat" not in bottom, "its end is reached by scrolling")
         scroll(-60)
         click(OPEN_REPORT, 8)
         opened = panel_words()
-        step("17-report-opens", "Refunds can repeat" in opened and "# Refunds" not in opened, f"Open report draws the readable report in the tab (read: {opened[:120]!r})")
+        step("17-report-opens", "In short" in opened and "# In short" not in opened, f"Open report draws the readable report in the tab (read: {opened[:120]!r})")
         code = 0
     except Failed as failure:
         print(f"FAILED: {failure}", file=sys.stderr)

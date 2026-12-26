@@ -22,26 +22,19 @@ The same journey runs in CI against a real OpenCode server (`dridh/tests/e2e/cha
 Take one screenshot per step (the CI screenshots are named `phone-<step>-<light|dark>.png`) and tick each line.
 
 1. **Status.** Type `/dridh-status`. A card shows what is waiting for you and the one next action. `/dridh-research`
-   lists the research sessions and what each waits for; `/dridh-docs` lists the documents and which wait for you;
+   lists your researches and what each waits for; `/dridh-docs` lists the documents and which wait for you;
    `/dridh-decisions` lists every decision that waits and names the chat where its form is.
-   A phone notification arrives for each decision ("Plan ready", "Research paused", "Dossier ready", "Document waiting")
+   A phone notification arrives for each decision ("Plan ready", "Research waits", "Report ready", "Document waiting")
    and goes away once it is decided, wherever you decided it. None carries a key or a setting.
-2. **The plan.** A form appears with what you are approving: the question, the sub-questions, scope in and out, sources and
-   budget (and, for a comparison, its options and the suggested weights). "Show the full plan" opens the whole plan as a card.
-   "Use equal weights" agrees the plan and confirms the comparison with the weights shared equally: one decision, not two. One choice,
-   then Send. The first time only, a page asks your name; after that the form says "Deciding as <your name>." and offers
-   "Change my name". After you answer, Dridh says in the chat: `Dridh: continuing RS-N`.
-3. **An outdated form.** Change the plan on the computer, then answer the old form on the phone. Nothing is recorded and no
-   message is posted; the fresh form for the new revision starts with "Your answer wasn't recorded: it changed."
-4. **A limit.** When research pauses, the form says which limit, used of allowed (for example "Tokens: 4,000,000 of 4,000,000")
-   and how far it got. Choosing to raise it asks for the new limit, shows the current one and suggests a higher one; a value
-   that is not higher is refused.
-5. **The dossier.** Dridh starts the Report Writer itself when the dossier enters review. Until the report exists the form
-   says so and offers "Write the readable report" instead of Approve; when it exists the form is replaced by one with Approve.
-   The form leads with the answer, then the top findings with their source IDs, then the counts. "Read the report", "Show next section" and "Show sources" open a card each (read it, press
-   Send, and the decision comes back). Approve is one choice and Send.
-6. **Reject.** Choose Reject (or Request changes), press Send, and a second form asks "Why are you rejecting it? (a reason is
-   needed)"; it cannot be sent empty.
+2. **A question.** Ask for a research with something missing. One form at a time asks for it, with suggestions, "My own answer" and "I don't know".
+3. **The start.** A form shows the question, what will be looked into, who receives data, whether Jev and the search work, and the two models. "Choose other models"
+   opens a list with prices. "Start this research" is one choice, then Send. The first time only, a page asks your name; after that the form says "Deciding as <your
+   name>." and offers "Change my name".
+4. **An outdated form.** Change the plan on the computer, then answer the old form on the phone. Nothing is recorded and no
+   message is posted; the fresh form starts with "Your answer wasn't recorded: it changed."
+5. **The report.** Nothing asks for you until the report is ready. The form leads with the answer. "Read the report" opens it a part at a time (read it, press Send, and the
+   decision comes back). Approve is one choice and Send.
+6. **A change.** Choose "Change how it is written" or "Look into something again", press Send, and a second form asks what; it cannot be sent empty.
 7. **A document.** When the use cases, the technical design or the plan are in review, a card shows the document, its path, its
    revision and what it decides. "Check it and approve" opens one page with three questions; all three ticked approves it, and
    with fewer the card comes back with what is left. Request changes and Reject ask for a reason.
@@ -54,5 +47,5 @@ Take one screenshot per step (the CI screenshots are named `phone-<step>-<light|
 
 - No text cut off at the edge; no sideways scrolling.
 - Buttons are easy to press with a thumb (the app's own Next and Send are smaller than 44 px; note it, Dridh cannot resize them).
-- The choice reads as a sentence ("Start research with this plan"), not a code.
+- The choice reads as a sentence ("Start this research"), not a code.
 - Nothing asks for a key, a token or a password.

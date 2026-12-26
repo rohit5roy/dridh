@@ -1,13 +1,8 @@
-"""The research view (RESEARCH-GAPS.md items 6, 11, 12, 13): everything both panels show about one session, built once
-by Dridh so the terminal panel and the desktop app show the same thing and offer the same next step.
+"""What every surface shows about research, made once here, so the chat, both panels and the commands say the same.
 
-* ``needs_you``: what waits for the person, most urgent first, each with the one action that answers it (the panels
-  draw that action; neither invents its own). ``next_action`` is the first of them.
-* ``now``: what the Researcher did last, in words; ``activity``: the last events, newest first.
-* ``progress``: each brief question with its state and how many findings answer it.
-* ``findings`` grouped by question, each with its excerpts and source; ``sources``: every capture and search.
-* ``budget``: used and limit for each measure, with a tone at 75% and 90%; ``files``: what the session produced.
-* ``stamp``: changes whenever anything above can change, so a panel can check it cheaply and reload only then.
+``summaries``: every research with its state in one line, how far its questions are, and what it needs from the person.
+``build``: one research in full, for the panel's page.
+``stamp``: changes whenever anything above can change, so a panel can check it cheaply and reload only then.
 """
 
 from __future__ import annotations
@@ -20,10 +15,12 @@ from typing import Any
 
 from dridh.workspace.layout import WorkspaceInfo
 
-CLASS_WORDS = {"VERIFIED": "the source says this", "CORROBORATED": "independent sources agree",
-               "INFERRED": "our conclusion from the evidence", "CONTESTED": "sources disagree", "UNVERIFIED": "not confirmed"}
-RESOLVING = ("VERIFIED", "CORROBORATED", "INFERRED")
 ACTIVITY_LIMIT = 20
+STATES = {"ASKING": "waits for your answer", "PLANNING": "the plan is being written", "READY": "the plan waits for you", "RUNNING": "research goes on",
+          "PAUSED": "stopped by you", "REVIEW": "the report waits for you", "APPROVED": "approved", "CLOSED": "closed"}
+WORK = {"plan": "writing the plan", "investigate": "looking into {q}", "review": "checking {q}", "write": "writing the report", "review-report": "reading the report",
+        "second": "giving a second opinion on {q}", "challenge": "looking for what speaks against {q}"}
+AGENT_NAMES = {"plan": "Researcher", "investigate": "Investigator", "review": "Reviewer", "write": "Report Writer", "review-report": "Reviewer", "second": "Second opinion", "challenge": "Investigator"}
 
 
 def stamp(connection: sqlite3.Connection) -> str:
@@ -34,249 +31,113 @@ def stamp(connection: sqlite3.Connection) -> str:
         "SELECT COUNT(*) FROM research_evidence_revision",
         "SELECT COUNT(*) FROM research_finding",
         "SELECT COUNT(*) FROM research_discovery",
+        "SELECT COALESCE(MAX(started_at), '') || COALESCE(MAX(ended_at), '') || COUNT(*) FROM research_task",
         "SELECT COALESCE(MAX(updated_at), '') FROM research_session",
     )]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
 
-def _latest_sources(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Each source once, at its latest revision (a page captured again for more quotes is one source), newest first.
-    Older revisions stay readable through the findings that cite them."""
-    latest: dict[str, tuple[int, dict[str, Any]]] = {}
-    counts: dict[str, int] = {}
-    for key, source in records.items():
-        evidence_id, _, revision = key.partition("@")
-        counts[evidence_id] = counts.get(evidence_id, 0) + 1
-        if evidence_id not in latest or int(revision or 0) > latest[evidence_id][0]:
-            latest[evidence_id] = (int(revision or 0), source)
-    shown = [{**source, "revision": revision, "revisions": counts[evidence_id]} for evidence_id, (revision, source) in latest.items()]
-    return sorted(shown, key=lambda s: s.get("captured_at") or "", reverse=True)
+def _doing(tasks: list[dict[str, Any]]) -> str:
+    """What is worked on now: "looking into Q1 and Q3; checking Q2"."""
+    out: dict[str, list[str]] = {}
+    for task in tasks:
+        places = out.setdefault(WORK[task["role"]], [])
+        if (place := task["question"] or "the whole of it") not in places:  # several may share a question
+            places.append(place)
+    return "; ".join(words.format(q=" and ".join(places)) for words, places in out.items())
 
 
-def _source(record: dict[str, Any]) -> dict[str, Any]:
-    source = record.get("source") or {}
-    kind = record.get("type")
-    if kind == "CODE":
-        lines = source.get("lines")
-        span = f" lines {lines[0]}-{lines[1]}" if isinstance(lines, list) and len(lines) == 2 else ""
-        title, where = f"{source.get('path', '')}{span}", source.get("repository") or "this repository"
-    else:
-        title = source.get("title") or source.get("final_url") or source.get("url") or record["evidence_id"]
-        where = (source.get("publisher") or source.get("registered_domain") or source.get("domain") or source.get("server")
-                 or source.get("url") or "")
-    return {"evidence_id": record["evidence_id"], "revision": record["revision"], "kind": (kind or "").lower(),
-            "title": str(title)[:200], "where": str(where)[:120],
-            "owner": None if source.get("owner") in (None, "unknown") else source.get("owner"),
-            "url": source.get("final_url") or source.get("url"), "private": bool(source.get("private")),
-            "domain": source.get("registered_domain"),
-            "captured_at": record.get("captured_at"), "freshness": (record.get("freshness") or {}).get("freshness"),
-            "excerpts": [{"id": e["id"], "text": e["text"][:600]} for e in record.get("excerpts", [])]}
+def summary(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> dict[str, Any]:
+    from dridh.research import dossier, flow, plan, report, sessions
+    from dridh.research import question as questions
+
+    row = sessions.get(connection, session_id)
+    state, body = row["state"], plan.current(connection, session_id) or {}
+    standing = flow.standing(connection, workspace, session_id) if body else {}
+    working = flow.tasks(connection, session_id, state="RUNNING")
+    settled = [q for q in standing.values() if q["state"] != "open"]
+    written = report.latest(connection, session_id) if state in ("REVIEW", "APPROVED", "CLOSED", "RUNNING") else None
+    waits = [t for t in flow.tasks(connection, session_id, state="READY") if t["not_before"] and t["result"]]
+    text = STATES[state]
+    if state == "RUNNING":
+        stuck = flow.provider_busy(connection, session_id, 120, "stuck")
+        busy = flow.provider_busy(connection, session_id)
+        text = f"a fault in Dridh stops it ({stuck[:110]}). Please report this line on Dridh's GitHub page" if stuck else f"the provider says: {busy[:90]} It goes on by itself" if busy else _doing(working) or ("waits: " + waits[0]["result"][:120] if waits else "the next step starts in a moment")
+    file = dossier.relative_path(connection, session_id)
+    return {"session_id": session_id, "title": summary_title(connection, session_id), "question": sessions.original(connection, session_id),
+            "kinds": [questions.KINDS[k] for k in json.loads(row["kinds_json"])], "state": state, "says": text, "running": bool(working), "folder": row["folder"],
+            "questions": len(standing), "settled": len(settled), "updated_at": row["updated_at"],
+            "dossier": {"path": file, "exists": (Path(workspace.project_root) / file).is_file()},
+            "report": {k: written[k] for k in ("path", "revision", "markdown_sha256")} if written else None,
+            "controls": _controls(state, sessions.write_up_asked(connection, session_id), bool(body)), "conversations": [t["opencode_session_id"] for t in working if t["opencode_session_id"]]}
 
 
-def _needs_you(status: dict[str, Any], comparison_waiting: bool) -> list[dict[str, Any]]:
-    """What the person must do, most urgent first; each item carries the one action that answers it."""
-    session, state, items = status["session_id"], status["state"], []
-    brief = status.get("brief")
-    if state == "BRIEFING" and brief:
-        changes = (brief.get("decision") or {}).get("decision") == "CHANGES_ASKED" and \
-            (brief.get("decision") or {}).get("revision") == brief["revision"]
-        if not changes:
-            items.append({"kind": "brief", "title": "Agree the research brief",
-                          "detail": f"Revision {brief['revision']}: {len(brief.get('questions', []))} sub-questions. "
-                                    "Nothing is gathered until you agree.",
-                          "action": {"verb": "agree", "label": "Start research", "typed": False,
-                                     "args": ["research", "agree", session, "--revision", str(brief["revision"])]},
-                          "also": [{"verb": "change", "label": "Change…", "needs_note": True,
-                                    "args": ["research", "change", session, "--revision", str(brief["revision"])]},
-                                   {"verb": "cancel", "label": "Cancel", "args": ["research", "cancel", session]}]})
-    if comparison_waiting:
-        items.append({"kind": "comparison", "title": "Confirm how the options will be compared",
-                      "detail": "The options, criteria, weights and assumptions are proposed. Nothing is scored until you "
-                                "confirm them: the weights are yours, not the model's.",
-                      "action": {"verb": "confirm", "label": "Review and confirm…", "typed": True,
-                                 "args": ["research", "confirm", session]}})
-    dossier = status.get("dossier") or {}
-    if dossier.get("status") == "IN_REVIEW":
-        items.append({"kind": "dossier", "title": "Decide on the dossier",
-                      "detail": "Approval is disabled while cited evidence is stale." if dossier.get("stale")
-                      else f"Revision {dossier.get('revision')} is ready for your decision.",
-                      "action": {"verb": "approve", "label": "Approve…", "typed": True, "disabled": bool(dossier.get("stale")),
-                                 "args": ["research", "approve", session]},
-                      "also": [{"verb": "request-changes", "label": "Request changes…", "typed": True,
-                                "args": ["research", "request-changes", session]},
-                               {"verb": "reject", "label": "Reject…", "typed": True, "args": ["research", "reject", session]}]})
-    if state == "PAUSED":
-        items.append({"kind": "paused", "title": status.get("explanation") or "Research is paused",
-                      "detail": status.get("next") or "", "action": {"verb": "resume", "label": "Resume", "typed": False,
-                                                                     "args": ["research", "resume", session]}})
-    return items
+def summary_title(connection: sqlite3.Connection, session_id: str) -> str:
+    from dridh.research import plan, sessions
+
+    return str((plan.current(connection, session_id) or {}).get("title") or " ".join(sessions.original(connection, session_id).split())[:80])
 
 
-def _activity(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
-    events: list[tuple[str, str]] = []
-    words = {"opened": "Research opened", "brief": "Brief proposed", "brief_agreed": "Brief agreed: research started",
-             "brief_changes_asked": "Changes to the brief asked", "checkpoint": "Progress note", "paused": "Paused",
-             "dossier_generated": "Dossier written", "report_written": "Report written",
-             "resumed": "Resumed", "closed": "Closed", "disclosed": "Recipients shown"}
-    for row in connection.execute("SELECT event, detail_json, created_at FROM research_session_event WHERE session_id=? "
-                                  "AND (event != 'browser_page' OR json_extract(detail_json,'$.did') IS NOT NULL) ORDER BY id DESC LIMIT 40", (session_id,)):
-        detail = json.loads(row["detail_json"] or "{}")
-        text = words.get(row["event"], row["event"].replace("_", " ").capitalize())
-        if row["event"] == "browser_page":
-            text = f"Searched on a page: \"{detail.get('value', '')}\"" if detail["did"] == "search" else f"Pressed {detail.get('control', '')} on a page"
-        if row["event"] == "checkpoint":
-            text += f": {detail.get('found', '')}"
-        if row["event"] == "brief_changes_asked" and detail.get("note"):
-            text += f": {detail['note']}"
-        events.append((row["created_at"], text))
-    for row in connection.execute("SELECT query, provider, results_json, searched_at FROM research_discovery WHERE session_id=? "
-                                  "ORDER BY id DESC LIMIT 20", (session_id,)):
-        events.append((row["searched_at"], f"Searched the web: \"{row['query']}\" ({len(json.loads(row['results_json']))} results)"))
-    for row in connection.execute("SELECT type, source_json, captured_at FROM research_evidence_revision WHERE session_id=? "
-                                  "ORDER BY captured_at DESC LIMIT 20", (session_id,)):
-        source = json.loads(row["source_json"])
-        what = source.get("path") or source.get("title") or source.get("url") or "a source"
-        events.append((row["captured_at"], f"Captured {'code' if row['type'] == 'CODE' else 'a page' if row['type'] == 'WEB' else row['type'].lower()}: {what}"))
-    for row in connection.execute("SELECT id, question, recorded_at FROM research_finding WHERE session_id=? "
-                                  "ORDER BY recorded_at DESC LIMIT 20", (session_id,)):
-        events.append((row["recorded_at"], f"Recorded finding {row['id']}" + (f" for {row['question']}" if row["question"] else "")))
-    for row in connection.execute("SELECT id, record_json, recorded_at FROM research_calculation WHERE session_id=? "
-                                  "ORDER BY recorded_at DESC LIMIT 10", (session_id,)):
-        events.append((row["recorded_at"], f"Calculated {json.loads(row['record_json']).get('metric', row['id'])}"))
-    events.sort(key=lambda item: item[0], reverse=True)
-    return [{"at": at, "text": text[:240]} for at, text in events[:ACTIVITY_LIMIT]]
+def _controls(state: str, writing_up: bool, planned: bool) -> list[str]:
+    out = {"PLANNING": ["stop"], "RUNNING": ["stop"], "PAUSED": ["resume"]}.get(state, [])
+    if state in ("RUNNING", "PAUSED") and not writing_up and planned:
+        out = [*out, "write-up"]
+    return [*out, *([] if state in ("CLOSED", "APPROVED") else ["close"])]
 
 
-def _files(workspace: WorkspaceInfo, status: dict[str, Any]) -> list[dict[str, Any]]:
-    from dridh.workspace.documents_layout import DOCS_ROOT
-
-    folder = workspace.project_root / DOCS_ROOT / "research" / status["folder"]
-    out = []
-    if folder.is_dir():
-        for path in sorted(folder.rglob("*")):
-            if path.is_file() and not path.name.startswith("."):
-                out.append({"name": path.name, "path": str(path.relative_to(workspace.project_root)),
-                            "kind": "report" if "REPORT" in path.name else "dossier" if "DOSSIER" in path.name else "file"})
-    return out
+def summaries(connection: sqlite3.Connection, workspace: WorkspaceInfo) -> list[dict[str, Any]]:
+    """Every research; what waits for the person first, then what goes on, then the rest; the newest first within each."""
+    order = {"ASKING": 0, "READY": 0, "REVIEW": 0, "RUNNING": 1, "PLANNING": 1, "PAUSED": 2, "APPROVED": 3, "CLOSED": 4}
+    rows = [r[0] for r in connection.execute("SELECT id FROM research_session ORDER BY number DESC")]
+    return sorted((summary(connection, workspace, session_id) for session_id in rows), key=lambda s: order[s["state"]])
 
 
-def _number(value: Any) -> str:
-    from dridh.research.sessions import number
+# ------------------------------------------------------------------------------------------------ one research in full
 
-    return number(value)
-
-
-UNPRICED = "Cost: your model's provider reports none (a subscription or a free model)."
+EVENTS = {"opened": "Your question was kept", "planning": "The question is complete", "ready": "The plan is ready", "begun": "You started it", "paused": "You stopped it", "running": "It goes on",
+          "write_up": "You asked for the report now", "changes_asked": "You asked for changes", "review": "The report is ready for you", "approved": "You approved the report", "closed": "Closed"}
 
 
-def _budget(status: dict[str, Any]) -> list[dict[str, Any]]:
-    labels = {"operations": "operations", "duration_minutes": "minutes", "captures": "captures", "total_tokens": "tokens",
-              "model_cost_usd": "USD", "captured_bytes": "bytes captured"}
-    out = []
-    for name, value in (status.get("budget") or {}).items():
-        limit = value.get("limit")
-        used = value.get("used") or 0
-        share = (float(used) / float(limit)) if isinstance(limit, int | float) and limit else None
-        state = value.get("completeness")
-        if state == "unavailable":  # the provider never reported it: unknown, not zero
-            out.append({"name": name, "label": labels.get(name, name), "used": None, "limit": limit, "share": None, "tone": None,
-                        "completeness": state, "text": f"{labels.get(name, name)}: not reported by the model provider"})
-            continue
-        if state in ("partial", "gap"):  # a lower bound: shown as "at least", with why
-            from dridh.research.sessions import COMPLETENESS_TEXT, number
-
-            out.append({"name": name, "label": labels.get(name, name), "used": used, "limit": limit,
-                        "share": None if share is None else round(min(share, 1.0), 3), "tone": "attention",
-                        "completeness": state, "text": f"{labels.get(name, name)}: at least {number(used)}"
-                        f"{'' if limit is None else f' of {number(limit)}'} ({COMPLETENESS_TEXT[state]})"})
-            continue
-        if value.get("unpriced"):  # a subscription or a free model: the limit is set and measures nothing
-            out.append({"name": name, "label": labels.get(name, name), "used": None, "limit": limit, "share": None, "tone": "attention",
-                        "completeness": state, "text": UNPRICED + ("" if limit is None else f" The ${_number(limit)} limit cannot stop this research.")})
-            continue
-        cache = value.get("cache_reads")
-        out.append({"name": name, "label": labels.get(name, name), "used": used, "limit": limit,
-                    "share": None if share is None else round(min(share, 1.0), 3),
-                    "tone": None if share is None else "danger" if share >= 0.9 else "attention" if share >= 0.75 else "neutral",
-                    **({"cache_reads": cache or 0} if name == "total_tokens" else {}),
-                    **({"text": f"{labels.get(name, name)}: {_number(used)} of {_number(limit)} · cache reads {_number(cache)} (not counted)"}
-                       if name == "total_tokens" and cache else {})})
-    return out
+def _activity(connection: sqlite3.Connection, session_id: str) -> list[dict[str, str]]:
+    found: list[tuple[str, str]] = []
+    for row in connection.execute("SELECT event, detail_json, created_at FROM research_session_event WHERE session_id=? ORDER BY id DESC LIMIT 60", (session_id,)):
+        detail = json.loads(row["detail_json"])
+        if row["event"] in EVENTS:
+            found.append((row["created_at"], EVENTS[row["event"]]))
+        elif row["event"] == "busy":
+            found.append((row["created_at"], f"The provider refused for now: {detail['why'][:140]}"))
+        elif row["event"] == "waits":
+            found.append((row["created_at"], f"Waits {detail['seconds']} seconds and goes on: {detail['why'][:140]}"))
+        elif row["event"] == "browser_page" and detail.get("did"):
+            found.append((row["created_at"], f"Searched on a page: \"{detail.get('value', '')}\"" if detail["did"] == "search" else f"Pressed {detail.get('control', '')} on a page"))
+    for row in connection.execute("SELECT query, results_json, searched_at FROM research_discovery WHERE session_id=? ORDER BY searched_at DESC LIMIT 20", (session_id,)):
+        found.append((row["searched_at"], f"Searched: \"{row['query']}\" ({len(json.loads(row['results_json']))} results)"))
+    for row in connection.execute("SELECT id, claim, recorded_at FROM research_finding WHERE session_id=? ORDER BY recorded_at DESC LIMIT 20", (session_id,)):
+        found.append((row["recorded_at"], f"Found ({row['id']}): {row['claim']}"))
+    for row in connection.execute("SELECT * FROM research_task WHERE session_id=? AND ended_at IS NOT NULL AND state='DONE' ORDER BY ended_at DESC LIMIT 20", (session_id,)):
+        found.append((row["ended_at"], f"{AGENT_NAMES[row['role']]}: {row['question'] + ' ' if row['question'] else ''}done"))
+    return [{"at": at, "text": text} for at, text in sorted(found, reverse=True)[:ACTIVITY_LIMIT]]
 
 
 def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> dict[str, Any]:
-    from dridh.research import evidence, findings, report, search, sessions
+    from dridh.research import comparison, coverage, dossier, evidence, findings, flow, plan, ready, report, sessions, trust
 
-    status = sessions.status(connection, session_id, workspace)
-    plan = sessions.current_plan(connection, session_id) or {}
-    brief = status.get("brief") or {}
-    questions = brief.get("questions") or [{"id": f"Q{i}", "text": t} for i, t in enumerate(plan.get("questions") or [], start=1)]
+    head, body = summary(connection, workspace, session_id), plan.current(connection, session_id) or {}
+    rows = []
     found = findings.list_findings(connection, session_id)
-    records = {}
-    try:
-        for record in evidence.list_evidence(connection, workspace, session_id):
-            records[f"{record['evidence_id']}@{record['revision']}"] = _source(record)
-    except Exception:  # noqa: BLE001 - a missing capture file must never blank the page; validation reports it
-        records = {}
-    excerpt_text = {e["id"]: (source, e["text"]) for source in records.values() for e in source["excerpts"]}
-
-    def shown(finding: dict[str, Any]) -> dict[str, Any]:
-        cited = []
-        for ref in finding["evidence"]:
-            excerpt_id = ref["ref"].split("@")[0]
-            source, text = excerpt_text.get(excerpt_id, (None, None))
-            cited.append({"ref": ref["ref"], "text": text, "title": source["title"] if source else None,
-                          "where": source["where"] if source else None, "url": source.get("url") if source else None})
-        return {"finding_id": finding["finding_id"], "claim": finding["claim"], "classification": finding["classification"],
-                "sure": CLASS_WORDS.get(finding["classification"], finding["classification"].lower()),
-                "question": finding["question"], "reasoning": finding.get("reasoning"), "cited": cited}
-
-    def belongs(finding: dict[str, Any], index: int, question: dict[str, Any]) -> bool:
-        return finding.get("question") in (question["id"], question["text"], f"Q{index}")
-
-    paused_unanswered = (status.get("pause_detail") or "") if status["state"] == "PAUSED" else ""
-    progress, grouped, placed = [], [], set()
-    for index, question in enumerate(questions, start=1):
-        mine = [f for f in found if belongs(f, index, question)]
-        placed.update(f["finding_id"] for f in mine)
-        resolved = any(f["classification"] in RESOLVING for f in mine)
-        state = ("answered" if resolved else "could not be answered" if question["text"] in paused_unanswered
-                 else "in progress" if mine else "not started")
-        progress.append({"id": question["id"], "text": question["text"], "state": state, "findings": len(mine),
-                         "symbol": {"answered": "●", "in progress": "◐", "not started": "○"}.get(state, "✕")})
-        grouped.append({"question": question, "findings": [shown(f) for f in mine]})
-    others = [shown(f) for f in found if f["finding_id"] not in placed]
-    if others:
-        grouped.append({"question": {"id": None, "text": "Not tied to a sub-question"}, "findings": others})
-    comparison_waiting = False
-    if "comparison" in plan:
-        from dridh.research import comparison
-
-        try:
-            comparison_waiting = comparison.confirmation(connection, session_id) is None
-        except Exception:  # noqa: BLE001 - an unreadable comparison is reported by validation, not here
-            comparison_waiting = False
-    needs = _needs_you(status, comparison_waiting)
-    activity = _activity(connection, session_id)
-    now = ("Waiting for you: " + needs[0]["title"].lower()) if needs else (
-        activity[0]["text"] if activity and status["state"] == "OPEN" else status.get("shown_as") or status["state"].title())
-    searches = [{"discovery_id": d["discovery_id"], "query": d["query"], "provider": d["provider"], "results": len(d["results"]),
-                 "searched_at": d["searched_at"], "warning": (d.get("diagnostics") or {}).get("warning") or None}
-                for d in search.discoveries(connection, session_id)]
-    return {
-        "session_id": session_id, "title": status.get("title") or status["question"][:80], "question": status["question"],
-        "mode": status["mode"], "state": status["state"], "stage": status.get("step"), "shown_as": status.get("shown_as"),
-        "running": status.get("running"), "created_at": status.get("created_at"),
-        "needs_you": needs, "next_action": needs[0]["action"] if needs else None, "now": now,
-        "brief": brief or None, "checkpoint": status.get("checkpoint"), "progress": progress, "findings": grouped,
-        "sources": _latest_sources(records), "searches": searches,
-        "budget": _budget(status), "activity": activity, "files": _files(workspace, status),
-        "controls": status.get("controls") or [], "disclosure": status.get("disclosure"), "dossier": status.get("dossier"),
-        # the readable report to open: the one for the current dossier, else the last one written
-        "report": report.latest(connection, session_id, (status.get("dossier") or {}).get("revision")) or report.latest(connection, session_id),
-        "review": status.get("review"), "counts": status.get("counts"), "stamp": stamp(connection),
-    }
-
-
-def report_path(workspace: WorkspaceInfo, relative: str) -> Path:
-    return workspace.project_root / relative
+    for q in (flow.standing(connection, workspace, session_id) if body else {}).values():
+        shown = []
+        for f in (f for f in found if f["question"] == q["id"]):
+            weighed = coverage.weigh(connection, workspace, f)
+            saved = [evidence.get(connection, workspace, e["evidence_id"], e["revision"], verify=False) for e in f["evidence"]]
+            shown.append({"id": f["finding_id"], "claim": f["claim"], "proves": f["proves"], "sure": coverage.SURE[f["classification"]], "proof": weighed["proof"], "judged": weighed["judged"],
+                          "sources": [{"title": dossier.title_of(s), "url": dossier.address_of(s), "trust": f"{trust.MARKS[w['level']]} {w['why']}",
+                                       "words": next((x["text"][:400] for x in s["excerpts"] if x["id"] == e["ref"].split("@")[0]), "")}
+                                      for s, w, e in zip(saved, weighed["sources"], f["evidence"], strict=True)]})
+        rows.append({"id": q["id"], "text": q["text"], "done_when": q["done_when"], "state": q["state"], "word": coverage.WORDS[q["state"]], "tries": q["tries"], "of": flow.TRIES,
+                     "missing": [] if q["state"] == "proven" else q["missing"], "answer": dossier.answer_so_far(connection, session_id, q["id"]), "findings": shown})
+    working = [{"who": AGENT_NAMES[t["role"]], "what": WORK[t["role"]].format(q=t["question"] or "the whole of it"), "model": t["model"], "since": t["started_at"],
+                "conversation": t["opencode_session_id"]} for t in flow.tasks(connection, session_id, state="RUNNING")]
+    return {**head, "stamp": stamp(connection), "standing": rows, "working": working, "activity": _activity(connection, session_id), "services": ready.lines(connection, session_id),
+            "options": [{k: c[k] for k in ("name", "stage", "why")} for c in comparison.candidates(connection, session_id)], "usage": [{**u, "who": AGENT_NAMES[u["role"]], "what": report.ROLE_WORDS[u["role"]]} for u in sessions.usage(connection, session_id)],
+            "sources": len(evidence.list_evidence(connection, workspace, session_id))}
