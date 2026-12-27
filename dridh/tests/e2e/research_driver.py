@@ -150,7 +150,7 @@ def question(task: dict[str, Any]) -> str:
 # ------------------------------------------------------------------------------------------------- scripted agents
 
 CODE_PLAN = {"title": "Can a job be delivered twice?", "sources": [{"kind": "code", "why": "the queue is here"}],
-             "questions": [{"text": f"What about the {aspect}?", "aspect": aspect, "done_when": f"We know the {aspect}", "serves": "send the same job twice"}
+             "questions": [{"text": f"What about the {aspect}?", "aspect": aspect, "done_when": f"We know the {aspect}", "needs": [f"the {aspect}"], "serves": "send the same job twice"}
                            for aspect in ("entry", "flow", "tests", "docs", "change")],
              "assumptions": ["You want to change it", "Nothing limits the answer", "Any part of the code", "It is for the team"]}
 
@@ -205,8 +205,27 @@ def good_report(call: Callable[..., Any], task: dict[str, Any]) -> None:
     call("report.review", {"understood": {"asked": "Whether a job can be sent twice", "why": "To fix or replace the queue", "found": "Yes, on a retry", "do": "Check the id"}, "concerns": []})
 
 
+def sorts_all(call: Callable[..., Any], task: dict[str, Any], mark: Callable[[str], int] = lambda line: 5) -> list[str]:
+    """The Reviewer when options are sorted: each line gets its mark, and the first of those that seem to fit best are taken."""
+    import re
+
+    given, seen = call("sort"), []
+    while "options" in given:
+        page = re.findall(r"^(\d+)\. (.*)$", given["options"], re.M)
+        seen += [line for _, line in page]
+        given = call("sort", {"marks": {n: mark(line) for n, line in page}})
+    if "seem_to_fit_best" in given:
+        many = int(re.search(r"choose the (\d+)", given["next"])[1])
+        assert call("sort", {"best": [int(n) for n in re.findall(r"^(\d+)\.", given["seem_to_fit_best"], re.M)][:many]})["done"] is True
+    return seen
+
+
 def second_opinion(call: Callable[..., Any], task: dict[str, Any]) -> None:
     import re
+
+    if "sorting the options" in task["title"]:
+        sorts_all(call, task)
+        return
 
     call("second", {"answers": [{"finding": i, "probability": 0.95} for i in dict.fromkeys(re.findall(r"^(Q\d+-F\d+):", task["prompt"], re.M))]})
 

@@ -1166,7 +1166,7 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
         lines += ["", "| | |", "|---|---|", *(f"| {_cell(s['asks'])} | {_cell(s['words']) if s['known'] else '*Not known: we state what we assume*'} |" for s in session["said"])]
     if dossier.get("assumptions"):
         lines += ["", "**We assumed:** " + " ".join(f"{str(a).rstrip('.')}." for a in dossier["assumptions"])]
-    lines += ["", "## How we looked", "", *_how(dossier)]
+    lines += ["", "## How we looked", "", *_how(dossier, synthesis)]
     lines += ["", "## What we found, question by question", ""]
     told = {q["question"]: q["text"] for q in synthesis.get("questions") or []}
     for question in dossier["questions"]:
@@ -1212,13 +1212,20 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
     return _numbered("\n".join(clean).rstrip(), dossier, structure)
 
 
-def _how(dossier: dict[str, Any]) -> list[str]:
+def used(dossier: dict[str, Any], synthesis: dict[str, Any]) -> int:
+    """How many findings the report rests on: those its text cites, and those behind its tables."""
+    compared = dossier.get("comparison") or {}
+    named = set(re.findall(r"Q\d+-F\d+", json.dumps(synthesis))) | {str(x.get("finding") or "") for x in [*(compared.get("cells") or []), *(compared.get("candidates") or [])]}
+    return len(named & {f["finding_id"] for f in dossier["findings"]})
+
+
+def _how(dossier: dict[str, Any], synthesis: dict[str, Any]) -> list[str]:
     work, asked = dossier["work"], len(dossier["questions"])
     first = sum(f["proof"] == "first-hand" for f in dossier["findings"])
     searched = f"searched {work['searches']} time{'' if work['searches'] == 1 else 's'}, " if work["searches"] else ""
     sources = len({_short(e) for e in dossier["evidence"]})  # as many as the table lists
     lines = [f"We split the question into {asked}, {searched}read {sources} source{'' if sources == 1 else 's'} and kept "
-             f"{len(dossier['findings'])} findings, {first} of them from the owner or the original itself. Every finding quotes its source word for word. A second agent, the Reviewer, "
+             f"{len(dossier['findings'])} findings, {first} of them from the owner or the original itself. This report uses {used(dossier, synthesis)} of them. Every finding quotes its source word for word. A second agent, the Reviewer, "
              "and Jev each checked whether the quotes prove the claims."]
     if work["troubles"]:
         lines += ["", "What did not work on the way:", "", *(f"- {t}" for t in work["troubles"])]

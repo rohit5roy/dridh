@@ -39,11 +39,11 @@ def stamp(connection: sqlite3.Connection) -> str:
 
 def _doing(tasks: list[dict[str, Any]]) -> str:
     """What is worked on now: "3 agents: looking into Q1 and Q3; checking Q2"."""
-    from dridh.research.flow import SORT
+    from dridh.research.flow import SORTS
 
     out: dict[str, list[str]] = {}
     for task in tasks:
-        places = out.setdefault("sorting the options of {q}" if task["told"] == SORT else WORK[task["role"]], [])
+        places = out.setdefault("sorting the options of {q}" if task["told"] in SORTS else WORK[task["role"]], [])
         if (place := task["question"] or "the whole of it") not in places:  # several may share a question
             places.append(place)
     return (f"{len(tasks)} agents: " if len(tasks) > 1 else "") + "; ".join(words.format(q=" and ".join(places)) for words, places in out.items())

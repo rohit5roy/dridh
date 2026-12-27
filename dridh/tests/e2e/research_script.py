@@ -11,9 +11,9 @@ from typing import Any
 ROLES = ("dridh/researcher", "dridh/investigator", "dridh/reviewer", "dridh/reporter")
 WORDS = "return len(queue)"
 PLAN = {"title": "Is the queue safe?", "sources": [{"kind": "code", "why": "the job runner is here"}], "assumptions": [f"We assume the usual case, point {n}" for n in range(1, 9)],
-        "questions": [{"text": "Where does a job go when it is added?", "aspect": "entry", "also": ["flow", "tests"], "done_when": "We know the function and what it returns"},
-                      {"text": "Do the code and its documentation agree?", "aspect": "docs", "done_when": "We know whether they say the same"},
-                      {"text": "What would change if jobs were stored?", "aspect": "change", "done_when": "We know each place that has to change"}]}
+        "questions": [{"text": "Where does a job go when it is added?", "aspect": "entry", "also": ["flow", "tests"], "done_when": "We know the function and what it returns", "needs": ["the function and what it returns"]},
+                      {"text": "Do the code and its documentation agree?", "aspect": "docs", "done_when": "We know whether they say the same", "needs": ["what each of them says"]},
+                      {"text": "What would change if jobs were stored?", "aspect": "change", "done_when": "We know each place that has to change", "needs": ["the places that have to change"]}]}
 
 
 def role_of(system: str) -> str:

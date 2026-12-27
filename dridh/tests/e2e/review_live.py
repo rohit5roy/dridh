@@ -147,7 +147,7 @@ def prepare(project: Path) -> dict[str, bool]:
     def plan(call, task):  # type: ignore[no-untyped-def]
         call("dossier")
         call("plan", {"title": "How the shop behaves", "sources": [{"kind": "code", "why": "it is here"}], "assumptions": [f"The usual case ({n})" for n in range(4)],
-                      "questions": [{"text": text, "aspect": aspects[n], "done_when": "The behaviour is stated with the lines that show it", "serves": "how does our shop code behave"} for n, text in enumerate(texts)]})
+                      "questions": [{"text": text, "aspect": aspects[n], "done_when": "The behaviour is stated with the lines that show it", "needs": [], "serves": "how does our shop code behave"} for n, text in enumerate(texts)]})
 
     def look(call, task):  # type: ignore[no-untyped-def]
         qid = driver.question(task)

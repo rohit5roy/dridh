@@ -20,7 +20,7 @@ from typing import Any
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.common.guidance import SWITCH_TO_COORDINATOR
 from dridh.common.protocol import RESEARCH_READS
-from dridh.research import board, comparison, coverage, evidence, findings, flow, operations, plan, ready, report, review, search, sessions, structure, trust, web_evidence
+from dridh.research import board, comparison, coverage, evidence, findings, flow, limits, operations, plan, ready, report, review, search, sessions, structure, trust, web_evidence
 from dridh.research import dossier as dossiers
 from dridh.research import question as questions
 from dridh.workspace.layout import WorkspaceInfo
@@ -154,7 +154,7 @@ def _from_the_chat(connection: sqlite3.Connection, workspace: WorkspaceInfo, ope
 
 
 def _work(store: Any, workspace: WorkspaceInfo, operation: str, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
-    outside = {"research.search": _search, "research.open": _open, "research.official": _official, "research.finding": _finding, "research.plan": _plan,
+    outside = {"research.candidate": _candidate, "research.search": _search, "research.open": _open, "research.official": _official, "research.finding": _finding, "research.plan": _plan,
                "research.review": _review}.get(operation)
     if operation == "research.code.calls":
         from dridh.code_reacher.indexer import ensure_index
@@ -193,9 +193,9 @@ def _inside(connection: sqlite3.Connection, workspace: WorkspaceInfo, operation:
     if operation == "research.read":
         return _read(connection, workspace, payload["evidence"], payload.get("find"), payload.get("page") or 1)
     if operation == "research.sort":
-        if task["told"] != flow.SORT:
+        if task["told"] not in flow.SORTS:
             raise _error("There is nothing to sort.", recovery="Send your answers with research.second.")
-        placed = comparison.sort(connection, session_id, task["id"], marks=payload.get("marks"), best=payload.get("best"))
+        placed = comparison.sort(connection, workspace, session_id, task["id"], choose=task["told"] == flow.SORT, marks=payload.get("marks"), best=payload.get("best"))
         if placed["done"]:
             flow.done(connection, task["id"], "", actor)
         return placed
@@ -242,12 +242,9 @@ def _inside(connection: sqlite3.Connection, workspace: WorkspaceInfo, operation:
         return board.tip_from_agent(connection, session_id, payload["question"], payload["source"], payload["words"], f"the Investigator of {question}")
     if operation == "research.question":
         return {"added": plan.add_question(connection, session_id, payload, found_by=question, actor=actor)["id"]}
-    if operation == "research.candidate":
-        return comparison.add_candidate(connection, session_id, name=payload["name"], url=payload.get("url") or "", line=payload.get("line") or "",
-                                        found_in=payload.get("found_in") or "", actor=actor)
     if operation == "research.decide":
         return comparison.decide(connection, session_id, name=payload["name"], stage=payload["stage"], why=payload["why"], finding=payload.get("finding") or "",
-                                 misses=payload.get("misses") or "")
+                                 misses=payload.get("misses") or "", meets=payload.get("meets") or "")
     if operation == "research.cell":
         return comparison.record_cell(connection, session_id, **{k: payload[k] for k in payload})
     if operation == "research.calculate":
@@ -309,6 +306,8 @@ def _done(connection: sqlite3.Connection, workspace: WorkspaceInfo, payload: dic
                                        "now, and call research.done again."}
     if payload.get("missing"):
         sessions.note(connection, task["session_id"], "lead", f"Still missing: {payload['missing']}", actor, question=task["question"])
+    if few := limits.searched_enough(connection, workspace, task):
+        return {"done": False, "missing": few, "next": f"Search in at least {limits.SEARCHES} different ways for each of these before you say that it cannot be found. Go on in this same try."}
     missing = coverage.checks(connection, workspace, task["session_id"], task["question"])["missing"] if task["role"] == "investigate" and task["question"] else []
     if (mine := flow.share_of(task)) and missing:  # only its own options count here
         left = {name for share in comparison.shares(connection, task["session_id"], plan.find(connection, task["session_id"], task["question"])["aspect"]) for name in share}
@@ -371,10 +370,14 @@ def _search(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task:
 
     session_id = task["session_id"]
     _allowed(store, session_id, "web")
+    with store.reading() as connection:
+        payload = limits.search(connection, workspace, task, payload)
     with _in_turn(workspace, "search", pause=SEARCH_PAUSE):
         with store.reading() as connection:
             same = board.same_search(connection, session_id, payload["query"])
         if same:
+            with store.transaction() as connection:
+                limits.searched(connection, task, payload)
             return {**same, "note": "This search was done already; these are its results."}
         found = failed = None
         for again in (False, True):
@@ -404,6 +407,7 @@ def _search(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task:
             ready.record(connection, session_id, "search", True, f"works, but these engines refuse now: {weak}" if len(silent) > 1 else f"{found['provider']} answers",
                          did=f"fewer engines answer ({weak} refuse now), so less is found" if len(silent) > 1 else "")
         saved = search.save(connection, session_id, found, actor)
+        limits.searched(connection, task, payload)
         return {**saved, "note": f"Some engines refuse now ({weak}). Search less often and more exactly; for a site that matters, search on the site itself, in the browser when the plan has it."} if len(silent) > 1 else saved
 
 
@@ -436,6 +440,7 @@ def _open(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: d
     if not url:
         raise _error("Name a search result (result), a page (url) or a repository (github).")
     with store.reading() as connection:
+        reached = limits.opening(connection, workspace, task, url, from_result=bool(payload.get("result")))
         known = None if payload.get("github") else board.saved_page(connection, session_id, url)
         look_up = trust.to_look_up(connection, url)
     config = sessions.research_config(workspace)
@@ -448,11 +453,16 @@ def _open(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: d
             for question, words in fits.items() if not saved.get("unchanged") else ():
                 board.tell(connection, session_id, question=question, source=saved["evidence_id"], words=words, said_by="Dridh")
         known = saved["evidence_id"]
+    if reached:
+        with store.transaction() as connection:
+            limits.opened(connection, task, url, reached)
     with store.reading() as connection:
         saved = evidence.get(connection, workspace, known, with_text=True)
         own = trust.own_place(connection, session_id, str(saved["source"].get("final_url") or saved["source"].get("url") or ""))
         judged = {about: trust.judge(connection, saved, about, own) for about in ("product", "quality")}
         answer = _read(connection, workspace, known, payload.get("find"), 1)
+        if reached:
+            answer["pages_left"] = limits.pages_left(connection, task, url, reached)
     return {**answer, "published": saved["source"].get("published") or "not stated", "author": saved["source"].get("author") or "not stated",
             "trust": {"for what a product does or costs": f"{judged['product']['level']}: {judged['product']['why']}", "for how good something is": f"{judged['quality']['level']}: {judged['quality']['why']}"},
             "next": "Write what matters down now (research.finding), with the exact words. Then go on."}
@@ -475,14 +485,81 @@ def _official(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], tas
 
 def _finding(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
     _open_to_all(store, workspace, [q["source"] for q in payload.get("quotes") or []], payload.get("quotes") or [])
+    asked = {k: payload.pop(k) for k in ("need", "option", "contradicts") if k in payload}
     fields = {**{k: v for k, v in payload.items() if k != "quotes"}, "quotes": payload.get("quotes") or []}
+    coverage.prepare(store, workspace, task["session_id"], task["question"])
     with store.transaction() as connection:
+        need = limits.finding(connection, workspace, task, asked, contested=str(payload.get("classification")).upper() == "CONTESTED")
         kept = findings.record_finding(connection, workspace, session_id=task["session_id"], question=task["question"], actor=actor, **fields)
+        if need:
+            sessions._event(connection, task["session_id"], "serves", actor, detail={"question": task["question"], "finding": kept["finding_id"], "need": need})
     with store.reading() as connection:
         weighed = coverage.weigh(connection, workspace, kept)
         left = coverage.checks(connection, workspace, task["session_id"], task["question"])
     return {"finding": kept["finding_id"], "proof": weighed["proof"], **({"needs": weighed["missing"]} if weighed["missing"] else {}),
             "sources": [f"{s['level']}: {s['why']}" for s in weighed["sources"]], "your_question_still_needs": left["missing"] or "nothing a script can see; check \"done when\" yourself"}
+
+
+def _candidate(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
+    """A new option. With the funnel Dridh opens its own page first; whether it does what the person asks for is judged by that, not by its name."""
+    session_id, name, url = task["session_id"], questions.flat(payload["name"]), questions.flat(payload.get("url") or "")
+    given = {"name": name, "line": payload.get("line") or "", "found_in": payload.get("found_in") or "", "actor": actor}
+    with store.reading() as connection:
+        funnel, new = plan.funnel(connection, session_id), not any(c["key"] == comparison.key_of(name) for c in comparison.candidates(connection, session_id))
+        if funnel and new and not url and not comparison.is_ours(name):  # a search showed it already
+            url = _page_of(name, given["line"], [r for d in search.discoveries(connection, session_id) for r in d["results"]])
+        page = board.saved_page(connection, session_id, url) if url else None
+        if funnel and new:
+            limits.candidate(connection, task, given["found_in"])
+    note = ""
+    if funnel and new and page is None and not comparison.is_ours(name):
+        from dridh.common.bridge import leave_to_own_process
+
+        leave_to_own_process()
+        url, found, note = _own_page(workspace, name, given["line"], url)
+        if found is not None:
+            with store.transaction() as connection:
+                page = web_evidence.save(connection, workspace, session_id=session_id, page=found, actor=actor)["evidence_id"]
+    with store.transaction() as connection:
+        added = comparison.add_candidate(connection, session_id, url=url, **given)
+        if funnel and added["new"]:
+            comparison.seen_at_the_door(connection, session_id, name, page or "", note)
+            added["so_far"] = comparison.how_it_goes(connection, session_id)
+    return added
+
+
+def _page_of(name: str, line: str, results: list[dict[str, Any]]) -> str:
+    """The result that is the option's own page: its address has the name, and what the result says fits what the option is said to be. The name alone is not enough: a job queue
+    and a burger restaurant can share one."""
+    about = board._words(line) - board._words(name)
+    ranked = []
+    for r in results:
+        repository = trust.repository_of(r["url"])
+        if trust._carries(r["url"], name) or (repository and comparison.key_of(repository.split("/")[1]) == comparison.key_of(name.split("(")[0])):
+            if (both := len(about & board._words(f"{r.get('title') or ''} {r.get('snippet') or ''}"))) >= min(2, len(about)):
+                ranked.append((both, bool(repository), r["url"]))
+    return max(ranked)[2] if ranked else ""
+
+
+def _own_page(workspace: WorkspaceInfo, name: str, line: str, url: str) -> tuple[str, Any, str]:
+    """(address, the page, why there is none). Without an address, one search for the name with what it is said to be."""
+    from dridh.research import searxng_local
+
+    config = sessions.research_config(workspace)
+    if not url:
+        with contextlib.suppress(Exception):
+            providers, _ = sessions.search_providers(workspace)
+            with _in_turn(workspace, "search", pause=SEARCH_PAUSE):
+                found = search.run([searxng_local.resolve(p) for p in providers], fallback=config.search.fallback, query=" ".join([name, *line.split()[:6]]), limit=limits.RESULTS)
+            url = _page_of(name, line, found["results"])
+            if not url and found["results"]:
+                return "", None, "a search for it found no page of its own"
+        if not url:
+            return "", None, "no page was given, and the search does not answer now"
+    try:
+        return url, web_evidence.read_page(config, url, look_up=False), ""
+    except DridhError as error:  # many sites refuse programs: that says nothing about the option
+        return url, None, f"its page could not be opened ({error.message})"
 
 
 def _open_to_all(store: Any, workspace: WorkspaceInfo, sources: list[str], quotes: list[dict[str, Any]]) -> None:

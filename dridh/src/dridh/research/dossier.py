@@ -222,6 +222,8 @@ def render(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id:
         if question and qid != question:
             continue
         out.append(f"## {qid}: {_line(q['text'])}")
+        if q.get("needs"):
+            out.append("**What has to be known:** " + " ".join(f"{'✅' if n['met'] else '🔍'} {n['id']} {_line(n['text'])}." for n in coverage.needs(connection, workspace, session_id, q)))
         answer = answer_so_far(connection, session_id, qid)
         if answer:
             out.append(f"**Answer so far:** {_line(answer)}")
@@ -282,6 +284,8 @@ def _comparison(connection: sqlite3.Connection, session_id: str, body: dict[str,
     if not listed and not body["criteria"]:
         return out
     out.append("## Comparison")
+    if body.get("options_are"):
+        out.append(f"**What counts as an option:** {_line(body['options_are'])}")
     if body["must_haves"]:
         out.append("**Must-haves:** " + "; ".join(f"{m['id']} {_line(m['text'])}" for m in body["must_haves"]))
     if listed:

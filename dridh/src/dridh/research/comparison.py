@@ -32,6 +32,9 @@ _COMMON = frozenset({"queue", "job", "jobs", "task", "tasks", "the", "simple", "
 REVIEWER = "agent:dridh/reviewer"
 SHORT_LIST = 5  # options that are looked at closely; more would make every one of them shallow
 BEST, MORE, ENOUGH = 20, 10, 2  # options that are looked into; how many follow when fewer than ENOUGH of them meet every must-have
+FITTING = 40  # options that do what the person asks for: then enough are known, and collecting ends
+GROUP = 15  # new options that are looked at together, each by what its own page says
+FROM_ONE_PLACE = 5  # names taken from one search or one list
 SORT_PAGE = 100  # options in one answer to who sorts them
 _OWN = re.compile(r"\b(?:ourselves|in-house|our own|self-built)\b", re.IGNORECASE)
 # Shown beside each option of the short list, with its source or "not known". No points: the person saw the weights at the start and these are not among them.
@@ -56,6 +59,13 @@ TEMPLATES: dict[str, dict[str, Any]] = {
 
 def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED, recovery: str | None = None) -> DridhError:
     return DridhError(code, message, details=details, recovery=recovery)
+
+
+def rules(connection: sqlite3.Connection, session_id: str) -> tuple[int, int, int]:
+    """(options that are looked into, how many follow when too few fit, finalists). A research that began before the funnel keeps its numbers."""
+    from dridh.research import plan
+
+    return (10, 5, 3) if plan.funnel(connection, session_id) else (BEST, MORE, SHORT_LIST)
 
 
 def with_template(criterion: dict[str, Any]) -> dict[str, Any]:
@@ -107,8 +117,14 @@ def candidates(connection: sqlite3.Connection, session_id: str) -> list[dict[str
              "finding": stands[r["key"]]["finding"] if r["key"] in stands else ""}
             for r in connection.execute("SELECT * FROM research_candidate WHERE session_id=? ORDER BY recorded_at, key", (session_id,))]
     marks, best = _marks(connection, session_id)
+    from dridh.research import plan
+
+    if marks and plan.funnel(connection, session_id):
+        for option in listed:
+            if option["stage"] == "new" and marks.get(option["key"]) == 0:
+                option["stage"] = "other"
     if best:
-        chosen = _chosen(listed, marks, best)
+        chosen = _chosen(listed, marks, best, rules(connection, session_id))
         for option in listed:
             if option["stage"] == "new" and option["key"] in marks and option["key"] not in chosen:
                 option["stage"] = "later" if marks[option["key"]] else "other"
@@ -129,12 +145,12 @@ def _marks(connection: sqlite3.Connection, session_id: str) -> tuple[dict[str, i
     return marks, best
 
 
-def _chosen(listed: list[dict[str, Any]], marks: dict[str, int], best: list[str]) -> set[str]:
+def _chosen(listed: list[dict[str, Any]], marks: dict[str, int], best: list[str], numbers: tuple[int, int, int]) -> set[str]:
     stages = {c["key"]: c["stage"] for c in listed}
     order = [*best, *sorted((c["key"] for c in listed if marks.get(c["key"]) and c["key"] not in best), key=lambda k: -marks[k])]
-    inside, number = sum(stage in ("in", "short") for stage in stages.values()), BEST
+    inside, number = sum(stage in ("in", "short") for stage in stages.values()), numbers[0]
     while inside < ENOUGH and number < len(order) and not any(stages.get(k) == "new" for k in order[:number]):
-        number += MORE
+        number += numbers[1]
     return set(order[:number])
 
 
@@ -142,10 +158,58 @@ def to_sort(connection: sqlite3.Connection, session_id: str) -> list[dict[str, A
     """The options nobody placed yet, each with its number; empty when so few are undecided that all of them are looked into."""
     marks, _ = _marks(connection, session_id)
     left = [{"number": n, **c} for n, c in enumerate(candidates(connection, session_id), start=1) if c["stage"] != "out" and c["key"] not in marks]
+    from dridh.research import plan
+
+    if plan.funnel(connection, session_id):  # each was marked at the door: only the best ones are still to be chosen
+        undecided = [{"number": n, **c} for n, c in enumerate(candidates(connection, session_id), start=1) if c["stage"] == "new"]
+        return undecided if len(undecided) > rules(connection, session_id)[0] and not _marks(connection, session_id)[1] else []
     return left if sum(c["stage"] == "new" for c in left) > BEST else []
 
 
-def sort(connection: sqlite3.Connection, session_id: str, task_id: int, *, marks: dict[str, Any] | None = None, best: list[int] | None = None) -> dict[str, Any]:
+def not_seen(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    """The options nobody has looked at yet to see whether they do what the person asks for (funnel)."""
+    from dridh.research import plan
+
+    if not plan.funnel(connection, session_id):
+        return []
+    marks, _ = _marks(connection, session_id)
+    return [c for c in candidates(connection, session_id) if c["stage"] == "new" and c["key"] not in marks]
+
+
+def fitting(connection: sqlite3.Connection, session_id: str) -> int:
+    return sum(c["stage"] != "other" for c in candidates(connection, session_id))
+
+
+def seen_at_the_door(connection: sqlite3.Connection, session_id: str, name: str, page: str, note: str) -> None:
+    """What Dridh found when it opened the option's own page. That none was found decides nothing: whoever looks at the new names is told, and judges."""
+    from dridh.research import sessions
+
+    sessions._event(connection, session_id, "door", "dridh", detail={"key": key_of(name), "page": page, "note": note})
+
+
+def _doors(connection: sqlite3.Connection, workspace: Any, session_id: str) -> dict[str, str]:
+    """What each option's own page says of it, in short."""
+    from dridh.research import evidence
+
+    out = {}
+    for row in connection.execute("SELECT detail_json FROM research_session_event WHERE session_id=? AND event='door' ORDER BY id", (session_id,)):
+        seen = json.loads(row[0])
+        out[seen["key"]] = seen["note"] if not seen["page"] else " ".join(evidence.get(connection, workspace, seen["page"], with_text=True)["text"].split())[:500]
+    return out
+
+
+def how_it_goes(connection: sqlite3.Connection, session_id: str) -> str:
+    """For whoever collects: how many of the names so far are options at all, and when to turn round."""
+    marks, _ = _marks(connection, session_id)
+    listed = candidates(connection, session_id)
+    seen = [c for c in listed if c["key"] in marks]
+    wrong = [c["name"] for c in seen[-GROUP:] if marks[c["key"]] == 0]
+    said = f"{sum(marks[c['key']] > 0 for c in seen)} fit, {sum(marks[c['key']] == 0 for c in seen)} are something else, {len(listed) - len(seen)} not looked at yet."
+    if len(wrong) * 2 > min(GROUP, len(seen)) and len(seen) >= 4:
+        said += f" Most of the last ones are something else ({', '.join(wrong[:4])}): look in another kind of place, for what the plan calls an option."
+    return said
+
+def sort(connection: sqlite3.Connection, workspace: Any, session_id: str, task_id: int, *, choose: bool = True, marks: dict[str, Any] | None = None, best: list[int] | None = None) -> dict[str, Any]:
     """``research.sort``: the marks of a page of options, and at the end the best of all. Each answer has what comes next."""
     from dridh.research import plan, sessions
 
@@ -158,25 +222,32 @@ def sort(connection: sqlite3.Connection, session_id: str, task_id: int, *, marks
     given, _ = _marks(connection, session_id)
     open_ones = [(n, c) for n, c in enumerate(listed, start=1) if c["stage"] != "out"]
     if left := [(n, c) for n, c in open_ones if c["key"] not in given]:
-        must = (plan.current(connection, session_id) or {}).get("must_haves") or []
-        return {"done": False, **({} if before or marks else {"the_person_asked": sessions.words(connection, session_id)["question"]["words"][:6000]}), "options": "\n".join(f"{n}. {c['name']}: {c['line'][:160] or 'nothing is said about it'}" for n, c in left[:SORT_PAGE]), "still_to_place": len(left),
-                "must_haves": [m["text"] for m in must], "next": "Mark every one of these with research.sort {marks: {\"number\": mark}}: 0 when it is something else altogether and does not do what the "
-                "person asks for; else 1 to 10, how well it seems to fit their must-haves and their case. Judge by the name, the line and what you know. The next page follows."}
+        body = plan.current(connection, session_id) or {}
+        must, doors = body.get("must_haves") or [], _doors(connection, workspace, session_id) if plan.funnel(connection, session_id) else {}
+        if doors:
+            left = [(n, {**c, "line": f"{c['line']} | Its own page: {doors.get(c['key'], 'not opened')}"}) for n, c in left[:GROUP]] + left[GROUP:]
+        width, page = (700, GROUP) if doors else (160, SORT_PAGE)
+        return {**({"an_option_is": body["options_are"]} if body.get("options_are") else {}),"done": False, **({} if before or marks else {"the_person_asked": sessions.words(connection, session_id)["question"]["words"][:6000]}), "options": "\n".join(f"{n}. {c['name']}: {c['line'][:width] or 'nothing is said about it'}" for n, c in left[:page]), "still_to_place": len(left),
+                "must_haves": [m["text"] for m in must], "next": "Mark every one of these with research.sort {marks: {\"number\": mark}}: 0 when it is something else altogether, does not do what the "
+                "person asks for, or plainly misses a must-have; else 1 to 10, how well it seems to fit their must-haves and their case. Judge by the name, the line and what you know. The next page follows."}
+    if not choose:
+        return {"done": True, "next": "All are placed. End your turn."}
+    at_most = rules(connection, session_id)[0]
     fitting = sorted(((n, c) for n, c in open_ones if given[c["key"]]), key=lambda item: (not _named_by_person(connection, session_id, item[1]), -given[item[1]["key"]]))
-    many = min(BEST, len(fitting))
+    many = min(at_most, len(fitting))
     if not many:
         raise _error("Every option is marked as something else, so nothing would be left to compare.", recovery="Mark those that come closest again, from 1 to 10.")
     if not best and many == len(fitting):
         best = [n for n, _ in fitting]
     if not best:
-        return {"done": False, "seem_to_fit_best": "\n".join(f"{n}. {c['name']} ({given[c['key']]}): {c['line'][:160]}" for n, c in fitting[:2 * BEST]),
+        return {"done": False, "seem_to_fit_best": "\n".join(f"{n}. {c['name']} ({given[c['key']]}): {c['line'][:160]}" for n, c in fitting[:2 * at_most]),
                 "next": f"All are placed. Now choose the {many} that are looked into, best first: research.sort {{best: [numbers]}}. Not several of the same kind when that would leave out another way "
                         "to solve it. Options that the person named come first anyway."}
     known = {n: c for n, c in fitting}
     if len(set(best)) != many or (wrong := [str(n) for n in best if n not in known]):
         raise _error(f"Choose exactly {many} different ones among those that seem to fit.", *([f"not among them: {', '.join(wrong)}"] if set(best) - set(known) else []))
     first = [c["key"] for _, c in fitting if _named_by_person(connection, session_id, c)]
-    finish_sort(connection, session_id, task_id, [*first, *(known[n]["key"] for n in best if known[n]["key"] not in first)][:BEST])
+    finish_sort(connection, session_id, task_id, [*first, *(known[n]["key"] for n in best if known[n]["key"] not in first)][:at_most])
     return {"done": True, "looked_into": many, "not_looked_into": len(open_ones) - many, "next": "The options are sorted. End your turn."}
 
 
@@ -190,8 +261,13 @@ def finish_sort(connection: sqlite3.Connection, session_id: str, task_id: int, b
         extra = {c["key"]: 1 for c in open_ones if c["key"] not in marks}
         marks = {**marks, **extra}
         ranked = sorted((c for c in open_ones if marks[c["key"]]), key=lambda c: (not _named_by_person(connection, session_id, c), -marks[c["key"]]))
-        best = [c["key"] for c in ranked or open_ones][:BEST]
+        best = [c["key"] for c in ranked or open_ones][:rules(connection, session_id)[0]]
     sessions._event(connection, session_id, "sorted", "dridh", detail={"task": task_id, "marks": extra, "best": best})
+
+
+def is_ours(name: str) -> bool:
+    """Building it ourselves: an option without a page."""
+    return bool(_OWN.search(name))
 
 
 def _named_by_person(connection: sqlite3.Connection, session_id: str, option: dict[str, Any]) -> bool:
@@ -231,17 +307,28 @@ def about_it(connection: sqlite3.Connection, session_id: str, finding: str, name
         raise _error(f"{finding} says nothing about {name}.", recovery=f"Record a finding about {name} itself.")
 
 
-def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage: str, why: str, finding: str = "", misses: str = "") -> dict[str, Any]:
-    """An option goes out only for a must-have it misses, and every verdict rests on a finding about that very option."""
+def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage: str, why: str, finding: str = "", misses: str = "", meets: str = "") -> dict[str, Any]:
+    """An option goes out only for a must-have it misses, and every verdict rests on a finding about that very option. With the funnel it is asked one must-have after the
+    other; after the first it misses, nothing more is spent on it."""
     from dridh.research import plan
 
-    if stage not in ("out", "in", "short"):
-        raise _error("A candidate is out, in, or on the short list.", stage, "one of out, in, short")
+    if stage not in ("meets", "out", "in", "short"):
+        raise _error("An option meets a must-have, is out, in, or on the short list.", stage, "one of meets, out, in, short")
     if not questions.flat(why):
         raise _error("Say why: the must-have it misses or meets, or why it fits the person's case best.")
     if connection.execute("SELECT 1 FROM research_candidate WHERE session_id=? AND key=?", (session_id, key_of(name))).fetchone() is None:
         raise _error("No such candidate.", name, recovery="Add it first with research.candidate.")
     must = {m["id"]: m["text"] for m in (plan.current(connection, session_id) or {}).get("must_haves") or []}
+    now = next(c for c in candidates(connection, session_id) if c["key"] == key_of(name))
+    asked = plan.funnel(connection, session_id) and bool(must)
+    if asked and now["stage"] == "out":
+        raise _error(f"{name} is out already: {now['why']}", recovery="Spend nothing more on it. Go on with the next option.")
+    left = open_must_haves(connection, session_id, now["key"]) if asked else []
+    if asked and stage in ("in", "meets") and (meets not in must or (left and meets != left[0])):
+        raise _error("Must-haves are checked one after the other, in the order of the plan.", *(f"{i}: {must[i]}" for i in left[:1]),
+                     recovery=f"Send stage \"meets\" with meets \"{left[0]}\", or stage \"out\" with misses when it misses one." if left else "It meets them all already.")
+    if stage == "meets" and not asked:
+        stage = "in"
     if stage == "out" and must and misses not in must:
         raise _error("An option goes out only for a must-have that it misses (`misses`).", *(f"{i}: {text}" for i, text in must.items()),
                      recovery="Look into it first. If it meets them all, it is in. How many options there are is no reason.")
@@ -255,14 +342,49 @@ def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage:
     about_it(connection, session_id, finding, name)
     if stage == "out":
         _looked_for(connection, session_id, name, finding, why, must.get(misses, misses))
-    others = [c["name"] for c in short_list(connection, session_id) if c["key"] != key_of(name)]
-    if stage == "short" and len(others) >= SHORT_LIST:
-        raise _error(f"The short list is full: {SHORT_LIST} at most.", ", ".join(others),
+    if asked and stage in ("in", "meets"):
+        from dridh.research import sessions
+
+        sessions._event(connection, session_id, "meets", "agent:dridh/investigator", detail={"key": now["key"], "must": meets, "finding": finding, "why": questions.flat(why)})
+        if rest := open_must_haves(connection, session_id, now["key"]):
+            return {"candidate": name, "meets": meets, "next": f"Now {rest[0]}: {must[rest[0]]}"}
+        stage = "in"
+    if asked and stage == "short" and left:
+        raise _error(f"{name} is not through the must-haves yet.", ", ".join(left))
+    if asked and stage == "short" and (waiting := [c["name"] for c in candidates(connection, session_id) if c["stage"] == "new"]):
+        raise _error("The finalists are chosen when every option was checked, from all that are left.", f"not checked yet: {', '.join(waiting)}",
+                     recovery="Go on with your own options and call research.done. Dridh has the finalists chosen afterwards.")
+    others, at_most = [c["name"] for c in short_list(connection, session_id) if c["key"] != key_of(name)], rules(connection, session_id)[2]
+    if stage == "short" and len(others) >= at_most:
+        raise _error(f"The short list is full: {at_most} at most.", ", ".join(others),
                      recovery=f"Leave {name} as \"in\". If it fits the person's case clearly better than one of these, put that one back to \"in\" first, each with why.")
     why = f"{why} (misses {misses})" if stage == "out" and misses and misses not in why else why
     connection.execute("INSERT INTO research_candidate_verdict (session_id, key, stage, why, finding, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
                        (session_id, key_of(name), stage, questions.flat(why), finding, utc_now()))
+    if asked and stage in ("in", "out") and not any(c["stage"] == "new" for c in candidates(connection, session_id)):
+        few_enough(connection, session_id)
     return {"candidate": name, "stage": stage}
+
+
+def open_must_haves(connection: sqlite3.Connection, session_id: str, key: str) -> list[str]:
+    """The must-haves an option was not asked yet, in the order of the plan (funnel). What rested on a withdrawn finding is asked again."""
+    from dridh.research import plan
+
+    gone = {r[0] for r in connection.execute("SELECT finding_id FROM research_finding_withdrawal WHERE session_id=?", (session_id,))}
+    met = {d["must"] for r in connection.execute("SELECT detail_json FROM research_session_event WHERE session_id=? AND event='meets' AND json_extract(detail_json, '$.key')=?", (session_id, key))
+           if (d := json.loads(r[0]))["finding"] not in gone}
+    return [m["id"] for m in (plan.current(connection, session_id) or {}).get("must_haves") or [] if m["id"] not in met]
+
+
+def few_enough(connection: sqlite3.Connection, session_id: str) -> bool:
+    """When no more are left than there may be finalists, they are the finalists: nobody has to choose. Says whether that was so."""
+    left = [c for c in candidates(connection, session_id) if c["stage"] == "in"]
+    if not left or len(left) + len(short_list(connection, session_id)) > rules(connection, session_id)[2]:
+        return False
+    for c in left:
+        connection.execute("INSERT INTO research_candidate_verdict (session_id, key, stage, why, finding, recorded_at) VALUES (?, ?, 'short', ?, ?, ?)",
+                           (session_id, c["key"], c["why"], c["finding"], utc_now()))
+    return True
 
 
 def _looked_for(connection: sqlite3.Connection, session_id: str, name: str, finding: str, why: str, missed: str) -> None:
@@ -288,7 +410,13 @@ def short_list(connection: sqlite3.Connection, session_id: str) -> list[dict[str
 
 def quiet_searches(connection: sqlite3.Connection, session_id: str) -> int:
     """Searches since the last new name. A name the Reviewer adds does not start the count again."""
-    last = connection.execute("SELECT MAX(recorded_at) FROM research_candidate WHERE session_id=? AND recorded_by<>?", (session_id, REVIEWER)).fetchone()[0] or ""
+    from dridh.research import plan
+
+    if plan.funnel(connection, session_id):  # a name that turned out to be something else brought nothing new
+        else_ = {c["key"] for c in candidates(connection, session_id) if c["stage"] == "other"}
+        last = max((r[1] for r in connection.execute("SELECT key, recorded_at FROM research_candidate WHERE session_id=? AND recorded_by<>?", (session_id, REVIEWER)) if r[0] not in else_), default="")
+    else:
+        last = connection.execute("SELECT MAX(recorded_at) FROM research_candidate WHERE session_id=? AND recorded_by<>?", (session_id, REVIEWER)).fetchone()[0] or ""
     return int(connection.execute("SELECT COUNT(DISTINCT lower(query)) FROM research_discovery WHERE session_id=? AND searched_at>?", (session_id, last)).fetchone()[0])
 
 
@@ -374,7 +502,7 @@ def missing_cells(connection: sqlite3.Connection, session_id: str) -> list[str]:
 def shares(connection: sqlite3.Connection, session_id: str, aspect: str) -> list[list[str]]:
     """The options that still need work in this step, split so that several can work side by side: ten names each for the must-haves, one or two options for the details."""
     if aspect == "must":
-        left, size = [c["name"] for c in candidates(connection, session_id) if c["stage"] == "new"], 10
+        left, size = [c["name"] for c in candidates(connection, session_id) if c["stage"] == "new"], 10 // (1 + (rules(connection, session_id)[0] == 10))
     else:
         have, asked = cells(connection, session_id), criteria(connection, session_id)
         left = [o["name"] for o in short_list(connection, session_id) if any((o["key"], i) not in have for i, _ in asked_of(o, asked))]

@@ -408,7 +408,9 @@ def test_many_claims_are_judged_a_few_at_a_time_and_each_is_kept(info):
         saved = call("code", {"path": "orders/queue.py", "lines": [1, 10]})
         call("finding", {"claim": f"A job goes out through deliver ({question(task)}).", "proves": "There is one way out", "about": "code", "classification": "VERIFIED",
                          "quotes": [{"source": saved["evidence"], "words": "return deliver(job)"}]})
-        look_in_code(call, task)
+        call("finding", {"claim": f"The retry sends it again ({question(task)}).", "proves": "Duplicates come from our code", "about": "code", "classification": "VERIFIED", "contradicts": True,
+                         "quotes": [{"source": saved["evidence"], "words": "return deliver(job)"}]})
+        call("done", {"answer": "Yes. A retry sends the job again.", "missing": ""})
 
     begin(info, {"review": in_parts, "investigate": two_findings}).run()
     (words, first), rest = seen[0], seen[1]

@@ -46,8 +46,10 @@ def start_text(view: dict[str, Any], plan: dict[str, Any], models: list[str], se
     looks = " ".join(f"{n}. {q['text']}" for n, q in enumerate(plan["questions"], start=1))
     first = [f"**{_cut(plan['title'], 60)}**", f"Looks into: {_cut(looks, max(56, 124 - 68 * len(trouble)))}", *trouble, *models]
     parts = [HARD_BREAK.join(first), f"Kind: {', '.join(view['kinds'])}", HARD_BREAK.join(line for line in services if line.startswith("\u2705")),
-             "Questions:\n" + "\n".join(f"- {q['id']} {q['text']} Done when: {q['done_when']}" for q in plan["questions"]),
+             "Questions:\n" + "\n".join(f"- {q['id']} {q['text']} Done when: {q['done_when']}" + (f" We need: {'; '.join(n['text'] for n in q['needs'])}." if q.get("needs") else "") for q in plan["questions"]),
              f"You asked: \u201c{_cut(view['question'], 400)}\u201d"]
+    if plan.get("options_are"):
+        parts.append(f"What counts as an option: {plan['options_are']}")
     if plan["must_haves"]:
         parts.append("Every option must have:\n" + _bullets([m["text"] for m in plan["must_haves"]], 99))
     if plan["criteria"]:

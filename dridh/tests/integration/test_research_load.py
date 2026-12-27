@@ -63,6 +63,7 @@ def big(tmp_path_factory):
             work.gathered += 1
             return gather(*args)
 
+        patch.setattr(comparison, "FITTING", 10 * OPTIONS)
         patch.setattr(coverage, "_weigh", counted)
         patch.setattr(dossier, "write", written)
         patch.setattr(report, "_gather", gathered)
@@ -79,10 +80,10 @@ def test_nothing_is_weighed_twice_and_never_while_others_wait(big):
     first = work.of(lambda: driver.call("dossier", mine))
     assert first[0] >= FINDINGS and first[1:] == (0, 0)
     assert work.of(lambda: driver.call("dossier", mine)) == (0, 0, 0)
-    quote = {"claim": "It runs on our own servers.", "proves": "It can be used", "about": "product", "classification": "VERIFIED", "quotes": [{"source": "EV-010", "words": WORDS}]}
+    quote = {"claim": "It runs on our own servers.", "proves": "It can be used", "about": "product", "classification": "VERIFIED", "contradicts": True, "quotes": [{"source": "EV-010", "words": WORDS}]}
     kept = {}
     assert work.of(lambda: kept.update(driver.call("finding", quote)))[0] <= 2
-    assert work.of(lambda: driver.call("candidate", {"name": "Zork Mailer", "url": "https://zork.example", "line": "Another one"})) == (0, 0, 0)
+    assert work.of(lambda: driver.call("candidate", {"name": "Zork Mailer", "url": "https://zork.example", "line": "Another one", "found_in": "EV-010"})) == (0, 0, 0)
     assert work.of(lambda: driver.call("read", {"evidence": "EV-010", "find": "every job"})) == (0, 0, 0)
     assert work.of(lambda: driver.call("note", {"kind": "dead_end", "text": "Nothing there"})) == (0, 0, 0)
     assert work.of(lambda: driver.call("withdraw", {"finding": kept["finding"], "reason": "It is about an old version"}))[1:] == (0, 0)
@@ -105,6 +106,7 @@ def test_a_new_program_has_to_begin_anew_so_saving_a_page_weighs_nothing_at_all(
     monkeypatch.setattr(remembered, "_results", {})
     monkeypatch.setattr(dossier, "_written", {})
     monkeypatch.setattr("dridh.research.bridge_ops._allowed", lambda *a: None)
+    monkeypatch.setattr("dridh.research.limits.opening", lambda *a, **k: {"depth": 1})
     text = "Can a job be delivered twice, and what about the flow, the tests, the docs and the change? " * 3
     monkeypatch.setattr(web_evidence, "read_page", lambda config, url, look_up: web_evidence.Page(f"WEB:{url}", text, {"url": url, "final_url": url, "title": "New", "published": None}, []))
     assert work.of(lambda: driver.call("open", {"url": "https://new.example/page"}, by=-2)) == (0, 0, 0)

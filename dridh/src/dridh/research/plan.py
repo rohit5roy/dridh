@@ -33,6 +33,15 @@ def questions_of(connection: sqlite3.Connection, session_id: str) -> list[dict[s
     return list((current(connection, session_id) or {}).get("questions") or [])
 
 
+FUNNEL = 2  # the rules a plan was made under; a research that began before keeps the ones it was planned with
+
+
+def funnel(connection: sqlite3.Connection, session_id: str) -> bool:
+    """Whether this research goes by the funnel: every finding serves a need, options are looked at before they count, and few pages are read behind a result."""
+    row = connection.execute("SELECT json_extract(plan_json, '$.rules') FROM research_plan WHERE session_id=? ORDER BY revision DESC LIMIT 1", (session_id,)).fetchone()
+    return bool(row and (row[0] or 0) >= FUNNEL)
+
+
 def find(connection: sqlite3.Connection, session_id: str, question_id: str) -> dict[str, Any]:
     for item in questions_of(connection, session_id):
         if item["id"] == question_id:
@@ -60,9 +69,18 @@ def record(connection: sqlite3.Connection, session_id: str, given: dict[str, Any
         problems.append("title: a short title of at most 80 characters")
     planned = []
     for index, item in enumerate(given.get("questions") or [], start=1):
-        planned.append(_question(item, f"Q{index}", len(given["questions"]), kinds, theirs, problems))
+        made = _question(item, f"Q{index}", len(given["questions"]), kinds, theirs, problems)
+        planned.append(made)
+        if not questions.has_needs(made):
+            made["needs"] = []
+        elif not made["needs"]:
+            problems.append(f"Q{index}.needs: what has to be known for it, each a fact of its own, for example \"the price a year for 50 users\"")
     if not planned:
         problems.append("questions: at least one")
+    for kind in kinds:
+        for aspect in ("wide", "must", "deep") if kind in questions.COMPARES else ("wide",) if kind in questions.WIDE else ():
+            if len(same := [q["id"] for q in planned if (q["kind"], q["aspect"]) == (kind, aspect)]) > 1:
+                problems.append(f"{', '.join(same)}: make them one question. Each would look at every option again ({kind}: {aspect})")
     problems += [f"questions: none finds out {what}" for what in questions.aspects_missing(kinds, planned)]
     sources = [dict(s) for s in given.get("sources") or [] if isinstance(s, dict)]
     if not sources:
@@ -77,6 +95,11 @@ def record(connection: sqlite3.Connection, session_id: str, given: dict[str, Any
     criteria = _criteria(given.get("criteria") or [], theirs, problems) if compares else []
     if compares and not criteria:
         problems.append("criteria: what the options are compared by, each with its weight and why it has that weight")
+    chooses = any(kind in questions.WIDE for kind in kinds)
+    options_are = questions.flat(given.get("options_are") or "")
+    if chooses and not options_are:
+        problems.append("options_are: one sentence that says what counts as an option here and what does not, from the person's words, for example \"A job queue that a Python service can use; no "
+                        "payment service, no article about queues\"")
     assumed = [questions.flat(a) for a in given.get("assumptions") or [] if questions.flat(a)]
     unknown = [part.asks for part in questions.parts_of(kinds) if not sessions.words(connection, session_id).get(part.key, {"known": True})["known"]]
     if len(assumed) < len(unknown):
@@ -89,7 +112,7 @@ def record(connection: sqlite3.Connection, session_id: str, given: dict[str, Any
         sessions._event(connection, session_id, "not_planned", "dridh", detail={"task": going, "parts": left_out})
         return {"not_planned": left_out}
     return _save(connection, session_id, {**({"left_out": left_out} if left_out else {}), "title": title, "questions": planned, "sources": sources, "must_haves": must, "criteria": criteria,
-                                          "assumptions": assumed}, actor)
+                                          "assumptions": assumed, "rules": FUNNEL, **({"options_are": options_are} if chooses else {})}, actor)
 
 
 def _question(item: Any, qid: str, count: int, kinds: list[str], theirs: list[str], problems: list[str]) -> dict[str, Any]:
@@ -122,7 +145,8 @@ def _question(item: Any, qid: str, count: int, kinds: list[str], theirs: list[st
             problems.append(f"{qid}.also: finding the options, the must-haves and the details are questions of their own")
         else:
             also.append(other)
-    return {"id": qid, "text": text, "kind": kind, "aspect": aspect, "done_when": done, "serves": serves, "after": after, **({"also": also} if also else {})}
+    needs = [{"id": f"N{n}", "text": questions.flat(need)} for n, need in enumerate([x for x in item.get("needs") or [] if questions.flat(x)], start=1)]
+    return {"id": qid, "needs": needs, "text": text, "kind": kind, "aspect": aspect, "done_when": done, "serves": serves, "after": after, **({"also": also} if also else {})}
 
 
 def _criteria(given: list[Any], theirs: list[str], problems: list[str]) -> list[dict[str, Any]]:

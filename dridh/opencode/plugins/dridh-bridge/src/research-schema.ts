@@ -156,6 +156,7 @@ export const RESEARCH_INPUT_SCHEMA = {
      "description": "Add an option (or a competitor) that you found: something that does what the person asks for, not every name on a page. There is no limit.",
      "properties": {
       "found_in": {
+       "description": "Where you saw it: the search (D-002) or the page (EV-007). At most five from one place.",
        "type": "string"
       },
       "line": {
@@ -311,11 +312,16 @@ export const RESEARCH_INPUT_SCHEMA = {
     },
     {
      "additionalProperties": false,
-     "description": "An option is out, in, or on the short list, with the reason and the finding that proves it.",
+     "description": "An option meets a must-have, is out because it misses one, or is on the short list, with the reason and the finding that proves it. Who is out is not looked at further.",
      "properties": {
       "finding": {
        "description": "A finding, Q1-F1.",
        "pattern": "^Q[0-9]+-F[0-9]+$",
+       "type": "string"
+      },
+      "meets": {
+       "description": "With stage meets: the must-have it meets, in the order of the plan.",
+       "pattern": "^M[0-9]+$",
        "type": "string"
       },
       "misses": {
@@ -329,6 +335,7 @@ export const RESEARCH_INPUT_SCHEMA = {
       },
       "stage": {
        "enum": [
+        "meets",
         "out",
         "in",
         "short"
@@ -624,11 +631,19 @@ export const RESEARCH_INPUT_SCHEMA = {
        "pattern": "^C-[0-9]{3,}$",
        "type": "string"
       },
+      "contradicts": {
+       "description": "true when it speaks against what is recorded; that is always taken.",
+       "type": "boolean"
+      },
       "limitations": {
        "items": {
         "type": "string"
        },
        "type": "array"
+      },
+      "need": {
+       "description": "What of the question it answers: N1, N2 ...; for a must-have M1; for a detail the criterion.",
+       "type": "string"
       },
       "notes": {
        "type": "string"
@@ -667,6 +682,10 @@ export const RESEARCH_INPUT_SCHEMA = {
         "type": "object"
        },
        "type": "array"
+      },
+      "option": {
+       "description": "In a comparison: the option it is about.",
+       "type": "string"
       },
       "proves": {
        "description": "What follows from it for the question.",
@@ -832,7 +851,7 @@ export const RESEARCH_INPUT_SCHEMA = {
     },
     {
      "additionalProperties": false,
-     "description": "Read a public web page. Dridh fetches and saves it (a page is fetched once) and says how far its site can be trusted. github: a repository's facts.",
+     "description": "Read a public web page: a search result, the page of an option, or at most two more pages from one of those. Dridh saves it and says how far its site can be trusted. github: a repository's facts.",
      "properties": {
       "find": {
        "description": "Show the places that have these words.",
@@ -1040,12 +1059,16 @@ export const RESEARCH_INPUT_SCHEMA = {
        "type": "array"
       },
       "must_haves": {
-       "description": "Comparisons: what every option must meet, from the person's words.",
+       "description": "Comparisons: what every option must meet, from the person's words. The one that rules out most comes first: who misses it is not looked at further.",
        "items": {
         "minLength": 1,
         "type": "string"
        },
        "type": "array"
+      },
+      "options_are": {
+       "description": "Comparisons and competitors: one sentence on what counts as an option here, and what does not: also not what plainly misses a must-have (a hosted service, when it must run here). Names that do not fit are dropped by it.",
+       "type": "string"
       },
       "questions": {
        "items": {
@@ -1089,6 +1112,15 @@ export const RESEARCH_INPUT_SCHEMA = {
            "codebase",
            "problem"
           ]
+         },
+         "needs": {
+          "description": "What has to be known to answer it, each one fact that a single source can prove; two ways or two prices are two needs. Not for the options, the must-haves and the details of a comparison.",
+          "items": {
+           "minLength": 1,
+           "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
          },
          "serves": {
           "description": "The person's own words it answers to, copied exactly.",
@@ -1301,6 +1333,14 @@ export const RESEARCH_INPUT_SCHEMA = {
         "codebase",
         "problem"
        ]
+      },
+      "needs": {
+       "items": {
+        "minLength": 1,
+        "type": "string"
+       },
+       "maxItems": 8,
+       "type": "array"
       },
       "serves": {
        "description": "The person's own words it answers to, copied exactly.",
@@ -1800,6 +1840,15 @@ export const RESEARCH_INPUT_SCHEMA = {
            "problem"
           ]
          },
+         "needs": {
+          "description": "What has to be known to answer it, each one fact that a single source can prove; two ways or two prices are two needs. Not for the options, the must-haves and the details of a comparison.",
+          "items": {
+           "minLength": 1,
+           "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+         },
          "serves": {
           "description": "The person's own words it answers to, copied exactly.",
           "minLength": 1,
@@ -1826,7 +1875,7 @@ export const RESEARCH_INPUT_SCHEMA = {
     },
     {
      "additionalProperties": false,
-     "description": "Search the web. Results are places to look, never evidence.",
+     "description": "Search the web: the five best results, which are places to look, never evidence. For more, search in other words. At least three words, made from what you need to know.",
      "properties": {
       "filters": {
        "additionalProperties": false,
@@ -1860,6 +1909,10 @@ export const RESEARCH_INPUT_SCHEMA = {
        "maximum": 20,
        "minimum": 1,
        "type": "integer"
+      },
+      "need": {
+       "description": "What it is for: N1, M1 or a criterion.",
+       "type": "string"
       },
       "query": {
        "minLength": 1,
@@ -2198,31 +2251,31 @@ export const RESEARCH_REFERENCE: Record<string, string> = {
  "research.code": "research.code {path | lines, repository}: Save lines of code you will quote.",
  "research.code.calls": "research.code.calls {symbol | direction, depth, repository}: Save a function and who calls it, or what it calls.",
  "research.code.history": "research.code.history { | path, text, change, limit, repository}: Find and save commits by file, message or a changed string; without any of them, the latest ones.",
- "research.decide": "research.decide {name, stage, why, finding | misses}: An option is out, in, or on the short list, with the reason and the finding that proves it.",
+ "research.decide": "research.decide {name, stage, why, finding | meets, misses}: An option meets a must-have, is out because it misses one, or is on the short list, with the reason and the finding that proves it. Who is out is not looked at further.",
  "research.disagree": "research.disagree {description, sides}: Sources disagree: record both sides with their words, then a CONTESTED finding, and look for what settles it.",
  "research.done": "research.done {answer | missing, waits_for}: Your question is answered, or there is nowhere new to look: say the answer so far and what is missing. This ends your try.",
  "research.dossier": "research.dossier { | session_id, question, page}: The dossier: the person's question, the plan, and everything found so far. With question, only that part.",
  "research.estimate": "research.estimate {estimate}: One estimate with named scenarios (low, mid, high), each a calculation in the same unit; supersede an older one.",
  "research.events": "research.events {events}: Dated events for a timeline; each cites a finding whose claim states the year.",
- "research.finding": "research.finding {claim, proves, about, classification | quotes, claim_kind, notes, reasoning, why_unverified, contradiction_id, limitations, assumptions, numbers, scope}: Write one row of the evidence table, at once when you find it. Dridh refuses a claim whose words are not in the source.",
+ "research.finding": "research.finding {claim, proves, about, classification | quotes, claim_kind, notes, reasoning, why_unverified, contradiction_id, limitations, assumptions, need, option, contradicts, numbers, scope}: Write one row of the evidence table, at once when you find it. Dridh refuses a claim whose words are not in the source.",
  "research.handoff.context": "research.handoff.context {feature}: The findings the person accepted for a feature.",
  "research.handoff.link": "research.handoff.link {session_id, feature}: A feature uses this approved research.",
  "research.link": "research.link {from, to, relation}: Relate two findings (draws the chain of causes).",
  "research.note": "research.note {kind, text | source}: Keep a lead to check next, a place where you looked and found nothing, or a remark.",
  "research.official": "research.official {product | package}: Find a product's official places by a second source (Wikidata, its package registry), so its own pages count as first-hand.",
- "research.open": "research.open { | url, github, result, found_in, find}: Read a public web page. Dridh fetches and saves it (a page is fetched once) and says how far its site can be trusted. github: a repository's facts.",
+ "research.open": "research.open { | url, github, result, found_in, find}: Read a public web page: a search result, the page of an option, or at most two more pages from one of those. Dridh saves it and says how far its site can be trusted. github: a repository's facts.",
  "research.owner": "research.owner {source, words, owner}: Record who is behind a site, from its own legal, about or imprint page.",
  "research.phases": "research.phases {phases}: The phases of a plan or roadmap, with dates or days and what each follows: a Gantt chart and a dependency diagram. Phases a source states cite their findings; phases the research proposes set proposal: true.",
- "research.plan": "research.plan {title, questions, sources | must_haves, criteria, assumptions}: Record the plan. The person sees it before anything starts.",
+ "research.plan": "research.plan {title, questions, sources | options_are, must_haves, criteria, assumptions}: Record the plan. The person sees it before anything starts.",
  "research.positions": "research.positions {positions}: Place items on two named axes (0 to 1), each placement citing its findings: a quadrant chart.",
- "research.question": "research.question {text, done_when, serves | aspect, kind, after}: Add a question that has to be answered too. The person is not asked again.",
+ "research.question": "research.question {text, done_when, serves | aspect, kind, after, needs}: Add a question that has to be answered too. The person is not asked again.",
  "research.read": "research.read {evidence | find, page}: Read a saved source again, a page at a time; with find, the places that have these words.",
  "research.report.context": "research.report.context { | page}: What the report is written from: the rules and the shape; with page, that page of the records.",
  "research.report.read": "research.report.read {}: The report as the person will read it.",
  "research.report.review": "research.report.review {understood | concerns}: What a newcomer understands from the report alone, and what has to change in it.",
  "research.report.write": "research.report.write {synthesis}: The report's text; Dridh checks it against the records and puts the report together.",
  "research.review": "research.review { | claims, concerns, against, questions}: Your verdict on a question: for every claim whether its words prove it, what has to be solved, and what would prove the answer wrong.",
- "research.search": "research.search {query | limit, filters}: Search the web. Results are places to look, never evidence.",
+ "research.search": "research.search {query | need, limit, filters}: Search the web: the five best results, which are places to look, never evidence. For more, search in other words. At least three words, made from what you need to know.",
  "research.second": "research.second {answers}: Your second opinion on the claims you were given: how likely the words prove each.",
  "research.sort": "research.sort { | marks, best}: Sort many options by name and description, so that only the best are looked into. Without anything: the next page of them.",
  "research.start": "research.start {kinds | question, parts, suggestions, new}: The person asks for research. Dridh keeps their own message as the question; you only point at it, and at their words for what the question must say.",

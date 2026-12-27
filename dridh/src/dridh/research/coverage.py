@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -115,6 +116,7 @@ def checks(connection: sqlite3.Connection, workspace: Any, session_id: str, ques
     if disputes:
         missing.append(f"What is right where sources disagree ({', '.join(disputes)})")
     of_options = _options(connection, session_id, question)
+    open_needs = [n for n in needs(connection, workspace, session_id, question, weighed) if not n["met"]]
     if of_options is not None:
         missing += of_options
         if question["aspect"] == "deep":
@@ -122,13 +124,35 @@ def checks(connection: sqlite3.Connection, workspace: Any, session_id: str, ques
         solid = bool(proven) or bool(comparison.candidates(connection, session_id))
     else:
         solid = bool(proven)
-        if not rows:
+        if rows and open_needs:
+            missing += [f"{n['id']}, {n['text']}" + (f" ({n['why']})" if n["why"] else "") for n in open_needs]
+        elif not rows:
             missing.append(f"Everything: nothing is recorded yet. Done when: {question['done_when']}")
         elif not proven:
             missing += [f"{row['finding_id']}: {w['missing']}" for row, w in weighed if w["missing"]] or ["Proof that can be trusted"]
         elif all(w["old"] for row, w in weighed if w["proof"] != "weak"):
             missing.append(f"Something newer: the sources are from {max(w['old'] for _, w in weighed if w['old'])}")
     return {"ok": not missing, "solid": solid, "missing": missing, "findings": len(rows)}
+
+
+def serves(connection: sqlite3.Connection, session_id: str, question_id: str) -> dict[str, str]:
+    """Finding: the need it answers (funnel)."""
+    return {d["finding"]: d["need"] for r in connection.execute("SELECT detail_json FROM research_session_event WHERE session_id=? AND event='serves' AND json_extract(detail_json, '$.question')=?",
+                                                                (session_id, question_id)) if (d := json.loads(r[0]))}
+
+
+def needs(connection: sqlite3.Connection, workspace: Any, session_id: str, question: dict[str, Any], weighed: list[tuple[dict[str, Any], dict[str, Any]]] | None = None) -> list[dict[str, Any]]:
+    """Each need of a question with whether it is met: one finding for it that a first-hand source, or two independent ones, prove."""
+    if not question.get("needs") or not plan.funnel(connection, session_id):
+        return []
+    if weighed is None:
+        weighed = [(row, weigh(connection, workspace, row)) for row in findings.list_findings(connection, session_id, question=question["id"])]
+    told, out = serves(connection, session_id, question["id"]), []
+    for need in question["needs"]:
+        mine = [(row, w) for row, w in weighed if told.get(row["finding_id"]) == need["id"]]
+        met = any(w["proof"] != "weak" for _, w in mine)
+        out.append({**need, "met": met, "why": "" if met or not mine else f"{mine[-1][0]['finding_id']} needs {mine[-1][1]['missing'] or 'better proof'}"})
+    return out
 
 
 def _options(connection: sqlite3.Connection, session_id: str, question: dict[str, Any]) -> list[str] | None:
@@ -139,6 +163,11 @@ def _options(connection: sqlite3.Connection, session_id: str, question: dict[str
     if aspect == "wide" and question["kind"] in WIDE:
         if len(listed) < 2:
             return [f"Candidates: {len(listed)} found so far (research.candidate for each)"]
+        if plan.funnel(connection, session_id):
+            if waiting := comparison.not_seen(connection, session_id):
+                return [f"{len(waiting)} new names are being looked at"]
+            if comparison.fitting(connection, session_id) >= comparison.FITTING:
+                return []
         if connection.execute("SELECT 1 FROM research_task WHERE session_id=? AND question=? AND role='review' AND state='DONE'", (session_id, question["id"])).fetchone():
             return []  # the list was complete and was reviewed: a name that others come across later is added, and opens nothing again
         quiet = comparison.quiet_searches(connection, session_id)
@@ -150,7 +179,7 @@ def _options(connection: sqlite3.Connection, session_id: str, question: dict[str
     if aspect == "must":
         undecided = [c["name"] for c in listed if c["stage"] == "new"]
         if len(comparison.to_sort(connection, session_id)) > 0:
-            return [f"Which of the {len(listed)} options to look into: the best {comparison.BEST} are chosen first"]
+            return [f"Which of the {len(listed)} options to look into: the best {comparison.rules(connection, session_id)[0]} are chosen first"]
         left = [f"In or out, with the reason (research.decide): {', '.join(undecided)}"] if undecided else []
         if not undecided and not comparison.short_list(connection, session_id) and any(c["stage"] == "in" for c in listed):
             left.append("The short list: the few that fit the person's case best (research.decide with stage short)")

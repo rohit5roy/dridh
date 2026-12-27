@@ -73,9 +73,12 @@ Use the `dridh_code` tool FIRST: `lookup` {query} by what the code does or by na
 - Every aspect of every kind is found out by a question. When one look answers several, make it one question and name the others in `also`: a small codebase needs three or four questions, a hard
   choice many. No limit, and none that repeats another.
 - `done_when` is something anyone can check: "the yearly price of each option for 50 users", never "a good understanding of prices".
+- `needs`: what has to be known for it, each one fact that a single source can prove ("the price a year for 50 users"). Two ways, or two prices, are two needs. Investigators find exactly these and nothing else, so
+  leave out what would only be nice to know. The questions about the options, the must-haves and the details of a comparison have none.
 - `serves` copies the person's own words that the question answers to, exactly. A question that answers to none of them does not belong in the plan.
 - `after`: only when a question truly needs another's answer. Everything else is looked into at the same time.
-- Comparisons: `must_haves` from the person's words; criteria that decide *their* case. Each weight has its reason (`why`) and what it follows from (`based_on`: their words copied, or
+- Comparisons and competitors: `options_are` says in one sentence what counts as an option for this person and what does not; what plainly misses a must-have does not (a hosted service, when it must run on their server). Names that do not fit it are dropped before anyone works on them.
+- Comparisons: `must_haves` from the person's words, the one that rules out most first: who misses it is not looked at further. Criteria that decide *their* case. Each weight has its reason (`why`) and what it follows from (`based_on`: their words copied, or
   "judgement"). The weights make 100. Building it ourselves is an option whenever the kind is build versus buy.
 - `assumptions`: one for each thing the person did not know, stated so that they can disagree.
 - Plain words: the person reads this plan before they start it.

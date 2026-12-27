@@ -38,8 +38,7 @@ async function works(chat, number) {
   for (let round = 0; round < %(rounds)s; round++) {
     await call("dossier", { question: `Q${number + 1}` })
     await call("read", { evidence: `EV-${100 + round}`, find: "every job" })
-    await call("candidate", { name: `Late ${number} ${round} Mailer`, url: "https://late.example", line: "Another one" })
-    await call("finding", { claim: `Mailer ${number}-${round} runs on your own servers.`, proves: "It can be used", about: "product", classification: "VERIFIED",
+    await call("finding", { claim: `Mailer ${number}-${round} runs on your own servers.`, proves: "It can be used", about: "product", classification: "VERIFIED", contradicts: true,
       quotes: [{ source: `EV-${200 + round}`, words: %(words)s }] })
     await call("note", { kind: "dead_end", text: `Nothing in place ${number}-${round}` })
     await ask("hook.context", { agent: caller.agent, session_id: chat }, caller)

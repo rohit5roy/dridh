@@ -9,7 +9,7 @@ import pytest
 from research_driver import AGENTS, STRONG, Driver, Refused, make_project, question
 
 from dridh.common.errors import DridhError, ErrorCode
-from dridh.research import board, comparison, coverage, findings, flow, ranks, ready, remembered, report, review, search, searxng_local, trust, view, web_evidence
+from dridh.research import board, comparison, coverage, findings, flow, plan, ranks, ready, remembered, report, review, search, searxng_local, trust, view, web_evidence
 from dridh.research import dossier as dossiers
 from dridh.state.store import StateStore
 
@@ -57,6 +57,7 @@ def info(tmp_path, monkeypatch):
         return kept
 
     monkeypatch.setattr(coverage, "weigh", always_the_same)
+    monkeypatch.setattr(plan, "funnel", lambda connection, session_id: False)  # a research that was planned before the funnel keeps its rules; test_research_funnel.py has the new ones
     made = make_project(tmp_path)
     made_asked[str(made.project_root)] = asked
     return made
@@ -65,7 +66,7 @@ def info(tmp_path, monkeypatch):
 made_asked: dict[str, dict[str, list[str]]] = {}
 PARTS = {"decide": "I will pick one", "needs": "must run in our own data centre", "rules_out": "must run in our own data centre", "scale": "our orders service",
          "matters": "must run in our own data centre", "limits": "in our own data centre"}
-PLAN = {"title": "Which job queue?", "sources": [{"kind": "web", "why": "the products' own pages"}], "must_haves": ["Runs in our own data centre"],
+PLAN = {"title": "Which job queue?", "options_are": "A job queue that runs jobs for our service; no mail service", "sources": [{"kind": "web", "why": "the products' own pages"}], "must_haves": ["Runs in our own data centre"],
         "criteria": [{"id": "own", "name": "Runs on our own servers", "weight": 60, "why": "You said it must", "based_on": "must run in our own data centre", "kind": "categorical",
                       "mapping": {"yes": 1, "no": 0}, "definition": "It can be installed", "evidence": "its documentation"},
                      {"id": "cost", "name": "Cost a year", "weight": 40, "why": "The rest is close", "kind": "numeric", "direction": "lower", "unit": "USD", "definition": "Licence for a year",
@@ -116,8 +117,8 @@ def fact(url: str, call, claim: str, words: str, product: str = "Alpha Queue") -
     return {"claim": claim, "proves": "It counts for the choice", "about": "product", "classification": "VERIFIED", "quotes": [{"source": call("open", {"url": url})["evidence"], "words": words}]}
 
 
-def begin(info, plan=PLAN, kinds=("comparison",), agents=None, parts=PARTS) -> Driver:
-    driver = Driver(info, {**AGENTS, "plan": lambda call, task: call("plan", plan), "investigate": compare, **(agents or {})})
+def begin(info, planned=PLAN, kinds=("comparison",), agents=None, parts=PARTS) -> Driver:
+    driver = Driver(info, {**AGENTS, "plan": lambda call, task: call("plan", planned), "investigate": compare, **(agents or {})})
     driver.start(ASK, kinds, parts=parts)
     driver.run()
     driver.answer("start")
@@ -456,8 +457,8 @@ def test_weights_need_a_reason_and_the_persons_words_when_they_claim_them(info):
 
 
 def test_several_kinds_give_one_report_with_one_answer(info):
-    plan = {**PLAN, "questions": [*({**q, "kind": "comparison"} for q in PLAN["questions"]),
-                                  *({"text": f"About {a}?", "kind": "feasibility", "aspect": a, "done_when": f"{a} is known", "serves": "I will pick one"} for a in ("conditions", "effort", "risks", "test"))]}
+    planned = {**PLAN, "questions": [*({**q, "kind": "comparison"} for q in PLAN["questions"]),
+                                  *({"text": f"About {a}?", "kind": "feasibility", "aspect": a, "done_when": f"{a} is known", "needs": [f"the {a}"], "serves": "I will pick one"} for a in ("conditions", "effort", "risks", "test"))]}
 
     def look(call, task):
         if question(task) in ("Q1", "Q2", "Q3"):
@@ -466,7 +467,7 @@ def test_several_kinds_give_one_report_with_one_answer(info):
         call("finding", fact("https://alphaq.example/docs", call, f"Alpha Queue runs on your own servers ({question(task)}).", "Alpha Queue runs on your own servers."))
         call("done", {"answer": "It is known."})
 
-    driver = begin(info, plan, ("feasibility", "comparison"), {"investigate": look}, PARTS | dict.fromkeys(("works", "by_when", "means"), "I will pick one"))
+    driver = begin(info, planned, ("feasibility", "comparison"), {"investigate": look}, PARTS | dict.fromkeys(("works", "by_when", "means"), "I will pick one"))
     driver.run()
     written = (folder(info) / "002-RESEARCH-REPORT.md").read_text()
     heads = re.findall(r"^## (.*)$", written, re.M)

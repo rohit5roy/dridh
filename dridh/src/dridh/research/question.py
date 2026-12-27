@@ -28,6 +28,11 @@ WIDE = (*COMPARES, "competitive")  # every candidate is looked for before any is
 WIDE_DONE = "Every name that can be found is listed, with its link and one line about it; two different searches in a row bring no new name. What each can do is the next question."
 
 
+def has_needs(question: dict[str, Any]) -> bool:
+    """Whether a question's own needs say what is missing. In a comparison the options, the must-haves and the criteria do."""
+    return not ((question["kind"] in COMPARES and question["aspect"] in ("wide", "must", "deep")) or (question["kind"] in WIDE and question["aspect"] == "wide"))
+
+
 @dataclass(frozen=True)
 class Part:
     key: str

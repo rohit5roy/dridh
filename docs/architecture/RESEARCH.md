@@ -67,6 +67,11 @@ the exact words of a saved source; words that are not there are refused. Search 
 
 Findings are never changed. A wrong one is withdrawn with a reason, and stays on record.
 
+**Only what is needed** (`limits.py`). The plan splits each question into needs, each one fact. A finding names the need it answers. A need is met by one finding with enough evidence; after that only what
+contradicts it is taken, until the Reviewer asks for more. A search has at least three words and shows its five best results; before a need "cannot be found" there were three different searches for it. From a search
+result or an option's own page, two more pages can be read (a finalist: two more for each value that is still open), and nothing deeper. Pages in the person's own browser are not counted. The report says how many
+findings it uses. A research that was planned before these rules keeps the ones it began with (`plan.funnel`).
+
 **Enough evidence** (`coverage.py`) means: quotes that exist, a source that is good enough for this kind of claim, one first-hand source or two independent ones, no open
 disagreement, recent enough. Then the Reviewer: does it cover "done when", and do the words prove the claim? After the third try a question is *partly answered* or *unable to
 find an answer*, and the research goes on.
@@ -122,10 +127,15 @@ the author at most twice; for code it uses one of the story's repair tries. What
 
 ## 7. Comparisons
 
-Wide (every option with its link and one line, until two different searches in a row bring no new name; Dridh sets this finish line itself) → sorted, when there are more than twenty → must-haves (in or out, with the reason) → the short list → one value for each option and criterion, or why
-there is none → scores. An option goes out only for a named must-have, with a finding about that very option. When there are more than twenty options, the Reviewer first marks each by its name and line (`research.sort`)
-and picks the best twenty; those the person named are always among them. Only these are looked into. When fewer than two of them are in, the next ten follow. The report lists the others as *not looked at closely*, never as
-ruled out. The must-haves and the details are shared out among several
+A funnel: collect (at most 40 options that fit) → the best 10 → one must-have after the other → at most 3 finalists → one value for each option and criterion, or why
+there is none → scores. An option goes out only for a named must-have, with a finding about that very option. 
+- **Collect.** The plan says in one sentence what counts as an option (`options_are`). For each new name Dridh opens its own page (or looks for it), and the Reviewer judges small groups by those pages
+  (`research.sort`). What is something else is dropped, with nothing more spent on it, and does not count as new. Collecting ends when two different searches in a row bring no new option that fits, or at 40.
+- **The best 10** are chosen by the Reviewer; those the person named are always among them. The report lists the others as *not looked at closely*, never as ruled out.
+- **Must-haves** come in the order of the plan, the one that rules out most first. After the first one it misses, an option gets nothing more. When fewer than two are left, the next five follow.
+- **At most 3 finalists.** When no more are left, they are the finalists and nobody has to choose.
+
+The must-haves and the details are shared out among several
 Investigators who work side by side; together that is one try. Dridh calculates the scores (`comparison.py`): a missing value counts from worst to best, never guessed; a price in another currency is a missing value;
 the result says which change of a weight would change the winner. Each weight has its reason and the person's words it follows from.
 

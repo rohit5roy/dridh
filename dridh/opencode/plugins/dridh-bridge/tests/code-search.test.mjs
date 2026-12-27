@@ -82,8 +82,9 @@ test("a refused grep is recorded as refused, with the input's keys only", async 
   const { before, stop } = await started()
   try {
     assert.throws(() => before(call("grep", "dridh/executor", "ses_r", { pattern: "secret-value" })))
-    for (let i = 0; i < 50 && !existsSync(log); i++) await new Promise((r) => setTimeout(r, 100))
-    const recorded = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).find((r) => r.operation === "hook.tool_call")
+    const sent = () => (existsSync(log) ? readFileSync(log, "utf8") : "").split("\n").slice(0, -1).map((line) => JSON.parse(line)).find((r) => r.operation === "hook.tool_call")
+    for (let i = 0; i < 100 && !sent(); i++) await new Promise((r) => setTimeout(r, 100)) // another request may be the first one there
+    const recorded = sent()
     assert.ok(recorded, "the refusal reaches the bridge")
     assert.equal(recorded.payload.tool, "grep")
     assert.equal(recorded.payload.refused, true)
