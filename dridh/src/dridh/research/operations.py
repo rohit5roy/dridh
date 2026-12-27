@@ -165,7 +165,7 @@ OPERATIONS: dict[str, dict[str, Any]] = {
                             "misses": {"type": "string", "pattern": "^M[0-9]+$", "description": "When it is out: the must-have it misses (M1, M2, ...)."}}, ["name", "stage", "why", "finding"],
                            {"name": "Example Queue", "stage": "out", "why": "It cannot run in our own data centre", "finding": "Q2-F1", "misses": "M1"}),
     "research.cell": _op(LOOKS, "One cell of the comparison: a value with the finding that proves it, or why there is none.",
-                         {"option": TEXT, "criterion": TEXT, "value": {"type": ["string", "number"]}, "unit": {"type": "string"}, "finding": FINDING, "calculation": CAL, "why": {"type": "string"}},
+                         {"option": TEXT, "criterion": {**TEXT, "description": "A criterion of the plan, or since, maintainers or users: how established the option is, in a few words."}, "value": {"type": ["string", "number"]}, "unit": {"type": "string"}, "finding": FINDING, "calculation": CAL, "why": {"type": "string"}},
                          ["option", "criterion"], {"option": "Example Queue", "criterion": "cost", "value": "1200", "unit": "USD", "finding": "Q3-F2"}),
     "research.calculate": _op(LOOKS, "Dridh computes a number from inputs and a formula; never supply the result.",
                               {"metric": TEXT, "formula": TEXT, "unit": TEXT, "inputs": {"type": "array", "minItems": 1, "items": CALC_INPUT}, "assumptions": STRINGS},

@@ -193,6 +193,7 @@ export const RESEARCH_INPUT_SCHEMA = {
        "type": "string"
       },
       "criterion": {
+       "description": "A criterion of the plan, or since, maintainers or users: how established the option is, in a few words.",
        "minLength": 1,
        "type": "string"
       },

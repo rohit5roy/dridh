@@ -97,6 +97,16 @@ def compare(call, task):
             made = call("finding", {**fact(f"https://{name.lower()}q.example/docs", call, f"A licence of {name} Queue costs {price} USD a year.", f"A licence costs {price} USD a year.", f"{name} Queue"),
                                     "numbers": [{"value": price, "unit": "USD", "observation": 1}]})
             call("cell", {"option": f"{name} Queue", "criterion": "cost", "value": price, "unit": "USD", "finding": made["finding"]})
+            if name == "Alpha":
+                call("cell", {"option": "Alpha Queue", "criterion": "since", "value": "2016, by its first release", "finding": made["finding"]})
+                left = call("cell", {"option": "Alpha Queue", "criterion": "users", "why": "Its page names nobody"})["left"]
+                assert any('Alpha Queue: Who maintains it, and how many (criterion "maintainers")' in item for item in left), left
+                call("cell", {"option": "Alpha Queue", "criterion": "maintainers", "value": "one person", "finding": made["finding"]})
+                with pytest.raises(Refused, match="Say it in a few words"):
+                    call("cell", {"option": "Alpha Queue", "criterion": "maintainers", "value": "x" * 130, "finding": made["finding"]})
+            else:
+                for what in comparison.ESTABLISHED:
+                    call("cell", {"option": f"{name} Queue", "criterion": what, "why": "Not stated"})
             call("cell", {"option": f"{name} Queue", "criterion": "own", "value": "yes", "finding": {"Alpha": "Q2-F1", "Beta": "Q2-F2"}[name]})
     call("done", {"answer": "It is settled."})
 
@@ -137,6 +147,8 @@ def test_a_comparison_goes_from_every_option_to_the_scores(info):
     assert "We found 3 options: 1 ruled out; 2 looked at closely (" in written and "Beta Queue (leads)" in written
     assert "| Cost a year | 1,200 USD" in written and "1200" not in re.findall(r"Beta Queue.*", written)[0]
     assert "official site of Alpha Queue (wikidata)" in written
+    assert "**How established each one is.** This gives no points" in written and re.search(r"\| Since when it exists \| 2016, by its first release \S+ \| not known \|", written)
+    assert "| Who uses it | not known | not known |" in written and "Who uses it" not in written.split("## Scores")[-1]
     assert len(made_asked[str(info.project_root)]["pages"]) == 3  # each page was fetched once
 
 
@@ -204,6 +216,17 @@ def test_many_options_are_shared_out_and_together_are_one_try(info):
         assert flow.tries(opened.read(), "RS-001", "Q2") == 1
         judged = [f["finding_id"] for f in review.to_judge(opened.read(), "RS-001", "Q2")]
     assert len(judged) < 20, "only what the short list and the ruled-out ones rest on"
+
+
+def test_options_with_the_same_score_are_called_a_tie():
+    def said(text, second="60.00"):
+        scores = {"names": {"a": "Alpha Queue", "b": "Beta Queue"}, "results": [{"option": "a", "total": ["60.00", "60.00"]}, {"option": "b", "total": [second, second]}]}
+        return report._ties({"comparison": {"scores": scores}}, [("answer.text", "answer", text)])
+
+    assert "Alpha Queue and Beta Queue have the same score" in said("Take Alpha Queue. Beta Queue is a close second.")[0]
+    assert said("Alpha Queue leads by points.") and not said("Alpha Queue leads to fewer duplicates.")
+    assert not said("Alpha Queue and Beta Queue tie; the smaller effort speaks for Alpha Queue.") and not said("Another one comes second.")
+    assert not said("Beta Queue is a close second.", second="55.00") and not report._ties({}, [])
 
 
 def crowd(number=250):

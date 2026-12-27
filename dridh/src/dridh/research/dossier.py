@@ -303,7 +303,7 @@ def _comparison(connection: sqlite3.Connection, session_id: str, body: dict[str,
             return f"{cell(found['value'])} {found['unit']} ({found['finding']})".replace("  ", " ") if found["state"] == "SUPPORTED" else f"⛔ {cell(found['why'])}"
 
         out.append("### Option by option\n\n| Criterion | " + " | ".join(cell(o["name"]) for o in short) + " |\n|---|" + "---|" * len(short) + "\n" + "\n".join(
-            f"| {cell(c['name'])} | " + " | ".join(shown(o["key"], c["id"]) for o in short) + " |" for c in body["criteria"]))
+            f"| {cell(c['name'])} | " + " | ".join(shown(o["key"], c["id"]) for o in short) + " |" for c in [*body["criteria"], *({"id": e, "name": text} for e, text in comparison.ESTABLISHED.items() if any(criterion == e for _, criterion in have))]))
     scores = comparison.score(connection, session_id)
     if scores:
         out.append(f"### Scores (computed by Dridh, out of {scores['out_of']})\n\n| Option | From | To | Missing |\n|---|---|---|---|\n" + "\n".join(

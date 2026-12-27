@@ -34,6 +34,8 @@ SHORT_LIST = 5  # options that are looked at closely; more would make every one 
 BEST, MORE, ENOUGH = 20, 10, 2  # options that are looked into; how many follow when fewer than ENOUGH of them meet every must-have
 SORT_PAGE = 100  # options in one answer to who sorts them
 _OWN = re.compile(r"\b(?:ourselves|in-house|our own|self-built)\b", re.IGNORECASE)
+# Shown beside each option of the short list, with its source or "not known". No points: the person saw the weights at the start and these are not among them.
+ESTABLISHED = {"since": "Since when it exists", "maintainers": "Who maintains it, and how many", "users": "Who uses it"}
 QUIET_SEARCHES = 2  # searches in a row that bring no new name: the wide search is done
 # Criteria a plan can start from: it may name one (``template``) and change any field.
 TEMPLATES: dict[str, dict[str, Any]] = {
@@ -310,9 +312,11 @@ def record_cell(connection: sqlite3.Connection, session_id: str, *, option: str,
     chosen = {c["key"]: c for c in short_list(connection, session_id)}
     known = {c["id"]: c for c in criteria(connection, session_id)}
     key = key_of(option)
+    if criterion in ESTABLISHED and criterion not in known and _has_a_past(chosen.get(key)):
+        known[criterion] = {"id": criterion, "kind": "text"}
     if key not in chosen or criterion not in known:
         raise _error("A cell is for an option on the short list and a criterion of the plan.", f"options: {', '.join(c['name'] for c in chosen.values()) or 'none yet'}",
-                     f"criteria: {', '.join(known)}")
+                     f"criteria: {', '.join([*known, *(e for e in ESTABLISHED if e not in known)])}")
     if value in (None, "") and not calculation:
         if not questions.flat(why):
             raise _error("A missing value says why there is none.")
@@ -331,6 +335,11 @@ def record_cell(connection: sqlite3.Connection, session_id: str, *, option: str,
 
 
 def _check_value(connection: sqlite3.Connection, session_id: str, criterion: dict[str, Any], cell: dict[str, Any]) -> None:
+    if criterion["kind"] == "text":
+        if len(questions.flat(str(cell.get("value") or ""))) > 120:
+            raise _error("Say it in a few words (at most 120 characters).", criterion["id"])
+        cell["value"], cell["unit"] = questions.flat(str(cell.get("value") or "")), ""
+        return
     if criterion["kind"] == "categorical":
         if str(cell.get("value")) not in criterion["mapping"]:
             raise _error("The value must be one of the criterion's answers.", str(cell.get("value")), f"{criterion['id']}: {', '.join(criterion['mapping'])}")
@@ -346,9 +355,20 @@ def _check_value(connection: sqlite3.Connection, session_id: str, criterion: dic
                      f"{cell.get('unit')} instead of {criterion.get('unit')}")
 
 
+def _has_a_past(option: dict[str, Any] | None) -> bool:
+    """Something that exists already. What we would build ourselves has no users yet."""
+    return bool(option and option["url"])
+
+
+def asked_of(option: dict[str, Any], rules: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """(id, name) of everything that is filled in for an option of the short list: the criteria, and how established it is."""
+    named = [(str(c["id"]), str(c["name"])) for c in rules]
+    return named + [(e, f"{text} (criterion \"{e}\")") for e, text in ESTABLISHED.items() if rules and _has_a_past(option) and e not in {i for i, _ in named}]
+
+
 def missing_cells(connection: sqlite3.Connection, session_id: str) -> list[str]:
-    have = cells(connection, session_id)
-    return [f"{o['name']}: {c['name']}" for o in short_list(connection, session_id) for c in criteria(connection, session_id) if (o["key"], c["id"]) not in have]
+    have, rules = cells(connection, session_id), criteria(connection, session_id)
+    return [f"{o['name']}: {name}" for o in short_list(connection, session_id) for i, name in asked_of(o, rules) if (o["key"], i) not in have]
 
 
 def shares(connection: sqlite3.Connection, session_id: str, aspect: str) -> list[list[str]]:
@@ -357,7 +377,7 @@ def shares(connection: sqlite3.Connection, session_id: str, aspect: str) -> list
         left, size = [c["name"] for c in candidates(connection, session_id) if c["stage"] == "new"], 10
     else:
         have, asked = cells(connection, session_id), criteria(connection, session_id)
-        left = [o["name"] for o in short_list(connection, session_id) if any((o["key"], c["id"]) not in have for c in asked)]
+        left = [o["name"] for o in short_list(connection, session_id) if any((o["key"], i) not in have for i, _ in asked_of(o, asked))]
         size = 1 if len(left) <= 6 else 2
     return [left[at:at + size] for at in range(0, len(left), size)]
 

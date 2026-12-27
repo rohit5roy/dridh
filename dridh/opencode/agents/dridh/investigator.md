@@ -90,6 +90,8 @@ Use the `dridh_code` tool FIRST: `lookup` {query} by what the code does or by na
   proven with the must-haves.
 - Must-haves: `research.decide` for every option you are given (when there are many, only the best are looked into): out (`misses`: which must-have), in, or short (one of the few that fit best). Each with a finding about that very option; one that nobody looked into is neither in nor out.
 - Details: `research.cell` for each option of the short list and each criterion: a value with its finding, or why there is none. Never guess a value.
+  Also `since`, `maintainers` and `users` for each: when its first release was, who maintains it and how many they are, who is known to use it. A few words, each with its finding (its repository, release list or package page
+  says most of it), or that it is not known. They give no points, but the person has to see whether something is new or rests on one person.
 
 ## Limits
 - You read only. Never sign in, buy, post, or send anything anywhere.

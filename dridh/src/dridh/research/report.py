@@ -685,6 +685,25 @@ STYLE_ROUNDS = 3  # so often a report is sent back only because it is hard to re
 SENTENCE, REPEATED = 40, 14  # words in one sentence; words in a row that stand in two places
 
 
+_RANKED = re.compile(r"\b(?:runner[- ]up|close second|second[- ]best|second place|(?:comes|ranks|is|finishes) second|leads(?! to\b)|wins|leader|winner|highest score|just behind|narrowly)\b", re.IGNORECASE)
+
+
+def _ties(dossier: dict[str, Any], fields: list[tuple[str, str, str]]) -> list[str]:
+    """Options with the same score are a tie. A sentence that puts one of them before the other by points tells the person something that is not so."""
+    from dridh.research import trust
+
+    card = (dossier.get("comparison") or {}).get("scores")
+    top = [card["names"][r["option"]] for r in card["results"] if r["total"] == card["results"][0]["total"]] if card else []
+    if len(top) < 2:
+        return []
+    problems = []
+    for where, kind, text in fields:
+        said = [m[0] for s in _sentences(text) if any(trust.named(n, s) >= 0 for n in top) for m in _RANKED.finditer(s)] if kind not in (LABEL, FREE) else []
+        if said:
+            problems.append(f"{where}: \"{said[0]}\", but {' and '.join(top)} have the same score. Call it a tie, and say what else decides between them")
+    return problems
+
+
 def _plain(fields: list[tuple[str, str, str]]) -> list[str]:
     """What makes a report hard to read and can be counted: a long summary, long sentences, and the same words again and again."""
     problems, seen, again = [], {}, {}
@@ -987,6 +1006,8 @@ def _every_option(compared: dict[str, Any]) -> list[str]:
 
 def _compared(part: str, compared: dict[str, Any]) -> list[str]:
     """The parts of a comparison, from its records (comparison.py)."""
+    from dridh.research import comparison
+
     listed, criteria, card = compared.get("candidates") or [], compared.get("criteria") or [], compared.get("scores")
     short = [c for c in listed if c["stage"] == "short"]
     names = {c["id"]: c["name"] for c in criteria}
@@ -1011,6 +1032,13 @@ def _compared(part: str, compared: dict[str, Any]) -> list[str]:
                 row.append("not known" if found is None else f"{_cell(measure(found['value'], found['unit']) if c['kind'] == 'numeric' else str(found['value']).replace('_', ' '))} [^{found['finding']}]"
                            if found["state"] == "SUPPORTED" else "not known")
             lines.append(f"| {_cell(c['name'])} | " + " | ".join(row) + " |")
+        rows = []
+        for key, name in comparison.ESTABLISHED.items():
+            if key not in names and any(criterion == key for _, criterion in cells):
+                said = [cells.get((o["key"], key)) for o in short]
+                rows.append(f"| {name} | " + " | ".join(f"{_cell(found['value'])} [^{found['finding']}]" if found and found["state"] == "SUPPORTED" else "not known" for found in said) + " |")
+        if rows:
+            lines += ["", "**How established each one is.** This gives no points; it is for you to weigh.", "", "| | " + " | ".join(_cell(o["name"]) for o in short) + " |", "|---|" + "---|" * len(short), *rows]
         return lines
     if part == "scores" and card:
         shown, scale = card["names"], float(card["out_of"])
@@ -1380,7 +1408,8 @@ def write(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[s
     problems = check(body, body["structure"], synthesis)
     counted = _draft(workspace, task).with_suffix(".style")
     rounds = len(counted.read_text(encoding="utf-8")) if counted.is_file() else 0
-    hard = _plain(_walk(synthesis)[0]) if rounds < STYLE_ROUNDS else []
+    fields = _walk(synthesis)[0]
+    hard = [*_ties(body, fields), *_plain(fields)] if rounds < STYLE_ROUNDS else []
     if hard:
         atomic_write(counted, "x" * (rounds + 1))
     if problems or hard:
