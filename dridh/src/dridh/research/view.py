@@ -39,9 +39,11 @@ def stamp(connection: sqlite3.Connection) -> str:
 
 def _doing(tasks: list[dict[str, Any]]) -> str:
     """What is worked on now: "3 agents: looking into Q1 and Q3; checking Q2"."""
+    from dridh.research.flow import SORT
+
     out: dict[str, list[str]] = {}
     for task in tasks:
-        places = out.setdefault(WORK[task["role"]], [])
+        places = out.setdefault("sorting the options of {q}" if task["told"] == SORT else WORK[task["role"]], [])
         if (place := task["question"] or "the whole of it") not in places:  # several may share a question
             places.append(place)
     return (f"{len(tasks)} agents: " if len(tasks) > 1 else "") + "; ".join(words.format(q=" and ".join(places)) for words, places in out.items())
@@ -149,5 +151,5 @@ def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
     working = [{"who": AGENT_NAMES[t["role"]], "what": WORK[t["role"]].format(q=t["question"] or "the whole of it"), "model": t["model"], "since": t["started_at"],
                 "conversation": t["opencode_session_id"]} for t in flow.tasks(connection, session_id, state="RUNNING")]
     return {**head, "stamp": stamp(connection), "standing": rows, "working": working, "activity": _activity(connection, session_id), "services": ready.lines(connection, session_id),
-            "options": [{k: c[k] for k in ("name", "stage", "why")} for c in comparison.candidates(connection, session_id)], "usage": [{**u, "who": AGENT_NAMES[u["role"]], "what": report.ROLE_WORDS[u["role"]]} for u in sessions.usage(connection, session_id)],
+            "options": [{k: c[k] for k in ("name", "stage", "why")} for c in comparison.candidates(connection, session_id) if c["stage"] not in ("later", "other")], "usage": [{**u, "who": AGENT_NAMES[u["role"]], "what": report.ROLE_WORDS[u["role"]]} for u in sessions.usage(connection, session_id)],
             "sources": len(evidence.list_evidence(connection, workspace, session_id))}

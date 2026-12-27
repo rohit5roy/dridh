@@ -86,9 +86,9 @@ Use the `dridh_code` tool FIRST: `lookup` {query} by what the code does or by na
 - When a page quotes a study, open the study. When two sources disagree: `research.disagree`, and look for what settles it. When a better source proves one wrong: `research.wrong`.
 
 ## Comparisons
-- Every option: add each one you come across with `research.candidate`, also those that look weak. Go on until two different searches in a row bring no new name. Its link and one line are enough here: no finding for each; what an option can do is
+- Every option: add each one that does what the person asks for with `research.candidate`, also when it looks weak. Not every name on a page: something that only works with it, or does another job, is no option. Go on until two different searches in a row bring no new name. Its link and one line are enough here: no finding for each; what an option can do is
   proven with the must-haves.
-- Must-haves: `research.decide` for every option: out (`misses`: which must-have), in, or short (one of the few that fit best). Each with a finding about that very option; one that nobody looked into is neither in nor out.
+- Must-haves: `research.decide` for every option you are given (when there are many, only the best are looked into): out (`misses`: which must-have), in, or short (one of the few that fit best). Each with a finding about that very option; one that nobody looked into is neither in nor out.
 - Details: `research.cell` for each option of the short list and each criterion: a value with its finding, or why there is none. Never guess a value.
 
 ## Limits

@@ -40,6 +40,7 @@ export const RESEARCH_INPUT_SCHEMA = {
     "research.review",
     "research.search",
     "research.second",
+    "research.sort",
     "research.start",
     "research.status",
     "research.tag",
@@ -152,13 +153,13 @@ export const RESEARCH_INPUT_SCHEMA = {
     },
     {
      "additionalProperties": false,
-     "description": "Add an option (or a competitor) that you found. There is no limit.",
+     "description": "Add an option (or a competitor) that you found: something that does what the person asks for, not every name on a page. There is no limit.",
      "properties": {
       "found_in": {
        "type": "string"
       },
       "line": {
-       "description": "What it is, in one line.",
+       "description": "What it is and does, in one line: with many options, the best are chosen by this line.",
        "type": "string"
       },
       "name": {
@@ -1907,6 +1908,32 @@ export const RESEARCH_INPUT_SCHEMA = {
     },
     {
      "additionalProperties": false,
+     "description": "Sort many options by name and description, so that only the best are looked into. Without anything: the next page of them.",
+     "properties": {
+      "best": {
+       "description": "When all are marked: the numbers of the best, best first.",
+       "items": {
+        "minimum": 1,
+        "type": "integer"
+       },
+       "type": "array"
+      },
+      "marks": {
+       "additionalProperties": {
+        "maximum": 10,
+        "minimum": 0,
+        "type": "integer"
+       },
+       "description": "Number of the option to how well it fits: 0 is something else altogether, 10 fits best.",
+       "type": "object"
+      }
+     },
+     "required": [],
+     "title": "research.sort",
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
      "description": "The person asks for research. Dridh keeps their own message as the question; you only point at it, and at their words for what the question must say.",
      "properties": {
       "kinds": {
@@ -2164,7 +2191,7 @@ export const RESEARCH_INPUT_SCHEMA = {
 export const RESEARCH_REFERENCE: Record<string, string> = {
  "research.answer": "research.answer {session_id, part, words}: The person answered in the chat, not on the form, what Dridh asked about their question. Copy their words.",
  "research.calculate": "research.calculate {metric, formula, unit, inputs | assumptions}: Dridh computes a number from inputs and a formula; never supply the result.",
- "research.candidate": "research.candidate {name | url, line, found_in}: Add an option (or a competitor) that you found. There is no limit.",
+ "research.candidate": "research.candidate {name | url, line, found_in}: Add an option (or a competitor) that you found: something that does what the person asks for, not every name on a page. There is no limit.",
  "research.capabilities": "research.capabilities {}: What can be researched here: kinds with what each must find out, sources, ready-made criteria.",
  "research.cell": "research.cell {option, criterion | value, unit, finding, calculation, why}: One cell of the comparison: a value with the finding that proves it, or why there is none.",
  "research.code": "research.code {path | lines, repository}: Save lines of code you will quote.",
@@ -2196,6 +2223,7 @@ export const RESEARCH_REFERENCE: Record<string, string> = {
  "research.review": "research.review { | claims, concerns, against, questions}: Your verdict on a question: for every claim whether its words prove it, what has to be solved, and what would prove the answer wrong.",
  "research.search": "research.search {query | limit, filters}: Search the web. Results are places to look, never evidence.",
  "research.second": "research.second {answers}: Your second opinion on the claims you were given: how likely the words prove each.",
+ "research.sort": "research.sort { | marks, best}: Sort many options by name and description, so that only the best are looked into. Without anything: the next page of them.",
  "research.start": "research.start {kinds | question, parts, suggestions, new}: The person asks for research. Dridh keeps their own message as the question; you only point at it, and at their words for what the question must say.",
  "research.status": "research.status { | session_id}: Where a research stands; without session_id, all of them.",
  "research.tag": "research.tag {finding, tags}: Say what a finding is about, so the report can group and draw it.",
@@ -2265,7 +2293,8 @@ export const RESEARCH_ALLOWED: Record<string, string[]> = {
   "research.report.read",
   "research.report.review",
   "research.review",
-  "research.second"
+  "research.second",
+  "research.sort"
  ],
  "dridh/technical-designer": [
   "research.handoff.context"

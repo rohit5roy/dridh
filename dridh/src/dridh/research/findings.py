@@ -261,8 +261,12 @@ def get_finding(connection: sqlite3.Connection, session_id: str, finding_id: str
                                    "WHERE session_id=? AND finding_id=?", (session_id, finding_id)).fetchone()
     refs = connection.execute("SELECT evidence_id, revision, excerpt_id FROM research_finding_evidence WHERE session_id=? "
                               "AND finding_id=? ORDER BY ordinal", (session_id, finding_id)).fetchall()
+    return _finding(row, refs, withdrawn)
+
+
+def _finding(row: sqlite3.Row, refs: list[sqlite3.Row], withdrawn: sqlite3.Row | None) -> dict[str, Any]:
     return {
-        "finding_id": row["id"], "session_id": session_id, "question": row["question"], "claim": row["claim"], "proves": row["proves"],
+        "finding_id": row["id"], "session_id": row["session_id"], "question": row["question"], "claim": row["claim"], "proves": row["proves"],
         "about": row["about"], "notes": row["notes"], "claim_kind": row["claim_kind"],
         "classification": row["classification"], "reasoning": row["reasoning"], "why_unverified": row["why_unverified"],
         "contradiction_id": row["contradiction_id"], "limitations": json.loads(row["limitations_json"]),
@@ -271,17 +275,19 @@ def get_finding(connection: sqlite3.Connection, session_id: str, finding_id: str
         "support": row["support"], "scope": row["scope"], "recorded_by": row["recorded_by"], "recorded_at": row["recorded_at"],
         "evidence": [{"ref": f"{r['excerpt_id']}@{r['revision']}", "evidence_id": r["evidence_id"],
                       "revision": r["revision"]} for r in refs],
-        "withdrawn": dict(withdrawn) if withdrawn else None,
+        "withdrawn": {k: withdrawn[k] for k in ("reason", "withdrawn_by", "withdrawn_at")} if withdrawn else None,
     }
 
 
 def list_findings(connection: sqlite3.Connection, session_id: str, *, question: str = "", withdrawn: bool = False) -> list[dict[str, Any]]:
     """The session's findings that count, or those of one question; with `withdrawn=True`, only the withdrawn ones."""
-    ids = [r[0] for r in connection.execute(
-        "SELECT id FROM research_finding f WHERE session_id=? AND (?='' OR question=?) AND "
-        f"{'' if withdrawn else 'NOT '}EXISTS (SELECT 1 FROM research_finding_withdrawal w "
-        "WHERE w.session_id=f.session_id AND w.finding_id=f.id) ORDER BY rowid", (session_id, question, question))]
-    return [get_finding(connection, session_id, finding_id) for finding_id in ids]
+    gone = {r["finding_id"]: r for r in connection.execute("SELECT finding_id, reason, withdrawn_by, withdrawn_at FROM research_finding_withdrawal WHERE session_id=?", (session_id,))}
+    refs: dict[str, list[sqlite3.Row]] = {}
+    for r in connection.execute("SELECT e.finding_id, e.evidence_id, e.revision, e.excerpt_id FROM research_finding_evidence e JOIN research_finding f ON f.session_id=e.session_id "
+                                "AND f.id=e.finding_id WHERE e.session_id=? AND (?='' OR f.question=?) ORDER BY e.finding_id, e.ordinal", (session_id, question, question)):
+        refs.setdefault(r["finding_id"], []).append(r)
+    return [_finding(row, refs.get(row["id"], []), gone.get(row["id"])) for row in connection.execute(
+        "SELECT * FROM research_finding WHERE session_id=? AND (?='' OR question=?) ORDER BY rowid", (session_id, question, question)) if (row["id"] in gone) == withdrawn]
 
 
 def list_contradictions(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:

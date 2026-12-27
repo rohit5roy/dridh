@@ -197,7 +197,7 @@ def dispatch_hook(request: Any) -> dict[str, Any]:
 def _mcp(request: Any, payload: dict[str, Any], agent: str, session_id: str | None) -> dict[str, Any]:
     """MCP tools for the agents of research (research/mcp.py): the check before a call answers allowed or not with the reason (a refusal here
     must reach the plugin, which then refuses the call); the capture after it saves the result; a browser call that failed is repaired."""
-    from dridh.research import board, dossier, flow, mcp, ready
+    from dridh.research import board, flow, mcp, ready
     from dridh.research.operations import WORKERS
     from dridh.state.store import StateStore
 
@@ -222,10 +222,10 @@ def _mcp(request: Any, payload: dict[str, Any], agent: str, session_id: str | No
         record = mcp.capture(connection, info, opencode_session=session_id, tool=tool, arguments=payload.get("arguments"),
                              output=str(payload.get("output") or ""), actor=f"agent:{agent}")
         if record is not None and task is not None and task["role"] in flow.LOOKING and not record.get("unchanged"):
-            board.page_read(connection, info, task["session_id"], record["evidence_id"], str(payload.get("output") or ""), task["question"])
+            for question, words in board.fits(connection, task["session_id"], str(payload.get("output") or ""), task["question"]).items():
+                board.tell(connection, task["session_id"], question=question, source=record["evidence_id"], words=words, said_by="Dridh")
     if record is None:
         return {"captured": False}
-    dossier.write(info, str(record["session_id"]), now=False)
     return {"captured": True, "evidence_id": record["evidence_id"], "revision": record["revision"], "type": record["type"]}
 
 
@@ -272,7 +272,7 @@ def _figures(value: Any) -> dict[str, float]:
 
 def _research(request: Any, payload: dict[str, Any], session_id: str | None) -> dict[str, Any]:
     """The plugin's side of a research: which agents to start now, the conversation it opened for each, and when a turn ended."""
-    from dridh.research import dossier, flow, view
+    from dridh.research import coverage, dossier, flow, view
     from dridh.state import stamp
     from dridh.state.store import StateStore
 
@@ -281,6 +281,9 @@ def _research(request: Any, payload: dict[str, Any], session_id: str | None) -> 
         return {"start": [], "interrupt": [], "working": 0, "waiting": 0}
     with StateStore(info.state_db, info.workspace_id) as store:
         if request.operation == "hook.research_next":
+            going = [r[0] for r in store.read().execute("SELECT id FROM research_session WHERE state='RUNNING'")]
+            for research in going:
+                coverage.prepare(store, info, research)
             # Asked every few seconds while agents work: it counts as a change only when it was one, or asking would lead to asking again.
             with store.transaction(audit=True) as connection:
                 before = view.stamp(connection)
@@ -289,6 +292,8 @@ def _research(request: Any, payload: dict[str, Any], session_id: str | None) -> 
                 changed = view.stamp(connection) != before
             if changed:
                 stamp.write(info.root, store.read())
+            for research in going:
+                dossier.keep_up(info, store.read(), research)
             return found
         if session_id is None:
             raise DridhError(ErrorCode.VALIDATION_FAILED, "session_id is required.")

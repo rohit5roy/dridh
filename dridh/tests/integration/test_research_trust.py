@@ -6,10 +6,11 @@ import re
 from pathlib import Path
 
 import pytest
-from research_driver import AGENTS, Driver, Refused, make_project, question
+from research_driver import AGENTS, STRONG, Driver, Refused, make_project, question
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.research import board, comparison, coverage, findings, flow, ranks, ready, remembered, report, review, search, searxng_local, trust, view, web_evidence
+from dridh.research import dossier as dossiers
 from dridh.state.store import StateStore
 
 ASK = "compare job queues for our orders service, it must run in our own data centre, I will pick one"
@@ -165,7 +166,7 @@ def test_a_name_the_reviewer_misses_is_added_by_it_and_costs_no_try(info):
 
 
 def test_many_options_are_shared_out_and_together_are_one_try(info):
-    names = [f"{word} Queue" for word in ("Alpha", *(f"Other{n:02d}" for n in range(1, 30)))]
+    names = [f"{word} Queue" for word in ("Alpha", *(f"Other{n:02d}" for n in range(1, 20)))]
     shares, chosen = [], []
 
     def many(call, task):
@@ -197,12 +198,162 @@ def test_many_options_are_shared_out_and_together_are_one_try(info):
     driver = begin(info, agents={"investigate": many})
     with pytest.raises(Stop):
         driver.run()
-    assert [len(s) for s in shares] == [12, 12, 6] and sorted(sum(shares, [])) == sorted(names)
+    assert [len(s) for s in shares] == [10, 10] and sorted(sum(shares, [])) == sorted(names)
     assert chosen == ["RS-001: Q2, try 1"]
     with store(info) as opened:
         assert flow.tries(opened.read(), "RS-001", "Q2") == 1
         judged = [f["finding_id"] for f in review.to_judge(opened.read(), "RS-001", "Q2")]
-    assert len(judged) < 30, "only what the short list and the ruled-out ones rest on"
+    assert len(judged) < 20, "only what the short list and the ruled-out ones rest on"
+
+
+def crowd(number=250):
+    """Many options, as a wide search brings them: a few fit, some are something else, one the person named."""
+    return ["Orders Service", *(f"{'Fit' if n % 8 == 1 else 'Mail' if n % 2 == 0 else 'Other'}{n:03d} Queue" for n in range(1, number))]
+
+
+def sorts(call, task):
+    """The Reviewer as a sorter: it marks each page, then takes the first of those that seem to fit best."""
+    if "sorting the options" not in task["title"]:
+        return AGENTS["second"](call, task)
+    assert task["agent"] == "dridh/reviewer" and task["model"] == STRONG
+    given, seen = call("sort"), 0
+    assert given["the_person_asked"] == ASK
+    while "options" in given:
+        page = dict(re.findall(r"^(\d+)\. ([^:\n]+):", given["options"], re.M))
+        assert len(page) <= 100 and "Runs in our own data centre" in given["must_haves"]
+        seen += len(page)
+        with pytest.raises(Refused, match="no options with these numbers"):
+            call("sort", {"marks": {"9999": 3}})
+        given = call("sort", {"marks": {n: 9 if name.startswith("Fit") else 0 if name.startswith("Mail") else 2 for n, name in page.items()}})
+    listed = re.findall(r"^(\d+)\. ([^(]+) \(", given["seem_to_fit_best"], re.M)
+    assert listed[0][1] == "Orders Service", "what the person named comes first, whatever its mark"
+    with pytest.raises(Refused, match="Choose exactly 20"):
+        call("sort", {"best": [int(listed[0][0])]})
+    assert call("sort", {"best": [int(n) for n, _ in listed if n != listed[0][0]][:20]})["done"] is True
+
+
+def wide_then(names, must, fits):
+    """An Investigator that lists ``names``, and decides the options it is given: in when ``fits`` says so."""
+    def looks(call, task):
+        if question(task) == "Q1":
+            for n, words in enumerate(("job queue", "queue software self hosted", "background job servers")):
+                call("search", {"query": words})
+                for name in names if n == 0 else ():
+                    call("candidate", {"name": name, "url": f"https://alphaq.example/{comparison.key_of(name)}", "line": "What it does"})
+        elif question(task) == "Q2" and "Your options: " in task["prompt"]:
+            mine = task["prompt"].split("Your options: ")[1].splitlines()[0].split("; ")
+            must.append((task["title"], mine))
+            made = call("finding", fact("https://alphaq.example/docs", call, ", ".join(mine) + " run on our own servers.", "Alpha Queue runs on your own servers."))
+            for name in mine:
+                call("decide", {"name": name, "why": "What its own page says", "finding": made["finding"], **({"stage": "in"} if fits(name) else {"stage": "out", "misses": "M1"})})
+        else:
+            raise Stop
+        call("done", {"answer": "Done."})
+
+    return looks
+
+
+class Stop(Exception):
+    pass
+
+
+def test_of_many_options_only_the_best_twenty_are_looked_into(info):
+    names, must = crowd(), []
+    driver = begin(info, agents={"investigate": wide_then(names, must, lambda name: True), "second": sorts})
+    with pytest.raises(Stop):
+        driver.run()
+    looked = [name for _, mine in must for name in mine]
+    assert [len(mine) for _, mine in must] == [10, 10] and "Orders Service" in looked and sum(n.startswith("Fit") for n in looked) == 19
+    assert [t["title"] for t in driver.started].count("RS-001: sorting the options of Q1") == 1
+    with store(info) as opened:
+        connection = opened.read()
+        assert flow.tries(connection, "RS-001", "Q2") == 1
+        stages = {c["name"]: c["stage"] for c in comparison.candidates(connection, "RS-001")}
+        assert stages["Mail002 Queue"] == "other" and stages["Other003 Queue"] == "later" and "new" not in stages.values()
+        shown = dossiers.read(connection, info, "RS-001", "Q2", 1)["content"]
+        assert "Options (20 of the 250 found)" in shown and "Mail002" not in shown, "an agent is not given hundreds of names it has nothing to do with"
+        assert not comparison.to_sort(connection, "RS-001")
+        text = "\n".join(report._every_option({"candidates": comparison.candidates(connection, "RS-001")}))
+        counted = report._compared("long_list", {"candidates": comparison.candidates(connection, "RS-001")})[0]
+    assert "**Not looked at closely (" in text and "nobody checked" in text and "Other003 Queue" in text and "**Something else (" in text
+    assert "| Other003 Queue |" not in text and "not looked into, because others seemed to fit better" in counted
+
+
+def test_the_next_ten_follow_only_when_too_few_of_the_best_fit(info):
+    names, must = crowd(), []
+    driver = begin(info, agents={"investigate": wide_then(names, must, lambda name: not name.startswith("Orders") and int(name.split()[0][-3:]) > 150), "second": sorts})
+    with pytest.raises(Stop):
+        driver.run()
+    assert [len(mine) for _, mine in must] == [10, 10, 10] and {title for title, _ in must} == {"RS-001: Q2, try 1"}, "options nobody had yet cost no further try"
+
+
+def test_checks_of_every_option_that_nobody_began_give_way_to_the_sorting(info, monkeypatch):
+    """A research that was at work before an update: 250 options were shared out one by one."""
+    names, must = crowd(), []
+    real = comparison.to_sort
+    monkeypatch.setattr(comparison, "to_sort", lambda connection, session: [])
+    look = wide_then(names, must, lambda name: True)
+
+    def until_two(call, task):
+        if len(must) == 2:
+            raise Stop
+        look(call, task)
+
+    driver = begin(info, agents={"investigate": until_two, "second": sorts})
+    with pytest.raises(Stop):
+        driver.run()
+    monkeypatch.setattr(comparison, "to_sort", real)
+    driver.agents["investigate"], driver.owner = look, "window-2"
+    with store(info) as opened, opened.transaction() as connection:
+        connection.execute("UPDATE research_task SET seen_at='2000-01-01T00:00:00+00:00' WHERE state='RUNNING'")
+    already = [name for _, mine in must for name in mine]
+    with pytest.raises(Stop):
+        driver.run()
+    more = [name for _, mine in must[2:] for name in mine]
+    assert len(must) <= 4 and not set(more) & set(already), "what was decided stays, and only the rest of the best is looked into"
+    with store(info) as opened:
+        connection = opened.read()
+        assert connection.execute("SELECT COUNT(*) FROM research_task WHERE state='CANCELLED' AND result='the options are sorted first'").fetchone()[0] > 15
+        assert flow.tries(connection, "RS-001", "Q2") == 1
+
+
+def test_sorting_that_comes_to_no_end_is_ended_by_the_marks(info):
+    names, must = crowd(130), []
+
+    def gives_up(call, task):
+        if "sorting" not in task["title"]:
+            return AGENTS["second"](call, task)
+        page = re.findall(r"^(\d+)\. ([^:\n]+):", call("sort").get("options", ""), re.M)
+        if len(page) == 100:
+            call("sort", {"marks": {n: 9 if name.startswith("Fit") else 0 for n, name in page}})
+
+    driver = begin(info, agents={"investigate": wide_then(names, must, lambda name: True), "second": gives_up})
+    with pytest.raises(Stop):
+        for _ in range(12):
+            driver.step()
+            with store(info) as opened, opened.transaction() as connection:
+                connection.execute("UPDATE research_task SET not_before=NULL")
+    looked = [name for _, mine in must for name in mine]
+    assert len(looked) == 20 and sum(n.startswith("Fit") for n in looked) >= 12 and "Orders Service" in looked
+
+
+def test_a_correction_goes_first_and_no_question_takes_every_agent(info, monkeypatch):
+    driver = begin(info)
+    monkeypatch.setattr(flow, "advance", lambda *a: None)
+    with store(info) as opened, opened.transaction() as connection:
+        waits = [flow.add(connection, "RS-001", "investigate", question=q) for q in ("Q2", "Q2", "Q2", "Q2", "Q3")]
+        judge = flow.add(connection, "RS-001", "review", question="Q3")
+        small = flow.add(connection, "RS-001", "investigate", question="Q1", told=flow.CORRECT + "say it right")
+    given = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
+    assert [t["task"] for t in given] == [small, judge, waits[0]]
+    with store(info) as opened, opened.transaction() as connection:
+        connection.execute("UPDATE research_task SET state='DONE' WHERE id IN (?, ?)", (small, judge))
+    given = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
+    assert [t["task"] for t in given] == [waits[1], waits[4]], "the third agent is for the other question"
+    with store(info) as opened, opened.transaction() as connection:
+        connection.execute("UPDATE research_task SET state='DONE' WHERE id=?", (waits[4],))
+    given = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
+    assert waits[2] in [t["task"] for t in given], "when nobody else waits it may have them all"
 
 
 def test_the_short_list_stays_short_and_the_reviewer_knows_it(info):

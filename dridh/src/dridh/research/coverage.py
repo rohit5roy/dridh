@@ -43,6 +43,13 @@ def weigh(connection: sqlite3.Connection, workspace: Any, finding: dict[str, Any
     return remembered.weighed(connection, finding, lambda: _weigh(connection, workspace, finding))
 
 
+def prepare(store: Any, workspace: Any, session_id: str, question: str = "") -> None:
+    """Weigh what is not weighed yet (remembered.py keeps it), before the database is locked for a step that needs it: others go on working meanwhile."""
+    with store.reading() as connection:
+        for finding in findings.list_findings(connection, session_id, question=question):
+            weigh(connection, workspace, finding)
+
+
 def _weigh(connection: sqlite3.Connection, workspace: Any, finding: dict[str, Any]) -> dict[str, Any]:
     sources = []
     for item in finding["evidence"]:
@@ -142,6 +149,8 @@ def _options(connection: sqlite3.Connection, session_id: str, question: dict[str
         return None
     if aspect == "must":
         undecided = [c["name"] for c in listed if c["stage"] == "new"]
+        if len(comparison.to_sort(connection, session_id)) > 0:
+            return [f"Which of the {len(listed)} options to look into: the best {comparison.BEST} are chosen first"]
         left = [f"In or out, with the reason (research.decide): {', '.join(undecided)}"] if undecided else []
         if not undecided and not comparison.short_list(connection, session_id) and any(c["stage"] == "in" for c in listed):
             left.append("The short list: the few that fit the person's case best (research.decide with stage short)")

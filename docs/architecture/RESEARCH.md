@@ -100,6 +100,13 @@ replaced silently.
 **The board** (`board.py`): Investigators share the pages that were read, what is known about sites, and tips. A new page is compared with all open questions; a match is
 passed to the one who works on it. A tip is a pointer: whoever gets it still has to prove it.
 
+**Who works next** (`flow.py`): corrections and sorting first, because others wait for them; then reviews, then looking for what speaks against an answer, then new questions. One question never takes every
+agent while others wait.
+
+**Staying quick.** What agents ask at every step goes to one `dridh bridge --serve` that stays open (`src/warm-bridge.ts`), so what was weighed once is remembered (`remembered.py`); the hooks have one of
+their own. Whatever uses the network, asks Jev or reads code runs in a process of its own, so nobody waits for a website. Reading never takes the database's lock, and findings are weighed before it is taken.
+`tests/integration/test_research_load.py` counts this work in a research with 1,000 findings; `tests/e2e/research_load.py` times three agents at once through the built plugin.
+
 ## 6. Reviewer and Jev
 
 The Reviewer never sees the Investigator's conversation. For each claim it says proven or not, and why. It also names the one thing that would prove the answer wrong; an
@@ -115,8 +122,10 @@ the author at most twice; for code it uses one of the story's repair tries. What
 
 ## 7. Comparisons
 
-Wide (every option with its link and one line, until two different searches in a row bring no new name; Dridh sets this finish line itself) → must-haves (in or out, with the reason) → the short list → one value for each option and criterion, or why
-there is none → scores. An option goes out only for a named must-have, with a finding about that very option. The must-haves and the details are shared out among several
+Wide (every option with its link and one line, until two different searches in a row bring no new name; Dridh sets this finish line itself) → sorted, when there are more than twenty → must-haves (in or out, with the reason) → the short list → one value for each option and criterion, or why
+there is none → scores. An option goes out only for a named must-have, with a finding about that very option. When there are more than twenty options, the Reviewer first marks each by its name and line (`research.sort`)
+and picks the best twenty; those the person named are always among them. Only these are looked into. When fewer than two of them are in, the next ten follow. The report lists the others as *not looked at closely*, never as
+ruled out. The must-haves and the details are shared out among several
 Investigators who work side by side; together that is one try. Dridh calculates the scores (`comparison.py`): a missing value counts from worst to best, never guessed; a price in another currency is a missing value;
 the result says which change of a weight would change the winner. Each weight has its reason and the person's words it follows from.
 
@@ -124,7 +133,7 @@ the result says which change of a weight would change the winner. Each weight ha
 
 | File | For | Written |
 |---|---|---|
-| `001-RESEARCH-DOSSIER.md` | The agents, and anyone who wants the proof | Again after every step, from the database |
+| `001-RESEARCH-DOSSIER.md` | The agents, and anyone who wants the proof | From the database: within seconds after something changed, and at the end of every step |
 | `002-RESEARCH-REPORT.md` | People | By the Report Writer, from the records; every revision is kept under `reports/` |
 
 `report.py` checks the report before it is kept: every fact cites a finding, every number matches its record, internal numbers do not show, every required part is there or says why

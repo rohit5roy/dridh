@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from dridh.common.errors import DridhError
-from dridh.research import calculator, comparison, coverage, evidence, findings, flow, plan, search, sessions, trust
+from dridh.research import calculator, comparison, coverage, evidence, findings, flow, plan, remembered, search, sessions, trust
 from dridh.research import question as questions
 from dridh.workspace.documents_layout import DOCS_ROOT
 from dridh.workspace.layout import WorkspaceInfo
@@ -69,23 +69,23 @@ def remove_texts(workspace: WorkspaceInfo, digests: list[str]) -> None:
             path.unlink(missing_ok=True)
 
 
-EVERY, QUICK = 10.0, 0.1  # seconds: a file that takes longer than QUICK to write is written at most this often while a step is at work
-_written: dict[tuple[str, str], tuple[float, float]] = {}
+EVERY = 10.0  # seconds: how often the file is written at most while steps are at work
+_written: dict[tuple[str, str], tuple[float, str]] = {}
 
 
-def write(workspace: WorkspaceInfo, session_id: str, *, now: bool = True) -> str | None:
-    """Write the file again, or (``now=False``, in the middle of a step) leave it to the next one when that was done a moment ago. Agents read the
-    records, never this file, and the end of every step writes it."""
-    key, began = (str(workspace.root), session_id), time.monotonic()
-    last, took = _written.get(key, (0.0, 0.0))
-    if not now and took > QUICK and began - last < EVERY:
-        return None
-    path = _write(workspace, session_id)
-    _written[key] = (time.monotonic(), time.monotonic() - began)
-    return path
+def keep_up(workspace: WorkspaceInfo, connection: sqlite3.Connection, session_id: str) -> None:
+    """Write the file again when the records changed, at most every few seconds. Agents read the records, never this file, so no agent waits for it."""
+    key = (str(workspace.root), session_id)
+    last, kept = _written.get(key, (0.0, ""))
+    if kept and time.monotonic() - last < EVERY:
+        return
+    now = remembered.fingerprint(connection)
+    if now != kept:
+        write(workspace, session_id)
+    _written[key] = (time.monotonic(), now)
 
 
-def _write(workspace: WorkspaceInfo, session_id: str) -> str | None:
+def write(workspace: WorkspaceInfo, session_id: str) -> str | None:
     """Write the file again from the records. Never raises: a step that was recorded stands also when its file could not be written
     (the next step writes it again). Returns its path, or None."""
     from dridh.state.store import StateStore
@@ -238,7 +238,7 @@ def render(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id:
                 out.append(f"**{head}:**\n" + "\n".join(f"- {_line(n['text'])}" + (f" ({n['source']})" if n["source"] else "") for n in items))
         wants = flow.concerns(connection, session_id, qid)
         out.append("**Reviewer:** " + ("; ".join(f"{_line(c['what'])} ({_line(c['why'])})" for c in wants) if wants else "no open concerns" if q["reviewed"] else "not reviewed yet"))
-    out += _comparison(connection, session_id, body)
+    out += _comparison(connection, session_id, body, standing[question] if question else None)
     calculations = [calculator.get_calculation(connection, session_id, r[0]) for r in connection.execute(
         "SELECT id FROM research_calculation WHERE session_id=? ORDER BY id", (session_id,))]
     if calculations:
@@ -273,16 +273,22 @@ def _listed(connection: sqlite3.Connection, session_id: str, q: dict[str, Any]) 
             f"different searches since the last new name; {comparison.QUIET_SEARCHES} in a row are asked for.")
 
 
-def _comparison(connection: sqlite3.Connection, session_id: str, body: dict[str, Any]) -> list[str]:
+def _comparison(connection: sqlite3.Connection, session_id: str, body: dict[str, Any], only: dict[str, Any] | None = None) -> list[str]:
     listed, out = comparison.candidates(connection, session_id), []
+    every = len(listed)
+    if only:  # an agent at one question: hundreds of names it has nothing to do with would only cost it time
+        wanted = ("new", "in", "short", "out") if only["kind"] in questions.WIDE else ("in", "short")
+        listed = [c for c in listed if c["stage"] in wanted]
     if not listed and not body["criteria"]:
         return out
     out.append("## Comparison")
     if body["must_haves"]:
         out.append("**Must-haves:** " + "; ".join(f"{m['id']} {_line(m['text'])}" for m in body["must_haves"]))
     if listed:
-        words = {"new": "not decided yet", "in": "✅ in", "out": "❌ out", "short": "⭐ short list"}
-        out.append(f"### Every option found ({len(listed)})\n\n| Option | What it is | Stands | Why | Proof |\n|---|---|---|---|---|\n" + "\n".join(
+        words = {"new": "not decided yet", "in": "✅ in", "out": "❌ out", "short": "⭐ short list",
+                 "later": "not looked at closely: by its description, others fit better", "other": "not looked at closely: something else"}
+        head = f"Every option found ({every})" if len(listed) == every else f"Options ({len(listed)} of the {every} found)"
+        out.append(f"### {head}\n\n| Option | What it is | Stands | Why | Proof |\n|---|---|---|---|---|\n" + "\n".join(
             f"| {f'[{cell(c['name'])}]({c['url']})' if c['url'] else cell(c['name'])} | {cell(c['line'])} | {words[c['stage']]} | {cell(c['why'])} | {c['finding'] or '–'} |" for c in listed))
     if body["criteria"]:
         based = {"judgement": "Our judgement"}

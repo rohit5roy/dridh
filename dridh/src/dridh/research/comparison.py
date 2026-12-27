@@ -1,10 +1,11 @@
 """Comparing options, from wide to narrow.
 
 1. **Wide**: every candidate that is found is written down; there is no most. It ends when two searches in a row bring no new name.
-2. **Must-haves**: each candidate is in or out, with the reason and the finding that proves it.
-3. **Short list**: the few that fit the person's case best, with why.
-4. **Deep**: for each of them, one cell per criterion: a proven value, or why it is missing.
-5. **Scores**: computed here, never by an agent, from the weights the person saw when they started the research.
+2. **Sorted**: when there are many, the strong model marks each by its name and line, and picks the best twenty. The others are "not looked at closely", never "ruled out".
+3. **Must-haves**: each of the best is in or out, with the reason and the finding that proves it. When fewer than two are in, the next ten follow.
+4. **Short list**: the few that fit the person's case best, with why.
+5. **Deep**: for each of them, one cell per criterion: a proven value, or why it is missing.
+6. **Scores**: computed here, never by an agent, from the weights the person saw when they started the research.
 
 A missing value is never guessed: it counts from worst to best in the option's range. Currencies are never converted.
 """
@@ -30,6 +31,9 @@ _STEPS = re.compile(r"\bQ\d+(?!-F)\b|\bslots?\b|\b(?:returns?|back|added|moved) 
 _COMMON = frozenset({"queue", "job", "jobs", "task", "tasks", "the", "simple", "python", "module", "app", "tool", "open", "source"})
 REVIEWER = "agent:dridh/reviewer"
 SHORT_LIST = 5  # options that are looked at closely; more would make every one of them shallow
+BEST, MORE, ENOUGH = 20, 10, 2  # options that are looked into; how many follow when fewer than ENOUGH of them meet every must-have
+SORT_PAGE = 100  # options in one answer to who sorts them
+_OWN = re.compile(r"\b(?:ourselves|in-house|our own|self-built)\b", re.IGNORECASE)
 QUIET_SEARCHES = 2  # searches in a row that bring no new name: the wide search is done
 # Criteria a plan can start from: it may name one (``template``) and change any field.
 TEMPLATES: dict[str, dict[str, Any]] = {
@@ -93,12 +97,109 @@ _STANDS = "NOT EXISTS (SELECT 1 FROM research_finding_withdrawal w WHERE w.sessi
 
 
 def candidates(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
-    """Every option found, with where it stands: ``new``, ``out``, ``in`` or ``short``."""
+    """Every option found, with where it stands: ``new`` (to look into), ``out``, ``in`` or ``short``; and, once they were sorted, ``later`` (others fit better, by name
+    and description) or ``other`` (something else altogether) for those nobody looks into."""
     stands = {r["key"]: r for r in connection.execute(f"SELECT * FROM research_candidate_verdict t WHERE session_id=? AND {_STANDS} ORDER BY id", (session_id,))}
-    return [{"key": r["key"], "name": r["name"], "url": r["url"], "line": r["line"], "found_in": r["found_in"], "recorded_at": r["recorded_at"],
+    listed = [{"key": r["key"], "name": r["name"], "url": r["url"], "line": r["line"], "found_in": r["found_in"], "recorded_at": r["recorded_at"],
              "stage": stands[r["key"]]["stage"] if r["key"] in stands else "new", "why": stands[r["key"]]["why"] if r["key"] in stands else "",
              "finding": stands[r["key"]]["finding"] if r["key"] in stands else ""}
             for r in connection.execute("SELECT * FROM research_candidate WHERE session_id=? ORDER BY recorded_at, key", (session_id,))]
+    marks, best = _marks(connection, session_id)
+    if best:
+        chosen = _chosen(listed, marks, best)
+        for option in listed:
+            if option["stage"] == "new" and option["key"] in marks and option["key"] not in chosen:
+                option["stage"] = "later" if marks[option["key"]] else "other"
+    return listed
+
+
+# ------------------------------------------------------------------------------------------------ sorting many options
+
+
+def _marks(connection: sqlite3.Connection, session_id: str) -> tuple[dict[str, int], list[str]]:
+    """How well each option seems to fit (0: something else altogether), and the best ones, best first; empty until the sorting is finished."""
+    marks: dict[str, int] = {}
+    best: list[str] = []
+    for row in connection.execute("SELECT detail_json FROM research_session_event WHERE session_id=? AND event='sorted' ORDER BY id", (session_id,)):
+        said = json.loads(row[0])
+        marks.update(said.get("marks") or {})
+        best = said.get("best") or best
+    return marks, best
+
+
+def _chosen(listed: list[dict[str, Any]], marks: dict[str, int], best: list[str]) -> set[str]:
+    stages = {c["key"]: c["stage"] for c in listed}
+    order = [*best, *sorted((c["key"] for c in listed if marks.get(c["key"]) and c["key"] not in best), key=lambda k: -marks[k])]
+    inside, number = sum(stage in ("in", "short") for stage in stages.values()), BEST
+    while inside < ENOUGH and number < len(order) and not any(stages.get(k) == "new" for k in order[:number]):
+        number += MORE
+    return set(order[:number])
+
+
+def to_sort(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    """The options nobody placed yet, each with its number; empty when so few are undecided that all of them are looked into."""
+    marks, _ = _marks(connection, session_id)
+    left = [{"number": n, **c} for n, c in enumerate(candidates(connection, session_id), start=1) if c["stage"] != "out" and c["key"] not in marks]
+    return left if sum(c["stage"] == "new" for c in left) > BEST else []
+
+
+def sort(connection: sqlite3.Connection, session_id: str, task_id: int, *, marks: dict[str, Any] | None = None, best: list[int] | None = None) -> dict[str, Any]:
+    """``research.sort``: the marks of a page of options, and at the end the best of all. Each answer has what comes next."""
+    from dridh.research import plan, sessions
+
+    listed, before = candidates(connection, session_id), _marks(connection, session_id)[0]
+    if wrong := [n for n in marks or {} if not n.isdigit() or not 1 <= int(n) <= len(listed)]:
+        raise _error("There are no options with these numbers.", ", ".join(wrong[:20]), f"1 to {len(listed)}")
+    if marks:
+        sessions._event(connection, session_id, "sorted", "agent:dridh/reviewer", detail={"task": task_id, "marks": {
+            (option := listed[int(n) - 1])["key"]: max(int(mark), int(_named_by_person(connection, session_id, option))) for n, mark in marks.items()}})
+    given, _ = _marks(connection, session_id)
+    open_ones = [(n, c) for n, c in enumerate(listed, start=1) if c["stage"] != "out"]
+    if left := [(n, c) for n, c in open_ones if c["key"] not in given]:
+        must = (plan.current(connection, session_id) or {}).get("must_haves") or []
+        return {"done": False, **({} if before or marks else {"the_person_asked": sessions.words(connection, session_id)["question"]["words"][:6000]}), "options": "\n".join(f"{n}. {c['name']}: {c['line'][:160] or 'nothing is said about it'}" for n, c in left[:SORT_PAGE]), "still_to_place": len(left),
+                "must_haves": [m["text"] for m in must], "next": "Mark every one of these with research.sort {marks: {\"number\": mark}}: 0 when it is something else altogether and does not do what the "
+                "person asks for; else 1 to 10, how well it seems to fit their must-haves and their case. Judge by the name, the line and what you know. The next page follows."}
+    fitting = sorted(((n, c) for n, c in open_ones if given[c["key"]]), key=lambda item: (not _named_by_person(connection, session_id, item[1]), -given[item[1]["key"]]))
+    many = min(BEST, len(fitting))
+    if not many:
+        raise _error("Every option is marked as something else, so nothing would be left to compare.", recovery="Mark those that come closest again, from 1 to 10.")
+    if not best and many == len(fitting):
+        best = [n for n, _ in fitting]
+    if not best:
+        return {"done": False, "seem_to_fit_best": "\n".join(f"{n}. {c['name']} ({given[c['key']]}): {c['line'][:160]}" for n, c in fitting[:2 * BEST]),
+                "next": f"All are placed. Now choose the {many} that are looked into, best first: research.sort {{best: [numbers]}}. Not several of the same kind when that would leave out another way "
+                        "to solve it. Options that the person named come first anyway."}
+    known = {n: c for n, c in fitting}
+    if len(set(best)) != many or (wrong := [str(n) for n in best if n not in known]):
+        raise _error(f"Choose exactly {many} different ones among those that seem to fit.", *([f"not among them: {', '.join(wrong)}"] if set(best) - set(known) else []))
+    first = [c["key"] for _, c in fitting if _named_by_person(connection, session_id, c)]
+    finish_sort(connection, session_id, task_id, [*first, *(known[n]["key"] for n in best if known[n]["key"] not in first)][:BEST])
+    return {"done": True, "looked_into": many, "not_looked_into": len(open_ones) - many, "next": "The options are sorted. End your turn."}
+
+
+def finish_sort(connection: sqlite3.Connection, session_id: str, task_id: int, best: list[str] | None = None) -> None:
+    """Keep the best ones. Without ``best`` (who sorted them did not come to an end): by the marks there are; what nobody placed comes last."""
+    from dridh.research import sessions
+
+    marks, extra = _marks(connection, session_id)[0], {}
+    if best is None:
+        open_ones = [c for c in candidates(connection, session_id) if c["stage"] != "out"]
+        extra = {c["key"]: 1 for c in open_ones if c["key"] not in marks}
+        marks = {**marks, **extra}
+        ranked = sorted((c for c in open_ones if marks[c["key"]]), key=lambda c: (not _named_by_person(connection, session_id, c), -marks[c["key"]]))
+        best = [c["key"] for c in ranked or open_ones][:BEST]
+    sessions._event(connection, session_id, "sorted", "dridh", detail={"task": task_id, "marks": extra, "best": best})
+
+
+def _named_by_person(connection: sqlite3.Connection, session_id: str, option: dict[str, Any]) -> bool:
+    """What the person named themselves, and building it ourselves, is always looked into."""
+    from dridh.research import trust
+
+    if not option["url"] and _OWN.search(option["name"]):
+        return True
+    said = " ".join(r[0] for r in connection.execute("SELECT words FROM research_words WHERE session_id=?", (session_id,)))
+    return trust.named(option["name"], said) >= 0
 
 
 def add_candidate(connection: sqlite3.Connection, session_id: str, *, name: str, url: str = "", line: str = "", found_in: str = "", actor: str) -> dict[str, Any]:
@@ -110,7 +211,7 @@ def add_candidate(connection: sqlite3.Connection, session_id: str, *, name: str,
         return {"candidate": known["name"], "new": False, "next": "It is on the list already."}
     connection.execute("INSERT INTO research_candidate (session_id, key, name, url, line, found_in, recorded_by, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                        (session_id, key_of(name), name, questions.flat(url), questions.flat(line)[:300], found_in, actor, utc_now()))
-    return {"candidate": name, "new": True, "candidates": len(candidates(connection, session_id))}
+    return {"candidate": name, "new": True, "candidates": connection.execute("SELECT COUNT(*) FROM research_candidate WHERE session_id=?", (session_id,)).fetchone()[0]}
 
 
 def names_it(finding: dict[str, Any], name: str) -> bool:
@@ -251,9 +352,9 @@ def missing_cells(connection: sqlite3.Connection, session_id: str) -> list[str]:
 
 
 def shares(connection: sqlite3.Connection, session_id: str, aspect: str) -> list[list[str]]:
-    """The options that still need work in this step, split so that several can work side by side: a dozen names each for the must-haves, one or two options for the details."""
+    """The options that still need work in this step, split so that several can work side by side: ten names each for the must-haves, one or two options for the details."""
     if aspect == "must":
-        left, size = [c["name"] for c in candidates(connection, session_id) if c["stage"] == "new"], 12
+        left, size = [c["name"] for c in candidates(connection, session_id) if c["stage"] == "new"], 10
     else:
         have, asked = cells(connection, session_id), criteria(connection, session_id)
         left = [o["name"] for o in short_list(connection, session_id) if any((o["key"], c["id"]) not in have for c in asked)]

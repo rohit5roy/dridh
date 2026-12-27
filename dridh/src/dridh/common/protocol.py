@@ -233,6 +233,7 @@ def _runtime_info(workspace_root: Path) -> dict[str, Any]:
 # What the plugin asks again and again to know what waits. These change nothing, and their own audit row would change the
 # database the plugin watches: it would then ask again, every three seconds, for as long as a form is open.
 PLUGIN_READS = frozenset({"approval.pending", "approval.job"})
+RESEARCH_READS = frozenset({"research.dossier", "research.read", "research.report.context", "research.report.read"})  # they never take the database's lock
 
 
 def _audit_invocation(request: BridgeRequest, ok: bool, error_code: str | None, started: float) -> None:
@@ -248,10 +249,13 @@ def _audit_invocation(request: BridgeRequest, ok: bool, error_code: str | None, 
         from dridh.workspace.layout import open_workspace
 
         info = open_workspace(validate_workspace_root(request.workspace_root))
-        with StateStore(info.state_db, info.workspace_id) as store, store.transaction(audit=True) as connection:
-            InvocationRepository(connection, info.workspace_id).record(
-                request_id=request.request_id, operation=request.operation, caller=request.caller, payload=request.payload,
-                ok=ok, error_code=error_code, started=started)
+        with StateStore(info.state_db, info.workspace_id) as store:
+            if ok and request.operation in RESEARCH_READS:  # its answer is ready: while another one writes for long, it goes out without this row
+                store.read().execute("PRAGMA busy_timeout = 250")
+            with store.transaction(audit=True) as connection:
+                InvocationRepository(connection, info.workspace_id).record(
+                    request_id=request.request_id, operation=request.operation, caller=request.caller, payload=request.payload,
+                    ok=ok, error_code=error_code, started=started)
     except Exception:  # noqa: BLE001 - auditing must never break a request (no workspace yet, older schema, locked database)
         return
 

@@ -37,6 +37,7 @@ OPERATION_LABELS = {
     "research.tip": "Passing a page on",
     "research.question": "Adding a question",
     "research.candidate": "Adding an option",
+    "research.sort": "Sorting the options",
     "research.decide": "Checking an option",
     "research.cell": "Comparing the options",
     "research.calculate": "Calculating",

@@ -130,7 +130,7 @@ class Driver:
     def role(task: dict[str, Any]) -> str:
         said = task["title"].split(": ", 1)[1]
         return {"plan": "plan", "report": "write", "review of the report": "review-report"}.get(said) or (
-            "second" if said.startswith("second") else "challenge" if said.startswith("what speaks") else "review" if said.startswith("review") else "investigate")
+            "second" if said.startswith(("second", "sorting")) else "challenge" if said.startswith("what speaks") else "review" if said.startswith("review") else "investigate")
 
     def run(self, rounds: int = 40) -> None:
         for _ in range(rounds):
@@ -144,7 +144,7 @@ class Driver:
 
 def question(task: dict[str, Any]) -> str:
     """The question an Investigator or a Reviewer was started for."""
-    return task["title"].split(": ")[1].removeprefix("review of ").removeprefix("second opinion on ").removeprefix("what speaks against ").split(",")[0]
+    return task["title"].split(": ")[1].removeprefix("review of ").removeprefix("second opinion on ").removeprefix("sorting the options of ").removeprefix("what speaks against ").split(",")[0]
 
 
 # ------------------------------------------------------------------------------------------------- scripted agents

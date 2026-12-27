@@ -6,7 +6,8 @@ import { join, resolve } from "node:path"
 import test from "node:test"
 
 import { keepNewest } from "../dist/index.js"
-import { WARM_OPERATIONS, WarmBridge } from "../dist/warm-bridge.js"
+import { BridgeClient } from "../dist/bridge-client.js"
+import { AGENT_OPERATIONS, WARM_OPERATIONS, WarmBridge } from "../dist/warm-bridge.js"
 
 const REAL = resolve(import.meta.dirname, "../../../../.venv/bin/dridh")
 const folder = () => realpathSync(mkdtempSync(join(tmpdir(), "dridh-warm-")))
@@ -22,7 +23,7 @@ function fake(body) {
 const fs = require("node:fs"); fs.appendFileSync(${JSON.stringify(join(cwd, "pids"))}, process.pid + "\\n")
 let n = 0, rest = ""
 process.stdin.on("data", (chunk) => { rest += chunk; const lines = rest.split("\\n"); rest = lines.pop(); for (const line of lines) { n++; ${body} } })
-process.stdin.on("end", () => process.exit(0))
+process.stdin.on("end", () => { if (process.argv[3] === "--serve") process.exit(0); const line = rest; ${body} })
 `)
   chmodSync(executable, 0o755)
   return { cwd, executable, pids: () => readFileSync(join(cwd, "pids"), "utf8").trim().split("\n").map(Number) }
@@ -40,7 +41,7 @@ test("a burst of questions starts one helper, in order, and it ends when nothing
   assert.ok(await gone(helper.pids()[1]))
 })
 
-test("a question that takes too long or is cancelled ends the helper; the next one gets a new one", async () => {
+test("only a real hang ends the helper; the next question gets a new one", async () => {
   const helper = fake(`if (line !== "hang") process.stdout.write(line + "\\n")`)
   const warm = new WarmBridge(helper)
   const hung = warm.ask("hang", 700)
@@ -48,12 +49,51 @@ test("a question that takes too long or is cancelled ends the helper; the next o
   assert.equal((await hung).timedOut, true)
   assert.equal((await next).line, "next")
   assert.ok(await gone(helper.pids()[0]))
-  const stop = new AbortController()
-  const cancelled = warm.ask("hang", 5000, stop.signal)
-  setTimeout(() => stop.abort(), 100)
-  assert.equal((await cancelled).cancelled, true)
-  assert.ok(await gone(helper.pids()[1]))
   warm.close()
+})
+
+test("cancelling a question answers at once and disturbs nobody else", async () => {
+  const helper = fake(`fs.appendFileSync(${JSON.stringify(join(tmpdir(), `dridh-asked-${process.pid}`))}, line + "\\n"); setTimeout(() => process.stdout.write(line + "\\n"), line === "slow" ? 600 : 0)`)
+  const warm = new WarmBridge(helper)
+  const stop = new AbortController(), never = new AbortController()
+  const began = Date.now()
+  const slow = warm.ask("slow", 5000, stop.signal)
+  const waiting = warm.ask("waiting", 5000, never.signal)
+  const after = warm.ask("after", 5000)
+  setTimeout(() => { stop.abort(); never.abort() }, 100)
+  assert.equal((await slow).cancelled, true)
+  assert.equal((await waiting).cancelled, true)
+  assert.ok(Date.now() - began < 500, "neither waited for the answer")
+  assert.equal((await after).line, "after", "not the answer of the cancelled one")
+  assert.equal(warm.starts, 1)
+  assert.deepEqual(readFileSync(join(tmpdir(), `dridh-asked-${process.pid}`), "utf8").trim().split("\n"), ["slow", "after"], "what was cancelled while it waited was never asked")
+  const gone_already = new AbortController(); gone_already.abort()
+  assert.equal((await warm.ask("x", 5000, gone_already.signal)).cancelled, true)
+  warm.close()
+})
+
+test("a question that would wait for a website is handed back, and the helper stays", async () => {
+  const helper = fake(`process.stdout.write(line === "web" ? '{"apart":true}\\n' : line + "\\n")`)
+  const warm = new WarmBridge(helper)
+  assert.equal(await warm.ask("web", 5000), undefined)
+  assert.equal((await warm.ask("on", 5000)).line, "on")
+  assert.equal(warm.starts, 1)
+  warm.close()
+})
+
+test("the hooks and the agents have a helper each, and long work a process of its own", async () => {
+  const helper = fake(`const q = JSON.parse(line); setTimeout(() => process.stdout.write(JSON.stringify({ protocol_version: 1, request_id: q.request_id, ok: true, data: { pid: process.pid } }) + "\\n"), q.operation === "research.dossier" ? 700 : 0)`)
+  const client = new BridgeClient({ executable: helper.executable, workspaceRoot: helper.cwd, warm: true })
+  const caller = { source: "plugin", agent: "dridh/investigator", session_id: "s" }
+  let answered = false
+  const long = client.call("research.dossier", {}, { caller }).then((data) => { answered = true; return data })
+  const hook = await client.call("hook.context", {}, { caller })
+  assert.equal(answered, false, "the hook did not wait for the agent")
+  const [first, second] = [await long, await client.call("research.finding", {}, { caller })]
+  assert.equal(first.pid, second.pid)
+  assert.notEqual(first.pid, hook.pid)
+  assert.notEqual((await client.call("research.dossier", {}, { caller: { ...caller, agent: "dridh/coordinator" } })).pid, first.pid)
+  client.close()
 })
 
 test("a helper that dies on a question fails that question only, and an unknown option turns it off", async () => {
@@ -82,7 +122,8 @@ test("an updated Dridh hands the question back, so it is asked again elsewhere",
 })
 
 test("no decision, key or secret goes to the helper", () => {
-  for (const operation of ["approval.record", "approval.key", "approval.secret", "hook.brief_answer"]) assert.ok(!WARM_OPERATIONS.has(operation), operation)
+  for (const operation of ["approval.record", "approval.key", "approval.secret", "hook.brief_answer"]) assert.ok(!WARM_OPERATIONS.has(operation) && !AGENT_OPERATIONS.has(operation), operation)
+  for (const slow of ["search", "open", "official", "code", "code.calls", "code.history", "review", "plan"]) assert.ok(!AGENT_OPERATIONS.has(`research.${slow}`), slow)
 })
 
 test("the real helper ends when the OpenCode that started it is killed", async () => {

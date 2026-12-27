@@ -3,7 +3,8 @@
 Dridh checks every call itself, whatever the OpenCode profile says: the agent must be allowed for the operation (operations.py), and an agent
 that works on a research can only touch its own task: which research and which question it is comes from its conversation (flow.py), not from
 what it says. What uses the network (searching, reading a page, asking Jev) runs with no database open, so agents that work at the same time never
-wait for each other. After every step the dossier is written again. Decisions are not operations: only the person makes them, on a form.
+wait for each other; what only reads never takes the database's lock, and what has to be weighed is weighed before it is taken. The dossier file is
+written again by the plugin's regular call (hooks.py) and at the end of every step. Decisions are not operations: only the person makes them, on a form.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.common.guidance import SWITCH_TO_COORDINATOR
+from dridh.common.protocol import RESEARCH_READS
 from dridh.research import board, comparison, coverage, evidence, findings, flow, operations, plan, ready, report, review, search, sessions, structure, trust, web_evidence
 from dridh.research import dossier as dossiers
 from dridh.research import question as questions
@@ -26,10 +28,9 @@ from dridh.workspace.layout import WorkspaceInfo
 COORDINATOR = "dridh/coordinator"
 RESEARCH_OPERATIONS = operations.RESEARCH_OPERATIONS
 # Read-only code lookups an agent of research may use (through dridh_code); everything else is refused to it.
-ROLE_OF = {"research.plan": ("plan",), "research.review": ("review",), "research.second": ("second",), "research.report.read": ("review-report",),
+ROLE_OF = {"research.plan": ("plan",), "research.review": ("review",), "research.second": ("second",), "research.sort": ("second",), "research.report.read": ("review-report",),
            "research.report.review": ("review-report",), "research.report.context": ("write",), "research.report.write": ("write",)}
 ENDS = frozenset({"research.done", "research.plan", "research.review", "research.report.write", "research.report.review", "research.second"})  # a step ends with these
-READS = frozenset({"research.dossier", "research.read", "research.capabilities"})
 ANSWER_AT_MOST, NOTE_AT_MOST = 12_000, 4_000  # characters an agent may write; more is sent back to it, never cut
 AT_MOST = 24_000  # characters of a page in one answer
 
@@ -59,7 +60,7 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
     operation, payload = request.operation, dict(request.payload or {})
     messages = [str(m) for m in payload.pop("person_messages", None) or [] if str(m).strip()]
     if operation == "research.report.write":
-        with StateStore(workspace.state_db, workspace.workspace_id) as store, store.transaction() as connection:
+        with StateStore(workspace.state_db, workspace.workspace_id) as store, store.reading() as connection:
             writing = _task(connection, operation, agent, chat)
             payload = report.whole(connection, workspace, writing, payload)
         if isinstance(payload.get("synthesis"), dict):
@@ -77,11 +78,11 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
         return _capabilities(workspace, agent)
     with StateStore(workspace.state_db, workspace.workspace_id) as store:
         if agent == COORDINATOR or operation == "research.handoff.context":
-            with store.transaction() as connection:
+            with store.reading() if operation in ("research.status", "research.dossier", "research.handoff.context") else store.transaction() as connection:
                 result = _from_the_chat(connection, workspace, operation, payload, messages, chat, f"agent:{agent}")
             session_id = str(result.get("session_id") or payload.get("session_id") or "")
         else:
-            with store.transaction() as connection:
+            with store.reading() as connection:
                 task = _task(connection, operation, agent, chat)
             try:
                 result = _work(store, workspace, operation, payload, task, f"agent:{agent}")
@@ -93,8 +94,8 @@ def dispatch_research(request: Any, workspace: WorkspaceInfo) -> dict[str, Any]:
                 raise _error("This is a fault in Dridh, not in what you sent. The person is told.", type(wrong).__name__, code=ErrorCode.INTERNAL_ERROR,
                              recovery="Sending the same again changes nothing. Go on without it, or end your turn.") from wrong
             session_id = task["session_id"]
-    if session_id and operation not in READS:
-        dossiers.write(workspace, session_id, now=operation in ENDS)
+    if session_id and (operation in ENDS or agent == COORDINATOR and operation not in ("research.status", "research.dossier")):
+        dossiers.write(workspace, session_id)
     return result
 
 
@@ -161,12 +162,22 @@ def _work(store: Any, workspace: WorkspaceInfo, operation: str, payload: dict[st
         ensure_index(workspace)
     if outside is not None:
         result = outside(store, workspace, payload, task, actor)
+    elif operation in RESEARCH_READS:
+        with store.reading() as connection:
+            result = _inside(connection, workspace, operation, payload, task, actor)
     else:
+        if operation in ("research.done", "research.wrong"):
+            coverage.prepare(store, workspace, task["session_id"], task["question"])
+        if operation == "research.report.write":
+            with store.reading() as connection:
+                report.records(connection, workspace, task["session_id"])  # kept: under the lock only what changed since is read again
         with store.transaction() as connection:
             result = _inside(connection, workspace, operation, payload, task, actor)
     if task["role"] in flow.LOOKING and operation != "research.done":
-        with store.transaction() as connection:
-            heard = board.tips(connection, task["session_id"], task["question"])
+        heard = []
+        if board.has_tips(store.read(), task["session_id"], task["question"]):
+            with store.transaction() as connection:
+                heard = board.tips(connection, task["session_id"], task["question"])
         if heard:
             result = {**result, "tips": heard, "about_tips": "These saved pages may answer your question too (research.read). Check them; a tip is not proof."}
     return result
@@ -181,6 +192,13 @@ def _inside(connection: sqlite3.Connection, workspace: WorkspaceInfo, operation:
         return dossiers.read(connection, workspace, session_id, payload.get("question"), payload.get("page") or 1)
     if operation == "research.read":
         return _read(connection, workspace, payload["evidence"], payload.get("find"), payload.get("page") or 1)
+    if operation == "research.sort":
+        if task["told"] != flow.SORT:
+            raise _error("There is nothing to sort.", recovery="Send your answers with research.second.")
+        placed = comparison.sort(connection, session_id, task["id"], marks=payload.get("marks"), best=payload.get("best"))
+        if placed["done"]:
+            flow.done(connection, task["id"], "", actor)
+        return placed
     if operation == "research.second":
         return review.second(connection, task, payload["answers"])
     if operation == "research.report.read":
@@ -354,7 +372,7 @@ def _search(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task:
     session_id = task["session_id"]
     _allowed(store, session_id, "web")
     with _in_turn(workspace, "search", pause=SEARCH_PAUSE):
-        with store.transaction() as connection:
+        with store.reading() as connection:
             same = board.same_search(connection, session_id, payload["query"])
         if same:
             return {**same, "note": "This search was done already; these are its results."}
@@ -390,7 +408,7 @@ def _search(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task:
 
 
 def _allowed(store: Any, session_id: str, kind: str) -> None:
-    with store.transaction() as connection:
+    with store.reading() as connection:
         evidence.require_running(connection, session_id)
         kinds = {s["kind"] for s in (plan.current(connection, session_id) or {}).get("sources") or []}
     if kind not in kinds:
@@ -412,23 +430,25 @@ def _open(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: d
     _allowed(store, session_id, "web")
     url = payload.get("url") or (f"https://github.com/{payload['github']}" if payload.get("github") else "")
     if payload.get("result"):
-        with store.transaction() as connection:
+        with store.reading() as connection:
             url = _result(connection, session_id, payload["result"])
         payload = {**payload, "found_in": payload["result"].split("#")[0]}
     if not url:
         raise _error("Name a search result (result), a page (url) or a repository (github).")
-    with store.transaction() as connection:
+    with store.reading() as connection:
         known = None if payload.get("github") else board.saved_page(connection, session_id, url)
         look_up = trust.to_look_up(connection, url)
     config = sessions.research_config(workspace)
     if known is None:
         page = web_evidence.read_repository(payload["github"], config.web.github_token_env) if payload.get("github") else web_evidence.read_page(config, url, look_up=look_up)
+        with store.reading() as connection:
+            fits = board.fits(connection, session_id, page.text, task["question"])
         with store.transaction() as connection:
             saved = web_evidence.save(connection, workspace, session_id=session_id, page=page, actor=actor, found_in=payload.get("found_in"))
-            if not saved.get("unchanged"):
-                board.page_read(connection, workspace, session_id, saved["evidence_id"], page.text, task["question"])
+            for question, words in fits.items() if not saved.get("unchanged") else ():
+                board.tell(connection, session_id, question=question, source=saved["evidence_id"], words=words, said_by="Dridh")
         known = saved["evidence_id"]
-    with store.transaction() as connection:
+    with store.reading() as connection:
         saved = evidence.get(connection, workspace, known, with_text=True)
         own = trust.own_place(connection, session_id, str(saved["source"].get("final_url") or saved["source"].get("url") or ""))
         judged = {about: trust.judge(connection, saved, about, own) for about in ("product", "quality")}
@@ -458,6 +478,7 @@ def _finding(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task
     fields = {**{k: v for k, v in payload.items() if k != "quotes"}, "quotes": payload.get("quotes") or []}
     with store.transaction() as connection:
         kept = findings.record_finding(connection, workspace, session_id=task["session_id"], question=task["question"], actor=actor, **fields)
+    with store.reading() as connection:
         weighed = coverage.weigh(connection, workspace, kept)
         left = coverage.checks(connection, workspace, task["session_id"], task["question"])
     return {"finding": kept["finding_id"], "proof": weighed["proof"], **({"needs": weighed["missing"]} if weighed["missing"] else {}),
@@ -466,8 +487,10 @@ def _finding(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task
 
 def _open_to_all(store: Any, workspace: WorkspaceInfo, sources: list[str], quotes: list[dict[str, Any]]) -> None:
     """A page quoted from the person's browser is opened once without their sign-in: words that are not there are marked as visible after login."""
+    from dridh.common.bridge import leave_to_own_process
+
     todo = []
-    with store.transaction() as connection:
+    with store.reading() as connection:
         for quote in quotes:
             with contextlib.suppress(DridhError):
                 saved = evidence.get(connection, workspace, quote["source"], verify=False)
@@ -476,6 +499,8 @@ def _open_to_all(store: Any, workspace: WorkspaceInfo, sources: list[str], quote
                         "SELECT 1 FROM research_session_event WHERE session_id=? AND event='public_check' AND json_extract(detail_json, '$.evidence')=?",
                         (saved["session_id"], key)).fetchone() is None:
                     todo.append((saved["session_id"], key, address, quote["words"]))
+    if todo:
+        leave_to_own_process()
     for session_id, key, address, words in todo:
         try:
             public = evidence.locate(web_evidence.read_page(sessions.research_config(workspace), address, look_up=False).text, words) is not None

@@ -10,7 +10,7 @@ import re
 import sqlite3
 from typing import Any
 
-from dridh.research import flow, plan
+from dridh.research import plan
 from dridh.research import question as questions
 from dridh.state.store import utc_now
 
@@ -54,18 +54,19 @@ def tell(connection: sqlite3.Connection, session_id: str, *, question: str, sour
                               (session_id, question, source, questions.short(words, 400), said_by, utc_now())).rowcount > 0
 
 
-def page_read(connection: sqlite3.Connection, workspace: Any, session_id: str, source: str, text: str, reader: str) -> None:
-    """A page was saved for one question: does it fit another open one?"""
-    fits = {}
+def fits(connection: sqlite3.Connection, session_id: str, text: str, reader: str) -> dict[str, str]:
+    """A page was read for one question: the others it seems to answer too, each with the paragraph. A tip for a question that is settled is simply never told,
+    so nothing has to be weighed here."""
+    out = {}
     for item in plan.questions_of(connection, session_id):
         paragraph, share = best_paragraph(text, f"{item['text']} {item['done_when']}")
         if share >= 0.5 and item["id"] != reader:
-            fits[item["id"]] = paragraph
-    if not fits:
-        return  # most pages: nothing to weigh while others wait to write
-    for item in flow.standing(connection, workspace, session_id).values():
-        if item["id"] in fits and item["state"] == "open":
-            tell(connection, session_id, question=item["id"], source=source, words=fits[item["id"]], said_by="Dridh")
+            out[item["id"]] = paragraph
+    return out
+
+
+def has_tips(connection: sqlite3.Connection, session_id: str, question: str) -> bool:
+    return connection.execute("SELECT 1 FROM research_tip WHERE session_id=? AND question=? AND told_at IS NULL", (session_id, question)).fetchone() is not None
 
 
 def tips(connection: sqlite3.Connection, session_id: str, question: str) -> list[dict[str, Any]]:

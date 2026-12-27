@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import html
 import json
@@ -21,6 +22,7 @@ from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.research import question as questions
+from dridh.research import remembered
 from dridh.state.store import append_ledger, canonical_json, utc_now
 from dridh.workspace.layout import WorkspaceInfo
 
@@ -187,8 +189,31 @@ def pages(dossier: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+_records: dict[str, tuple[str, dict[str, Any], list[dict[str, Any]]]] = {}
+
+
 def records(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> dict[str, Any]:
     """Everything the report may use, as it is now: kept with each report, so a report can always be compared with what it rests on."""
+    from dridh.research import sessions
+
+    body = copy.deepcopy(_paged(connection, workspace, session_id)[0])
+    body["work"]["usage"] = sessions.usage(connection, session_id)  # it grows with every turn and is no part of the pages
+    return body
+
+
+def _paged(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The records and their pages, made once for as long as nothing changed: the Report Writer reads dozens of pages in a row."""
+    now = remembered.fingerprint(connection)
+    kept = _records.get(session_id)
+    if kept is None or kept[0] != now:
+        body = _gather(connection, workspace, session_id)
+        kept = (now, body, pages({k: v for k, v in body.items() if k != "work"}))
+        _records.clear()  # one research at a time is written up
+        _records[session_id] = kept
+    return kept[1], kept[2]
+
+
+def _gather(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> dict[str, Any]:
     from dridh.research import calculator, comparison, coverage, evidence, findings, flow, plan, ready, search, sessions, structure, trust
 
     session, body, shape = sessions.get(connection, session_id), plan.current(connection, session_id) or {}, structure.snapshot(connection, session_id)
@@ -236,8 +261,7 @@ def context(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
     """``research.report.context``: the rules and the shape first, then the records a page at a time."""
     from dridh.research import flow
 
-    body = records(connection, workspace, session_id)
-    paged = pages({k: v for k, v in body.items() if k != "work"})
+    body, paged = _paged(connection, workspace, session_id)
     if page is not None:
         if not isinstance(page, int) or not 1 <= page <= len(paged):
             raise _error(f"There is no page {page}: the records have {len(paged)} pages.")
@@ -952,6 +976,12 @@ def _every_option(compared: dict[str, Any]) -> list[str]:
             if c["stage"] in stage:
                 why = "See \u201cThe options\u201d" if stage == ("short",) else _cell(questions.plain_reason(c["why"], must))
                 lines.append(f"| {_cell(c['name'])} | {word} | {why}{f' [^{c['finding']}]' if c.get('finding') else ''} |")
+    rest = {stage: [_cell(c["name"]) for c in compared.get("candidates") or [] if c["stage"] == stage] for stage in ("later", "other")}
+    if rest["later"]:
+        lines += ["", f"**Not looked at closely ({len(rest['later'])}).** We sorted all options by name and description first, and looked into the best ones only. These may meet your must-haves too; "
+                      f"nobody checked: {', '.join(rest['later'])}."]
+    if rest["other"]:
+        lines += ["", f"**Something else ({len(rest['other'])}).** They came up in the search, but by their description they do not do what you asked for: {', '.join(rest['other'])}."]
     return lines
 
 
@@ -962,7 +992,8 @@ def _compared(part: str, compared: dict[str, Any]) -> list[str]:
     names = {c["id"]: c["name"] for c in criteria}
     if part == "long_list" and listed:
         out, inside = [c for c in listed if c["stage"] == "out"], [c for c in listed if c["stage"] in ("in", "new")]
-        counted = [f"{n} {word}" for n, word in ((len(out), "ruled out"), (len(inside), "possible, but a worse fit"), (len(short), "looked at closely")) if n]
+        counted = [f"{n} {word}" for n, word in ((len(out), "ruled out"), (len(inside), "possible, but a worse fit"), (len(short), "looked at closely"),
+                                                       (sum(c["stage"] == "later" for c in listed), "not looked into, because others seemed to fit better"), (sum(c["stage"] == "other" for c in listed), "something else")) if n]
         lines = [f"We found {len(listed)} options: {'; '.join(counted)}" + (f" ({', '.join(_cell(c['name']) for c in short)})" if short else "") + "."]
         return lines + ["", *_every_option(compared)] if len(listed) <= FEW_OPTIONS else [*lines, "", f"Each option and why is listed near the end, under \u201c{EVERY_OPTION}\u201d."]
     if part == "compare" and criteria:
@@ -1219,7 +1250,7 @@ def _sources(dossier: dict[str, Any], cited: set[str]) -> list[str]:
     return lines
 
 
-ROLE_WORDS = {"plan": "Plan", "investigate": "Investigators", "review": "Reviewer", "write": "Report", "review-report": "Review of the report", "second": "Second opinion", "challenge": "Looking for what speaks against it"}
+ROLE_WORDS = {"plan": "Plan", "investigate": "Investigators", "review": "Reviewer", "write": "Report", "review-report": "Review of the report", "second": "Second opinions, and sorting many options", "challenge": "Looking for what speaks against it"}
 
 
 def _paid(cost: float) -> str:

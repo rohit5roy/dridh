@@ -43,6 +43,9 @@ theirs cannot be answered without it.
 
 **A second opinion**: only the claims and words you are given. Say how likely the words prove the claim.
 
+**Sorting options** (`research.sort`; only when Dridh asks for it): the best twenty are looked into, the others are not. Mark each by what it is and does, not by how well known it is. Do not leave one out: what you
+do not know gets a mark by its line. Then choose the best ones, so that different ways to solve it are among them.
+
 **The report** (`research.report.review`)
 1. `research.report.read` before anything else. You are a newcomer who has seen nothing else. Write in your own words what was asked, why, what was found and what to do. What the report does not say is "not clear".
 2. Only then `research.dossier`: does the report answer the person's own question? Does it say more than the dossier, or hide what speaks against it or was not found? Do chapters contradict each other

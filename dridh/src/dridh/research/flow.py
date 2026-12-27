@@ -14,6 +14,7 @@ import contextlib
 import json
 import shutil
 import sqlite3
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,8 @@ from dridh.research import question as questions
 from dridh.state.store import append_ledger, utc_now
 
 TRIES = 3
+SORT_STARTS = 3
+SORT = "Sort the options"  # what the Reviewer is told when there are too many to look into each (comparison.py)
 CORRECT, CORRECTIONS = "Correct only this: ", 2  # what an Investigator is told when nothing has to be looked up; how often within one try
 NO_RESULT = "ended without a result"
 BUSY_SECONDS = 180  # after a provider said that there are too many requests, fewer agents work at the same time for this long
@@ -64,8 +67,8 @@ def of_conversation(connection: sqlite3.Connection, opencode_session: str | None
 
 
 def tasks(connection: sqlite3.Connection, session_id: str, **where: Any) -> list[dict[str, Any]]:
-    rows = [dict(r) for r in connection.execute("SELECT * FROM research_task WHERE session_id=? ORDER BY id", (session_id,))]
-    return [r for r in rows if all(r[key] == value for key, value in where.items())]
+    named = "".join(f" AND {key}=?" for key in where)  # names from this code only
+    return [dict(r) for r in connection.execute(f"SELECT * FROM research_task WHERE session_id=?{named} ORDER BY id", (session_id, *where.values()))]  # noqa: S608
 
 
 def _open(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
@@ -164,8 +167,12 @@ def advance(connection: sqlite3.Connection, workspace: Any, session_id: str) -> 
         return
     waiting = _open(connection, session_id)
     now = standing(connection, workspace, session_id)
+    sorting = _sorting(connection, session_id, waiting, now)
+    waiting = _open(connection, session_id) if sorting else waiting
     busy = {t["question"] for t in waiting if t["role"] in (*LOOKING, "review", "second")}
     for qid, item in now.items():
+        if sorting and item["kind"] in questions.WIDE and item["aspect"] != "wide":
+            continue  # it is about the options: which ones is being decided
         if qid in busy or item["state"] != "open" or any(now[q]["state"] == "open" and not _answered(now[q]) for q in item["after"] if q in now):
             continue
         if _answered(item):
@@ -179,6 +186,25 @@ def advance(connection: sqlite3.Connection, workspace: Any, session_id: str) -> 
     _finish(connection, workspace, session_id)
 
 
+def _sorting(connection: sqlite3.Connection, session_id: str, waiting: list[dict[str, Any]], now: dict[str, dict[str, Any]]) -> bool:
+    """Whether the options are being sorted. It begins when the list is complete and too long to look into every one; checks of them all that nobody began are dropped."""
+    from dridh.research import comparison
+
+    going = any(t["told"] == SORT for t in waiting)
+    about = [q for q in now.values() if q["kind"] in questions.WIDE]
+    wide = [q for q in about if q["aspect"] == "wide"]
+    complete = all(q["state"] != "open" or _answered(q) for q in wide) if wide else any(q["tries"] for q in about)  # one question may do both
+    if not going and not (about and complete and comparison.to_sort(connection, session_id)):
+        return False
+    for item in waiting:
+        if item["state"] == "READY" and item["role"] == "investigate" and item["told"].startswith((SHARE, UNDECIDED)):
+            connection.execute("UPDATE research_task SET state='CANCELLED', result='the options are sorted first', ended_at=? WHERE id=?", (utc_now(), item["id"]))
+    if not going:
+        add(connection, session_id, "second", question=(wide or about)[-1]["id"], told=SORT)
+    return True
+
+
+UNDECIDED = "In or out"  # how coverage.py begins when options are left to decide
 SHARE = "Your options: "  # the first line of what an Investigator is told when a step is shared out
 CHOOSE = "Every option is in or out. Choose the short list now"
 
@@ -193,8 +219,11 @@ def _look(connection: sqlite3.Connection, session_id: str, item: dict[str, Any])
         return
     if item["kind"] in questions.COMPARES and item["aspect"] in ("must", "deep"):
         shares = comparison.shares(connection, session_id, item["aspect"])
-        if len(shares) > 1:
-            rest = [m for m in missing if not m.startswith(("In or out", "A value, or"))]
+        looked = " ".join(t["told"] for t in tasks(connection, session_id, role="investigate", question=qid, state="DONE"))
+        if item["tries"] and shares and item["aspect"] == "must" and not any(name in looked for share in shares for name in share):
+            attempt = item["tries"]  # options that nobody had yet: they cost no further try
+        if len(shares) > 1 or (shares and attempt == item["tries"]):
+            rest = [m for m in missing if not m.startswith((UNDECIDED, "A value, or"))]
             for number, names in enumerate(shares):
                 add(connection, session_id, "investigate", question=qid, attempt=attempt, told="\n".join([SHARE + "; ".join(names), *(rest if number == 0 else [])]))
             return
@@ -293,12 +322,16 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
                 sessions._event(connection, session["id"], "stuck", "dridh", detail={"why": f"{type(wrong).__name__}: {wrong}"[:300]})
         connection.execute("RELEASE one_research")
         room = limit - connection.execute("SELECT COUNT(*) FROM research_task WHERE state='RUNNING'").fetchone()[0]
-        # What was found is judged before more is looked for: other questions wait for it, and a problem is seen early.
-        for item in sorted(tasks(connection, session["id"], state="READY"), key=lambda t: (t["role"] == "investigate", t["id"])):
-            if room <= 0:
-                break
+        # One question never takes every agent while others wait: what it has more waits behind theirs.
+        first, last, taken = [], [], Counter(t["question"] for t in tasks(connection, session["id"], state="RUNNING") if t["question"])
+        for item in sorted(tasks(connection, session["id"], state="READY"), key=_turn):
             if item["not_before"] and item["not_before"] > utc_now():
                 continue
+            taken[item["question"]] += 1
+            (last if item["question"] and taken[item["question"]] >= max(2, limit) else first).append(item)
+        for item in (*first, *last):
+            if room <= 0:
+                break
             model = _model(connection, session["id"], item["size"])
             if model and offered and model not in offered:
                 gone = True
@@ -317,6 +350,13 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
                                                                        "AND opencode_session_id IS NOT NULL", (owner,))]
     return {"start": start, "interrupt": stop, "running": going, "working": working, "waiting": later, "progress": _progress(connection, workspace, owner),
             "asks": gone or forms.asks_for_models(workspace)}  # a form waits although no agent ended: the plugin posts it now
+
+
+def _turn(item: dict[str, Any]) -> tuple[int, int]:
+    """Small things that others wait for come first: a correction, and sorting. Then what was found is judged before more is looked for: a problem is seen early."""
+    if item["told"].startswith((CORRECT, SORT)):
+        return 0, item["id"]
+    return {"investigate": 3, "challenge": 2}.get(item["role"], 1), item["id"]
 
 
 def _ask_for_another(connection: sqlite3.Connection, workspace: Any, item: dict[str, Any], why: str) -> None:
@@ -381,7 +421,7 @@ def _model(connection: sqlite3.Connection, session_id: str, size: str) -> str:
 
 def _title(session_id: str, item: dict[str, Any]) -> str:
     what = {"plan": "plan", "investigate": f"{item['question']}, correction" if item["told"].startswith(CORRECT) else f"{item['question']}, try {item['attempt']}", "review": f"review of {item['question'] or 'the whole'}",
-            "write": "report", "review-report": "review of the report", "second": f"second opinion on {item['question']}",
+            "write": "report", "review-report": "review of the report", "second": f"sorting the options of {item['question']}" if item["told"] == SORT else f"second opinion on {item['question']}",
             "challenge": f"what speaks against {item['question']}"}[item["role"]]
     return f"{session_id}: {what}"
 
@@ -397,6 +437,9 @@ def prompt(connection: sqlite3.Connection, workspace: Any, session_id: str, item
                        if item["question"] else f"Every question of research {session_id} is settled. Review the whole of it. Call research.dossier first."),
             "write": f"Write the report of research {session_id}. Call research.report.context first.",
             "review-report": f"Review the report of research {session_id}. Call research.report.read first, before anything else."}.get(role, "")
+    if told == SORT:
+        return (f"Research {session_id} found many options, too many to look into each. Call research.sort without anything: it tells you what the person asked for, gives you the options a page at "
+                "a time, and says what to do. You judge by name and description only, and look nothing up.")
     if role == "second":
         return _second(connection, workspace, session_id, json.loads(told))
     if role == "challenge":
@@ -500,7 +543,14 @@ def ended(connection: sqlite3.Connection, opencode_session: str, outcome: str, d
                           "investigate": "Go on with your question. When it is answered, or there is nowhere new to look, call research.done.",
                           "review": "The review is not recorded yet. Record it with research.review.",
                           "write": "The report is not written yet. Send it with research.report.write.",
-                          "review-report": "The review is not recorded yet. Record it with research.report.review."}[item["role"]]}
+                          "review-report": "The review is not recorded yet. Record it with research.report.review.",
+                          "second": "The options are not sorted yet. Go on with research.sort." if item["told"] == SORT else "Your answers are not recorded yet. Send them with research.second."}[item["role"]]}
+    if item["told"] == SORT and item["starts"] >= SORT_STARTS:  # it does not come to an end: the marks it gave decide
+        from dridh.research import comparison
+
+        comparison.finish_sort(connection, item["session_id"], item["id"])
+        done(connection, item["id"], "", "dridh")
+        return {"go_on": None}
     if item["role"] in LOOKING:
         done(connection, item["id"], "It ended its turn without saying what is missing.", "dridh")
         return {"go_on": None}

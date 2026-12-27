@@ -9,7 +9,7 @@ import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync, statSync } from "node:fs"
 import { resolveDridhExecutable } from "./executable.js"
-import { WARM_OPERATIONS, WarmBridge } from "./warm-bridge.js"
+import { AGENT_OPERATIONS, WARM_OPERATIONS, WarmBridge } from "./warm-bridge.js"
 
 export const RUNTIME_OPERATIONS = ["runtime.health", "runtime.info", "runtime.ping"] as const
 
@@ -192,7 +192,7 @@ export interface BridgeClientOptions {
   env?: Record<string, string>
   maxOutputBytes?: number
   killGraceMs?: number
-  /** Short questions share one helper process while they keep coming (warm-bridge.ts); call `close()` at the end. */
+  /** Short questions share a helper process while they keep coming, one for the hooks and one for the agents of a research (warm-bridge.ts); call `close()` at the end. */
   warm?: boolean
 }
 
@@ -230,6 +230,7 @@ export class BridgeClient {
   private readonly maxOutputBytes: number
   private readonly killGraceMs: number
   private readonly warm: WarmBridge | undefined
+  private readonly agents: WarmBridge | undefined
 
   constructor(options: BridgeClientOptions) {
     this.executable = options.executable ?? resolveDridhExecutable()
@@ -250,11 +251,15 @@ export class BridgeClient {
         details: [`workspace_root: ${this.workspaceRoot}`],
       })
     }
-    if (options.warm) this.warm = new WarmBridge({ executable: this.executable, cwd: this.workspaceRoot, env: this.env, maxOutputBytes: this.maxOutputBytes })
+    if (options.warm) {
+      const helper = { executable: this.executable, cwd: this.workspaceRoot, env: this.env, maxOutputBytes: this.maxOutputBytes }
+      this.warm = new WarmBridge(helper)
+      this.agents = new WarmBridge({ ...helper, idleMs: 300_000 }) // an agent thinks for minutes between two steps, and what the helper remembers saves seconds
+    }
   }
 
-  /** Ends the helper process, if one runs. Calls still work: each starts its own. */
-  close(): void { this.warm?.close() }
+  /** Ends the helper processes, if they run. Calls still work: each starts its own. */
+  close(): void { this.warm?.close(); this.agents?.close() }
 
   async call(
     operation: BridgeOperation | string,
@@ -276,7 +281,8 @@ export class BridgeClient {
       ...(options.caller ? { caller: options.caller } : {}),
     }
 
-    const warm = this.warm && WARM_OPERATIONS.has(operation) ? await this.warm.ask(JSON.stringify(request), timeoutMs, options.signal) : undefined
+    const helper = WARM_OPERATIONS.has(operation) ? this.warm : AGENT_OPERATIONS.has(operation) && options.caller?.agent !== "dridh/coordinator" ? this.agents : undefined
+    const warm = await helper?.ask(JSON.stringify(request), timeoutMs, options.signal)
     const transport = warm ? { ...warm, stdout: warm.line, stderr: "" } : await this.invoke(JSON.stringify(request), timeoutMs, options.signal)
     if (transport.timedOut) {
       throw new BridgeError("BRIDGE_TIMEOUT", `bridge timed out after ${timeoutMs}ms`, {

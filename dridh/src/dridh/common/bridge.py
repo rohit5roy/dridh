@@ -136,10 +136,24 @@ def _state_line(asked: dict[str, Any]) -> str:
         return json.dumps({"again": True})
 
 
+class Apart(BaseException):
+    """This request would wait for a website while others wait for this process: it goes to one of its own. Raised before anything was done; nothing on the way catches it."""
+
+
+_serving = False
+
+
+def leave_to_own_process() -> None:
+    """Called where a request is about to use the network: in a process that serves many, it is handed back."""
+    if _serving:
+        raise Apart
+
+
 def serve_bridge(*, stdin: BinaryIO | None = None, stdout: TextIO | None = None) -> int:
     """Answer one request per line until the input ends, so a burst of short questions starts one
     process. The plugin decides which questions come here, closes the input when nothing was asked for a while, and the input
     closes by itself when OpenCode ends. After an update the next request is handed back: the new Dridh answers it."""
+    global _serving
     requests = stdin if stdin is not None else sys.stdin.buffer
     answers = stdout if stdout is not None else sys.stdout
     started_with = _installed()
@@ -153,7 +167,13 @@ def serve_bridge(*, stdin: BinaryIO | None = None, stdout: TextIO | None = None)
                 with contextlib.suppress(ValueError):
                     asked = json.loads(raw)
                 view = asked.get("ui_state") if isinstance(asked, dict) else None
-                line = _state_line(view) if isinstance(view, dict) else serialise_response(handle_request(raw))
+                _serving = True
+                try:
+                    line = _state_line(view) if isinstance(view, dict) else serialise_response(handle_request(raw))
+                except Apart:
+                    line = '{"apart":true}'
+                finally:
+                    _serving = False
             try:
                 answers.write(line + "\n")
                 answers.flush()

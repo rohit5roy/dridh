@@ -624,17 +624,27 @@ def test_a_long_answer_is_kept_whole_and_one_that_is_too_long_is_sent_back(info)
     assert {r["n"] for r in rows(info, "SELECT COUNT(DISTINCT attempt) n FROM research_task WHERE role='investigate' AND state='DONE' GROUP BY question")} == {1}
 
 
-def test_the_dossier_file_is_not_written_for_every_line_when_that_takes_long(info, monkeypatch):
+def test_the_dossier_file_keeps_up_by_itself_and_no_agent_waits_for_it(info, monkeypatch):
     from dridh.research import dossier as file
 
-    begin(info)
-    times = []
-    monkeypatch.setattr(file, "_write", lambda workspace, session: times.append(1) or "path")
-    monkeypatch.setitem(file._written, (str(info.root), "RS-001"), (file.time.monotonic(), 2.0))
-    assert file.write(info, "RS-001", now=False) is None and not times, "a slow one was written a moment ago"
-    assert file.write(info, "RS-001") == "path", "the end of a step always writes it"
-    monkeypatch.setitem(file._written, (str(info.root), "RS-001"), (file.time.monotonic(), 0.01))
-    assert file.write(info, "RS-001", now=False) == "path", "a quick one is always written"
+    driver = begin(info)
+    times, real = [], file._written.copy()
+
+    def asked():
+        driver.hook("research_next", "dridh/coordinator", owner="window-1")
+
+    monkeypatch.setattr(file, "_written", real)
+    monkeypatch.setattr(file, "write", lambda workspace, session: times.append(session) or "path")
+    asked()
+    first = len(times)
+    asked()
+    assert len(times) == first, "nothing changed, or it was written a moment ago"
+    real.clear()
+    asked()
+    assert len(times) == first + 1
+    monkeypatch.setattr(file, "EVERY", 0.0)
+    asked()
+    assert len(times) == first + 1, "the same records are not written twice"
 
 
 def wording(needs, times):

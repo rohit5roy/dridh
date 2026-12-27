@@ -9,6 +9,7 @@ It lives in memory only. Another process that writes to the database is noticed 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections import defaultdict
@@ -84,6 +85,17 @@ def state(connection: sqlite3.Connection) -> State:
         if place:
             _states[place] = now
     return now
+
+
+def fingerprint(connection: sqlite3.Connection) -> str:
+    """Changes whenever a record of any research does, and with the day (some sources are old tomorrow). Counting rows is enough for most tables:
+    they are only ever added to. The three that change in place are looked at more closely."""
+    tables = [r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'research_*' AND name NOT IN ('research_tip', 'research_usage') ORDER BY name")]
+    parts = [tuple(r) for r in connection.execute(" UNION ALL ".join(f"SELECT '{name}', COUNT(*), MAX(rowid) FROM {name}" for name in tables))]  # noqa: S608 - names of the schema
+    for query in ("SELECT COUNT(*) FROM research_concern WHERE solved_by IS NULL", "SELECT state, COUNT(*), MAX(ended_at) FROM research_task GROUP BY 1",
+                  "SELECT id, state, updated_at, models_json FROM research_session"):
+        parts += [tuple(r) for r in connection.execute(query)]
+    return hashlib.sha256(json.dumps([datetime.now(UTC).date().isoformat(), _place(connection), parts], default=str).encode()).hexdigest()
 
 
 def _options_in(place: str, session: str, claim: str, options: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
