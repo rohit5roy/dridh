@@ -98,7 +98,8 @@ def record(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any],
             sessions._event(connection, session_id, "only_wording", "agent:dridh/reviewer", detail={"question": question, "task": task["id"]})
         if question and not in_rounds:
             sessions._event(connection, session_id, "against", "agent:dridh/reviewer", detail={"question": question, "what": questions.flat(payload["against"])})
-        for extra in payload.get("questions") or []:
+        looked_at_before = in_rounds and any(t["id"] != task["id"] for t in flow.tasks(connection, session_id, role="review", question=""))  # the whole is opened again at most once
+        for extra in [] if looked_at_before else payload.get("questions") or []:
             plan.add_question(connection, session_id, dict(extra), found_by="", actor="agent:dridh/reviewer")
     append_ledger(connection, "RESEARCH_REVIEWED", "agent:dridh/reviewer", {"session_id": session_id, "question": question, "concerns": len(concerns)})
     said = _said(connection, session_id, list(due))

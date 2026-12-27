@@ -245,6 +245,8 @@ def test_several_questions_are_reviewed_together_once_and_only_what_matters_gets
 
     def against(call, task):
         challenges.append(question(task))
+        with pytest.raises(Refused, match="The research is at its end"):  # in a real run one more question here cost ten minutes
+            call("question", {"text": "Is there another queue?", "done_when": "We know", "serves": "our queue", "needs": ["its name"]})
         AGENTS["challenge"](call, task)
 
     driver = start(info, plan=lambda call, task: call("plan", planned()), investigate=looks_in_code, review=judges, challenge=against,

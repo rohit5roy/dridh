@@ -264,6 +264,9 @@ def add_question(connection: sqlite3.Connection, session_id: str, item: dict[str
     text = questions.flat(item.get("text") or "")
     if any(q["text"].casefold() == text.casefold() for q in plan["questions"]):
         raise _error("This question is in the plan already.", text)
+    if rounds(connection, session_id) and actor == "agent:dridh/investigator" and connection.execute("SELECT 1 FROM research_task WHERE session_id=? AND role='review' AND question=''", (session_id,)).fetchone():
+        raise _error("The research is at its end: every question is settled, and no new one is added.", recovery="If it speaks against an answer, record it as a finding of your own question. Otherwise note it as a "
+                     "lead (research.note); the report says what stayed open.")
     if len(plan["questions"]) >= MOST and rounds(connection, session_id) and actor != "agent:dridh/reviewer" and not actor.startswith("human:"):
         raise _error(f"The research has {MOST} questions already, the most there can be.", recovery="Record what you know under your own question, and note the rest as a lead.")
     problems: list[str] = []

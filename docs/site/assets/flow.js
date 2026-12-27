@@ -80,41 +80,39 @@ const STAGES = [
 ];
 const TRACK = ["Idea", "Use cases", "Design", "Plan", "Build", "Done"];
 
-/* Research moves through the same shapes: two steps, Dridh's check, your reading and your decision. */
+/* Research moves through the same shapes. In its middle stage nothing waits for you: the last box and diamond are the Reviewer's (`kinds`). */
 const RESEARCH = [
-  { name: "Brief", labels: { D1: "Complete?", D2: "Start?", A: "Reads your\nquestion", B: "Proposes\nthe brief", C: "You read\nthe brief",
-    L1: "no · fixes it, checks again", L2: "you change the brief", D1C: "yes", X: "yes · research starts" }, moves: [
-    ["A", null, "The Coordinator hands your question to the Researcher."],
-    ["B", "AB", "The Researcher proposes a brief: numbered questions, the sources it will use, and what it will deliver."],
-    ["D1", "BD1", "Dridh checks that the brief is complete."],
-    ["C", "D1C", "It asks you in the chat: start, change or cancel. Nothing is gathered yet."],
-    ["D2", "CD2", "You ask for a change."],
-    ["B", "L2", "The brief is revised…"],
-    ["D1", "BD1", "…and checked again."],
-    ["C", "D1C", "Back to you."],
-    ["D2", "CD2", "You choose Start research."],
-    [null, "X", "On to the evidence."],
+  { name: "Plan", labels: { D1: "Complete?", D2: "Start?", A: "Keeps your\nown words", B: "Writes\nthe plan", C: "You read\nthe plan",
+    L1: "no · fixes it, checks again", L2: "you change the plan", D1C: "yes", X: "yes · research starts" }, moves: [
+    ["A", null, "Your question is kept exactly as you typed it. If something is missing, Dridh asks for it, one short question at a time."],
+    ["B", "AB", "The Researcher writes the plan: what to look into, and when each part counts as answered."],
+    ["D1", "BD1", "Dridh checks that nothing is left out."],
+    ["C", "D1C", "The plan waits for you, with the two models to use. Nothing is looked up yet."],
+    ["D2", "CD2", "You choose Start this research."],
+    [null, "X", "From here it runs by itself until the report is ready."],
   ] },
-  { name: "Evidence", labels: { D1: "Checked?", D2: "Confirm?", A: "Captures\nsources", B: "Records a\nfinding", C: "You read the\ncomparison",
-    L1: "no · refused, recorded again", L2: "you change the criteria", D1C: "yes", X: "yes · Dridh scores it" }, moves: [
-    ["A", null, "Dridh captures every page or file the Researcher reads: your code, the web, and the MCP servers you allowed, read-only."],
-    ["B", "AB", "The Researcher records a finding, citing the exact excerpts."],
-    ["D1", "BD1", "Dridh checks every quote against its source and recomputes every number."],
-    ["B", "L1", "A quote does not match its source, so the finding is refused and recorded again."],
+  { name: "Evidence", kinds: { C: "step", D2: "check" }, labels: { D1: "Quoted?", D2: "Proven?", A: "Investigators\nlook", B: "Record\nfindings", C: "Reviewer and\nJev judge",
+    L1: "no · goes back", L2: "no · up to three tries", D1C: "yes", X: "yes · into the dossier" }, moves: [
+    ["A", null, "Several Investigators look at the same time: in your code, on the web, and in what you allowed, read-only."],
+    ["B", "AB", "Each finding needs the exact words of a source Dridh saved itself."],
+    ["D1", "BD1", "Dridh checks every quote, judges who is behind the source, and does the sums."],
+    ["B", "L1", "A quote is not on the page, so the finding is refused and recorded again."],
     ["D1", "BD1", "Checked again."],
-    ["C", "D1C", "For a comparison, the options, criteria and weights wait for you."],
-    ["D2", "CD2", "You confirm them."],
-    [null, "X", "Dridh scores the options itself."],
+    ["C", "D1C", "A Reviewer that did not do the work judges each claim, and looks for what speaks against it. Jev gives a second opinion."],
+    ["D2", "CD2", "Something is missing."],
+    ["B", "L2", "It goes back. After three tries, the question says honestly that no answer was found."],
+    ["D1", "BD1", "Checked again."],
+    ["C", "D1C", "Judged again."],
+    ["D2", "CD2", "Now the evidence is enough."],
+    [null, "X", "Everything found stands in one file, sorted by question."],
   ] },
-  { name: "Report", labels: { D1: "Supported?", D2: "Approve?", A: "Builds the\ndossier", B: "Writes the\nreport", C: "You read\nthe report",
-    L1: "no · fixes it, checks again", L2: "you ask for changes", D1C: "yes", X: "yes · decided" }, moves: [
-    ["A", null, "Dridh builds the dossier: the record of every finding and source."],
-    ["B", "AB", "A separate Report Writer turns it into a report you can read, with charts drawn from the record."],
-    ["D1", "BD1", "Dridh checks every sentence and number against the record."],
-    ["B", "L1", "A number does not match its record, so the sentence is fixed…"],
-    ["D1", "BD1", "…and checked again."],
-    ["C", "D1C", "The report and the dossier wait for you."],
-    ["D2", "CD2", "You approve it."],
+  { name: "Report", labels: { D1: "Good?", D2: "Approve?", A: "Writes the\nreport", B: "Reviewer\nreads it", C: "You read\nthe report",
+    L1: "no · goes back", L2: "you ask for changes", D1C: "yes", X: "yes · approved" }, moves: [
+    ["A", null, "The Report Writer turns the dossier into a report in plain words. Dridh checks every number and source in it."],
+    ["B", "AB", "The Reviewer reads it like someone who knows nothing about it."],
+    ["D1", "BD1", "Does it answer your question?"],
+    ["C", "D1C", "Yes. Now it waits for you."],
+    ["D2", "CD2", "You approve it, or ask for changes."],
     [null, "X", "Approved."],
   ] },
 ];
@@ -122,9 +120,9 @@ const FLOWS = {
   feature: { stages: STAGES, track: TRACK, start: "You describe the feature in plain words. The Coordinator takes it from there.",
     done: "Done: you mark the feature complete. Pull requests are optional; with merging on, Dridh merges them in order once you confirm.",
     idle: "Press Play to walk through how a feature moves." },
-  research: { stages: RESEARCH, track: ["Question", "Brief", "Evidence", "Report", "Decided"],
-    start: "You ask a question in plain words. The Coordinator hands it to the Researcher.",
-    done: "Decided: the report and its dossier stay in your repository, and the findings you accepted can feed a feature.",
+  research: { stages: RESEARCH, track: ["Question", "Plan", "Evidence", "Report", "Approved"],
+    start: "You ask a question in plain words.",
+    done: "Approved: the report and the dossier stay in your repository, and the findings you choose can feed a feature.",
     idle: "Press Play to walk through how research moves." },
 };
 
@@ -157,7 +155,7 @@ function draw(layout, id) {
     } else {
       el("rect", { x: n.x - w / 2, y: n.y - h / 2, width: w, height: h, class: "flow-shape" }, g);
     }
-    nodes[key] = { g, text: el("text", { x: n.x, y: n.y, class: "flow-text", "text-anchor": "middle" }, g), x: n.x, y: n.y };
+    nodes[key] = { g, text: el("text", { x: n.x, y: n.y, class: "flow-text", "text-anchor": "middle" }, g), x: n.x, y: n.y, kind: n.kind };
   }
   const token = el("circle", { r: "8", cx: layout.nodes.A.x, cy: layout.nodes.A.y, class: "flow-token" }, svg);
   return { svg, paths, labels, nodes, token, id };
@@ -222,7 +220,12 @@ export function mountFlow(root) {
   function label(stageIndex) {
     const s = STAGES[stageIndex];
     for (const dg of diagrams) {
-      for (const [key, n] of Object.entries(dg.nodes)) setText(n.text, s.labels[key]);
+      for (const [key, n] of Object.entries(dg.nodes)) {
+        setText(n.text, s.labels[key]);
+        n.g.classList.remove(`is-${n.now ?? n.kind}`);
+        n.now = s.kinds?.[key] ?? n.kind;
+        n.g.classList.add(`is-${n.now}`);
+      }
       for (const [key, t] of Object.entries(dg.labels)) {
         if (dg.id === "tall" && key.startsWith("L")) setText(t, wrap(s.labels[key], 13));
         else t.textContent = s.labels[key];
