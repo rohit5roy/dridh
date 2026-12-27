@@ -72,6 +72,96 @@ CASES = {
     "four": {"ask": "research for me: is there a market for a hosted job queue for small python teams, who are the competitors, can two people build it in half a year, and is PostgreSQL good enough as its base?",
              "answers": {"decide": "whether we start building it"}},
 }
+LONG = """# A job queue for our orders service
+
+We run a small orders service in Python on our own server. Three people work on it. We want to know whether to build a job queue ourselves or use one that exists, and what follows from that.
+
+## 1. Background
+
+About 5,000 jobs a day, 20,000 in December. Jobs send mails, write invoices and call the parcel service.
+
+## 2. Users and needs
+
+### 2.1 The team
+
+Three developers, none of them on call at night.
+
+### 2.2 The shop staff
+
+They want to see which jobs failed and to start them again.
+
+## 3. Options
+
+### 3.1 Libraries for Python
+
+Which open source libraries can do it?
+
+### 3.2 Servers
+
+Which stand-alone queue servers can do it?
+
+### 3.3 PostgreSQL
+
+We have PostgreSQL 16 already. Can it be the queue?
+
+## 4. What it must do
+
+Retries with a growing pause, jobs that run later, and no job lost when the process stops. No paid licence, and it must be maintained.
+
+## 5. Reliability
+
+What happens to a running job when the server restarts? Can a job run twice?
+
+## 6. Speed
+
+Is it fast enough for ten times our load?
+
+## 7. Running it
+
+How much work is it to run, watch and update?
+
+## 8. Security
+
+Known security problems of each, and how fast they were fixed.
+
+## 9. Cost of building it ourselves
+
+How many weeks does it take to build and test?
+
+## 10. Moving over
+
+How do we move without losing jobs?
+
+## 11. Risks
+
+What can go wrong, and what reduces it?
+
+## 12. Sources
+
+Use official documentation, release notes and issue trackers. No marketing pages as proof.
+
+## 13. Evidence rules
+
+Every price and every version has a link and a date. Say how sure each statement is.
+
+## 14. Deliverables
+
+The report must include: 1. a summary for the shop owner, 2. a table of the options, 3. a list of risks, 4. a plan for the first three months.
+
+## 15. Questions the report must answer
+
+1. Build or use one that exists? 2. Which one? 3. What do we do first? 4. When would we change our mind?
+
+## 16. Final verdict
+
+End with one of BUILD, USE AN EXISTING ONE or WAIT, and say why.
+
+### 16.1 Roadmap
+
+Weeks 1 to 4, weeks 5 to 8, weeks 9 to 12.
+"""
+CASES["long"] = {"ask": f"research this:\n\n{LONG}", "answers": {"decide": "whether to build it or use one", "able to do": "retries and jobs that run later", "rules an option out": "a paid licence",
+                                                                  "How big": "one server, about 5,000 jobs a day", "matters most": "little to run", "respect": "our own server"}}
 KNOWN = {path.stem: json.loads(path.read_text()) for path in sorted((Path(__file__).resolve().parents[2] / "src/dridh/research/benchmark_corpus").glob("*.json"))}
 CASES.update({name: {"ask": f"research this: {known['question']}", "files": known["files"], "answers": {"decide": "what we change next"}} for name, known in KNOWN.items()})
 
@@ -89,6 +179,7 @@ def main() -> int:
     parser.add_argument("--model", default="", help="this one in both roles instead (provider/model), while the provider limits the others; it may cost money")
     parser.add_argument("--change", default="", help="ask once for this change of the text before the report is approved")
     parser.add_argument("--iceman-only", action="store_true", help="the small model in both roles, while the provider limits the strong one")
+    parser.add_argument("--plan-only", action="store_true", help="stop when the plan waits for the person")
     parser.add_argument("--resume", default="", help="the work folder of an earlier run: OpenCode starts again there and the research goes on")
     args = parser.parse_args()
     global SMALL, STRONG
@@ -150,6 +241,10 @@ def main() -> int:
         state = ""
         while time.monotonic() - began < args.minutes * 60:
             time.sleep(3)
+            if args.plan_only and _state(project).startswith("READY"):  # nobody starts it
+                print(f"{time.monotonic() - began:5.0f}s  {_state(project)}", flush=True)
+                state = "READY"
+                break
             for form in server.forms(chat):
                 if (form.get("state") or {}).get("status") not in (None, "pending", "waiting"):
                     continue
@@ -163,7 +258,7 @@ def main() -> int:
             if now != state:
                 state = now
                 print(f"{time.monotonic() - began:5.0f}s  {state}", flush=True)
-            if state.startswith("APPROVED"):
+            if state.startswith("APPROVED") or args.plan_only and state.startswith("READY"):
                 break
         _keep(project, home, out)
         if args.case in KNOWN:

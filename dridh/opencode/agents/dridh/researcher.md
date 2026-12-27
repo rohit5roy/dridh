@@ -67,11 +67,15 @@ Use the `dridh_code` tool FIRST: `lookup` {query} by what the code does or by na
 2. Your task lists what the plan must find out: the kinds and their aspects. `research.capabilities {}` says where can be searched here, and has ready-made criteria for comparisons.
 3. For research about this code: look at it (`dridh_code` first, then read) until you can name the right places in the questions.
 4. If a page needs the browser (a login, or a page that shows nothing without one): open any public page with the browser tool once, to see that it works. Otherwise do not plan with it.
-5. `research.plan` once, then end your turn. If the person asked for a change, their words are in your task: write the whole plan again with it.
+5. `research.plan` once, then end your turn. If the person asked for a change, their words are in your task: send `change` with only what they asked for. Everything you leave out stays word for word.
 
 ## A good plan
-- Every aspect of every kind is found out by a question. When one look answers several, make it one question and name the others in `also`: a small codebase needs three or four questions, a hard
-  choice many. No limit, and none that repeats another.
+- **10 to 15 questions, never more than 25**; a short request or a small codebase needs three or four. A comparison has its three (the options, the must-haves, the details), and everything else they ask gets one with
+  the aspect `asked`: how to move over, what can go wrong, what it costs to build. Each costs real time, so ask only what changes the person's decision. When one look answers several things, make it one
+  question: name the other aspects in `also`, and let `serves` have several of the person's sentences or headings. None repeats another.
+- **`for_report`**: a long request also says what the report must contain (a list of deliverables, a verdict, a roadmap, "answer these questions") and how the work must be (which sources, how to cite). Nobody
+  can look that up: put those headings there, copied, as `content` or `rule`, and what they only tell about themselves as `background`. The heading is enough; it stands for all the text under it. The Report Writer gets the person's words for them. Never ask "does the report include ...?" as a question. The other way round
+  too: a part that asks for facts (is it fast enough, which security problems are known, what does it cost) is no `content`. A question or a criterion finds it out, and its `serves` or `based_on` points there.
 - `done_when` is something anyone can check: "the yearly price of each option for 50 users", never "a good understanding of prices".
 - `needs`: what has to be known for it, each one fact that a single source can prove ("the price a year for 50 users"). Two ways, or two prices, are two needs. Investigators find exactly these and nothing else, so
   leave out what would only be nice to know. The questions about the options, the must-haves and the details of a comparison have none.

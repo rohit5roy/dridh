@@ -11,7 +11,7 @@ APPROVED  the person approved the report
 CLOSED    ended by the person, read-only
 ========  ==================================================================================
 
-Nothing limits a session's time, tokens or cost. It ends because each question has three tries (flow.py).
+Nothing limits a session's time, tokens or cost. It ends because each question has two tries (rounds.py).
 """
 
 from __future__ import annotations

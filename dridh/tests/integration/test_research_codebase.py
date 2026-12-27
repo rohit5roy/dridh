@@ -96,8 +96,7 @@ def test_a_commit_and_the_lines_it_introduced_are_one_change(project) -> None:
     handler = run(project, evidence.capture_code, project, session_id="RS-001", repository="orders",
                   root=project.project_root, path="orders/webhooks.py", lines=(4, 5), actor=ACTOR)
     message = run(project, evidence.get, project, commit)["excerpts"][0]["text"]
-    with pytest.raises(DridhError) as refused:
-        run(project, findings.record_finding, project, session_id="RS-001", question="Q1", claim="The webhook refunds on every delivery.", proves="Where it comes from",
-            about="code", classification="CORROBORATED", claim_kind="BEHAVIOUR", actor=ACTOR,
-            quotes=[{"source": commit, "words": message}, {"source": handler["evidence_id"], "words": '    return refund(event["order"], event["amount"])'}])
-    assert "same_change" in " ".join(refused.value.details)
+    kept = run(project, findings.record_finding, project, session_id="RS-001", question="Q1", claim="The webhook refunds on every delivery.", proves="Where it comes from",
+               about="code", classification="CORROBORATED", claim_kind="BEHAVIOUR", actor=ACTOR,
+               quotes=[{"source": commit, "words": message}, {"source": handler["evidence_id"], "words": '    return refund(event["order"], event["amount"])'}])
+    assert kept["classification"] == "VERIFIED" and "same_change" in kept["kept_as"]

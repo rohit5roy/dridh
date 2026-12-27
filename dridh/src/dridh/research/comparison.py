@@ -442,9 +442,15 @@ def record_cell(connection: sqlite3.Connection, session_id: str, *, option: str,
     key = key_of(option)
     if criterion in ESTABLISHED and criterion not in known and _has_a_past(chosen.get(key)):
         known[criterion] = {"id": criterion, "kind": "text"}
+    if not chosen:
+        raise _error("There is no short list yet, so there are no details to fill in.", recovery="Go on with the must-haves (research.decide). The details are a later step, only for the finalists.")
     if key not in chosen or criterion not in known:
         raise _error("A cell is for an option on the short list and a criterion of the plan.", f"options: {', '.join(c['name'] for c in chosen.values()) or 'none yet'}",
                      f"criteria: {', '.join([*known, *(e for e in ESTABLISHED if e not in known)])}")
+    if str(value if value is not None else "").strip().casefold() in ("", "?", "unknown", "not stated", "not known", "n/a", "none") and not calculation and "none" not in {str(a).casefold() for a in known[criterion].get("mapping") or {}}:
+        value = None
+    if known[criterion].get("kind") == "numeric" and value is not None and not unit:
+        unit = str(known[criterion].get("unit") or "")
     if value in (None, "") and not calculation:
         if not questions.flat(why):
             raise _error("A missing value says why there is none.")
@@ -499,10 +505,19 @@ def missing_cells(connection: sqlite3.Connection, session_id: str) -> list[str]:
     return [f"{o['name']}: {name}" for o in short_list(connection, session_id) for i, name in asked_of(o, rules) if (o["key"], i) not in have]
 
 
+def answers_of(connection: sqlite3.Connection, session_id: str) -> str:
+    """Each criterion with the answers it takes, for whoever fills in the details."""
+    return "\n".join(f"- {c['id']} ({c['name']}): " + (f"one of {' | '.join(c['mapping'])}" if c.get("mapping") else f"a number in {c.get('unit') or 'units'}") for c in criteria(connection, session_id))
+
+
 def shares(connection: sqlite3.Connection, session_id: str, aspect: str) -> list[list[str]]:
-    """The options that still need work in this step, split so that several can work side by side: ten names each for the must-haves, one or two options for the details."""
+    """The options that still need work in this step, split so that several can work side by side: a third of them each for the must-haves, one or two options for the details."""
+    from dridh.research import plan
+
     if aspect == "must":
         left, size = [c["name"] for c in candidates(connection, session_id) if c["stage"] == "new"], 10 // (1 + (rules(connection, session_id)[0] == 10))
+        if plan.rounds(connection, session_id):  # all three work, also on the few that are left for the second try
+            size = max(2, -(-len(left) // 3))
     else:
         have, asked = cells(connection, session_id), criteria(connection, session_id)
         left = [o["name"] for o in short_list(connection, session_id) if any((o["key"], i) not in have for i, _ in asked_of(o, asked))]

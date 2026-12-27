@@ -26,6 +26,9 @@ SURE = {"VERIFIED": "The source says it", "CORROBORATED": "Several sources say i
         "UNVERIFIED": "Not confirmed"}
 
 
+LOOKED_AT = "new names are being looked at"
+
+
 def verdicts(connection: sqlite3.Connection, session_id: str, finding_id: str) -> dict[str, Any]:
     """What the Reviewer and Jev said last about the finding: ``proven``, ``rejected``, ``doubted`` (they differ) or ``""``."""
     said: dict[str, sqlite3.Row] = {}
@@ -165,8 +168,10 @@ def _options(connection: sqlite3.Connection, session_id: str, question: dict[str
             return [f"Candidates: {len(listed)} found so far (research.candidate for each)"]
         if plan.funnel(connection, session_id):
             if waiting := comparison.not_seen(connection, session_id):
-                return [f"{len(waiting)} new names are being looked at"]
+                return [f"{len(waiting)} {LOOKED_AT}"]
             if comparison.fitting(connection, session_id) >= comparison.FITTING:
+                return []
+            if connection.execute("SELECT 1 FROM research_session_event WHERE session_id=? AND event='list_complete' AND json_extract(detail_json, '$.question')=?", (session_id, question["id"])).fetchone():
                 return []
         if connection.execute("SELECT 1 FROM research_task WHERE session_id=? AND question=? AND role='review' AND state='DONE'", (session_id, question["id"])).fetchone():
             return []  # the list was complete and was reviewed: a name that others come across later is added, and opens nothing again
@@ -177,6 +182,8 @@ def _options(connection: sqlite3.Connection, session_id: str, question: dict[str
     if question["kind"] not in COMPARES or aspect not in ("must", "deep"):
         return None
     if aspect == "must":
+        if not listed and plan.rounds(connection, session_id):
+            return ["An option to check: none is known yet"]
         undecided = [c["name"] for c in listed if c["stage"] == "new"]
         if len(comparison.to_sort(connection, session_id)) > 0:
             return [f"Which of the {len(listed)} options to look into: the best {comparison.rules(connection, session_id)[0]} are chosen first"]

@@ -44,7 +44,7 @@ def _doing(tasks: list[dict[str, Any]]) -> str:
     out: dict[str, list[str]] = {}
     for task in tasks:
         places = out.setdefault("sorting the options of {q}" if task["told"] in SORTS else WORK[task["role"]], [])
-        if (place := task["question"] or "the whole of it") not in places:  # several may share a question
+        if (place := task["question"].replace("+", " and ") or "the whole of it") not in places:  # several may share a question
             places.append(place)
     return (f"{len(tasks)} agents: " if len(tasks) > 1 else "") + "; ".join(words.format(q=" and ".join(places)) for words, places in out.items())
 
@@ -70,7 +70,7 @@ def summary(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
         elif stuck:
             text = f"a fault in Dridh stops it ({stuck[:110]}). Please report this line on Dridh's GitHub page"
         elif again:
-            text = f"{WORK[again['role']].format(q=again['question'] or 'the whole of it')} ended {again['starts']} times without a result; it is tried again, a little later each time"
+            text = f"{WORK[again['role']].format(q=again['question'].replace('+', ' and ') or 'the whole of it')} ended {again['starts']} times without a result; it is tried again, a little later each time"
         elif busy:
             text = f"the provider says: {busy[:90]} It goes on by itself"
         else:
@@ -146,9 +146,9 @@ def build(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: 
                           "sources": [{"title": dossier.title_of(s), "url": dossier.address_of(s), "trust": f"{trust.MARKS[w['level']]} {w['why']}",
                                        "words": next((x["text"][:400] for x in s["excerpts"] if x["id"] == e["ref"].split("@")[0]), "")}
                                       for s, w, e in zip(saved, weighed["sources"], f["evidence"], strict=True)]})
-        rows.append({"id": q["id"], "text": q["text"], "done_when": q["done_when"], "state": q["state"], "word": coverage.WORDS[q["state"]], "tries": q["tries"], "of": flow.TRIES,
+        rows.append({"id": q["id"], "text": q["text"], "done_when": q["done_when"], "state": q["state"], "word": coverage.WORDS[q["state"]], "tries": q["tries"], "of": flow.tries_of(connection, session_id),
                      "missing": [] if q["state"] == "proven" else q["missing"], "answer": dossier.answer_so_far(connection, session_id, q["id"]), "findings": shown})
-    working = [{"who": AGENT_NAMES[t["role"]], "what": WORK[t["role"]].format(q=t["question"] or "the whole of it"), "model": t["model"], "since": t["started_at"],
+    working = [{"who": AGENT_NAMES[t["role"]], "what": WORK[t["role"]].format(q=t["question"].replace("+", " and ") or "the whole of it"), "model": t["model"], "since": t["started_at"],
                 "conversation": t["opencode_session_id"]} for t in flow.tasks(connection, session_id, state="RUNNING")]
     return {**head, "stamp": stamp(connection), "standing": rows, "working": working, "activity": _activity(connection, session_id), "services": ready.lines(connection, session_id),
             "options": [{k: c[k] for k in ("name", "stage", "why")} for c in comparison.candidates(connection, session_id) if c["stage"] not in ("later", "other")], "usage": [{**u, "who": AGENT_NAMES[u["role"]], "what": report.ROLE_WORDS[u["role"]]} for u in sessions.usage(connection, session_id)],

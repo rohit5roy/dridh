@@ -259,7 +259,7 @@ def _last_answer(connection: sqlite3.Connection, session_id: str, question: str)
 
 def context(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str, page: int | None = None) -> dict[str, Any]:
     """``research.report.context``: the rules and the shape first, then the records a page at a time."""
-    from dridh.research import flow
+    from dridh.research import flow, plan
 
     body, paged = _paged(connection, workspace, session_id)
     if page is not None:
@@ -278,6 +278,7 @@ def context(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
         **({"solve": [f"{c['what']} ({c['why']})" for c in flow.concerns(connection, session_id, "report")]} if flow.concerns(connection, session_id, "report") else {}),
         **({"the_person_asked": body["session"]["wishes"]} if body["session"]["wishes"] else {}),
         **({"your_last_report": json.loads(before["synthesis_json"])} if before else {}),
+        **({"asked_of_the_report": asked} if (asked := plan.asked_of_report(connection, session_id)) else {}),
         "questions": [{k: q[k] for k in ("id", "text", "state", "missing")} for q in body["questions"]], "parts": parts,
         "rules": [
             "Use only what the records say. Add no facts. Read every page of them first.",
@@ -290,6 +291,8 @@ def context(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
             "Every part that is yours and required is written; when there is nothing to say, give state not_applicable or not_available, and why. Dridh draws its own parts from the records.",
             "Several kinds: say a thing once, in the first chapter where it belongs. together says what the chapters mean as a whole; disagree names where they do not agree.",
             "words: explain each word a newcomer would not know. Labels name no reference.",
+            *(["asked_of_the_report has the person's own words for what this report must contain (content) and how it must be (rule). asked: one entry for each content, with everything those words ask for, "
+               "concluded from the records with references. What another part says already, name that part in one sentence instead of repeating it. What the records do not settle, say so."] if asked else []),
         ],
         "shape": {
             "title": "short title", "answer": {"text": "2-3 sentences that answer the person's own question", "sure": "high|medium|low", "why_sure": "one reason", "would_change": "what would change it"},
@@ -300,6 +303,7 @@ def context(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
             "options": [{"id": "name of an option on the short list", "verdict": "fits|fits_with_conditions|does_not_fit|unknown", "facts": "... [Q2-F2]"}],
             "risks": [{"text": "... [Q3-F1]", "likelihood": "low|medium|high", "reduce": "..."}],
             **({"together": {"text": "... [Q1-F1]", "disagree": "optional"}} if len(kinds) > 1 else {}),
+            **({"asked": [{"part": a["part"], "text": "... [Q1-F1]"} for a in asked if a["as"] == "content"]} if asked else {}),
             "open_points": [{"question": "Q2", "text": "what is missing", "why": "...", "who": "who could tell"}], "words": [{"word": "...", "means": "..."}],
         },
         "pages": len(paged), "holds": [{"page": n, "what": item["what"]} for n, item in enumerate(paged, start=1)],
@@ -345,10 +349,11 @@ SHAPE = {
     "risks": {"text": FACT, "likelihood": "enum", "reduce": JUDGEMENT},
     "questions": {"question": "id", "text": FACT},
     "together": {"text": FACT, "disagree": OPEN},
+    "asked": {"part": FREE, "text": JUDGEMENT},
     "open_points": {"text": OPEN, "why": OPEN, "who": FREE, "question": "id"},
     "words": {"word": LABEL, "means": FREE},
 }
-TOP = {"title", "answer", "questions", "actions", "key_numbers", "parts", "options", "risks", "together", "open_points", "words"}
+TOP = {"title", "answer", "questions", "actions", "key_numbers", "parts", "options", "risks", "together", "asked", "open_points", "words"}
 CURRENCY_SIGNS = {"$": "USD", "€": "EUR", "£": "GBP", "₹": "INR"}
 PERIODS = {"month": "month", "months": "month", "monthly": "month", "mo": "month", "year": "year", "years": "year",
            "yearly": "year", "annual": "year", "annually": "year", "yr": "year", "week": "week", "weekly": "week",
@@ -569,7 +574,7 @@ def _walk(synthesis: dict[str, Any]) -> tuple[list[tuple[str, str, str]], list[s
     item("answer", synthesis.get("answer") or {}, SHAPE["answer"])
     if synthesis.get("together") is not None:
         item("together", synthesis["together"], SHAPE["together"])
-    for name in ("questions", "actions", "key_numbers", "options", "risks", "open_points", "words"):
+    for name in ("questions", "actions", "key_numbers", "options", "risks", "asked", "open_points", "words"):
         value = synthesis.get(name)
         if value is None:
             continue
@@ -1189,6 +1194,10 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
             lines += ["", f"## {KINDS[kind]}"]
             chapter = kind
         lines += ["", f"{'###' if len(kinds) > 1 else '##'} {title}", "", *body]
+    if synthesis.get("asked"):
+        lines += ["", "## What you asked the report to say"]
+        for entry in synthesis["asked"]:
+            lines += ["", f"### {entry['part']}", "", _cites(str(entry["text"]))]
     together = synthesis.get("together") or {}
     if together.get("text"):
         lines += ["", "## How it fits together", "", _cites(str(together["text"]))]
@@ -1414,12 +1423,18 @@ def keep_draft(workspace: WorkspaceInfo, task: dict[str, Any], synthesis: dict[s
 
 def write(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[str, Any], synthesis: dict[str, Any], actor: str) -> dict[str, Any]:
     """``research.report.write``: check it, put the report together, and keep it. Every problem is named at once."""
-    from dridh.research import flow, sessions
+    from dridh.research import flow, plan, sessions
     from dridh.research.dossier import atomic_write, folder_path
 
     session_id = task["session_id"]
     body = records(connection, workspace, session_id)
     problems = check(body, body["structure"], synthesis)
+    written = {" ".join(str(a.get("part") or "").split()): str(a.get("text") or "").strip() for a in synthesis.get("asked") or [] if isinstance(a, dict)}
+    asked = [a["part"] for a in plan.asked_of_report(connection, session_id) if a["as"] == "content"]
+    if left := [part for part in asked if not written.get(part)]:
+        problems.append(f"asked: the person asks the report itself for these; write each, or name the part that says it already: {'; '.join(left)}")
+    if extra := [part for part in written if part not in asked]:
+        problems.append(f"asked: only what is named in asked_of_the_report, with its part copied exactly; not {'; '.join(extra)}")
     counted = _draft(workspace, task).with_suffix(".style")
     rounds = len(counted.read_text(encoding="utf-8")) if counted.is_file() else 0
     fields = _walk(synthesis)[0]
@@ -1450,7 +1465,10 @@ def read(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: s
     report = latest(connection, session_id)
     if report is None:
         raise _error("There is no report yet.", session_id)
-    return {"session_id": session_id, "revision": report["revision"], "report": for_readers((Path(workspace.project_root) / report["path"]).read_text(encoding="utf-8"))}
+    from dridh.research import plan
+
+    asked = plan.asked_of_report(connection, session_id)
+    return {"session_id": session_id, "revision": report["revision"], **({"asked_of_the_report": asked} if asked else {}), "report": for_readers((Path(workspace.project_root) / report["path"]).read_text(encoding="utf-8"))}
 
 
 def verify_file(workspace: WorkspaceInfo, report: dict[str, Any]) -> bool:

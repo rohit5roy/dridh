@@ -48,7 +48,7 @@ Up to three agents work at the same time (setting `research.parallel`, 1 to 5). 
 - one table for each question: finding, what it proves, the exact words, the link, how far the source can be trusted, how sure it is;
 - how often each question was tried, what is missing, what was searched without a result, where sources disagree.
 
-Each question gets three tries, each another way. After that it says *Partly answered* or *Unable to find an answer*, with what was tried and who could know, and the research goes on.
+A plan has 10 to 15 questions, never more than 25. Each is looked into once, and a second time only when your decision needs it; each fact gets two searches a try. After that it says *Partly answered* or *Unable to find an answer*, with what was tried and who could know, and the research goes on.
 
 You can close OpenCode or restart the computer: it goes on where it was. In `/dridh-actions` you can stop it, go on, have the report written with what was found so far, or close it.
 

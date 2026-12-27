@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -33,13 +34,21 @@ def questions_of(connection: sqlite3.Connection, session_id: str) -> list[dict[s
     return list((current(connection, session_id) or {}).get("questions") or [])
 
 
-FUNNEL = 2  # the rules a plan was made under; a research that began before keeps the ones it was planned with
+FUNNEL, ROUNDS = 2, 3  # the rules a plan was made under; a research that began before keeps the ones it was planned with
+RULES = ROUNDS  # what a new plan is made under
+NORMAL, MOST = 15, 25  # questions of a plan: more than the first need a reason, more than the second are refused
 
 
 def funnel(connection: sqlite3.Connection, session_id: str) -> bool:
     """Whether this research goes by the funnel: every finding serves a need, options are looked at before they count, and few pages are read behind a result."""
     row = connection.execute("SELECT json_extract(plan_json, '$.rules') FROM research_plan WHERE session_id=? ORDER BY revision DESC LIMIT 1", (session_id,)).fetchone()
     return bool(row and (row[0] or 0) >= FUNNEL)
+
+
+def rounds(connection: sqlite3.Connection, session_id: str) -> bool:
+    """Whether this research goes in rounds (rounds.py): every question once, a review of several together, and a second try only for what the decision needs."""
+    row = connection.execute("SELECT json_extract(plan_json, '$.rules') FROM research_plan WHERE session_id=? ORDER BY revision DESC LIMIT 1", (session_id,)).fetchone()
+    return bool(row and (row[0] or 0) >= ROUNDS)
 
 
 def find(connection: sqlite3.Connection, session_id: str, question_id: str) -> dict[str, Any]:
@@ -67,6 +76,12 @@ def record(connection: sqlite3.Connection, session_id: str, given: dict[str, Any
     title = questions.flat(given.get("title") or "")
     if not title or len(title) > 80:
         problems.append("title: a short title of at most 80 characters")
+    asked_for = _for_report(given.get("for_report") or [], theirs, sessions.original(connection, session_id), problems)
+    if (many := len(given.get("questions") or [])) > MOST:
+        problems.append(f"questions: {many}, and at most {MOST}. Join those that one look answers (a question may serve several parts of the request), and move what the report must contain, rules for "
+                        "the work and conclusions from other answers to for_report")
+    elif many > NORMAL and not questions.flat(given.get("why_so_many") or ""):
+        problems.append(f"questions: {many}; 10 to {NORMAL} are normal. Join those that one look answers, or say in why_so_many what would be missing with fewer")
     planned = []
     for index, item in enumerate(given.get("questions") or [], start=1):
         made = _question(item, f"Q{index}", len(given["questions"]), kinds, theirs, problems)
@@ -106,18 +121,69 @@ def record(connection: sqlite3.Connection, session_id: str, given: dict[str, Any
         problems.append(f"assumptions: the person did not know this, so state what you assume for each: {' '.join(unknown)}")
     if problems:
         raise _error("The plan is not complete yet.", *problems[:20], recovery="Correct every point and send the whole plan again.")
-    left_out = questions.uncovered(sessions.original(connection, session_id), planned)
+    left_out = questions.uncovered(sessions.original(connection, session_id), [*planned, *({"serves": c["based_on"], "text": c["name"], "done_when": c["definition"]} for c in criteria), *({"serves": m["text"], "text": m["text"], "done_when": ""} for m in must)], asked_for)
     going = connection.execute("SELECT MAX(id) FROM research_task WHERE session_id=? AND role='plan'", (session_id,)).fetchone()[0] or 0
-    if left_out and not sessions.happened(connection, session_id, "not_planned", going):  # said once; what is left out then is shown to the person
+    said = connection.execute("SELECT COUNT(*) FROM research_session_event WHERE session_id=? AND event='not_planned' AND json_extract(detail_json, '$.task')=?", (session_id, going)).fetchone()[0]
+    if left_out and said < 2:  # said twice; what is left out then is shown to the person
         sessions._event(connection, session_id, "not_planned", "dridh", detail={"task": going, "parts": left_out})
-        return {"not_planned": left_out}
+        return {"not_planned": left_out, "questions": len(planned)}
     return _save(connection, session_id, {**({"left_out": left_out} if left_out else {}), "title": title, "questions": planned, "sources": sources, "must_haves": must, "criteria": criteria,
-                                          "assumptions": assumed, "rules": FUNNEL, **({"options_are": options_are} if chooses else {})}, actor)
+                                          "assumptions": assumed, "rules": RULES, **({"for_report": asked_for} if asked_for else {}),
+                                          **({"why_so_many": questions.flat(given["why_so_many"])} if many > NORMAL else {}), **({"options_are": options_are} if chooses else {})}, actor)
+
+
+def _for_report(given: list[Any], theirs: list[str], original: str, problems: list[str]) -> list[dict[str, str]]:
+    """What the person asks of the report itself: nobody looks for it, the Report Writer gets their words for it and the Reviewer checks it."""
+    out = []
+    for index, item in enumerate(given, start=1):
+        part, how = (questions.flat(item.get("part") or ""), str(item.get("as") or "content")) if isinstance(item, dict) else (questions.flat(item), "content")
+        if questions.said(part, theirs) is None:
+            problems.append(f"for_report[{index}].part: the heading or the sentence of the person that asks for it, copied exactly")
+        if how not in ("content", "rule", "background"):
+            problems.append(f"for_report[{index}].as: content (the report says it), rule (how the work or the report must be) or background (what they tell about themselves)")
+        out.append({"part": re.sub(r"^#+\s*", "", part), "as": how})
+    # A sentence from a section that is on the list says the same once more.
+    whole = {item["part"]: questions.flat(questions.section(original, item["part"])) for item in out if item["as"] != "background"}
+    return [item for n, item in enumerate(out) if item["part"] not in [o["part"] for o in out[:n]] and not any(item["part"] != name and item["part"] in text for name, text in whole.items())]
+
+
+def asked_of_report(connection: sqlite3.Connection, session_id: str) -> list[dict[str, str]]:
+    """Each part the report has to contain or keep to, with the person's whole text for it."""
+    original = sessions.original(connection, session_id)
+    return [{**part, "their_words": questions.section(original, part["part"]) or part["part"]} for part in (current(connection, session_id) or {}).get("for_report") or [] if part["as"] != "background"]
+
+
+def changed(connection: sqlite3.Connection, session_id: str, given: dict[str, Any]) -> dict[str, Any]:
+    """The whole plan, when only what changes was sent (``change``): everything else stays word for word."""
+    before = current(connection, session_id)
+    if "change" not in given:
+        return given
+    change = dict(given["change"] or {})
+    if before is None:
+        raise _error("There is no plan to change yet.", recovery="Send the whole plan.")
+    kept = {q["id"]: {**{k: q[k] for k in ("id", "text", "kind", "aspect", "done_when", "after")}, "also": q.get("also") or [], "serves": questions.served(q), "needs": [n["text"] for n in q["needs"]]}
+            for q in before["questions"]}
+    known, gone, new = set(kept), {str(q) for q in change.pop("remove", None) or []}, []
+    for item in change.pop("questions", None) or []:
+        if str(item.get("id") or "") in kept:
+            kept[item["id"]].update(item)
+        else:
+            new.append({k: v for k, v in item.items() if k != "id"})
+    if wrong := gone - known:
+        raise _error("No such question.", *sorted(wrong))
+    left = [q for q in kept.values() if q["id"] not in gone]
+    number = {q["id"]: f"Q{n}" for n, q in enumerate(left, start=1)}
+    left = [{**{k: v for k, v in q.items() if k != "id"}, "after": [number[a] for a in q["after"] if a in number]} for q in left]
+    same = {k: before[k] for k in ("title", "sources", "must_haves", "criteria", "assumptions", "for_report", "options_are", "why_so_many") if before.get(k)}
+    many = {"why_so_many": "the person asked for it"} if NORMAL < len(left) + len(new) <= MOST else {}
+    return {**many, **same, **change, "questions": [*left, *new]}
 
 
 def _question(item: Any, qid: str, count: int, kinds: list[str], theirs: list[str], problems: list[str], *, later: bool = False) -> dict[str, Any]:
     item = item if isinstance(item, dict) else {}
-    text, done, serves = (questions.flat(item.get(key) or "") for key in ("text", "done_when", "serves"))
+    text, done = (questions.flat(item.get(key) or "") for key in ("text", "done_when"))
+    pointed = item.get("serves") or ""
+    serves, *more = [questions.flat(words) for words in pointed if questions.flat(words)] or [""] if isinstance(pointed, list) else [questions.flat(pointed)]
     kind, aspect = str(item.get("kind") or (kinds[0] if len(kinds) == 1 else "")), str(item.get("aspect") or "")
     if aspect == "wide" and kind in questions.WIDE:  # Dridh's own finish line: what an option can do is asked in the next question, not of every name
         done = questions.WIDE_DONE
@@ -127,10 +193,12 @@ def _question(item: Any, qid: str, count: int, kinds: list[str], theirs: list[st
         problems.append(f"{qid}.done_when: what is known when it is answered, for example \"the yearly price of each option for 50 users\"")
     if kind not in kinds:
         problems.append(f"{qid}.kind: one of {', '.join(kinds)}")
-    elif aspect not in questions.ASPECTS[kind] and not (aspect == questions.ASKED and later):
-        problems.append(f"{qid}.aspect: one of {', '.join(questions.ASPECTS[kind])}")
-    if questions.said(serves, theirs) is None:
+    elif aspect not in questions.ASPECTS[kind] and aspect != questions.ASKED:
+        problems.append(f"{qid}.aspect: one of {', '.join(questions.ASPECTS[kind])}, or {questions.ASKED} for anything else the person asks")
+    if any(questions.said(words, theirs) is None for words in (serves, *more)):
         problems.append(f"{qid}.serves: the person's own words this question answers to, copied exactly")
+    if not later and (about := questions.about_the_report(text)):
+        problems.append(f"{qid}.text: \"{about}\" asks about the research itself, and no source can answer that. Put the part of the request under for_report")
     after = [str(q) for q in item.get("after") or []]
     allowed = {f"Q{n}" for n in range(1, count + 1)} - {qid}
     if any(q not in allowed for q in after):
@@ -146,7 +214,7 @@ def _question(item: Any, qid: str, count: int, kinds: list[str], theirs: list[st
         else:
             also.append(other)
     needs = [{"id": f"N{n}", "text": questions.flat(need)} for n, need in enumerate([x for x in item.get("needs") or [] if questions.flat(x)], start=1)]
-    return {"id": qid, "needs": needs, "text": text, "kind": kind, "aspect": aspect, "done_when": done, "serves": serves, "after": after, **({"also": also} if also else {})}
+    return {"id": qid, "needs": needs, "text": text, "kind": kind, "aspect": aspect, "done_when": done, "serves": serves, **({"also_serves": more} if more else {}), "after": after, **({"also": also} if also else {})}
 
 
 def _criteria(given: list[Any], theirs: list[str], problems: list[str]) -> list[dict[str, Any]]:
@@ -196,6 +264,8 @@ def add_question(connection: sqlite3.Connection, session_id: str, item: dict[str
     text = questions.flat(item.get("text") or "")
     if any(q["text"].casefold() == text.casefold() for q in plan["questions"]):
         raise _error("This question is in the plan already.", text)
+    if len(plan["questions"]) >= MOST and rounds(connection, session_id) and actor != "agent:dridh/reviewer" and not actor.startswith("human:"):
+        raise _error(f"The research has {MOST} questions already, the most there can be.", recovery="Record what you know under your own question, and note the rest as a lead.")
     problems: list[str] = []
     qid = f"Q{len(plan['questions']) + 1}"
     base = parent or plan["questions"][0]

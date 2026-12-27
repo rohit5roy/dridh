@@ -73,12 +73,10 @@ def _review(task: str, results: list[str], control: dict[str, Any]) -> list[dict
                                         concerns=[])]
     if "second opinion" in task:
         return [_op("second", answers=[{"finding": f, "probability": 0.9} for f in dict.fromkeys(re.findall(r"^(Q\d+-F\d+):", task, re.M))])]
-    found = re.search(r"\bQ\d+\b", task)
-    whole = found is None or "whole" in task
-    text = _json(results[0]).get("content", "") if results else ""
-    claims = [] if whole else [i for i in dict.fromkeys(re.findall(r"^\| (Q\d+-F\d+) \|", text, re.M)) if i.startswith(f"{found[0]}-")]
+    about = re.findall(r"^- (Q\d+): ", task, re.M)  # several questions in one review; none: the whole
+    claims = dict.fromkeys(re.findall(r"\bQ\d+-F\d+\b", task))  # the task names what is to be judged
     body: dict[str, Any] = {"claims": [{"finding": i, "proven": True, "why": "The lines say exactly this"} for i in claims], "concerns": []}
-    return [_op("dossier", **({} if whole else {"question": found[0]})), _op("review", **body, **({} if whole else {"against": "Another place that stores the jobs"}))]
+    return [_op("dossier", **({"question": about[0]} if about else {})), _op("review", **body, **({} if about else {"against": [{"question": "Q1", "what": "Another place that stores the jobs"}]}))]
 
 
 def _write(task: str, results: list[str], control: dict[str, Any]) -> list[dict[str, Any]]:

@@ -57,7 +57,7 @@ def info(tmp_path, monkeypatch):
         return kept
 
     monkeypatch.setattr(coverage, "weigh", always_the_same)
-    monkeypatch.setattr(plan, "funnel", lambda connection, session_id: False)  # a research that was planned before the funnel keeps its rules; test_research_funnel.py has the new ones
+    monkeypatch.setattr(plan, "RULES", 1)  # a research that was planned before the funnel keeps its rules; test_research_funnel.py has the new ones
     made = make_project(tmp_path)
     made_asked[str(made.project_root)] = asked
     return made
@@ -535,11 +535,9 @@ def test_copies_count_once_and_two_owners_are_needed(info):
         first, other, copy = (call("open", {"url": f"https://{h}.example/post"})["evidence"] for h in ("blog-one", "blog-two", "copy"))
         claim = {"claim": "Alpha Queue lost no job.", "proves": "It is reliable", "about": "quality", "classification": "CORROBORATED"}
         one = {"source": first, "words": "it lost no job in all that time, even when servers failed again and again."}
-        with pytest.raises(Refused, match="copied_from"):
-            call("finding", {**claim, "quotes": [one, {**one, "source": copy}]})
+        assert "copied_from" in call("finding", {**claim, "claim": "Alpha Queue never lost a job.", "quotes": [one, {**one, "source": copy}]})["kept_as"]
         two = {"source": other, "words": "Alpha Queue kept every job through forty planned failures of its servers."}
-        with pytest.raises(Refused, match="not established who is behind"):
-            call("finding", {**claim, "quotes": [one, two]})
+        assert "not established who is behind" in call("finding", {**claim, "claim": "Alpha Queue kept each job.", "quotes": [one, two]})["kept_as"]
         seen["one"] = call("finding", {**claim, "classification": "VERIFIED", "quotes": [one]})
         seen["both"] = call("finding", {**claim, "claim": "Alpha Queue kept all jobs.", "classification": "VERIFIED", "quotes": [one, two]})
         call("done", {"answer": "It seems so."})

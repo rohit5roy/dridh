@@ -104,8 +104,9 @@ def test_the_same_claim_is_refused_and_a_wrong_finding_is_withdrawn_not_edited(p
     """Seen with a real model: duplicates piled up, and one finding failing validation blocked the dossier for good."""
     ref = cap(project, "orders/payments.py")
     find(project, claim="refund() runs once per event.", classification="VERIFIED", evidence=[ref])
+    assert find(project, claim="  refund() RUNS once   per event. ", classification="VERIFIED", evidence=[ref])["finding_id"] == "Q1-F1", "sent twice"
     with pytest.raises(DridhError, match="recorded already as Q1-F1"):
-        find(project, claim="  refund() RUNS once   per event. ", classification="VERIFIED", evidence=[ref])
+        find(project, claim="refund() runs once per event.", classification="INFERRED", reasoning="It seems so", evidence=[ref])
     with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
         with pytest.raises(DridhError, match="says why"):
             findings.withdraw_finding(connection, session_id="RS-001", finding_id="Q1-F1", reason=" ", actor=ACTOR)
@@ -183,7 +184,7 @@ def test_findings_are_immutable(project) -> None:
 
 
 def corroborate(info, refs: list[str], claim_kind: str = "BEHAVIOUR"):
-    return find(info, claim="refund() rejects non-positive amounts.", classification="CORROBORATED", evidence=refs,
+    return find(info, claim=f"refund() rejects non-positive amounts ({claim_kind.lower()}, {refs[-1]}).", classification="CORROBORATED", evidence=refs,
                 claim_kind=claim_kind)
 
 
@@ -196,16 +197,16 @@ def corroborate(info, refs: list[str], claim_kind: str = "BEHAVIOUR"):
 def test_related_sources_are_never_independent(project, other: str, lines, kind: str) -> None:
     impl = cap(project, "orders/payments.py", (3, 4))
     related = cap(project, other, lines)
-    with pytest.raises(DridhError) as refused:
-        corroborate(project, [impl, related])
-    assert kind in " ".join(refused.value.details)
+    kept = corroborate(project, [impl, related])
+    assert kept["classification"] == "VERIFIED"
+    assert kind in kept["kept_as"]
 
 
 def test_lines_from_the_same_commit_are_one_change(project) -> None:
     a, b = cap(project, "orders/same_change_a.py"), cap(project, "orders/same_change_b.py")
-    with pytest.raises(DridhError) as refused:
-        corroborate(project, [a, b])
-    assert "same_change" in " ".join(refused.value.details)
+    kept = corroborate(project, [a, b])
+    assert kept["classification"] == "VERIFIED"
+    assert "same_change" in kept["kept_as"]
 
 
 def test_an_implementation_and_its_test_corroborate_behaviour_but_never_intent(project) -> None:
@@ -215,9 +216,9 @@ def test_an_implementation_and_its_test_corroborate_behaviour_but_never_intent(p
     assert finding["independence"]["qualifies"] is True
     assert "test that exercises it" in finding["independence"]["qualified_by"]["reason"]
     assert any(r["kind"] == "tests_symbol" for r in finding["independence"]["pairs"][0]["relationships"])
-    with pytest.raises(DridhError) as refused:
-        corroborate(project, [impl, test], "INTENT")
-    assert "not what it should do" in " ".join(refused.value.details)
+    kept = corroborate(project, [impl, test], "INTENT")
+    assert kept["classification"] == "VERIFIED"
+    assert "not what it should do" in kept["kept_as"]
 
 
 def test_an_implementation_and_its_documentation_are_independent_when_not_one_change(project) -> None:
@@ -231,9 +232,9 @@ def test_documentation_written_in_the_same_change_is_not_independent(project) ->
     commit(root, {"orders/fees.py": "def fee(amount):\n    return amount // 100\n",
                   "docs/fees.md": "# Fees\n\n`fee` takes one percent.\n"}, "fees with docs")
     code, doc = cap(project, "orders/fees.py"), cap(project, "docs/fees.md", excerpts=[(3, 3)])
-    with pytest.raises(DridhError) as refused:
-        corroborate(project, [code, doc], "FACT")
-    assert "same_change" in " ".join(refused.value.details)
+    kept = corroborate(project, [code, doc], "FACT")
+    assert kept["classification"] == "VERIFIED"
+    assert "same_change" in kept["kept_as"]
 
 
 def test_two_repositories_are_independent_unless_one_vendors_or_copies_the_other(project, tmp_path: Path) -> None:
@@ -251,18 +252,18 @@ def test_two_repositories_are_independent_unless_one_vendors_or_copies_the_other
 
     impl = cap(project, "orders/payments.py")
     vendored = capture_other("vendor/orders/payments.py")
-    with pytest.raises(DridhError) as refused:
-        corroborate(project, [impl, vendored], "FACT")
-    assert {"vendored_from", "copied_from"} & set(" ".join(refused.value.details).replace(",", " ").split())
+    kept = corroborate(project, [impl, vendored], "FACT")
+    assert kept["classification"] == "VERIFIED"
+    assert {"vendored_from", "copied_from"} & set(kept["kept_as"].replace(",", " ").split())
     unrelated = capture_other("billing/charge.py")
     assert corroborate(project, [impl, unrelated], "FACT")["independence"]["qualifies"]
 
 
 def test_without_an_index_a_test_that_names_the_code_is_no_second_source(project) -> None:
     impl, test = cap(project, "orders/payments.py"), cap(project, "tests/test_payments.py")
-    with pytest.raises(DridhError) as refused:
-        corroborate(project, [impl, test], "BEHAVIOUR")
-    assert "not independent" in str(refused.value)
+    kept = corroborate(project, [impl, test], "BEHAVIOUR")
+    assert kept["classification"] == "VERIFIED"
+    assert "not independent" in kept["kept_as"]
 
 
 def test_every_corroborated_finding_stores_the_analysis_that_qualified_it(project) -> None:

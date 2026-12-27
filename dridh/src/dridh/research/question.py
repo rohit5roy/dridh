@@ -28,7 +28,7 @@ WIDE = (*COMPARES, "competitive")  # every candidate is looked for before any is
 WIDE_DONE = "Every name that can be found is listed, with its link and one line about it; two different searches in a row bring no new name. What each can do is the next question."
 
 
-ASKED = "asked"  # the aspect of a question that came up later (the person, the Reviewer, an Investigator): no list of options, no must-haves, no cells
+ASKED = "asked"  # the aspect of what the person asks beyond the usual ones (how to move over, what can go wrong), and of a question that came up later: no list of options, no must-haves, no cells
 
 
 def has_needs(question: dict[str, Any]) -> bool:
@@ -94,6 +94,8 @@ def kinds_of(given: list[Any]) -> list[str]:
     unknown = [kind for kind in asked if kind not in KINDS]
     if unknown or not asked:
         raise _error("Say which kind of research this is.", *(f"unknown: {kind}" for kind in unknown), f"one or more of {', '.join(KINDS)}")
+    if "build_vs_buy" in asked and "comparison" in asked:  # build versus buy compares everything there is, and building it: both together would do each step twice
+        asked.remove("comparison")
     return [kind for kind in ORDER if kind in asked]
 
 
@@ -152,6 +154,15 @@ def about_the_work(text: str) -> str:
     return found.group(0) if found else ""
 
 
+_SCORE = re.compile(r"\b(?:weighted|total|overall)\s+(?:score|total|points?)\b|\bscores?\s+(?:of\s+)?\d|\b\d+(?:[.,]\d+)?\s*/\s*(?:5|10|100)\b(?!\s*/)", re.IGNORECASE)
+
+
+def own_score(text: str) -> str:
+    """A score an agent gives an option itself; empty when there is none."""
+    found = _SCORE.search(str(text))
+    return found.group(0) if found else ""
+
+
 def own_notes(text: str) -> str:
     """What reads like an agent's note to itself, outside of quoted words and code; empty when there is none."""
     found = _NOTES.search(re.sub(r"`[^`]*`|\"[^\"]*\"|“[^”]*”", " ", str(text)))
@@ -178,29 +189,71 @@ def said_in_pieces(words: str, texts: list[str]) -> bool:
 
 def sections(text: str) -> list[tuple[str, str]]:
     """The parts of a long request that has headings: (heading, what stands under it). Empty for a request without at least five of them."""
+    return _headings(text) if len(re.findall(r"^#{1,4}\s+\S", text, re.MULTILINE)) >= 5 else []
+
+
+def _headings(text: str) -> list[tuple[str, str]]:
     heads = list(re.finditer(r"^#{1,4}\s+(.+?)\s*$", text, re.MULTILINE))
-    if len(heads) < 5:
-        return []
     ends = [h.start() for h in heads[1:]] + [len(text)]
     return [(flat(h.group(1)), text[h.end():end].strip()) for h, end in zip(heads, ends, strict=True) if text[h.end():end].strip("- \n")]
 
 
-def uncovered(text: str, planned: list[dict[str, Any]]) -> list[str]:
-    """The headings of a long request that no question of the plan points at: by the words it serves, or by naming the heading."""
+def served(question: dict[str, Any]) -> list[str]:
+    """All the person's words a question answers to: it may serve several parts of a long request."""
+    return [question["serves"], *(question.get("also_serves") or [])]
+
+
+def _name(heading: str) -> str:
+    heading = re.sub(r"^#+\s*", "", heading)  # copied with its marks
+    return _loose(re.sub(r"^(?:\d[\d.]*|[A-Z][.)])\s+", "", heading))
+
+
+def section(text: str, heading: str) -> str:
+    """A part of a long request with everything under it, also its smaller headings; empty when there is no such heading."""
+    heads = list(re.finditer(r"^(#{1,4})\s+(.+?)\s*$", text, re.MULTILINE))
+    heading = re.sub(r"^#+\s*", "", heading)
+    at = next((n for n, h in enumerate(heads) if _loose(h.group(2)) == _loose(heading)), None)
+    at = next((n for n, h in enumerate(heads) if _name(flat(h.group(2))) == _name(heading)), None) if at is None else at
+    if at is None:
+        return ""
+    end = next((h.start() for h in heads[at + 1:] if len(h.group(1)) <= len(heads[at].group(1))), len(text))
+    return text[heads[at].start():end].strip()
+
+
+def uncovered(text: str, planned: list[dict[str, Any]], for_report: list[dict[str, str]] | None = None) -> list[str]:
+    """The headings of a long request that neither a question points at (by the words it serves, or by naming the heading) nor the report takes over. A heading that is
+    named itself stands for the smaller ones under it."""
+    named = [part["part"] for part in for_report or []] + [words for q in planned for words in served(q)]
+    levels = [len(m) for m in re.findall(r"^(#{1,4})\s+\S", text, re.MULTILINE)]
+    title = "#" * min(levels, default=0) + " " if levels and levels.count(min(levels)) == 1 else None  # the title of the whole request stands only for itself
+    under = {_loose(h) for name in named if (whole := section(text, name)) for h, _ in _headings(whole)[:1 if title and whole.startswith(title) else None]}
     out = []
     for heading, body in sections(text):
-        here, name = _loose(f"{heading} {body}"), _loose(re.sub(r"^[\dA-Z][\d.]*\s+", "", heading))
-        if not any(_loose(q["serves"]) in here or name in _loose(f"{q['text']} {q['done_when']}") for q in planned):
+        here, name = _loose(f"{heading} {body}"), _name(heading)
+        if _loose(heading) not in under and not any(any(_loose(re.sub(r"^#+\s*", "", words)) in here for words in served(q)) or name in _loose(f"{q['text']} {q['done_when']}") for q in planned):
             out.append(heading)
     return out
 
 
-def excerpt(text: str, serves: str, limit: int = 6000) -> str:
-    """A long request for one who works on one question: how it begins, and the part that question serves. A short one stays whole."""
+_OF_THE_REPORT = re.compile(r"\b(?:this|our|your|the\s+(?:final|finished|whole))\s+(?:report|dossier)\b|^(?:does|do|is|has|are)\s+(?:the|this)\s+(?:report|dossier|research)\b|\bthis\s+research\b|"
+                            r"\b(?:is|does)\s+the\s+research\s+(?:use|include|contain|follow|meet|under)|^(?:does|do|is|are|has|how\s+is)\s+(?:every|each)\s+(?:\w+\s+)?(?:finding|conclusion)s?\b", re.IGNORECASE)
+
+
+def about_the_report(text: str) -> str:
+    """Where a question asks about the research itself instead of about the world; empty when it does not. No source could answer it."""
+    found = _OF_THE_REPORT.search(text)
+    return found.group(0) if found else ""
+
+
+def excerpt(text: str, serves: str | list[str], limit: int = 6000) -> str:
+    """A long request for one who works on one question: how it begins, and the parts that question serves. A short one stays whole."""
     if len(text) <= limit:
         return text
-    part = next((f"{heading}\n{body}" for heading, body in sections(text) if _loose(serves) in _loose(f"{heading} {body}")), "")
-    return f"{text[:1500].rstrip()}\n[…]\n{part[:limit - 1500]}".rstrip() + "\n[…]"
+    wanted = [serves] if isinstance(serves, str) else serves
+    parts = [f"{heading}\n{body}" for heading, body in sections(text) if any(_loose(words) in _loose(f"{heading} {body}") for words in wanted)]
+    parts = parts[:1] if len(wanted) == 1 else parts
+    each = (limit - 1500) // max(1, len(parts))
+    return f"{text[:1500].rstrip()}\n[…]\n{'\n\n'.join(p[:each] for p in parts)}".rstrip() + "\n[…]"
 
 
 def missing(kinds: list[str], have: set[str]) -> list[Part]:

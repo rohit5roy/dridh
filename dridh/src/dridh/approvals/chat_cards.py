@@ -44,7 +44,7 @@ def start_text(view: dict[str, Any], plan: dict[str, Any], models: list[str], se
     if plan.get("left_out"):
         trouble = [*trouble, f"\u26a0\ufe0f {_n(len(plan['left_out']), 'part')} of your request not covered: \u201cShow all of it\u201d."]
     looks = " ".join(f"{n}. {q['text']}" for n, q in enumerate(plan["questions"], start=1))
-    first = [f"**{_cut(plan['title'], 60)}**", f"Looks into: {_cut(looks, max(56, 124 - 68 * len(trouble)))}", *trouble, *models]
+    first = [f"**{_cut(plan['title'], 60)}**", f"Looks into {_n(len(plan['questions']), 'question')}: {_cut(looks, max(56, 124 - 68 * len(trouble)))}", *trouble, *models]
     parts = [HARD_BREAK.join(first), f"Kind: {', '.join(view['kinds'])}", HARD_BREAK.join(line for line in services if line.startswith("\u2705")),
              "Questions:\n" + "\n".join(f"- {q['id']} {q['text']} Done when: {q['done_when']}" + (f" We need: {'; '.join(n['text'] for n in q['needs'])}." if q.get("needs") else "") for q in plan["questions"]),
              f"You asked: \u201c{_cut(view['question'], 400)}\u201d"]
@@ -54,6 +54,10 @@ def start_text(view: dict[str, Any], plan: dict[str, Any], models: list[str], se
         parts.append("Every option must have:\n" + _bullets([m["text"] for m in plan["must_haves"]], 99))
     if plan["criteria"]:
         parts.append("What counts, and why:\n" + "\n".join(f"- {c['name']}: {_number(c['weight'])}. {c['why']}" for c in plan["criteria"]))
+    if any(p["as"] != "background" for p in plan.get("for_report") or []):
+        parts.append("Goes straight into the report, nobody has to look for it:\n" + _bullets([p["part"] for p in plan["for_report"] if p["as"] != "background"], 99))
+    if plan.get("why_so_many"):
+        parts.append(f"Why more than 15 questions: {plan['why_so_many']}")
     if plan.get("left_out"):
         parts.append("No question covers these parts of your request (\u201cChange the plan\u201d adds them):\n" + _bullets(plan["left_out"], 99))
     parts.append("Where it looks:\n" + "\n".join(f"- {SOURCES[s['kind']]}{' ' + s['name'] if s.get('name') else ''}: {s.get('why', '')}" for s in plan["sources"]))

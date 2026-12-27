@@ -67,7 +67,7 @@ def parse_unit(text: str) -> Unit:
     # As people write it: "USD per month", "% delivered", "score (1-5)", "jobs a day".
     text = re.sub(r"\s*\([^)]*\)", "", text.strip())
     text = re.sub(r"\s+(?:per|a|an|each)\s+", "/", re.sub(r"^%\s+.+$", "%", text))
-    text = re.sub(r"(?<=\w)\s+(?=\w)", "_", text)
+    text = re.sub(r"(?<=[A-Za-z])-(?=[A-Za-z])", "_", re.sub(r"(?<=\w)\s+(?=\w)", "_", text))  # person-week
     if text in ("", "1"):
         return {}
     unit: Unit = {}

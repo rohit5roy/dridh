@@ -147,14 +147,14 @@ def prepare(project: Path) -> dict[str, bool]:
     def plan(call, task):  # type: ignore[no-untyped-def]
         call("dossier")
         call("plan", {"title": "How the shop behaves", "sources": [{"kind": "code", "why": "it is here"}], "assumptions": [f"The usual case ({n})" for n in range(4)],
-                      "questions": [{"text": text, "aspect": aspects[n], "done_when": "The behaviour is stated with the lines that show it", "needs": [], "serves": "how does our shop code behave"} for n, text in enumerate(texts)]})
+                      "questions": [{"text": text, "aspect": aspects[n], "done_when": "The behaviour is stated with the lines that show it", "needs": [f"point {k} of it" for k in range(1, 5)], "serves": "how does our shop code behave"} for n, text in enumerate(texts)]})
 
     def look(call, task):  # type: ignore[no-untyped-def]
         qid = driver.question(task)
-        for file, lines, claim, good in CLAIMS[texts[int(qid[1:]) - 1]]:
+        for number, (file, lines, claim, good) in enumerate(CLAIMS[texts[int(qid[1:]) - 1]], start=1):
             saved = call("code", {"path": file, "lines": [1, len(FILES[file].splitlines())]})
             words = "\n".join(FILES[file].splitlines()[lines[0] - 1:lines[1]])
-            made = call("finding", {"claim": claim, "proves": "How it behaves", "about": "code", "classification": "VERIFIED", "quotes": [{"source": saved["evidence"], "words": words}]})
+            made = call("finding", {"claim": claim, "proves": "How it behaves", "about": "code", "classification": "VERIFIED", "need": f"N{number}", "quotes": [{"source": saved["evidence"], "words": words}]})
             right[made["finding"]] = good
         call("done", {"answer": "See the findings."})
 
@@ -183,7 +183,11 @@ def main() -> int:
     for name in ("--opencode", "--dridh", "--out"):
         parser.add_argument(name, required=True)
     parser.add_argument("--minutes", type=float, default=15)
+    parser.add_argument("--model", default="", help="this one in both roles instead (provider/model)")
     args = parser.parse_args()
+    global SMALL, STRONG
+    if args.model:
+        SMALL = STRONG = args.model
     opencode, dridh, out = (Path(p).resolve() for p in (args.opencode, args.dridh, args.out))
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="dridh-review-"))
@@ -220,7 +224,8 @@ def main() -> int:
         server.call("POST", f"/api/session/{chat}/prompt", {"text": "Say hello."}, expect=())
         while time.monotonic() - began < args.minutes * 60:
             time.sleep(5)
-            if len(rows("SELECT 1 FROM research_task WHERE role='review' AND state='DONE' AND question<>''")) >= len(CLAIMS):
+            reviewed = {q for r in rows("SELECT question FROM research_task WHERE role='review' AND state='DONE' AND question<>''") for q in r[0].split("+")}  # several in one review
+            if len(reviewed) >= len(CLAIMS):
                 break
     finally:
         process.terminate()

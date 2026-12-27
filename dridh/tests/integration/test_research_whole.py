@@ -10,7 +10,7 @@ import pytest
 from research_driver import AGENTS, ASK, CODE_PLAN, SMALL, STRONG, Driver, Refused, look_in_code, make_project, pass_all, question
 
 from dridh.common.errors import DridhError, ErrorCode
-from dridh.research import flow, ready, review, sessions
+from dridh.research import flow, plan, ready, review, sessions
 from dridh.research import question as questions
 from dridh.state.store import StateStore
 
@@ -25,6 +25,12 @@ def info(tmp_path, monkeypatch):
 
 JUDGE = review.judge  # the real one; the fixture replaces it
 COMPLETE = {"decide": "if we fix it or replace it", "area": "our queue", "change": "fix it or replace it", "limits": "need to know"}
+
+
+@pytest.fixture
+def planned_before(monkeypatch):
+    """A research planned before the rounds: each question is reviewed by itself and has three tries. test_research_rounds.py has the rules of now."""
+    monkeypatch.setattr(plan, "RULES", plan.FUNNEL)
 
 
 def begin(info, agents=None, **more) -> Driver:
@@ -188,6 +194,7 @@ def nothing_found(call, task):
     call("done", {"answer": "There is no answer yet.", "missing": "Any proof"})
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_a_question_without_an_answer_ends_after_three_tries_and_the_rest_goes_on(info):
     def look(call, task):
         (nothing_found if question(task) == "Q3" else look_in_code)(call, task)
@@ -216,6 +223,7 @@ def test_an_agent_that_stops_too_early_hears_once_what_is_missing(info):
     assert rows(info, "SELECT attempt FROM research_task WHERE question='Q1' AND role='investigate'") == [{"attempt": 1}], "the same try went on"
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_the_next_try_is_told_what_is_missing(info):
     driver = begin(info, {"investigate": nothing_found})
     driver.run()
@@ -266,6 +274,7 @@ def test_a_fault_in_dridh_is_said_and_the_other_research_goes_on(info, monkeypat
         assert "a fault in Dridh stops it (ZeroDivisionError" in view.summary(store.read(), info, "RS-001")["says"]
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_what_was_found_is_judged_before_more_is_looked_for(info):
     driver = begin(info)
     first = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
@@ -358,6 +367,7 @@ def test_the_report_can_be_asked_for_at_any_time(info):
 # ------------------------------------------------------------------------------------------------- the reviewer
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_what_the_reviewer_doubts_goes_back_and_what_speaks_against_is_looked_for(info):
     seen = {}
 
@@ -387,6 +397,7 @@ def test_what_the_reviewer_doubts_goes_back_and_what_speaks_against_is_looked_fo
     assert rows(info, "SELECT COUNT(*) AS n FROM research_concern WHERE solved_by IS NULL") == [{"n": 0}]
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_a_review_that_leaves_something_out_is_refused_with_everything_it_lacks(info):
     problems = []
 
@@ -401,6 +412,7 @@ def test_a_review_that_leaves_something_out_is_refused_with_everything_it_lacks(
     assert all(part in problems[0] for part in ("say whether its words prove it", "against:", "exactly what has to change", "why it matters"))
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_many_claims_are_judged_a_few_at_a_time_and_each_is_kept(info):
     seen = []
 
@@ -432,6 +444,7 @@ def test_many_claims_are_judged_a_few_at_a_time_and_each_is_kept(info):
     assert {tuple(r.values()) for r in judged} == {(w, j) for w in words for j in ("reviewer", "jev")}, "Jev is asked about the first ones too"
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_where_jev_differs_the_reviewer_looks_again_and_a_lasting_doubt_is_shown(info, monkeypatch):
     monkeypatch.setattr(review, "judge", lambda workspace, claims, opener=None: {"answers": {c["finding_id"]: 0.1 if c["finding_id"] == "Q1-F1" else 0.9 for c in claims}, "by": "judge", "detail": ""})
     again = []
@@ -492,7 +505,7 @@ def test_without_any_jev_the_strong_model_gives_the_second_opinion_and_the_repor
     monkeypatch.setattr(review, "judge", lambda workspace, claims, opener=None: {"answers": {}, "by": "", "detail": "Jev did not answer"})
     driver = begin(info)
     driver.run()
-    assert driver.roles().count("second") == 5
+    assert driver.roles().count("second") == 1, "one for all five questions, as the review"
     assert {(r["judge"], r["by_model"]) for r in rows(info, "SELECT judge, by_model FROM research_verdict")} == {("reviewer", STRONG), ("jev", f"{STRONG}, in place of Jev")}
     assert "The strong model answers Jev's questions instead" in report_text(info)
 
@@ -521,6 +534,7 @@ def test_a_change_of_the_text_goes_to_the_writer_and_is_reviewed_again(info):
     assert driver.waiting()["revision"] == 2
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_a_change_of_the_facts_is_looked_into_before_the_report_is_written_again(info):
     driver = begin(info)
     driver.run()
@@ -632,8 +646,8 @@ def test_a_long_answer_is_kept_whole_and_one_that_is_too_long_is_sent_back(info)
         AGENTS["review"](call, task)
 
     driver = begin(info, {"investigate": looks, "review": reviews})
-    driver.step()
-    driver.step()
+    for _ in range(3):
+        driver.step()
     assert "This is its last sentence." in read[0] and "This is its last sentence." in dossier(info)
     assert {r["n"] for r in rows(info, "SELECT COUNT(DISTINCT attempt) n FROM research_task WHERE role='investigate' AND state='DONE' GROUP BY question")} == {1}
 
@@ -685,6 +699,7 @@ def later_only_answers(call, task):
     call("done", {"answer": "Yes. A retry sends it again."})
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_what_is_only_said_wrongly_is_corrected_and_costs_no_try(info):
     told = []
 
@@ -704,6 +719,7 @@ def test_what_is_only_said_wrongly_is_corrected_and_costs_no_try(info):
     assert rows(info, "SELECT state FROM research_session") == [{"state": "REVIEW"}]
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_corrections_end_and_what_has_to_be_looked_up_costs_a_try(info):
     looks = later_only_answers
 
@@ -714,6 +730,7 @@ def test_corrections_end_and_what_has_to_be_looked_up_costs_a_try(info):
     assert rows(info, "SELECT state FROM research_session") == [{"state": "REVIEW"}]
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_what_has_to_be_looked_up_costs_a_try(info):
     reviews, _ = wording("evidence", 1)
     begin(info, {"investigate": later_only_answers, "review": reviews}).run()
@@ -774,6 +791,7 @@ def test_nothing_of_the_flow_is_an_agents_choice(info):
     assert flow.TRIES == 3
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_what_was_missing_before_is_not_shown_for_ever(info):
     """A Reviewer asked six times to have an old "Still missing" note deleted, which nobody can do."""
     said, seen = iter(("The price", "The date", "")), []

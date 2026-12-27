@@ -851,7 +851,7 @@ export const RESEARCH_INPUT_SCHEMA = {
     },
     {
      "additionalProperties": false,
-     "description": "Read a public web page: a search result, the page of an option, or at most two more pages from one of those. Dridh saves it and says how far its site can be trusted. github: a repository's facts.",
+     "description": "Read a public web page: a search result, the page of an option, or or, for an option you check, a further page of it. Dridh saves it and says how far its site can be trusted. github: a repository's facts.",
      "properties": {
       "find": {
        "description": "Show the places that have these words.",
@@ -986,6 +986,10 @@ export const RESEARCH_INPUT_SCHEMA = {
        },
        "type": "array"
       },
+      "change": {
+       "description": "Only when the person asked for a change of a plan that is there: nothing but what changes. questions: new ones, or {id, and the fields that change}; remove: ids; or any other field of the plan. Everything you leave out stays as it is.",
+       "type": "object"
+      },
       "criteria": {
        "description": "Comparisons: what the options are compared by.",
        "items": {
@@ -1058,6 +1062,32 @@ export const RESEARCH_INPUT_SCHEMA = {
        },
        "type": "array"
       },
+      "for_report": {
+       "description": "Parts of the request that nobody has to look for: what the report must contain, conclusions from the other answers, rules. The Report Writer gets their text.",
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "as": {
+          "description": "content: the report has to say it, drawn from the other answers (a list of deliverables, a verdict, a roadmap); never a part that asks for facts somebody has to look up. rule: how the work or the report must be. background: what they tell about themselves; it asks for nothing.",
+          "enum": [
+           "content",
+           "rule",
+           "background"
+          ]
+         },
+         "part": {
+          "description": "The heading (or the sentence) of the person's request, copied exactly. A heading stands for the smaller ones under it.",
+          "minLength": 1,
+          "type": "string"
+         }
+        },
+        "required": [
+         "part"
+        ],
+        "type": "object"
+       },
+       "type": "array"
+      },
       "must_haves": {
        "description": "Comparisons: what every option must meet, from the person's words. The one that rules out most comes first: who misses it is not looked at further.",
        "items": {
@@ -1071,6 +1101,7 @@ export const RESEARCH_INPUT_SCHEMA = {
        "type": "string"
       },
       "questions": {
+       "description": "10 to 15 are normal, 25 the most.",
        "items": {
         "properties": {
          "after": {
@@ -1091,7 +1122,7 @@ export const RESEARCH_INPUT_SCHEMA = {
           "type": "array"
          },
          "aspect": {
-          "description": "What of its kind it finds out (research.capabilities lists them).",
+          "description": "What of its kind it finds out (research.capabilities lists them), or asked: anything else the person asks, such as how to move over.",
           "minLength": 1,
           "type": "string"
          },
@@ -1123,9 +1154,15 @@ export const RESEARCH_INPUT_SCHEMA = {
           "type": "array"
          },
          "serves": {
-          "description": "The person's own words it answers to, copied exactly.",
-          "minLength": 1,
-          "type": "string"
+          "description": "The person's own words it answers to, copied exactly; several when it answers several parts of the request.",
+          "items": {
+           "minLength": 1,
+           "type": "string"
+          },
+          "type": [
+           "string",
+           "array"
+          ]
          },
          "text": {
           "minLength": 1,
@@ -1140,6 +1177,7 @@ export const RESEARCH_INPUT_SCHEMA = {
         ],
         "type": "object"
        },
+       "maxItems": 60,
        "minItems": 1,
        "type": "array"
       },
@@ -1180,13 +1218,13 @@ export const RESEARCH_INPUT_SCHEMA = {
        "description": "At most 80 characters.",
        "minLength": 1,
        "type": "string"
+      },
+      "why_so_many": {
+       "description": "Only for more than 15 questions: what would be missing with fewer.",
+       "type": "string"
       }
      },
-     "required": [
-      "title",
-      "questions",
-      "sources"
-     ],
+     "required": [],
      "title": "research.plan",
      "type": "object"
     },
@@ -1408,6 +1446,29 @@ export const RESEARCH_INPUT_SCHEMA = {
      "additionalProperties": false,
      "description": "What a newcomer understands from the report alone, and what has to change in it.",
      "properties": {
+      "asked": {
+       "description": "Only when there is asked_of_the_report: for each part whether the report has it or keeps to it; missing says what is not there.",
+       "items": {
+        "properties": {
+         "done": {
+          "type": "boolean"
+         },
+         "missing": {
+          "type": "string"
+         },
+         "part": {
+          "minLength": 1,
+          "type": "string"
+         }
+        },
+        "required": [
+         "part",
+         "done"
+        ],
+        "type": "object"
+       },
+       "type": "array"
+      },
       "concerns": {
        "items": {
         "additionalProperties": false,
@@ -1532,6 +1593,27 @@ export const RESEARCH_INPUT_SCHEMA = {
           "why_sure"
          ],
          "type": "object"
+        },
+        "asked": {
+         "description": "Only when there is asked_of_the_report: one entry for each content, with everything the person's words ask for.",
+         "items": {
+          "properties": {
+           "part": {
+            "minLength": 1,
+            "type": "string"
+           },
+           "text": {
+            "minLength": 1,
+            "type": "string"
+           }
+          },
+          "required": [
+           "part",
+           "text"
+          ],
+          "type": "object"
+         },
+         "type": "array"
         },
         "key_numbers": {
          "items": {
@@ -1732,8 +1814,30 @@ export const RESEARCH_INPUT_SCHEMA = {
      "description": "Your verdict on a question: for every claim whether its words prove it, what has to be solved, and what would prove the answer wrong.",
      "properties": {
       "against": {
-       "description": "The one thing that, if found, would prove the answer wrong; an Investigator looks for it.",
-       "type": "string"
+       "description": "Only when you review the whole: the one to three facts the answer rests on, each with the one thing that, if found, would prove it wrong. An Investigator looks for it.",
+       "items": {
+        "properties": {
+         "question": {
+          "description": "A question of the plan: Q1, Q2, ...",
+          "pattern": "^Q[0-9]+$",
+          "type": "string"
+         },
+         "what": {
+          "minLength": 1,
+          "type": "string"
+         }
+        },
+        "required": [
+         "question",
+         "what"
+        ],
+        "type": "object"
+       },
+       "maxItems": 3,
+       "type": [
+        "string",
+        "array"
+       ]
       },
       "claims": {
        "items": {
@@ -1818,7 +1922,7 @@ export const RESEARCH_INPUT_SCHEMA = {
           "type": "array"
          },
          "aspect": {
-          "description": "What of its kind it finds out (research.capabilities lists them).",
+          "description": "What of its kind it finds out (research.capabilities lists them), or asked: anything else the person asks, such as how to move over.",
           "minLength": 1,
           "type": "string"
          },
@@ -1850,9 +1954,15 @@ export const RESEARCH_INPUT_SCHEMA = {
           "type": "array"
          },
          "serves": {
-          "description": "The person's own words it answers to, copied exactly.",
-          "minLength": 1,
-          "type": "string"
+          "description": "The person's own words it answers to, copied exactly; several when it answers several parts of the request.",
+          "items": {
+           "minLength": 1,
+           "type": "string"
+          },
+          "type": [
+           "string",
+           "array"
+          ]
          },
          "text": {
           "minLength": 1,
@@ -2263,16 +2373,16 @@ export const RESEARCH_REFERENCE: Record<string, string> = {
  "research.link": "research.link {from, to, relation}: Relate two findings (draws the chain of causes).",
  "research.note": "research.note {kind, text | source}: Keep a lead to check next, a place where you looked and found nothing, or a remark.",
  "research.official": "research.official {product | package}: Find a product's official places by a second source (Wikidata, its package registry), so its own pages count as first-hand.",
- "research.open": "research.open { | url, github, result, found_in, find}: Read a public web page: a search result, the page of an option, or at most two more pages from one of those. Dridh saves it and says how far its site can be trusted. github: a repository's facts.",
+ "research.open": "research.open { | url, github, result, found_in, find}: Read a public web page: a search result, the page of an option, or or, for an option you check, a further page of it. Dridh saves it and says how far its site can be trusted. github: a repository's facts.",
  "research.owner": "research.owner {source, words, owner}: Record who is behind a site, from its own legal, about or imprint page.",
  "research.phases": "research.phases {phases}: The phases of a plan or roadmap, with dates or days and what each follows: a Gantt chart and a dependency diagram. Phases a source states cite their findings; phases the research proposes set proposal: true.",
- "research.plan": "research.plan {title, questions, sources | options_are, must_haves, criteria, assumptions}: Record the plan. The person sees it before anything starts.",
+ "research.plan": "research.plan { | title, questions, for_report, why_so_many, change, sources, options_are, must_haves, criteria, assumptions}: Record the plan. The person sees it before anything starts.",
  "research.positions": "research.positions {positions}: Place items on two named axes (0 to 1), each placement citing its findings: a quadrant chart.",
  "research.question": "research.question {text, done_when, serves | aspect, kind, after, needs}: Add a question that has to be answered too. The person is not asked again.",
  "research.read": "research.read {evidence | find, page}: Read a saved source again, a page at a time; with find, the places that have these words.",
  "research.report.context": "research.report.context { | page}: What the report is written from: the rules and the shape; with page, that page of the records.",
  "research.report.read": "research.report.read {}: The report as the person will read it.",
- "research.report.review": "research.report.review {understood | concerns}: What a newcomer understands from the report alone, and what has to change in it.",
+ "research.report.review": "research.report.review {understood | concerns, asked}: What a newcomer understands from the report alone, and what has to change in it.",
  "research.report.write": "research.report.write {synthesis}: The report's text; Dridh checks it against the records and puts the report together.",
  "research.review": "research.review { | claims, concerns, against, questions}: Your verdict on a question: for every claim whether its words prove it, what has to be solved, and what would prove the answer wrong.",
  "research.search": "research.search {query | need, limit, filters}: Search the web: the five best results, which are places to look, never evidence. For more, search in other words. At least three words, made from what you need to know.",

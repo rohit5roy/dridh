@@ -147,6 +147,13 @@ def question(task: dict[str, Any]) -> str:
     return task["title"].split(": ")[1].removeprefix("review of ").removeprefix("second opinion on ").removeprefix("sorting the options of ").removeprefix("what speaks against ").split(",")[0]
 
 
+def questions_of(task: dict[str, Any]) -> list[str]:
+    """The questions a review is about: several at once, or none when it is the whole."""
+    import re
+
+    return re.findall(r"Q\d+", question(task))
+
+
 # ------------------------------------------------------------------------------------------------- scripted agents
 
 CODE_PLAN = {"title": "Can a job be delivered twice?", "sources": [{"kind": "code", "why": "the queue is here"}],
@@ -172,11 +179,13 @@ def look_in_code(call: Callable[..., Any], task: dict[str, Any]) -> None:
 def pass_all(call: Callable[..., Any], task: dict[str, Any]) -> None:
     import re
 
-    qid = question(task)
-    text = call("dossier")["content"] if qid == "the whole" else call("dossier", {"question": qid})["content"]
-    ids = [] if qid == "the whole" else [i for i in re.findall(r"^\| (Q\d+-F\d+) \|", text, re.M) if i.startswith(f"{qid}-")]
-    call("review", {"claims": [{"finding": i, "proven": True, "why": "The words say exactly this"} for i in ids], "concerns": [],
-                    **({} if qid == "the whole" else {"against": "A check of the job before it is sent"})})
+    about, ids, seen = questions_of(task), [], call("dossier")["content"] if question(task) == "the whole" else ""
+    for qid in about:
+        ids += [i for i in re.findall(r"^\| (Q\d+-F\d+) \|", call("dossier", {"question": qid})["content"], re.M) if i.startswith(f"{qid}-")]
+    fresh = re.search(r"so judge these: ([^.]+)\.", task["prompt"])
+    first = re.search(r"\b(Q\d+)-F\d+ \|", seen)
+    call("review", {"claims": [{"finding": i, "proven": True, "why": "The words say exactly this"} for i in (fresh[1].split(", ") if fresh else ids)], "concerns": [],
+                    **({"against": "A check of the job before it is sent"} if about else {"against": [{"question": first[1], "what": "A check of the job before it is sent"}]} if first else {})})
 
 
 def write_report(call: Callable[..., Any], task: dict[str, Any]) -> None:
@@ -191,8 +200,8 @@ def write_report(call: Callable[..., Any], task: dict[str, Any]) -> None:
     call("report.write", {"synthesis": {
         "title": "Can a job be delivered twice?",
         "answer": {"text": f"According to our code, a retry sends the job again{cite}.", "sure": "medium", "why_sure": f"One source says it: the code{cite}."},
-        "questions": [{"question": q["id"], "text": f"According to the source, the retry sends it again [{first[q['id']]}]."} for q in given["questions"]
-                      if q["state"] != "unable" and q["id"] in first],
+        "questions": [{"question": q["id"], "text": f"According to the source, the retry sends it again [{first.get(q['id'], any_ref)}]."} for q in given["questions"]
+                      if q["state"] != "unable" and any_ref],
         "open_points": [{"question": q["id"], "text": "Something is still missing.", "why": "No source says it.", "who": "The team"} for q in given["questions"] if q["state"] != "proven"],
         "actions": [{"text": "Check the job's id before sending it."}],
         **({"together": {"text": f"According to all chapters, the retry is the cause{cite}."}} if len(given["kinds"]) > 1 else {}),

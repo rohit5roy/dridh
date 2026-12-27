@@ -42,16 +42,23 @@ LOOKING = ("investigate", "challenge")  # the tasks that search and write findin
 SETTLED = ("proven", "partly", "unable")
 
 
-def _size(role: str, attempt: int) -> str:
+def tries_of(connection: sqlite3.Connection, session_id: str) -> int:
+    """How often a question is looked into, by the rules its research was planned with."""
+    from dridh.research import rounds
+
+    return rounds.TRIES if plan.rounds(connection, session_id) else TRIES
+
+
+def _size(role: str, attempt: int, tries: int) -> str:
     """The model a task runs on: the plan is written before the person chose models, so it uses the chat's own."""
     if role == "plan":
         return "chat"
-    return "small" if role in LOOKING and attempt < TRIES else "strong"
+    return "small" if role in LOOKING and (attempt < tries or role == "challenge") else "strong"
 
 
 def add(connection: sqlite3.Connection, session_id: str, role: str, *, question: str = "", attempt: int = 1, told: str = "", size: str = "") -> int:
     cursor = connection.execute("INSERT INTO research_task (session_id, role, question, attempt, size, told, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                (session_id, role, question, attempt, size or _size(role, attempt), told, utc_now()))
+                                (session_id, role, question, attempt, size or _size(role, attempt, tries_of(connection, session_id)), told, utc_now()))
     return int(cursor.lastrowid or 0)
 
 
@@ -132,8 +139,10 @@ def _against(connection: sqlite3.Connection, session_id: str, question: str) -> 
 
 def standing(connection: sqlite3.Connection, workspace: Any, session_id: str) -> dict[str, dict[str, Any]]:
     """Each question: ``proven``, ``partly`` or ``unable`` (both after the last try), or ``open``, with what is missing."""
-    from dridh.research import coverage
+    from dridh.research import coverage, rounds
 
+    if plan.rounds(connection, session_id):
+        return rounds.standing(connection, workspace, session_id)
     out = {}
     final, by_funnel = sessions.write_up_asked(connection, session_id), plan.funnel(connection, session_id)
     for item in plan.questions_of(connection, session_id):
@@ -168,6 +177,11 @@ def advance(connection: sqlite3.Connection, workspace: Any, session_id: str) -> 
         add(connection, session_id, "plan", told=_last_wish(connection, session_id, "plan_change"))
     if session["state"] != "RUNNING":
         return
+    if plan.rounds(connection, session_id):
+        from dridh.research import rounds
+
+        rounds.advance(connection, workspace, session_id)
+        return
     waiting = _open(connection, session_id)
     now = standing(connection, workspace, session_id)
     _door(connection, session_id, waiting, now)
@@ -175,7 +189,7 @@ def advance(connection: sqlite3.Connection, workspace: Any, session_id: str) -> 
     waiting = _open(connection, session_id)
     busy = {t["question"] for t in waiting if t["role"] in (*LOOKING, "review", "second")}
     for qid, item in now.items():
-        if sorting and item["kind"] in questions.WIDE and item["aspect"] != "wide":
+        if sorting and item["kind"] in questions.WIDE and item["aspect"] not in ("wide", questions.ASKED):
             continue  # it is about the options: which ones is being decided
         if qid in busy or item["state"] != "open" or any(now[q]["state"] == "open" and not _answered(now[q]) for q in item["after"] if q in now):
             continue
@@ -265,15 +279,20 @@ def share_of(item: dict[str, Any]) -> list[str]:
 
 def _finish(connection: sqlite3.Connection, workspace: Any, session_id: str) -> None:
     """Every question is settled: the Reviewer looks at the whole, then the report is written and reviewed."""
-    from dridh.research import report
-
-    last_try = max((t["id"] for t in tasks(connection, session_id, role="investigate", state="DONE")), default=0)
     for_report = {q["id"] for q in plan.questions_of(connection, session_id) if q.get("added_by") == plan.FOR_REPORT}  # a few facts for one sentence: the whole was looked at already
     last_of_whole = max((t["id"] for t in tasks(connection, session_id, role="investigate", state="DONE") if t["question"] not in for_report), default=0)
     whole = [t for t in tasks(connection, session_id, role="review", question="", state="DONE") if t["id"] > last_of_whole]
     if not whole and not sessions.write_up_asked(connection, session_id):
         add(connection, session_id, "review")
         return
+    _write_up(connection, workspace, session_id)
+
+
+def _write_up(connection: sqlite3.Connection, workspace: Any, session_id: str) -> None:
+    """The report is written, reviewed, and written again at most twice."""
+    from dridh.research import report
+
+    last_try = max((t["id"] for t in tasks(connection, session_id, role="investigate", state="DONE")), default=0)
     written = report.latest(connection, session_id)
     since = _changes_since(connection, session_id)
     writes = [t for t in tasks(connection, session_id, role="write", state="DONE") if t["id"] > since]
@@ -349,7 +368,8 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
         room = limit - connection.execute("SELECT COUNT(*) FROM research_task WHERE state='RUNNING'").fetchone()[0]
         # One question never takes every agent while others wait: what it has more waits behind theirs.
         first, last, taken = [], [], Counter(t["question"] for t in tasks(connection, session["id"], state="RUNNING") if t["question"])
-        for item in sorted(tasks(connection, session["id"], state="READY"), key=_turn):
+        early = {q["id"] for q in plan.questions_of(connection, session["id"]) if q["kind"] in questions.WIDE and q["aspect"] in ("wide", "must")}
+        for item in sorted(tasks(connection, session["id"], state="READY"), key=lambda t: _turn(t, early)):
             if item["not_before"] and item["not_before"] > utc_now():
                 continue
             taken[item["question"]] += 1
@@ -377,10 +397,12 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
             "asks": gone or forms.asks_for_models(workspace)}  # a form waits although no agent ended: the plugin posts it now
 
 
-def _turn(item: dict[str, Any]) -> tuple[int, int]:
+def _turn(item: dict[str, Any], early: set[str]) -> tuple[int, int]:
     """Small things that others wait for come first: a correction, and sorting. Then what was found is judged before more is looked for: a problem is seen early."""
     if item["told"].startswith((CORRECT, *SORTS)):
         return 0, item["id"]
+    if item["role"] == "investigate" and item["question"] in early:  # the options first: other questions build on them
+        return 2, item["id"]
     return {"investigate": 3, "challenge": 2}.get(item["role"], 1), item["id"]
 
 
@@ -445,7 +467,7 @@ def _model(connection: sqlite3.Connection, session_id: str, size: str) -> str:
 
 
 def _title(session_id: str, item: dict[str, Any]) -> str:
-    what = {"plan": "plan", "investigate": f"{item['question']}, correction" if item["told"].startswith(CORRECT) else f"{item['question']}, try {item['attempt']}", "review": f"review of {item['question'] or 'the whole'}",
+    what = {"plan": "plan", "investigate": f"{item['question']}, correction" if item["told"].startswith(CORRECT) else f"{item['question']}, try {item['attempt']}", "review": f"review of {item['question'].replace('+', ' and ') or 'the whole'}",
             "write": "report", "review-report": "review of the report", "second": f"sorting the options of {item['question']}" if item["told"] in SORTS else f"second opinion on {item['question']}",
             "challenge": f"what speaks against {item['question']}"}[item["role"]]
     return f"{session_id}: {what}"
@@ -454,22 +476,32 @@ def _title(session_id: str, item: dict[str, Any]) -> str:
 def prompt(connection: sqlite3.Connection, workspace: Any, session_id: str, item: dict[str, Any]) -> str:
     """What the agent is told first. Everything else is in the dossier; it is never retold in another agent's words."""
     role, told = item["role"], item["told"].strip()
+    if role == "review" and item["question"] and plan.rounds(connection, session_id):
+        return _several(connection, session_id, item["question"].split("+"))
     kinds = sessions.kinds(connection, session_id)
     needed = "\n".join(f"- {kind}: " + "; ".join(f"{aspect} ({what})" for aspect, what in questions.ASPECTS[kind].items()) for kind in kinds)
     text = {"plan": f"Write the plan for research {session_id}. Call research.dossier first: it has the person's question in their own words.\n"
-                    f"What the plan must find out: each kind with its aspects. One question may find out several (`also`):\n{needed}",
-            "review": (f"Review question {item['question']} of research {session_id}. Call research.dossier {{question: \"{item['question']}\"}} first." + _new_claims(connection, session_id, item["question"])
-                       if item["question"] else f"Every question of research {session_id} is settled. Review the whole of it. Call research.dossier first."),
+                    f"What the plan must find out: each kind with its aspects. One question may find out several (`also`). What the person asks beyond these is a question with the aspect `{questions.ASKED}`:\n{needed}",
+            "review": "" if role != "review" else (f"Review question {item['question']} of research {session_id}. Call research.dossier {{question: \"{item['question']}\"}} first." + _new_claims(connection, session_id, item["question"])
+                       if item["question"] else f"Every question of research {session_id} is settled. Review the whole of it. Call research.dossier first."
+                       + (_last_look(connection, session_id) if plan.rounds(connection, session_id) else "")),
             "write": f"Write the report of research {session_id}. Call research.report.context first.",
             "review-report": f"Review the report of research {session_id}. Call research.report.read first, before anything else."}.get(role, "")
     if told == DOOR:
+        missing = (" If a well-known name is missing that this person could end up choosing, add it (research.candidate, with its link)." if plan.rounds(connection, session_id) else "")
         return (f"Research {session_id} collects options, and new names came in. For each, say whether it does what the person asks for. Call research.sort without anything: it gives you the names, "
-                "each with what its own page says, and what counts as an option. Judge by that page, not by the name; look nothing else up. End your turn when all are placed.")
+                "each with what its own page says, and what counts as an option. Judge by that page, not by the name; look nothing else up." + missing + " End your turn when all are placed.")
     if told == SORT:
         return (f"Research {session_id} found many options, too many to look into each. Call research.sort without anything: it tells you what the person asked for, gives you the options a page at "
                 "a time, and says what to do. You judge by name and description only, and look nothing up.")
     if role == "second":
         return _second(connection, workspace, session_id, json.loads(told))
+    if role == "challenge" and plan.rounds(connection, session_id):
+        question = plan.find(connection, session_id, item["question"])
+        return (f"Research {session_id}, question {question['id']}: {question['text']}\nIt is answered, and much rests on it. Look for one thing that would prove it wrong: {told}\nCall research.dossier "
+                f"{{question: \"{question['id']}\"}} first. You have two searches, in a place nobody looked yet. If you find it, record it (research.finding with contradicts true; research.disagree when sources "
+                "contradict; research.withdraw what was wrong). If it is not there, say where you looked (research.note, dead_end). `.git` and `.opencode/dridh` are closed; the history is in "
+                "research.code.history. Then call research.done with the whole answer as it stands now.")
     if role == "challenge":
         question = plan.find(connection, session_id, item["question"])
         return (f"Research {session_id}, question {question['id']}: {question['text']}\nIt seems to be answered. Your task is the opposite: find what would prove the answer wrong. The "
@@ -486,7 +518,7 @@ def prompt(connection: sqlite3.Connection, workspace: Any, session_id: str, item
     if role == "investigate":
         question = plan.find(connection, session_id, item["question"])
         text = (f"Research {session_id}, question {question['id']}: {question['text']}\nDone when: {question['done_when']}\n"
-                f"This is try {item['attempt']} of {TRIES}. Call research.dossier {{question: \"{question['id']}\"}} first: it has what is known and what was tried.")
+                f"This is try {item['attempt']} of {tries_of(connection, session_id)}. Call research.dossier {{question: \"{question['id']}\"}} first: it has what is known and what was tried.")
     if told and role == "review-report":
         return (f"{text}\n\nIt was written again because of this:\n{told}\n\nSay for each whether it is solved now (a concern again if not). Raise something new only when the person would "
                 "otherwise decide wrongly or cannot read it: this is not the place for further wishes.")
@@ -496,10 +528,37 @@ def prompt(connection: sqlite3.Connection, workspace: Any, session_id: str, item
     if share_of(item):
         text += (f"\n\n{told}\n\nThe other options are with others who work at the same time; leave those to them. For the must-haves: decide each of yours in or out "
                  "(the short list is chosen when all are done). For the details: fill every cell of yours.")
+        if plan.rounds(connection, session_id):
+            from dridh.research import comparison
+
+            text += ("\nThis step is about the must-haves only: no cells, no scores." if plan.find(connection, session_id, item["question"])["aspect"] == "must" else
+                     f"\nThe values each criterion takes, exactly as written:\n{comparison.answers_of(connection, session_id)}\nWhat its sources do not say has no value: send `why`, and no value. Dridh calculates the "
+                     "scores: write none in your answer.")
         return text
     if told:
         text += "\n\n" + ("What is still missing:\n" if role == "investigate" else "To solve:\n" if item["attempt"] > 1 else "") + told
     return text
+
+
+def _several(connection: sqlite3.Connection, session_id: str, ids: list[str]) -> str:
+    """One review of several questions: each is judged once, so that they get settled."""
+    from dridh.research import review
+
+    lines = []
+    for qid in ids:
+        fresh = review.not_judged(connection, session_id, qid)
+        lines.append(f"- {qid}: {plan.find(connection, session_id, qid)['text']} " + (f"Judge {', '.join(fresh)}." if fresh else "Nothing was found; is that important for the decision?"))
+    return (f"Review these questions of research {session_id} together. Each is reviewed only this once:\n" + "\n".join(lines) + "\nCall research.dossier {question} for each first. Judge every claim named above. Then "
+            "one research.review with your concerns (`place` names the question). Ask for `evidence` only where the person would decide differently with it: that costs the second and last try. A gap that "
+            "changes nothing stays a gap; the report says so. Leave `against` out: that comes at the end, for the whole.")
+
+
+def _last_look(connection: sqlite3.Connection, session_id: str) -> str:
+    from dridh.research import review, rounds
+
+    fresh = [f for q in plan.questions_of(connection, session_id) for f in review.not_judged(connection, session_id, q["id"])]
+    return ((f"\nNew since the reviews, so judge these: {', '.join(fresh)}." if fresh else "") + f"\nIn `against`, name the one to {rounds.AGAINST} facts the whole answer rests on, each with its question and the "
+            "one thing that, if found, would prove it wrong. An Investigator looks for exactly that, once.")
 
 
 def _new_claims(connection: sqlite3.Connection, session_id: str, question: str) -> str:

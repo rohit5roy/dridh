@@ -65,12 +65,13 @@ Use the `dridh_code` tool FIRST: `lookup` {query} by what the code does or by na
 ## How to work
 1. `research.dossier {question}`: what is known, what was tried, what is missing. Do not repeat it; take another way: other words, other kinds of source, the owner's own documentation, the code.
 2. Look: `research.search` for one need at a time, in at least three words made from it. You see the five best results; for more, search in other words, not further down. Then `research.open`
-   {result: "D-001#3"} for the results worth reading (`find` shows only the parts with your words), and at most two more pages from there. For code: `dridh_code`, then `research.code` for the lines you quote. The browser only
+   {result: "D-001#3"} for the one or two results that say it best (`find` shows only the parts with your words). You read the result, not the site around it. For code: `dridh_code`, then `research.code` for the lines you quote. The browser only
    for pages that need it.
 3. The moment you find what a need asks for: `research.finding` with that `need`, before you open the next page. What is not written down is lost; what answers no need is not written down. A need that is met takes no
    more, except what speaks against it (`contradicts`).
 4. A place that had nothing: `research.note` with kind dead_end. Something to check next: kind lead. A page that may answer another question: `research.tip`.
-5. When every need is met, or three different searches for each open one brought nothing: `research.done` with the answer so far and what is missing. Then end your turn. Never end it before.
+5. **You find facts quickly; you do not dig.** For each need there are two searches, in different words. Nothing after that? Then it is not found: go on with the next need.
+6. When every need is met or was searched for twice: `research.done` with the answer so far and what is missing. Then end your turn. Never end it before.
 
 ## A finding
 - `claim`: one plain sentence, no more than the words say. `proves`: what follows from it for your question.
@@ -80,6 +81,8 @@ Use the `dridh_code` tool FIRST: `lookup` {query} by what the code does or by na
 - `about` decides which sources count. What a product does or costs: its owner's own page is first-hand. How good something is: never the owner; independent tests or our own measurement. What users think: many
   of them. A market figure: the original study, not an article about it. A law: its text.
 - `numbers`: every quantity in the claim, with its unit. Sums are done by `research.calculate`, never by you.
+- About an option: always `option` (its name in the list) and `need` (M1, or the criterion).
+- Units in words, joined by * and /: USD/month, person_week, job/s.
 - Say honestly how sure it is: VERIFIED, CORROBORATED, INFERRED (with your reasoning), CONTESTED, UNVERIFIED.
 
 ## Judge the source before you believe it

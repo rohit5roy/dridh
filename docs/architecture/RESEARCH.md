@@ -16,7 +16,7 @@ flowchart TD
     E --> F[Investigators, up to three at once, one question each]
     F --> G{Scripts and the Reviewer}
     G -->|not enough| F
-    G -->|enough, or three tries used| H[The Report Writer]
+    G -->|enough, or two tries used| H[The Report Writer]
     H --> I{Scripts and the Reviewer}
     I -->|must change, at most three times| H
     I -->|good| J[The person approves, or asks for changes]
@@ -24,7 +24,7 @@ flowchart TD
     J -->|wording| H
 ```
 
-**A script decides the next step** (`research/flow.py`), never an agent. The OpenCode plugin asks `hook.research_next` what to start, opens a conversation
+**A script decides the next step** (`research/flow.py`, `research/rounds.py`), never an agent. The OpenCode plugin asks `hook.research_next` what to start, opens a conversation
 for each task with its model, and reports how it ended (`src/research-runner.ts`). An agent that ends its try hears once what is still missing and may go
 on in the same try; one that just stops is asked to go on twice. A conversation from which nothing comes for five minutes is ended and begun again, each time with more patience. A crash, a restart or a
 provider that fails puts the task back: it costs no try. The next agent reads the dossier and goes on, so no conversation has to be kept.
@@ -68,12 +68,19 @@ the exact words of a saved source; words that are not there are refused. Search 
 Findings are never changed. A wrong one is withdrawn with a reason, and stays on record.
 
 **Only what is needed** (`limits.py`). The plan splits each question into needs, each one fact. A finding names the need it answers. A need is met by one finding with enough evidence; after that only what
-contradicts it is taken, until the Reviewer asks for more. A search has at least three words and shows its five best results; before a need "cannot be found" there were three different searches for it. From a search
-result or an option's own page, two more pages can be read (a finalist: two more for each value that is still open), and nothing deeper. Pages in the person's own browser are not counted. The report says how many
-findings it uses. A research that was planned before these rules keeps the ones it began with (`plan.funnel`).
+contradicts it is taken, until the Reviewer asks for more. A search has at least three words and shows its five best results. **Each fact gets two searches in a try, never more**; after that it is "not found". Only the result itself is read; one more page
+to check an option (its price page), two for each value of a finalist that is still open. Pages in the person's own browser are not counted. The report says how many findings it uses. A research that was planned
+before these rules keeps the ones it began with (`plan.funnel`, `plan.rounds`).
+
+**Few questions.** 10 to 15 are normal, more than 15 need a reason, more than 25 are refused. A question may serve several parts of a long request. What the request says about the report itself (what it must contain, a
+verdict, rules for the work) is `for_report`: nobody looks for it, the Report Writer gets the person's words and the Reviewer checks each part.
+
+**In rounds** (`rounds.py`). Every question is looked into once, the options of a comparison first. The Reviewer then judges up to five questions together, once. Something only said wrongly is corrected in one step. A second try
+is made only for what the Reviewer says the decision needs. When all is settled, the Reviewer looks at the whole and names at most three facts the answer rests on; an Investigator looks for what speaks against each. Then the
+report is written.
 
 **Enough evidence** (`coverage.py`) means: quotes that exist, a source that is good enough for this kind of claim, one first-hand source or two independent ones, no open
-disagreement, recent enough. Then the Reviewer: does it cover "done when", and do the words prove the claim? After the third try a question is *partly answered* or *unable to
+disagreement, recent enough. Then the Reviewer: does it cover "done when", and do the words prove the claim? After the last try a question is *partly answered* or *unable to
 find an answer*, and the research goes on.
 
 ## 4. Trust
@@ -94,7 +101,7 @@ noted, and the research goes on.
 | Agent | Model | Does |
 |---|---|---|
 | Researcher | strong | The plan |
-| Investigator | small; strong for the third try | One question |
+| Investigator | small; strong for the last try | One question |
 | Reviewer | strong | Checks each question, the whole, and the report |
 | Report Writer | strong | Writes the report from the records only |
 

@@ -212,7 +212,7 @@ def test_refusing_engines_are_said_to_the_agent_and_to_the_person(project, monke
     monkeypatch.setattr(search, "run", lambda *a, query, **k: {"query": query, "provider": "first", "filters": {}, "fallback_used": False, "results": [{"rank": 1, "url": "https://a.example/"}],
                                                               "diagnostics": {"engines_unresponsive": ["brave: too many requests", "duckduckgo: CAPTCHA"]}})
     with StateStore(project.state_db, project.workspace_id) as store:
-        said = bridge_ops._search(store, project, {"query": "job queue software"}, {"session_id": "RS-001", "question": "Q1", "role": "investigate"}, ACTOR)
+        said = bridge_ops._search(store, project, {"query": "job queue software"}, {"session_id": "RS-001", "question": "Q1", "role": "investigate", "told": "", "id": 1, "attempt": 1}, ACTOR)
         assert "Some engines refuse now" in said["note"] and said["results"]
         with store.transaction() as connection:
             assert any("fewer engines answer" in line for line in ready.lines(connection, "RS-001"))

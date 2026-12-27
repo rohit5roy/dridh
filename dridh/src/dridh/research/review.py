@@ -18,7 +18,7 @@ import sqlite3
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
-from dridh.research import comparison, evidence, findings, flow, plan, report, sessions, trust
+from dridh.research import comparison, evidence, findings, flow, plan, report, rounds, sessions, trust
 from dridh.research import question as questions
 from dridh.state.store import append_ledger, utc_now
 
@@ -57,10 +57,11 @@ def not_judged(connection: sqlite3.Connection, session_id: str, question: str) -
 
 def record(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     """`research.review`: the Reviewer's verdict on every claim of its question, and what it wants solved. Every problem is named at once."""
-    session_id, question = task["session_id"], task["question"]
-    due = {f["finding_id"]: f for f in _claims(connection, session_id, question)} if question else {}
+    session_id, question, in_rounds = task["session_id"], task["question"], plan.rounds(connection, task["session_id"])
+    about = rounds.of(task) or ([q["id"] for q in plan.questions_of(connection, session_id)] if in_rounds else [])
+    due = {f["finding_id"]: f for q in about for f in _claims(connection, session_id, q)}
     again = _to_look_at_again(connection, task)
-    wanted, given, problems = (again or set(not_judged(connection, session_id, question))), {}, []
+    wanted, given, problems = (again or {f for q in about for f in not_judged(connection, session_id, q)}), {}, []
     for item in payload.get("claims") or []:
         finding_id = str(item.get("finding"))
         if finding_id not in due:
@@ -75,7 +76,8 @@ def record(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any],
         return {"task": task["id"], "ask_jev": [], "left": left}
     of_claims, problems = problems + [f"{finding_id}: say whether its words prove it" for finding_id in left], []
     concerns = [] if again else _concerns(connection, session_id, payload.get("concerns") or [], question, problems)
-    if question and not again and not questions.flat(payload.get("against") or ""):
+    against = _against(payload.get("against"), question, about, due, problems) if in_rounds and not again else []
+    if question and not in_rounds and not again and not questions.flat(str(payload.get("against") or "")):
         problems.append("against: the one thing that, if found, would prove the answer wrong")
     if given and not of_claims and problems and not again:  # the verdicts are fine: only the rest is asked for once more
         _keep(connection, task, given)
@@ -84,12 +86,17 @@ def record(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any],
         raise _error("The review is not complete.", *[*of_claims, *problems][:20])
     _keep(connection, task, given)
     if not again:
-        if question:
-            connection.execute("UPDATE research_concern SET solved_by=? WHERE session_id=? AND place=? AND solved_by IS NULL", (task["id"], session_id, question))
+        for q in rounds.of(task):
+            connection.execute("UPDATE research_concern SET solved_by=? WHERE session_id=? AND place=? AND solved_by IS NULL", (task["id"], session_id, q))
         _want(connection, session_id, concerns, task["id"])
-        if question and concerns and all(item.get("needs") == "wording" for item in payload.get("concerns") or []):
+        for q in {c["place"] for c in concerns} if in_rounds else ():
+            looked_up = any(c["place"] == q and c["needs"] != "wording" for c in concerns)
+            sessions._event(connection, session_id, rounds.SECOND if looked_up else rounds.WORDING, "agent:dridh/reviewer", detail={"question": q, "task": task["id"]})
+        for item in against:
+            sessions._event(connection, session_id, "against", "agent:dridh/reviewer", detail={**item, "task": task["id"]})
+        if not in_rounds and question and concerns and all(item.get("needs") == "wording" for item in payload.get("concerns") or []):
             sessions._event(connection, session_id, "only_wording", "agent:dridh/reviewer", detail={"question": question, "task": task["id"]})
-        if question:
+        if question and not in_rounds:
             sessions._event(connection, session_id, "against", "agent:dridh/reviewer", detail={"question": question, "what": questions.flat(payload["against"])})
         for extra in payload.get("questions") or []:
             plan.add_question(connection, session_id, dict(extra), found_by="", actor="agent:dridh/reviewer")
@@ -99,17 +106,33 @@ def record(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any],
     return {"task": task["id"], "ask_jev": asked, "left": []}
 
 
+def _against(given: Any, question: str, about: list[str], due: dict[str, Any], problems: list[str]) -> list[dict[str, str]]:
+    """The few facts the whole answer rests on, each with what would prove it wrong. Asked for only in the review of the whole."""
+    if question or not due:
+        return []
+    out = []
+    for item in given if isinstance(given, list) else []:
+        place, what = str(item.get("question") or ""), questions.flat(item.get("what") or "")
+        if place not in about or len(what) < 8:
+            problems.append(f"against: {{question: one of {', '.join(about)}, what: the one thing that would prove it wrong}}")
+        else:
+            out.append({"question": place, "what": what})
+    if not out and not problems:
+        problems.append(f"against: one to {rounds.AGAINST} facts the whole answer rests on, as a list of {{question, what}}; what: the one thing that, if found, would prove it wrong")
+    return out[:rounds.AGAINST]
+
+
 def _keep(connection: sqlite3.Connection, task: dict[str, Any], given: dict[str, Any]) -> None:
     for finding_id, item in given.items():
         _verdict(connection, task["session_id"], finding_id, "reviewer", bool(item["proven"]), None, questions.flat(item["why"]), task["model"])
 
 
 def _concerns(connection: sqlite3.Connection, session_id: str, given: list[Any], question: str, problems: list[str], *, report_only: bool = False) -> list[dict[str, str]]:
-    places = {"report"} if report_only else {question} if question else {q["id"] for q in plan.questions_of(connection, session_id)}
+    places = {"report"} if report_only else set(question.split("+")) if question else {q["id"] for q in plan.questions_of(connection, session_id)}
     out = []
     for index, item in enumerate(given, start=1):
         what, why, place = (questions.flat(item.get(k) or "") for k in ("what", "why", "place"))
-        place = place or question or ("report" if report_only else "")
+        place = place or (question if "+" not in question else "") or ("report" if report_only else "")
         if place.split(":")[0].strip() not in places:
             problems.append(f"concerns[{index}].place: one of {', '.join(sorted(places))}")
         if len(what) < 8:
@@ -262,9 +285,20 @@ def record_report(connection: sqlite3.Connection, task: dict[str, Any], payload:
         if not questions.flat(understood.get(key) or ""):
             problems.append(f"understood.{key}: {asks}, from the report alone; if it does not say, write \"not clear\" and add a concern")
     concerns = _concerns(connection, session_id, payload.get("concerns") or [], "", problems, report_only=True)
+    lacking: list[dict[str, str]] = []
+    asked, said = {a["part"] for a in plan.asked_of_report(connection, session_id)}, {questions.flat(a.get("part") or ""): a for a in payload.get("asked") or []}
+    if left := sorted(asked - set(said)):
+        problems.append(f"asked: say for each part the person asked the report to have or to keep to whether it does (its words are in asked_of_the_report). Not said yet: {'; '.join(left)}")
+    for part in sorted(asked & set(said)):
+        if not said[part].get("done"):
+            what = questions.flat(said[part].get("missing") or "")
+            if len(what) < 8:
+                problems.append(f"asked: {part}: say what is missing")
+            lacking.append({"place": "report", "what": f"{part}: {what}", "why": "The person asked for it", "needs": "wording"})
     for concern in concerns:
         if drawn := _DRAWN.search(f"{concern['what']}"):
             problems.append(f"concerns: \"{drawn.group(0)}\" is drawn by Dridh from what was found; the writer cannot change it. Say what the text has to explain to the person instead, or leave it out")
+    concerns += lacking
     facts = [c["what"] for c in concerns if c["needs"] == "evidence"]
     if facts and connection.execute("SELECT 1 FROM research_session_event WHERE session_id=? AND event='facts_for_report' AND json_extract(detail_json, '$.task')>?",
                                     (session_id, flow._changes_since(connection, session_id))).fetchone():

@@ -65,10 +65,11 @@ def test_a_part_may_join_sentences_of_theirs_but_no_other_words(info):
                                                        "parts": {"area": "Our queue is slow. It must be replaced."}}, agent="dridh/coordinator", session="ses_2")
 
 
-def test_parts_no_question_points_at_are_named_once_and_then_shown_to_the_person(info):
+def test_parts_no_question_points_at_are_named_twice_and_then_shown_to_the_person(info):
     heard, first = [], plan("can our queue send the same job twice?", "Look at what happens when a send fails.", "Which cases do our tests leave out?")
 
     def planning(call, task):
+        heard.append(call("plan", first))
         heard.append(call("plan", first))
         heard.append(call("plan", plan("can our queue send the same job twice?", "Look at what happens when a send fails.", "Which cases do our tests leave out?",
                                        "What is lost when the process stops?")))
@@ -76,7 +77,7 @@ def test_parts_no_question_points_at_are_named_once_and_then_shown_to_the_person
     driver = start(info, {"plan": planning})
     driver.run()
     assert heard[0]["plan"] is None and heard[0]["not_planned"] == ["3. Restart", "4. Rollout"]
-    assert heard[1]["plan"] == 1
+    assert heard[1]["plan"] is None and heard[2]["plan"] == 1
     detail = driver.waiting()["detail"]
     assert "1 part of your request not covered" in detail and "- 4. Rollout" in detail
 
@@ -88,7 +89,7 @@ def test_one_question_shows_only_its_part_of_a_long_request(info):
         seen.append(call("dossier", {"question": "Q1"})["content"])
         AGENTS["investigate"](call, task)
 
-    driver = start(info, {"plan": lambda call, task: [call("plan", plan("What is lost when the process stops?")) for _ in range(2)], "investigate": look})
+    driver = start(info, {"plan": lambda call, task: [call("plan", plan("What is lost when the process stops?")) for _ in range(3)], "investigate": look})
     driver.run()
     driver.answer("start")
     driver.run()

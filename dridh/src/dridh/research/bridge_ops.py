@@ -304,9 +304,15 @@ def _done(connection: sqlite3.Connection, workspace: WorkspaceInfo, payload: dic
         sessions._event(connection, task["session_id"], "not_an_answer", "dridh", detail={"task": task["id"]})  # said once: these are only words to look at again
         return {"done": False, "next": f"The person reads this answer under the question, and \"{words}\" tells about the work. Answer the question itself, all of it as it is known "
                                        "now, and call research.done again."}
+    if (score := questions.own_score(payload["answer"])) and task["question"] and plan.rounds(connection, task["session_id"]) and plan.find(connection, task["session_id"], task["question"])["kind"] in questions.COMPARES \
+            and not sessions.happened(connection, task["session_id"], "own_score", task["id"]):
+        sessions._event(connection, task["session_id"], "own_score", "dridh", detail={"task": task["id"]})
+        return {"done": False, "next": f"\"{score}\": Dridh calculates the scores from the values and shows them; another number beside them contradicts it. Leave scores out of the answer and call research.done again."}
     if few := limits.searched_enough(connection, workspace, task):
-        return {"done": False, "missing": few, "next": f"Search in at least {limits.SEARCHES} different ways for each of these before you say that it cannot be found. Go on in this same try."}
+        return {"done": False, "missing": few, "next": f"Search in {limits.searches(connection, task['session_id'])} different ways for each of these before you say that it cannot be found. Go on in this same try."}
     missing = coverage.checks(connection, workspace, task["session_id"], task["question"])["missing"] if task["role"] == "investigate" and task["question"] else []
+    if plan.rounds(connection, task["session_id"]):
+        missing = [m for m in missing if not m.endswith(coverage.LOOKED_AT)]  # that is the Reviewer's part: whoever collected the names is done
     if (mine := flow.share_of(task)) and missing:  # only its own options count here
         left = {name for share in comparison.shares(connection, task["session_id"], plan.find(connection, task["session_id"], task["question"])["aspect"]) for name in share}
         missing = [f"Not settled yet: {', '.join(name for name in mine if name in left)}"] if left & set(mine) else []
@@ -489,14 +495,14 @@ def _finding(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task
     fields = {**{k: v for k, v in payload.items() if k != "quotes"}, "quotes": payload.get("quotes") or []}
     coverage.prepare(store, workspace, task["session_id"], task["question"])
     with store.transaction() as connection:
-        need = limits.finding(connection, workspace, task, asked, contested=str(payload.get("classification")).upper() == "CONTESTED")
+        need = limits.finding(connection, workspace, task, {**asked, "claim": payload.get("claim")}, contested=str(payload.get("classification")).upper() == "CONTESTED")
         kept = findings.record_finding(connection, workspace, session_id=task["session_id"], question=task["question"], actor=actor, **fields)
         if need:
             sessions._event(connection, task["session_id"], "serves", actor, detail={"question": task["question"], "finding": kept["finding_id"], "need": need})
     with store.reading() as connection:
         weighed = coverage.weigh(connection, workspace, kept)
         left = coverage.checks(connection, workspace, task["session_id"], task["question"])
-    return {"finding": kept["finding_id"], "proof": weighed["proof"], **({"needs": weighed["missing"]} if weighed["missing"] else {}),
+    return {"finding": kept["finding_id"], "proof": weighed["proof"], **({"kept_as": kept["kept_as"]} if kept.get("kept_as") else {}), **({"needs": weighed["missing"]} if weighed["missing"] else {}),
             "sources": [f"{s['level']}: {s['why']}" for s in weighed["sources"]], "your_question_still_needs": left["missing"] or "nothing a script can see; check \"done when\" yourself"}
 
 
@@ -510,6 +516,7 @@ def _candidate(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], ta
             url = _page_of(name, given["line"], [r for d in search.discoveries(connection, session_id) for r in d["results"]])
         page = board.saved_page(connection, session_id, url) if url else None
         if funnel and new:
+            given["found_in"] = limits.seen_in(connection, task, given["found_in"])
             limits.candidate(connection, task, given["found_in"])
     note = ""
     if funnel and new and page is None and not comparison.is_ours(name):
@@ -590,6 +597,8 @@ def _open_to_all(store: Any, workspace: WorkspaceInfo, sources: list[str], quote
 def _plan(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:
     """Keep the plan, and check for real that what it needs works, so the person sees both on "Start this research"."""
     session_id = task["session_id"]
+    with store.reading() as connection:
+        payload = plan.changed(connection, session_id, payload)
     kinds = {str(s.get("kind")) for s in payload.get("sources") or []}
     with store.transaction() as connection:
         if "browser" in kinds and "browser" not in ready.latest(connection, session_id):
@@ -598,8 +607,9 @@ def _plan(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: d
         recorded = plan.record(connection, session_id, payload, actor)
         if recorded.get("not_planned"):
             return {"plan": None, "not_planned": recorded["not_planned"], "next": "Nothing is wrong with these questions, but the person's request has these parts too, and no question points "
-                    "at them. Read them (research.dossier, every page) and send the whole plan again: add questions, or let a question's `serves` point there. What needs no question of its own "
-                    "(a rule for the work, the shape of the report) can stay out; the person sees the list of what is left out."}
+                    "at them. Read them (research.dossier, every page) and send the whole plan again. First let a question that already looks there serve them too (`serves` takes several). What says how the "
+                    "report or the work must be, or is concluded from other answers (a verdict, a roadmap), goes to for_report; what they only tell about themselves too, as background. For what nobody would look into otherwise, add a question (aspect "
+                    f"`{questions.ASKED}` when no other fits): the plan has {recorded['questions']}, and 10 to {plan.NORMAL} are normal for a request with so many parts. The person sees what is still left out."}
     checked = ready.check(workspace, kinds)
     from dridh.research import ranks
 

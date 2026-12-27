@@ -1,10 +1,12 @@
 """So that a research digs where it matters and does not collect what nobody needs. All of it only for research planned with the funnel (plan.py).
 
-* **Search**: the five best results, at least three words, and at least three different searches for a need before it "cannot be found".
-* **Depth**: a search result, or an option's own page, and at most two more pages from there. A finalist gets two more for each value that is still open.
+* **Search**: the five best results, at least three words, and two different searches for each fact in a try: never more, and not fewer before it "cannot be found".
+* **Depth**: the search result itself. One more page to check an option (its price page), and two for each value of a finalist that is still open.
 * **Findings**: each says which need it answers; a need that is met takes no more, except what speaks against it.
-* **Collecting**: names are written down after at most three searches, and three searches without a new one end it.
+* **Collecting**: names are written down after at most two searches, and two searches without a new one end it.
 * **Options**: at most five names from one place, and none any more when forty that fit are known.
+
+Research planned before the rounds (``plan.rounds``) has three searches as the least, no most, and two more pages from every result.
 """
 
 from __future__ import annotations
@@ -51,6 +53,39 @@ def _limited(connection: sqlite3.Connection, task: dict[str, Any]) -> bool:
 # ------------------------------------------------------------------------------------------------ searching
 
 
+def searches(connection: sqlite3.Connection, session_id: str) -> int:
+    return 2 if plan.rounds(connection, session_id) else SEARCHES
+
+
+def _searched(connection: sqlite3.Connection, task: dict[str, Any]) -> list[dict[str, Any]]:
+    """The searches of this try, by everyone who works on the question; of one who looks for the opposite, or has options of its own, only its own."""
+    alone = task["role"] == "challenge" or bool(flow.share_of(task))
+    rows = [json.loads(r[0]) for r in connection.execute("SELECT detail_json FROM research_session_event WHERE session_id=? AND event='searched' AND json_extract(detail_json, '$.question')=?",
+                                                          (task["session_id"], task["question"]))]
+    return [r for r in rows if (r.get("task") == task["id"] if alone else r.get("attempt") == task["attempt"] and r.get("by") != "challenge")]
+
+
+def _used_up(connection: sqlite3.Connection, task: dict[str, Any], need: str) -> None:
+    """Two searches for a fact, then it is not found: looking a third time costs more than the fact is worth."""
+    if not plan.rounds(connection, task["session_id"]):
+        return
+    question, each = plan.find(connection, task["session_id"], task["question"]), searches(connection, task["session_id"])
+    if question["kind"] in questions.WIDE and question["aspect"] == "wide":
+        return  # it ends when search after search brings no new name
+    done, mine = _searched(connection, task), flow.share_of(task)
+    needs = [n["id"] for n in question.get("needs") or []]
+    if task["role"] == "challenge":
+        facts = 1
+    elif question["kind"] in questions.COMPARES and question["aspect"] in ("must", "deep"):
+        facts = max(1, len(mine)) * (1 if question["aspect"] == "must" else max(1, len(comparison.criteria(connection, task["session_id"]))))
+    else:
+        facts = max(1, len(needs))
+        if need in needs and sum(r["need"] == need for r in done) >= each:
+            raise _error(f"{each} searches for {need} are done, the most for one fact.", recovery="Record what you have for it. If that is nothing, it is not found: go on with the next need, or call research.done and say so.")
+    if len(done) >= each * facts:
+        raise _error(f"{len(done)} searches are done, the most for this step.", recovery="Record what you have and call research.done. What was not found stays open, and the report says so.")
+
+
 def _open_needs(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any]) -> list[dict[str, Any]]:
     return [n for n in coverage.needs(connection, workspace, task["session_id"], plan.find(connection, task["session_id"], task["question"])) if not n["met"]]
 
@@ -72,6 +107,7 @@ def search(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any],
     if _satisfied(connection, workspace, task):
         raise _error("Everything this question needs is known.", recovery="Call research.done with the answer. If you know of something that speaks against it, search for that with contradicts in the finding.")
     _collecting(connection, task)
+    _used_up(connection, task, str(payload.get("need") or ""))
     filters = {k: v for k, v in (payload.get("filters") or {}).items() if k != "pageno"}
     return {**{k: v for k, v in payload.items() if k != "filters"}, "query": query, "limit": min(int(payload.get("limit") or RESULTS), RESULTS), **({"filters": filters} if filters else {})}
 
@@ -82,7 +118,7 @@ def _collecting(connection: sqlite3.Connection, task: dict[str, Any]) -> None:
     if question["kind"] not in questions.WIDE or question["aspect"] != "wide" or flow.concerns(connection, task["session_id"], task["question"]):
         return
     quiet = comparison.quiet_searches(connection, task["session_id"])
-    if quiet < SEARCHES:
+    if quiet < searches(connection, task["session_id"]):
         return
     if not comparison.candidates(connection, task["session_id"]):
         raise _error(f"{quiet} searches, and no name is written down yet.", recovery="Add every name you saw that fits, with research.candidate. You need not look any of them up first: Dridh opens each one's own page, "
@@ -92,7 +128,8 @@ def _collecting(connection: sqlite3.Connection, task: dict[str, Any]) -> None:
 
 def searched(connection: sqlite3.Connection, task: dict[str, Any], payload: dict[str, Any]) -> None:
     if _limited(connection, task):
-        sessions._event(connection, task["session_id"], "searched", "dridh", detail={"question": task["question"], "need": str(payload.get("need") or ""), "query": questions.flat(payload["query"]).casefold()})
+        sessions._event(connection, task["session_id"], "searched", "dridh", detail={"question": task["question"], "need": str(payload.get("need") or ""), "query": questions.flat(payload["query"]).casefold(),
+                                                                                       "task": task["id"], "attempt": task["attempt"], "by": task["role"]})
 
 
 def searched_enough(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any]) -> list[str]:
@@ -105,12 +142,16 @@ def searched_enough(connection: sqlite3.Connection, workspace: Any, task: dict[s
     if not web or ready.latest(connection, task["session_id"]).get("search", {}).get("ok") is False:
         return []
     asked: dict[str, set[str]] = {}
-    for row in connection.execute("SELECT detail_json FROM research_session_event WHERE session_id=? AND event='searched' AND json_extract(detail_json, '$.question')=?", (task["session_id"], task["question"])):
-        seen = json.loads(row[0])
+    least = searches(connection, task["session_id"])
+    done = _searched(connection, task) if plan.rounds(connection, task["session_id"]) else [json.loads(r[0]) for r in connection.execute(
+        "SELECT detail_json FROM research_session_event WHERE session_id=? AND event='searched' AND json_extract(detail_json, '$.question')=?", (task["session_id"], task["question"]))]
+    if plan.rounds(connection, task["session_id"]) and len(done) >= least * max(1, len(plan.find(connection, task["session_id"], task["question"]).get("needs") or [])):
+        return []  # there are no more
+    for seen in done:
         asked.setdefault(seen["need"], set()).add(seen["query"])
     unnamed = len(asked.get("", set()))  # a search that names no need counts for each
     few = [(n, len(asked.get(n["id"], set())) + unnamed) for n in _open_needs(connection, workspace, task)]
-    return [f"{n['id']}, {n['text']}: {count} of {SEARCHES} searches" for n, count in few if count < SEARCHES]
+    return [f"{n['id']}, {n['text']}: {count} of {least} searches" for n, count in few if count < least]
 
 
 # ------------------------------------------------------------------------------------------------ opening pages
@@ -136,14 +177,34 @@ def opening(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any]
         return {"depth": 1}
     if trust.facts(connection, trust.site_of(url)).get("official"):
         roots.setdefault(place, 1)
+    if plan.rounds(connection, session_id) and _of_options(connection, task):  # its repository or its other address is the option's own page too
+        names = [c["name"] for c in comparison.candidates(connection, session_id) if c["stage"] not in ("other", "out", "later")]
+        repository = trust.repository_of(url)
+        if place not in roots and any(trust._carries(url, n) or (repository and comparison.key_of(repository.split("/")[1]) == comparison.key_of(n.split("(")[0])) for n in names):
+            return {"depth": 1}
     under = place if place in roots else _linked_from(connection, session_id, trust.site_of(url), set(roots))
     if not under:
         raise _error("Nothing you opened leads to this page." if not any(i["place"] == place for i in read) else "This page is too deep: a search result, and two more pages from it, is as far as it goes.",
                      url, recovery="Search for what you need in other words and open a result.")
-    allowed = FURTHER * roots[under] + _for_finalist(connection, session_id, question, under, options)
+    allowed = _further(connection, task, under, options) * roots[under] + _for_finalist(connection, session_id, question, under, options)
+    if not allowed:
+        raise _error("For this question only the search result itself is read, no further page.", url, recovery="Take what the result says. For what is still missing, search in other words and open a result.")
     if sum(i["depth"] == 2 and i["under"] == under for i in read) >= allowed:
-        raise _error(f"{allowed} more pages from here were read already.", under, recovery="Search for what is still missing in other words; a new result opens new pages.")
+        raise _error(f"{allowed} more page{'s' if allowed > 1 else ''} from here {'were' if allowed > 1 else 'was'} read already.", under, recovery="Search for what is still missing in other words; a new result opens new pages.")
     return {"depth": 2, "under": under}
+
+
+def _of_options(connection: sqlite3.Connection, task: dict[str, Any]) -> bool:
+    """Whether the question looks at the options themselves."""
+    asked = plan.find(connection, task["session_id"], task["question"])
+    return asked["kind"] in questions.WIDE and asked["aspect"] not in ("wide", questions.ASKED)
+
+
+def _further(connection: sqlite3.Connection, task: dict[str, Any], place: str, options: dict[str, str]) -> int:
+    """How many more pages may be read from a place. An option's price or terms stand on another page than its first one; anything else is found by searching."""
+    if not plan.rounds(connection, task["session_id"]):
+        return FURTHER
+    return 1 if _of_options(connection, task) and place in {place_of(url) for url in options.values()} else 0
 
 
 def _reached(connection: sqlite3.Connection, task: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, str]]:
@@ -166,7 +227,7 @@ def pages_left(connection: sqlite3.Connection, task: dict[str, Any], url: str, r
     """Said with each page, so that nobody learns it only from a refusal: how many more can be read from here."""
     read, roots, options = _reached(connection, task)
     under = reached.get("under") or place_of(url)
-    left = FURTHER * roots.get(under, 1) + _for_finalist(connection, task["session_id"], task["question"], under, options) - sum(i["depth"] == 2 and i["under"] == under for i in read)
+    left = _further(connection, task, under, options) * roots.get(under, 1) + _for_finalist(connection, task["session_id"], task["question"], under, options) - sum(i["depth"] == 2 and i["under"] == under for i in read)
     return f"{left} more page{'s' if left > 1 else ''} of {under} can be read" if left > 0 else f"No more pages of {under}: for what is still missing, search in other words"
 
 
@@ -204,7 +265,7 @@ def finding(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any]
     if question["kind"] in questions.WIDE and question["aspect"] == "wide":
         raise _error("Here only names are collected; Dridh reads each one's own page itself.", recovery="Add the name with research.candidate. What it can do is the next question.")
     if question["kind"] in questions.COMPARES and question["aspect"] in ("must", "deep"):
-        return need if free else _of_an_option(connection, session_id, question, need, str(asked.get("option") or ""))
+        return need if free else _of_an_option(connection, session_id, question, need, str(asked.get("option") or ""), str(asked.get("claim") or ""))
     known = question.get("needs") or []
     if not known:
         return need
@@ -219,8 +280,11 @@ def finding(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any]
     return need
 
 
-def _of_an_option(connection: sqlite3.Connection, session_id: str, question: dict[str, Any], need: str, name: str) -> str:
+def _of_an_option(connection: sqlite3.Connection, session_id: str, question: dict[str, Any], need: str, name: str, claim: str) -> str:
     option = next((c for c in comparison.candidates(connection, session_id) if c["key"] == comparison.key_of(name)), None) if name else None
+    if option is None:  # the claim names it: that is as good as saying it
+        named = [c for c in comparison.candidates(connection, session_id) if c["stage"] not in ("other", "later") and re.search(rf"(?<!\w){re.escape(c['name'].casefold())}(?!\w)", claim.casefold())]
+        option = named[0] if len(named) == 1 else None
     if option is None:
         raise _error("Say which option it is about (`option`), as it is named in the list, and what of it (`need`).", name)
     if option["stage"] in ("out", "other", "later"):
@@ -239,6 +303,16 @@ def _of_an_option(connection: sqlite3.Connection, session_id: str, question: dic
     if need in filled:
         raise _error(f"{need} of {option['name']} is filled in already.", *(f"still open: {i}" for i, _ in rules if i not in filled))
     return need
+
+
+def seen_in(connection: sqlite3.Connection, task: dict[str, Any], said: str) -> str:
+    """Where a name was seen: the search or page an agent wrote somewhere in its words, else the last search of its own."""
+    if named := re.search(r"(?:D|EV)-\d{3,}(?:[.@#]\d+)*", said):
+        return named.group(0)
+    if not _limited(connection, task) or not plan.rounds(connection, task["session_id"]):
+        return said
+    row = connection.execute("SELECT id FROM research_discovery WHERE session_id=? ORDER BY searched_at DESC LIMIT 1", (task["session_id"],)).fetchone()
+    return str(row[0]) if row else said
 
 
 def candidate(connection: sqlite3.Connection, task: dict[str, Any], found_in: str) -> None:

@@ -90,7 +90,7 @@ Session start, and what starts what:
   Do this even when the request looks new: research on the same question may already exist. Say what it `says` (it waits for them, it goes on, it is approved) and offer
   to go on with it; nothing is created until they answer.
 - **Research runs by itself.** Dridh starts every agent of a research, decides the next step and asks the person what it needs with forms in this chat. You start no agent for it, hand nothing over,
-  and never ask the person what a form asks. Time, tokens or cost never end it; each question has three tries. When they ask how it is going, answer from `research.status` and point to the
+  and never ask the person what a form asks. Time, tokens or cost never end it; each question has two tries. When they ask how it is going, answer from `research.status` and point to the
   dossier's file, which grows with every step. Stopping, going on, or having the report written now is theirs: `/dridh-actions`.
 - **Never guess what is set up.** Do not say Dridh is not set up, or that research or web search is unavailable,
   unless you called `coordinator.status` (or `research.capabilities`) in this same turn, and then quote its `reason`.

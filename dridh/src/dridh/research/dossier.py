@@ -196,7 +196,7 @@ def render(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id:
     original = said["question"]["words"]
     asked = original
     if question and body and (one := next((q for q in body["questions"] if q["id"] == question), None)):
-        original = questions.excerpt(original, one["serves"])  # one question of a long request: only what belongs to it
+        original = questions.excerpt(original, questions.served(one))  # one question of a long request: only what belongs to it
     kinds = json.loads(session["kinds_json"])
     out = [f"# Research dossier: {_line((body or {}).get('title') or original, 90)}",
            f"{session_id} · {', '.join(questions.KINDS[k] for k in kinds)} · Dridh writes this file again after every step; a change made here is overwritten.",

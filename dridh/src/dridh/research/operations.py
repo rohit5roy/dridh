@@ -44,13 +44,17 @@ CRITERION = {"type": "object", "required": ["id", "weight", "why"], "properties"
     "mapping": {"type": "object", "description": "For categorical: each possible answer to a score from 0 to 1."}}}
 PLANNED = {"type": "object", "required": ["text", "aspect", "done_when", "serves"], "properties": {
     "text": TEXT, "kind": {"enum": list(KINDS), "description": "Which kind of research it belongs to; needed when there are several."},
-    "aspect": {**TEXT, "description": "What of its kind it finds out (research.capabilities lists them)."},
+    "aspect": {**TEXT, "description": "What of its kind it finds out (research.capabilities lists them), or asked: anything else the person asks, such as how to move over."},
     "also": {"type": "array", "items": TEXT, "description": "Other aspects the same look answers: \"tests\", or \"problem:causes\" for one of another kind."},
     "done_when": {**TEXT, "description": "What is known when it is answered, so that anyone can check it."},
     "needs": {"type": "array", "maxItems": 8, "items": TEXT, "description": "What has to be known to answer it, each one fact that a single source can prove; two ways or two prices are two needs. "
               "Not for the options, the must-haves and the details of a comparison."},
-    "serves": {**TEXT, "description": "The person's own words it answers to, copied exactly."},
+    "serves": {"type": ["string", "array"], "items": TEXT, "description": "The person's own words it answers to, copied exactly; several when it answers several parts of the request."},
     "after": {"type": "array", "items": QUESTION, "description": "Questions that must be answered first."}}}
+FOR_REPORT = {"type": "array", "items": {"type": "object", "required": ["part"], "additionalProperties": False, "properties": {
+    "part": {**TEXT, "description": "The heading (or the sentence) of the person's request, copied exactly. A heading stands for the smaller ones under it."},
+    "as": {"enum": ["content", "rule", "background"], "description": "content: the report has to say it, drawn from the other answers (a list of deliverables, a verdict, a roadmap); never a part that asks for facts somebody has to look up. rule: how the work or the report must be. background: what they tell about themselves; it asks for nothing."}}},
+    "description": "Parts of the request that nobody has to look for: what the report must contain, conclusions from the other answers, rules. The Report Writer gets their text."}
 CONCERN = {"type": "object", "required": ["what", "why"], "additionalProperties": False, "properties": {
     "place": {"type": "string", "description": "The question (Q2); for the report leave it out."}, "what": {**TEXT, "description": "Exactly what has to change."},
     "why": {**TEXT, "description": "Why it matters for the person's question."},
@@ -93,14 +97,17 @@ OPERATIONS: dict[str, dict[str, Any]] = {
     "research.capabilities": _op((*CHAT, *PLANS), "What can be researched here: kinds with what each must find out, sources, ready-made criteria.", {}, [], {}),
     "research.plan": _op(
         PLANS, "Record the plan. The person sees it before anything starts.",
-        {"title": {**TEXT, "description": "At most 80 characters."}, "questions": {"type": "array", "minItems": 1, "items": PLANNED},
+        {"title": {**TEXT, "description": "At most 80 characters."}, "questions": {"type": "array", "minItems": 1, "maxItems": 60, "items": PLANNED, "description": "10 to 15 are normal, 25 the most."},
+         "for_report": FOR_REPORT, "why_so_many": {"type": "string", "description": "Only for more than 15 questions: what would be missing with fewer."},
+         "change": {"type": "object", "description": "Only when the person asked for a change of a plan that is there: nothing but what changes. questions: new ones, or {id, and the fields that change}; remove: ids; "
+                                                     "or any other field of the plan. Everything you leave out stays as it is."},
          "sources": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["kind", "why"], "properties": {
              "kind": {"enum": list(SOURCES)}, "name": {"type": "string", "description": "For mcp: the server."}, "why": TEXT,
              "page_actions": {"type": "boolean", "description": "Only for browser: the pages need a click to show everything, or a search box."}}}},
          "options_are": {"type": "string", "description": "Comparisons and competitors: one sentence on what counts as an option here, and what does not. Options replace one another (one is recommended in the end), so never several layers or parts at once. Also not what plainly misses a must-have (a hosted service, when it must run here). Names that do not fit are dropped by it."},
          "must_haves": {"type": "array", "items": TEXT, "description": "Comparisons: what every option must meet, from the person's words. The one that rules out most comes first: who misses it is not looked at further."},
          "criteria": {"type": "array", "items": CRITERION, "description": "Comparisons: what the options are compared by."}, "assumptions": STRINGS},
-        ["title", "questions", "sources"],
+        [],
         {"title": "Can a job be delivered twice?", "questions": [{"text": "Where does our code send a job?", "aspect": "entry", "done_when": "We know the file and the function", "needs": ["the function that sends a job"], "serves": "send the same job twice"}],
          "sources": [{"kind": "code", "why": "the queue is in this repository"}]}),
     # ------------------------------------------------------------------------------------------ investigating
@@ -109,7 +116,7 @@ OPERATIONS: dict[str, dict[str, Any]] = {
         {"query": TEXT, "need": {"type": "string", "description": "What it is for: N1, M1 or a criterion."}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}, "filters": {"type": "object", "additionalProperties": False, "properties": {
             "language": {"type": "string"}, "categories": {"type": ["string", "array"]}, "time_range": {"enum": ["day", "month", "year"]}, "pageno": {"type": ["integer", "string"]}}}},
         ["query"], {"query": "job queue at least once delivery duplicates", "need": "N1"}),
-    "research.open": _op(LOOKS, "Read a public web page: a search result, the page of an option, or at most two more pages from one of those. Dridh saves it and says how far its site can be trusted. github: a repository's facts.",
+    "research.open": _op(LOOKS, "Read a public web page: a search result, the page of an option, or or, for an option you check, a further page of it. Dridh saves it and says how far its site can be trusted. github: a repository's facts.",
                          {"url": {"type": "string", "pattern": "^https?://[^/\\s]+"}, "github": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},
                           "result": {"type": "string", "pattern": "^D-[0-9]{3,}#[0-9]+$", "description": "A result of a search, instead of url: D-001#3 is its third."},
                           "found_in": {"type": "string", "pattern": "^D-[0-9]{3,}$"}, "find": {"type": "string", "description": "Show the places that have these words."}},
@@ -252,10 +259,11 @@ OPERATIONS: dict[str, dict[str, Any]] = {
         REVIEWS, "Your verdict on a question: for every claim whether its words prove it, what has to be solved, and what would prove the answer wrong.",
         {"claims": {"type": "array", "items": {"type": "object", "required": ["finding", "proven", "why"], "additionalProperties": False, "properties": {
             "finding": FINDING, "proven": {"type": "boolean"}, "why": {**TEXT, "description": "From the words on the page."}}}},
-         "concerns": {"type": "array", "items": CONCERN}, "against": {"type": "string", "description": "The one thing that, if found, would prove the answer wrong; an Investigator looks for it."},
+         "concerns": {"type": "array", "items": CONCERN}, "against": {"type": ["string", "array"], "maxItems": 3, "items": {"type": "object", "required": ["question", "what"], "properties": {"question": QUESTION, "what": TEXT}},
+                     "description": "Only when you review the whole: the one to three facts the answer rests on, each with the one thing that, if found, would prove it wrong. An Investigator looks for it."},
          "questions": {"type": "array", "items": {"type": "object", "required": ["text", "done_when", "serves"], "properties": PLANNED["properties"]},
                        "description": "Questions nobody asked but that the person's question needs."}},
-        [], {"claims": [{"finding": "Q1-F1", "proven": True, "why": "The line sends the job again without looking"}], "concerns": [], "against": "A check for the job's id before it is sent"}),
+        [], {"claims": [{"finding": "Q1-F1", "proven": True, "why": "The line sends the job again without looking"}], "concerns": []}),
     "research.second": _op(REVIEWS, "Your second opinion on the claims you were given: how likely the words prove each.",
                            {"answers": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["finding", "probability"], "additionalProperties": False, "properties": {
                                "finding": FINDING, "probability": {"type": "number", "minimum": 0, "maximum": 1}}}}}, ["answers"], {"answers": [{"finding": "Q1-F1", "probability": 0.95}]}),
@@ -263,7 +271,9 @@ OPERATIONS: dict[str, dict[str, Any]] = {
     "research.report.review": _op(
         REVIEWS, "What a newcomer understands from the report alone, and what has to change in it.",
         {"understood": {"type": "object", "required": ["asked", "why", "found", "do"], "properties": {k: TEXT for k in ("asked", "why", "found", "do")},
-                        "description": "In your own words, from the report alone; \"not clear\" when it does not say."}, "concerns": {"type": "array", "items": CONCERN}},
+                        "description": "In your own words, from the report alone; \"not clear\" when it does not say."}, "concerns": {"type": "array", "items": CONCERN},
+         "asked": {"type": "array", "items": {"type": "object", "required": ["part", "done"], "properties": {"part": TEXT, "done": {"type": "boolean"}, "missing": {"type": "string"}}},
+                   "description": "Only when there is asked_of_the_report: for each part whether the report has it or keeps to it; missing says what is not there."}},
         ["understood"], {"understood": {"asked": "Whether a job can be sent twice", "why": "To fix or replace the queue", "found": "Yes, on a retry", "do": "Check the id first"}, "concerns": []}),
     "research.report.context": _op(WRITES, "What the report is written from: the rules and the shape; with page, that page of the records.",
                                    {"page": {"type": "integer", "minimum": 1}}, [], {"page": 1}),
@@ -289,6 +299,8 @@ OPERATIONS: dict[str, dict[str, Any]] = {
             "risks": {"type": "array", "items": {"type": "object", "required": ["text"], "properties": {
                 "text": TEXT, "likelihood": {"enum": ["low", "medium", "high"]}, "reduce": {"type": "string"}}}},
             "questions": {"type": "array", "items": {"type": "object", "required": ["question", "text"], "properties": {"question": QUESTION, "text": TEXT}}},
+            "asked": {"type": "array", "items": {"type": "object", "required": ["part", "text"], "properties": {"part": TEXT, "text": TEXT}},
+                      "description": "Only when there is asked_of_the_report: one entry for each content, with everything the person's words ask for."},
             "together": {"type": "object", "required": ["text"], "properties": {"text": TEXT, "disagree": {"type": "string"}}},
             "words": {"type": "array", "items": {"type": "object", "required": ["word", "means"], "properties": {"word": TEXT, "means": TEXT}}},
             "open_points": {"type": "array", "items": {"type": "object", "required": ["text", "why"], "properties": {

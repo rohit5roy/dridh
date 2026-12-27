@@ -140,14 +140,14 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
                        recovery="Send it again with some of its words (research.read shows them). The claim, claim_kind and scope can stay as they are.")
     if classification in ("VERIFIED", "INFERRED", "CORROBORATED") and not cited:
         raise _invalid("No claim without a quote: give the source and its exact words.", 'quotes: [{"source": "EV-012", "words": "..."}]')
-    analysis = None
+    analysis, instead = None, ""
     if classification == "CORROBORATED":
         if len({(c["evidence_id"], c["revision"]) for c in cited}) < 2:
             raise _invalid("CORROBORATED needs the words of two or more sources.")
         analysis = _corroboration(connection, cited, claim_kind)
         if not analysis["qualifies"]:
-            raise _invalid("These sources are not independent, so together they count as one. Record it as VERIFIED, or quote an independent source.",
-                           "; ".join(f"{p['a']} and {p['b']}: {p['reason']}" for p in analysis["pairs"]))
+            instead = "VERIFIED, because these sources are not independent and count as one: " + "; ".join(f"{p['a']} and {p['b']}: {p['reason']}" for p in analysis["pairs"])
+            classification, analysis = "VERIFIED", None  # together they count as one source: kept as what it is, instead of asking for the same thing again
     if classification == "INFERRED" and not (reasoning or "").strip():
         raise _invalid("An INFERRED finding gives its reasoning: how it follows from the quotes.")
     if classification == "CONTESTED" and (not contradiction_id or connection.execute(
@@ -161,6 +161,8 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
     same = " ".join(claim.split()).casefold()
     for existing in list_findings(connection, session_id):
         if existing["question"] == question and " ".join(existing["claim"].split()).casefold() == same:
+            if existing["classification"] == classification and {(e["evidence_id"], e["ref"].split("@")[0]) for e in existing["evidence"]} == {(c["evidence_id"], c["excerpt_id"]) for c in cited}:
+                return existing  # sent twice: it stands already
             raise _invalid(f"This is recorded already as {existing['finding_id']}. To change it, withdraw {existing['finding_id']} and record it again.")
     finding_id = _own_id(connection, session_id, question)
     connection.execute(
@@ -177,7 +179,7 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
                            (session_id, finding_id, ordinal, ref["evidence_id"], ref["revision"], ref["excerpt_id"]))
     append_ledger(connection, "RESEARCH_FINDING_RECORDED", actor,
                   {"session_id": session_id, "finding_id": finding_id, "classification": classification, "evidence": [c["ref"] for c in cited]})
-    return get_finding(connection, session_id, finding_id)
+    return {**get_finding(connection, session_id, finding_id), **({"kept_as": instead} if instead else {})}
 
 
 def withdraw_finding(connection: sqlite3.Connection, *, session_id: str, finding_id: str, reason: str,

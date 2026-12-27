@@ -61,6 +61,12 @@ def world(tmp_path, monkeypatch):
     return World
 
 
+@pytest.fixture
+def planned_before(monkeypatch):
+    """Planned with the first rules of the funnel: three searches, two more pages. test_research_rounds.py has the rules of now."""
+    monkeypatch.setattr(plan, "RULES", plan.FUNNEL)
+
+
 def begin(world, planned, kinds=("comparison",), agents=None, parts=PARTS) -> Driver:
     driver = Driver(world.info, {**AGENTS, "plan": lambda call, task: call("plan", planned), **(agents or {})})
     driver.start(ASK, kinds, parts=parts)
@@ -166,7 +172,7 @@ def test_three_or_fewer_that_are_left_are_the_finalists_and_nobody_has_to_choose
             call("search", {"query": "another word for queues"})
             call("search", {"query": "background work for services"})
         elif question(task) == "Q2":
-            for name in names:
+            for name in task["prompt"].split("Your options: ")[1].splitlines()[0].split("; "):
                 source = call("open", {"url": f"https://{name.lower()}.example"})["evidence"]
                 for must, words in (("M1", "It runs on your own servers."), ("M2", "It retries failed jobs.")):
                     kept = call("finding", {"claim": f"{name}: {words}", "proves": "It counts", "about": "product", "classification": "VERIFIED", "option": name, "need": must,
@@ -205,7 +211,7 @@ def test_wrong_names_do_not_keep_the_search_going_and_forty_are_enough(world):
             source = call("search", {"query": "yet another long list"})["discovery_id"]
             for n in range(6):
                 call("candidate", {"name": names[n], "url": f"https://{names[n].lower()}.example", "line": "x", "found_in": source})
-        with pytest.raises(Refused, match="Say where you saw it"):
+        with pytest.raises(Refused, match="the most from one place"):  # without a place it counts for the last search
             call("candidate", {"name": "Nowhere", "url": "https://nowhere.example", "line": "x"})
         with pytest.raises(Refused, match="only names are collected"):
             call("finding", {"claim": "Queue01 is a queue.", "proves": "x", "about": "product", "classification": "VERIFIED", "quotes": [{"source": "EV-001", "words": "x"}]})
@@ -230,6 +236,7 @@ def test_wrong_names_do_not_keep_the_search_going_and_forty_are_enough(world):
         driver.run()
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_names_are_written_down_as_they_are_seen(world):
     """A real agent did 33 searches, one for each product it knew, before it added the first name."""
     def looks(call, task):
@@ -278,6 +285,7 @@ def test_an_option_without_a_page_is_looked_for_and_never_dropped_for_that_alone
         assert doors["known"] == "Known is a queue that keeps jobs for services." and "could not be opened" in doors["blocked"], "a page that refuses programs says nothing against the option"
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_searching_and_digging_have_an_end(world):
     """Five results, three words, a result and two more pages, and three searches for a need before it cannot be found."""
     own = "https://alphaq.example"
@@ -378,7 +386,7 @@ def test_the_plan_says_what_counts_and_what_is_needed_and_the_person_sees_it(wor
 
 
 def test_a_research_from_before_the_funnel_keeps_its_rules(world, monkeypatch):
-    monkeypatch.setattr(plan, "FUNNEL", 1)  # as if it had been planned by the version before
+    monkeypatch.setattr(plan, "RULES", 1)  # as if it had been planned by the version before
 
     def looks(call, task):
         source = call("search", {"query": "queue"})["discovery_id"]
@@ -387,7 +395,6 @@ def test_a_research_from_before_the_funnel_keeps_its_rules(world, monkeypatch):
         raise Stop
 
     driver = begin(world, PLAN, agents={"investigate": looks})
-    monkeypatch.setattr(plan, "FUNNEL", 2)
     with pytest.raises(Stop):
         driver.run()
     with store(world) as opened:
@@ -438,6 +445,7 @@ def test_what_is_asked_later_in_a_comparison_can_be_answered(world):
     assert driver.started
 
 
+@pytest.mark.usefixtures("planned_before")
 def test_who_looks_for_the_opposite_has_pages_of_its_own(world):
     begin(world, TECH, ("technology",), None, {"decide": "I will pick one", "use": "our orders service", "fits": "our orders service", "runs": "our own data centre", "limits": "in our own data centre"})
     first, against = ({"role": role, "question": "Q1", "session_id": "RS-001"} for role in ("investigate", "challenge"))
