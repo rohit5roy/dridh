@@ -217,7 +217,7 @@ def render(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id:
     if body.get("left_out") and not question:
         out.append("**No question of the plan covers these parts of the request:** " + " · ".join(_line(h) for h in body["left_out"]))
     out += ["## Questions", questions_table(standing)]
-    noted, found = sessions.notes(connection, session_id), findings.list_findings(connection, session_id)
+    noted, found = sessions.current_notes(connection, session_id), findings.list_findings(connection, session_id)
     for qid, q in standing.items():
         if question and qid != question:
             continue

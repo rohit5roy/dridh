@@ -348,7 +348,7 @@ def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage:
         sessions._event(connection, session_id, "meets", "agent:dridh/investigator", detail={"key": now["key"], "must": meets, "finding": finding, "why": questions.flat(why)})
         if rest := open_must_haves(connection, session_id, now["key"]):
             return {"candidate": name, "meets": meets, "next": f"Now {rest[0]}: {must[rest[0]]}"}
-        stage = "in"
+        stage, why = "in", "It meets every must-have."  # the reason for the last one alone would read as if it were all
     if asked and stage == "short" and left:
         raise _error(f"{name} is not through the must-haves yet.", ", ".join(left))
     if asked and stage == "short" and (waiting := [c["name"] for c in candidates(connection, session_id) if c["stage"] == "new"]):

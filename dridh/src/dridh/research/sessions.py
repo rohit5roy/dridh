@@ -309,14 +309,34 @@ def close(connection: sqlite3.Connection, session_id: str, actor: str) -> None:
 # ---------------------------------------------------------------------------------------------------------- notes and usage
 
 
-def note(connection: sqlite3.Connection, session_id: str, kind: str, text: str, actor: str, *, question: str = "", source: str = "") -> None:
+def note(connection: sqlite3.Connection, session_id: str, kind: str, text: str, actor: str, *, question: str = "", source: str = "", task: int = 0) -> None:
     """A lead (to check next), a dead end (looked, nothing found) or a remark, kept with its question at once."""
-    _event(connection, session_id, "note", actor, detail={"kind": kind, "text": str(redact(questions.flat(text))), "question": question, "source": source})
+    _event(connection, session_id, "note", actor, detail={"kind": kind, "text": str(redact(questions.flat(text))), "question": question, "source": source, **({"task": task} if task else {})})
 
 
 def notes(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
     return [json.loads(row[0]) for row in connection.execute(
         "SELECT detail_json FROM research_session_event WHERE session_id=? AND event='note' ORDER BY id", (session_id,))]
+
+
+MISSING = "Still missing: "  # how what an Investigator leaves open at its end is noted
+
+
+def current_notes(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
+    """The notes that still say how things are. What was missing after an earlier turn is answered or said again by a later one; nobody can delete a note, so an old one
+    would be read, and asked to be removed, for ever. Investigators who shared a step each keep theirs until the next one."""
+    from dridh.research import flow
+
+    last: dict[str, set[int]] = {}
+    for task in flow.tasks(connection, session_id, state="DONE"):
+        if task["role"] in flow.LOOKING:
+            shared = bool(flow.share_of(task))
+            before = last.get(task["question"], set())
+            last[task["question"]] = {*before, task["id"]} if shared and before and all(flow.share_of(flow.task(connection, t)) for t in before) else {task["id"]}
+    listed = notes(connection, session_id)
+    newest = {n["question"]: n for n in listed if n["text"].startswith(MISSING) and not n.get("task")}  # noted before it was kept by whom
+    return [n for n in listed if not n["text"].startswith(MISSING) or (n["task"] in last.get(n["question"], ()) if n.get("task") else newest[n["question"]] is n and not any(
+        m.get("task") and m["question"] == n["question"] for m in listed))]
 
 
 def usage(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:

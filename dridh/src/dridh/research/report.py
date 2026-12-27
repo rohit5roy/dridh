@@ -1095,6 +1095,8 @@ _NO_PLURAL = {"percent", "software", "people", "data", "staff", "each"}
 
 def _noun(unit: str, one: bool) -> str:
     """A counted thing in the plural ("54 customers"); currencies, symbols and short units stay as they are."""
+    if not one and re.fullmatch(r"person (?:hour|day|week|month|year)", unit):
+        return unit + "s"
     if one or not re.fullmatch(r"[a-z]{4,}", unit) or unit.endswith("s") or unit in _NO_PLURAL:
         return unit
     return "people" if unit == "person" else unit[:-1] + "ies" if re.search(r"[^aeiou]y$", unit) else unit + "s"
@@ -1103,7 +1105,9 @@ def _noun(unit: str, one: bool) -> str:
 def measure(value: Any, unit: Any) -> str:
     """A recorded value with its unit, in words: "54 customers", "9,126 USD a month", "1.53" (a ratio has no unit), "12%"."""
     shown = " to ".join(_figure(v) for v in value) if isinstance(value, list) else _figure(value)
-    unit = str(unit or "").strip()
+    unit = str(unit or "").strip().replace("_", " ")
+    if unit in ("year", "years") and re.fullmatch(r"(?:19|20)\d\d", str(value)):
+        return str(value)  # the year 2011, not 2,011 of them
     if unit in ("", "1"):
         return shown
     if unit == "%":

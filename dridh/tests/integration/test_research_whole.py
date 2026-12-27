@@ -760,3 +760,31 @@ def test_nothing_of_the_flow_is_an_agents_choice(info):
 
     assert not [op for op in OPERATIONS if any(word in op for word in ("approve", "begin", "resume", "stop", "close", "model"))]
     assert flow.TRIES == 3
+
+
+def test_what_was_missing_before_is_not_shown_for_ever(info):
+    """A Reviewer asked six times to have an old "Still missing" note deleted, which nobody can do."""
+    said, seen = iter(("The price", "The date", "")), []
+
+    def looks(call, task):
+        seen.append(call("dossier", {"question": question(task)})["content"])
+        saved = call("code", {"path": "orders/queue.py", "lines": [1, 10]})
+        if question(task) != "Q1":
+            look_in_code(call, task)
+            return
+        if len([s for s in seen if "## Q1:" in s]) == 1:
+            call("finding", {"claim": "The retry sends the job again.", "proves": "Duplicates come from our code", "about": "code", "classification": "VERIFIED",
+                             "quotes": [{"source": saved["evidence"], "words": "return deliver(job)"}]})
+        call("done", {"answer": "Yes. A retry sends the job again.", "missing": next(said)})
+
+    reviews, _ = wording("evidence", 2)
+    begin(info, {"investigate": looks, "review": reviews}).run()
+    mine = [s for s in seen if "## Q1:" in s]
+    assert len(mine) == 3 and "The price" in mine[1] and "The price" not in mine[2] and "The date" in mine[2]
+    assert "Still missing: " not in dossier(info), "the last one left nothing open"
+
+
+def test_a_year_is_a_year_and_a_unit_has_no_underscore():
+    from dridh.research import report
+
+    assert report.measure(2011, "year") == "2011" and report.measure("3", "year") == "3 years" and report.measure("1.50", "person_day") == "1.5 person days"

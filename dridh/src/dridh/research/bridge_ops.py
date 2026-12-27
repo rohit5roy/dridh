@@ -304,8 +304,6 @@ def _done(connection: sqlite3.Connection, workspace: WorkspaceInfo, payload: dic
         sessions._event(connection, task["session_id"], "not_an_answer", "dridh", detail={"task": task["id"]})  # said once: these are only words to look at again
         return {"done": False, "next": f"The person reads this answer under the question, and \"{words}\" tells about the work. Answer the question itself, all of it as it is known "
                                        "now, and call research.done again."}
-    if payload.get("missing"):
-        sessions.note(connection, task["session_id"], "lead", f"Still missing: {payload['missing']}", actor, question=task["question"])
     if few := limits.searched_enough(connection, workspace, task):
         return {"done": False, "missing": few, "next": f"Search in at least {limits.SEARCHES} different ways for each of these before you say that it cannot be found. Go on in this same try."}
     missing = coverage.checks(connection, workspace, task["session_id"], task["question"])["missing"] if task["role"] == "investigate" and task["question"] else []
@@ -315,6 +313,8 @@ def _done(connection: sqlite3.Connection, workspace: WorkspaceInfo, payload: dic
     if missing and not sessions.happened(connection, task["session_id"], "not_yet", task["id"]):
         sessions._event(connection, task["session_id"], "not_yet", "dridh", detail={"task": task["id"]})
         return {"done": False, "missing": missing, "next": "This is not enough yet. Go on in this same try. If there is really nowhere new to look, call research.done again."}
+    if payload.get("missing"):
+        sessions.note(connection, task["session_id"], "lead", sessions.MISSING + payload["missing"], actor, question=task["question"], task=task["id"])
     flow.done(connection, task["id"], questions.flat(payload["answer"]), actor)
     return {"done": True, "next": "Your try is recorded. End your turn."}
 
