@@ -115,7 +115,7 @@ def record(connection: sqlite3.Connection, session_id: str, given: dict[str, Any
                                           "assumptions": assumed, "rules": FUNNEL, **({"options_are": options_are} if chooses else {})}, actor)
 
 
-def _question(item: Any, qid: str, count: int, kinds: list[str], theirs: list[str], problems: list[str]) -> dict[str, Any]:
+def _question(item: Any, qid: str, count: int, kinds: list[str], theirs: list[str], problems: list[str], *, later: bool = False) -> dict[str, Any]:
     item = item if isinstance(item, dict) else {}
     text, done, serves = (questions.flat(item.get(key) or "") for key in ("text", "done_when", "serves"))
     kind, aspect = str(item.get("kind") or (kinds[0] if len(kinds) == 1 else "")), str(item.get("aspect") or "")
@@ -127,7 +127,7 @@ def _question(item: Any, qid: str, count: int, kinds: list[str], theirs: list[st
         problems.append(f"{qid}.done_when: what is known when it is answered, for example \"the yearly price of each option for 50 users\"")
     if kind not in kinds:
         problems.append(f"{qid}.kind: one of {', '.join(kinds)}")
-    elif aspect not in questions.ASPECTS[kind]:
+    elif aspect not in questions.ASPECTS[kind] and not (aspect == questions.ASKED and later):
         problems.append(f"{qid}.aspect: one of {', '.join(questions.ASPECTS[kind])}")
     if questions.said(serves, theirs) is None:
         problems.append(f"{qid}.serves: the person's own words this question answers to, copied exactly")
@@ -199,12 +199,25 @@ def add_question(connection: sqlite3.Connection, session_id: str, item: dict[str
     problems: list[str] = []
     qid = f"Q{len(plan['questions']) + 1}"
     base = parent or plan["questions"][0]
-    added = _question({"kind": base["kind"], "aspect": base["aspect"], **item}, qid, len(plan["questions"]) + 1, sessions.kinds(connection, session_id),
-                      sessions.everything_said(connection, session_id), problems)
+    of_options = base["kind"] in questions.WIDE and base["aspect"] in ("wide", "must", "deep")
+    added = _question({"kind": base["kind"], "aspect": questions.ASKED if of_options else base["aspect"], **item}, qid, len(plan["questions"]) + 1, sessions.kinds(connection, session_id),
+                      sessions.everything_said(connection, session_id), problems, later=True)
     if problems:
         raise _error("The question is not complete.", *problems)
     _save(connection, session_id, {**plan, "questions": [*plan["questions"], {**added, "added_by": found_by or "Reviewer"}]}, actor)
     return added
+
+
+FOR_REPORT = "report"  # who added a question that only finds facts the report lacks: the report uses them, and does not list the question
+
+
+def facts_for_report(connection: sqlite3.Connection, session_id: str, missing: list[str]) -> str:
+    """The Reviewer of the report misses facts that nobody recorded: one Investigator looks for all of them, then the report is written again."""
+    added = add_question(connection, session_id, {"text": "For the report: " + " ".join(questions.flat(m).rstrip(".") + "." for m in missing), "needs": missing, "done_when": "Each is recorded with its source",
+                                                  "serves": sessions.original(connection, session_id)[:200]}, found_by="", actor="agent:dridh/reviewer")
+    body = current(connection, session_id) or {}
+    _save(connection, session_id, {**body, "questions": [{**q, "added_by": FOR_REPORT} if q["id"] == added["id"] else q for q in body["questions"]]}, "agent:dridh/reviewer")
+    return str(added["id"])
 
 
 # ------------------------------------------------------------------------------------------------ the person starts it

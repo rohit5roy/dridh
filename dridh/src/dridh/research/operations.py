@@ -97,7 +97,7 @@ OPERATIONS: dict[str, dict[str, Any]] = {
          "sources": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["kind", "why"], "properties": {
              "kind": {"enum": list(SOURCES)}, "name": {"type": "string", "description": "For mcp: the server."}, "why": TEXT,
              "page_actions": {"type": "boolean", "description": "Only for browser: the pages need a click to show everything, or a search box."}}}},
-         "options_are": {"type": "string", "description": "Comparisons and competitors: one sentence on what counts as an option here, and what does not: also not what plainly misses a must-have (a hosted service, when it must run here). Names that do not fit are dropped by it."},
+         "options_are": {"type": "string", "description": "Comparisons and competitors: one sentence on what counts as an option here, and what does not. Options replace one another (one is recommended in the end), so never several layers or parts at once. Also not what plainly misses a must-have (a hosted service, when it must run here). Names that do not fit are dropped by it."},
          "must_haves": {"type": "array", "items": TEXT, "description": "Comparisons: what every option must meet, from the person's words. The one that rules out most comes first: who misses it is not looked at further."},
          "criteria": {"type": "array", "items": CRITERION, "description": "Comparisons: what the options are compared by."}, "assumptions": STRINGS},
         ["title", "questions", "sources"],

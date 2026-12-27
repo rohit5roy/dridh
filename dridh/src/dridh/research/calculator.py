@@ -86,6 +86,16 @@ def parse_unit(text: str) -> Unit:
     return {symbol: power for symbol, power in sorted(unit.items()) if power != 0 and symbol.lower() not in _NO_UNIT}
 
 
+_KNOWN_SHORT = {"KB", "MB", "GB", "TB", "PB", "KW", "MW", "GW", "HP", "AH", "WH"}
+
+
+def written_out(text: str) -> None:
+    """Refuse a unit only its writer understands ("PW" for person-weeks): it stands in the report as it is recorded."""
+    odd = [token for token in re.findall(r"(?<![A-Za-z])[A-Z]{2}(?![A-Za-z])", text) if token not in _KNOWN_SHORT]
+    if odd:
+        raise _error("Write the unit out: the person reads it in the report.", ", ".join(odd), "for example person_week, person_month or job/s")
+
+
 def format_unit(unit: Unit) -> str:
     if not unit:
         return "1"
@@ -364,6 +374,7 @@ def compute(record: dict[str, Any]) -> dict[str, Any]:
         used.append({**item, "used": inputs[name].to_json()})
     formula = str(record.get("formula", ""))
     output = evaluate(parse_formula(formula, set(inputs)), inputs)
+    written_out(str(record.get("unit", "")))
     declared = parse_unit(str(record.get("unit", "")))
     if output.unit != declared:
         raise _error("The result's unit is not the declared unit.",

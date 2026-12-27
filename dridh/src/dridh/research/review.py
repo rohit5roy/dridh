@@ -116,7 +116,7 @@ def _concerns(connection: sqlite3.Connection, session_id: str, given: list[Any],
             problems.append(f"concerns[{index}].what: exactly what has to change")
         if len(why) < 8:
             problems.append(f"concerns[{index}].why: why it matters for the person's question")
-        out.append({"place": place.split(":")[0].strip(), "what": what, "why": why})
+        out.append({"place": place.split(":")[0].strip(), "what": what, "why": why, "needs": str(item.get("needs") or "")})
     return out
 
 
@@ -126,7 +126,7 @@ def _want(connection: sqlite3.Connection, session_id: str, concerns: list[dict[s
                            (session_id, item["place"], item["what"], item["why"], task_id, utc_now()))
 
 
-_DRAWN = re.compile(r"From every option to the short list|Every option (?:we )?found|Option against criteria|the scores? table|How sensitive the lead is|What counts, and why|Sources, and how far to trust them", re.IGNORECASE)
+_DRAWN = re.compile(r"From every option to the short list|Every option (?:we )?found|Option against criteria|the scores? table|How sensitive the lead is|What counts, and why|How established each one is|Sources, and how far to trust them", re.IGNORECASE)
 
 
 def _verdict(connection: sqlite3.Connection, session_id: str, finding_id: str, judge: str, proven: bool, probability: float | None, why: str, model: str) -> None:
@@ -265,6 +265,10 @@ def record_report(connection: sqlite3.Connection, task: dict[str, Any], payload:
     for concern in concerns:
         if drawn := _DRAWN.search(f"{concern['what']}"):
             problems.append(f"concerns: \"{drawn.group(0)}\" is drawn by Dridh from what was found; the writer cannot change it. Say what the text has to explain to the person instead, or leave it out")
+    facts = [c["what"] for c in concerns if c["needs"] == "evidence"]
+    if facts and connection.execute("SELECT 1 FROM research_session_event WHERE session_id=? AND event='facts_for_report' AND json_extract(detail_json, '$.task')>?",
+                                    (session_id, flow._changes_since(connection, session_id))).fetchone():
+        problems.append("concerns: missing facts were looked for once already. What was not found then stays open: ask that the sentence says so, or is left out (needs: wording)")
     unclear = [k for k, v in understood.items() if questions.flat(v or "").casefold().startswith("not clear")]
     if unclear and not concerns:
         problems.append(f"concerns: say what is missing in the report ({', '.join(unclear)} not clear)")
@@ -274,6 +278,8 @@ def record_report(connection: sqlite3.Connection, task: dict[str, Any], payload:
         raise _error("The review is not complete.", *problems)
     connection.execute("UPDATE research_concern SET solved_by=? WHERE session_id=? AND place='report' AND solved_by IS NULL", (task["id"], session_id))
     _want(connection, session_id, concerns, task["id"])
+    if facts:
+        sessions._event(connection, session_id, "facts_for_report", "agent:dridh/reviewer", detail={"task": task["id"], "question": plan.facts_for_report(connection, session_id, facts)})
     flow.done(connection, task["id"], "", "agent:dridh/reviewer")
     append_ledger(connection, "RESEARCH_REPORT_REVIEWED", "agent:dridh/reviewer", {"session_id": session_id, "concerns": len(concerns)})
     return {"done": True, "concerns": len(concerns), "next": "Recorded. End your turn."}

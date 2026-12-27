@@ -110,11 +110,23 @@ def test_an_answer_in_the_chat_counts_like_one_on_the_form(info):
     assert done["state"] == "PLANNING" and driver.waiting() is None
 
 
-def test_the_same_message_is_one_research_and_another_question_needs_a_yes(info):
+def test_the_same_message_is_one_research_until_the_person_stopped_it(info):
     driver = Driver(info, AGENTS)
     assert driver.start(parts={})["session_id"] == "RS-001"
     again = driver.start(parts=COMPLETE, new=True)  # a model that calls it twice: what it points at now is added
     assert again["created"] is False and again["session_id"] == "RS-001" and again["state"] == "PLANNING"
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+        sessions.move(connection, "RS-001", "PAUSED", "human:Sam", allowed=("PLANNING",))
+    stopped = driver.start(parts=COMPLETE)
+    assert stopped["created"] is False and stopped["stopped"] is True and "begin again from the start" in stopped["next"]
+    assert driver.start(parts=COMPLETE, new=True)["session_id"] == "RS-002", "the person stopped the first one and wants it from the start"
+    assert driver.start(parts=COMPLETE, new=True)["session_id"] == "RS-002", "and a second call does not make a third"
+    assert {r["id"]: r["state"] for r in rows(info, "SELECT id, state FROM research_session")} == {"RS-001": "PAUSED", "RS-002": "PLANNING"}
+
+
+def test_another_question_needs_a_yes(info):
+    driver = Driver(info, AGENTS)
+    driver.start(parts=COMPLETE)
     other = "is our queue fast enough? we decide next week"
     assert driver.start(other, parts={})["open"][0]["session_id"] == "RS-001"
     assert driver.start(other, parts={}, new=True)["session_id"] == "RS-002"
@@ -788,3 +800,52 @@ def test_a_year_is_a_year_and_a_unit_has_no_underscore():
     from dridh.research import report
 
     assert report.measure(2011, "year") == "2011" and report.measure("3", "year") == "3 years" and report.measure("1.50", "person_day") == "1.5 person days"
+
+
+def test_a_fact_the_report_lacks_is_looked_for_once_and_then_cited(info):
+    """In a real run the Reviewer wanted two drawbacks in the report that stood in a note only: three rounds later they still cited a wrong source."""
+    asked, wrote = [], []
+
+    def reads(call, task):
+        asked.append(task["title"])
+        missing = {"what": "Say that a job is lost on a restart", "why": "They would trust it with orders otherwise", "needs": "evidence"}
+        if len(asked) == 1:
+            with pytest.raises(Refused, match="is drawn by Dridh"):
+                call("report.review", {"understood": UNDERSTOOD, "concerns": [{"what": "Cite the releases in the table How established each one is", "why": "The source is wrong"}]})
+        if len(asked) == 2:
+            with pytest.raises(Refused, match="looked for once already"):
+                call("report.review", {"understood": UNDERSTOOD, "concerns": [missing]})
+        call("report.review", {"understood": UNDERSTOOD, "concerns": [missing] if len(asked) == 1 else []})
+
+    def looks(call, task):
+        if "For the report: " not in task["prompt"]:
+            look_in_code(call, task)
+            return
+        saved = call("code", {"path": "orders/queue.py", "lines": [1, 10]})
+        call("finding", {"claim": "Jobs are kept in a list only.", "proves": "A restart loses them", "about": "code", "classification": "VERIFIED", "quotes": [{"source": saved["evidence"], "words": "jobs = []"}]})
+        call("done", {"answer": "They are lost."})
+
+    def writes(call, task):
+        wrote.append((task["prompt"], [q["id"] for q in call("report.context")["questions"]]))
+        AGENTS["write"](call, task)
+
+    driver = begin(info, {"investigate": looks, "write": writes, "review-report": reads})
+    driver.run()
+    assert len(asked) == 2 and len(wrote) == 2 and "Say that a job is lost on a restart" in wrote[1][0]
+    assert wrote[0][1] == wrote[1][1], "the person did not ask that question, so the report does not list it"
+    assert sum(t["title"].endswith("review of the whole") for t in driver.started) == 1 and rows(info, "SELECT COUNT(*) n FROM research_concern WHERE place='report' AND solved_by IS NULL")[0]["n"] == 0
+    assert "For the report" not in report_text(info) and driver.waiting()["kind"] == "research.report"
+
+
+UNDERSTOOD = {"asked": "Whether a job can be sent twice", "why": "To fix or replace the queue", "found": "Yes, on a retry", "do": "Check the id"}
+
+
+def test_key_numbers_are_few_and_a_unit_is_written_out():
+    from dridh.research import calculator, report
+
+    assert any("9, at most 8" in p for p in report.check({"questions": [], "findings": [], "session": {"kinds": ["codebase"]}, "evidence": [], "calculations": [], "comparison": {}},
+                                                         {}, {"title": "x", "answer": {}, "key_numbers": [{"label": "a", "value": 1, "ref": "Q1-F1"}] * 9}))
+    with pytest.raises(DridhError, match="Write the unit out"):
+        calculator.written_out("PW")
+    for fine in ("USD/month", "person_week", "GB", "ms", "jobs/s", "%", "INR/person/year"):
+        calculator.written_out(fine)

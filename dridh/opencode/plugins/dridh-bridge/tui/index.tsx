@@ -204,13 +204,14 @@ export default Plugin.define({
         return Array.isArray(live) ? ["--mcp-live", JSON.stringify(live.map((server: Json) => ({ name: server.name, status: server.status })))] : []
       } catch { return [] }
     }
-    // While work goes on the state changes every few seconds: one helper answers, and ends when it is quiet again.
+    // While work goes on the state changes every few seconds: one helper answers, and ends two minutes after it is
+    // quiet (after 15 seconds it was started again and again while an agent was thinking).
     let helper: { folder: string; warm: WarmBridge } | undefined
     const stateOf = async (folder: string): Promise<Json> => {
       const live = mcpArgs()
       if (helper?.folder !== folder) {
         helper?.warm.close()
-        helper = { folder, warm: new WarmBridge({ executable: bin(), cwd: folder, env: { DRIDH_OUTPUT: "json" }, idleMs: 15_000, maxOutputBytes: 8 << 20 }) }
+        helper = { folder, warm: new WarmBridge({ executable: bin(), cwd: folder, env: { DRIDH_OUTPUT: "json" }, idleMs: 120_000, maxOutputBytes: 8 << 20 }) }
       }
       const answer = await helper.warm.ask(JSON.stringify({ ui_state: { project: folder, ...(live[1] ? { mcp_live: live[1] } : {}) } }), 60_000).catch(() => undefined)
       try {

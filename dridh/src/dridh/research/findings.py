@@ -229,11 +229,14 @@ def _texts(value: Any) -> list[str]:
 def _check_numbers(connection: sqlite3.Connection, session_id: str, numbers: list[dict[str, Any]],
                    cited: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Every number cites a captured observation among the finding's excerpts, or a calculation of this session."""
+    from dridh.research.calculator import written_out
+
     checked = []
     refs = {c["ref"] for c in cited} | {c["ref"].split("@")[0] for c in cited}
     for number in numbers:
         if not isinstance(number, dict) or "value" not in number or "unit" not in number:
             raise _invalid("Every number states its value and unit.")
+        written_out(str(number["unit"]))
         observation, calculation = number.get("observation"), number.get("calculation")
         if bool(observation) == bool(calculation):
             raise _invalid("Every number cites exactly one source: a captured observation or a calculation.",

@@ -426,3 +426,28 @@ def test_competitors_are_collected_the_same_way_but_no_winner_is_chosen(world):
     assert "Options (10 of the 20 found)" in shown[0] and "Pay01" not in shown[0]
     with store(world) as opened:
         assert coverage.checks(opened.read(), world.info, "RS-001", "Q3")["missing"][0].startswith("Everything"), "no must-haves and no finalists are asked for here"
+
+
+def test_what_is_asked_later_in_a_comparison_can_be_answered(world):
+    """"Look into something again" on a comparison made another question that only collects names, so nothing could be recorded for it."""
+    driver = begin(world, PLAN)
+    with store(world) as opened, opened.transaction() as connection:
+        added = plan.add_question(connection, "RS-001", {"text": "Does it lose jobs?", "done_when": "We know", "serves": "it must retry failed jobs"}, found_by="", actor="human:Sam")
+        assert added["aspect"] == "asked" and coverage._options(connection, "RS-001", added) is None
+        assert limits.finding(connection, world.info, {"role": "investigate", "question": added["id"], "session_id": "RS-001"}, {}, contested=False) == ""
+    assert driver.started
+
+
+def test_who_looks_for_the_opposite_has_pages_of_its_own(world):
+    begin(world, TECH, ("technology",), None, {"decide": "I will pick one", "use": "our orders service", "fits": "our orders service", "runs": "our own data centre", "limits": "in our own data centre"})
+    first, against = ({"role": role, "question": "Q1", "session_id": "RS-001"} for role in ("investigate", "challenge"))
+    with store(world) as opened, opened.transaction() as connection:
+        limits.opened(connection, first, "https://alphaq.example/home", {"depth": 1})
+        for page in ("a", "b"):
+            limits.opened(connection, first, f"https://alphaq.example/{page}", limits.opening(connection, world.info, first, f"https://alphaq.example/{page}", from_result=False))
+        with pytest.raises(DridhError, match="2 more pages from here were read already"):
+            limits.opening(connection, world.info, first, "https://alphaq.example/c", from_result=False)
+        for page in ("c", "d"):
+            limits.opened(connection, against, f"https://alphaq.example/{page}", limits.opening(connection, world.info, against, f"https://alphaq.example/{page}", from_result=False))
+        with pytest.raises(DridhError, match="were read already"):
+            limits.opening(connection, world.info, against, "https://alphaq.example/e", from_result=False)

@@ -142,7 +142,7 @@ def standing(connection: sqlite3.Connection, workspace: Any, session_id: str) ->
         used, wants = tries(connection, session_id, qid), concerns(connection, session_id, qid)
         looked_at = _reviewed(connection, session_id, qid)
         if checks["ok"] and looked_at and not wants:
-            names_only = by_funnel and item["kind"] in questions.WIDE and item["aspect"] == "wide"  # the Reviewer adds a name that is missing; nothing else can be wrong with a list
+            names_only = item.get("added_by") == plan.FOR_REPORT or by_funnel and item["kind"] in questions.WIDE and item["aspect"] == "wide"  # the Reviewer adds a name that is missing; nothing else can be wrong with a list
             state = "proven" if final or names_only or _challenged(connection, session_id, qid) else "open"
         elif final or (used >= TRIES and (looked_at or not checks["ok"]) and not (checks["ok"] and wants and _only_wording(connection, session_id, qid))):
             state = "partly" if checks["solid"] else "unable"
@@ -268,7 +268,9 @@ def _finish(connection: sqlite3.Connection, workspace: Any, session_id: str) -> 
     from dridh.research import report
 
     last_try = max((t["id"] for t in tasks(connection, session_id, role="investigate", state="DONE")), default=0)
-    whole = [t for t in tasks(connection, session_id, role="review", question="", state="DONE") if t["id"] > last_try]
+    for_report = {q["id"] for q in plan.questions_of(connection, session_id) if q.get("added_by") == plan.FOR_REPORT}  # a few facts for one sentence: the whole was looked at already
+    last_of_whole = max((t["id"] for t in tasks(connection, session_id, role="investigate", state="DONE") if t["question"] not in for_report), default=0)
+    whole = [t for t in tasks(connection, session_id, role="review", question="", state="DONE") if t["id"] > last_of_whole]
     if not whole and not sessions.write_up_asked(connection, session_id):
         add(connection, session_id, "review")
         return
@@ -277,7 +279,8 @@ def _finish(connection: sqlite3.Connection, workspace: Any, session_id: str) -> 
     writes = [t for t in tasks(connection, session_id, role="write", state="DONE") if t["id"] > since]
     reviews = [t for t in tasks(connection, session_id, role="review-report", state="DONE") if t["id"] > since]
     if not writes or written is None or max(t["id"] for t in writes) < last_try:
-        add(connection, session_id, "write", told=_last_wish(connection, session_id, "report_change"))
+        solve = [f"{c['what']} ({c['why']})" for c in concerns(connection, session_id, "report")] if writes else []  # facts were looked for in between
+        add(connection, session_id, "write", attempt=len(writes) + 1, told="\n".join(solve) or _last_wish(connection, session_id, "report_change"))
     elif not reviews or max(t["id"] for t in reviews) < max(t["id"] for t in writes):
         add(connection, session_id, "review-report", attempt=len(writes), told=writes[-1]["told"] if len(writes) > 1 else "")
     elif concerns(connection, session_id, "report") and len(writes) < TRIES:

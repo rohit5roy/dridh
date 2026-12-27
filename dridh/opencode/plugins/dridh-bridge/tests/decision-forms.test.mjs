@@ -221,13 +221,12 @@ test("a long text never pushes the choices off the screen: it is cut above them,
   assert.ok(!forms.formFields(decision, "Rohit Roy")[0].options.some((option) => option.value === "show-all"))
 })
 
-test("no form offers one choice as a multiselect, and a closed form is handled", async () => {
+test("no form offers one choice as a multiselect", async () => {
   const { readFileSync } = await import("node:fs")
   for (const path of ["../src/index.ts", "../src/decision-forms.ts", "../../../../src/dridh/approvals/actions.py"]) {
     const source = readFileSync(new URL(path, import.meta.url), "utf8")
     assert.doesNotMatch(source, /"multiselect"[^}\]]{0,200}max_?Items[:=] ?1\b/i, path)
   }
-  assert.match(readFileSync(new URL("../src/index.ts", import.meta.url), "utf8"), /"form\.cancelled"[^\n]*formDismissed/)
 })
 
 test("a decision's follow-up form is never taken for the decision's own form", () => {

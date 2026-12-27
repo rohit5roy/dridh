@@ -129,7 +129,7 @@ def opening(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any]
     if board.saved_page(connection, session_id, url):
         return None
     wanted, place = _same(url), place_of(url)
-    read, roots, options = _reached(connection, session_id, question)
+    read, roots, options = _reached(connection, task)
     results = {_same(r["url"]) for row in connection.execute("SELECT results_json FROM research_discovery WHERE session_id=?", (session_id,)) for r in json.loads(row[0])}
     said = " ".join(sessions.everything_said(connection, session_id))
     if from_result or wanted in results or url.rstrip("/") in said or wanted in {_same(u) for u in options.values()}:
@@ -146,8 +146,10 @@ def opening(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any]
     return {"depth": 2, "under": under}
 
 
-def _reached(connection: sqlite3.Connection, session_id: str, question: str) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, str]]:
-    """(the pages opened for a question, the places reached with how many pages began there, the options that are left with their address)."""
+def _reached(connection: sqlite3.Connection, task: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, str]]:
+    """(the pages opened for a question, the places reached with how many pages began there, the options that are left with their address). Whoever looks for what speaks against
+    an answer counts its own further pages: what was read to find the answer must not stop it."""
+    session_id, question = task["session_id"], task["question"]
     options = {c["name"]: c["url"] for c in comparison.candidates(connection, session_id) if c["url"] and c["stage"] not in ("other", "out")}
     read = [json.loads(r[0]) for r in connection.execute("SELECT detail_json FROM research_session_event WHERE session_id=? AND event='opened' AND json_extract(detail_json, '$.question')=?", (session_id, question))]
     roots: dict[str, int] = {}
@@ -156,12 +158,13 @@ def _reached(connection: sqlite3.Connection, session_id: str, question: str) -> 
             roots[item["place"]] = roots.get(item["place"], 0) + 1
     for option in options.values():
         roots.setdefault(place_of(option), 1)
-    return read, roots, options
+    against = task["role"] == "challenge"
+    return [i for i in read if (i.get("by") == "challenge") == against], roots, options
 
 
 def pages_left(connection: sqlite3.Connection, task: dict[str, Any], url: str, reached: dict[str, Any]) -> str:
     """Said with each page, so that nobody learns it only from a refusal: how many more can be read from here."""
-    read, roots, options = _reached(connection, task["session_id"], task["question"])
+    read, roots, options = _reached(connection, task)
     under = reached.get("under") or place_of(url)
     left = FURTHER * roots.get(under, 1) + _for_finalist(connection, task["session_id"], task["question"], under, options) - sum(i["depth"] == 2 and i["under"] == under for i in read)
     return f"{left} more page{'s' if left > 1 else ''} of {under} can be read" if left > 0 else f"No more pages of {under}: for what is still missing, search in other words"
@@ -185,7 +188,7 @@ def _for_finalist(connection: sqlite3.Connection, session_id: str, question: str
 
 
 def opened(connection: sqlite3.Connection, task: dict[str, Any], url: str, reached: dict[str, Any]) -> None:
-    sessions._event(connection, task["session_id"], "opened", "dridh", detail={"question": task["question"], "url": url, "place": place_of(url), **reached})
+    sessions._event(connection, task["session_id"], "opened", "dridh", detail={"question": task["question"], "url": url, "place": place_of(url), "by": task["role"], **reached})
 
 
 # ------------------------------------------------------------------------------------------------ findings and options

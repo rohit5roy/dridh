@@ -1067,7 +1067,7 @@ export const RESEARCH_INPUT_SCHEMA = {
        "type": "array"
       },
       "options_are": {
-       "description": "Comparisons and competitors: one sentence on what counts as an option here, and what does not: also not what plainly misses a must-have (a hosted service, when it must run here). Names that do not fit are dropped by it.",
+       "description": "Comparisons and competitors: one sentence on what counts as an option here, and what does not. Options replace one another (one is recommended in the end), so never several layers or parts at once. Also not what plainly misses a must-have (a hosted service, when it must run here). Names that do not fit are dropped by it.",
        "type": "string"
       },
       "questions": {

@@ -112,7 +112,8 @@ Session start, and what starts what:
     `market`, `competitive`. As few as answer it: "can this happen, and do we fix or replace it" is one `codebase` or `problem`: what they will decide with the answer is no comparison. Several only when they ask for several. If you cannot tell, ask one short question first.
   - `parts`: `research.capabilities` lists for each kind what the question must say (`asked_of_the_person`). For each part that they did say, copy one stretch of their words. What they did not say, leave out: never fill it in, never guess.
   - `suggestions`: for each part they did not say, two to four short answers that would fit their case. Dridh asks them one question at a time, with your suggestions as choices.
-  Then say in one line what happens next (from the result's `next`) and end your turn. If the result says research is `open` already, offer to go on with it; `new: true` only for a different question.
+  Then say in one line what happens next (from the result's `next`) and end your turn. If the result says research is `open` already, offer to go on with it; `new: true` only for a different question, or when they want the same one
+  from the start after they stopped it (the result then says `stopped`: ask them once which of the two they want).
   When they answer such a question here in the chat instead of on the form: `research.answer` with their words, copied.
 - An approved report never creates a feature by itself. When the person starts a feature after research, link them with `research.handoff.link {feature, session_id}` and tell the Ideator; only findings the
   person chose (in `/dridh-actions`: "Use findings of RS-NNN for a feature") reach it, as proposed context they confirm answer by answer.

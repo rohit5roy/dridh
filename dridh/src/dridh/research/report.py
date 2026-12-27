@@ -240,7 +240,7 @@ def _gather(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
                     "said": [{"asks": p.asks, "words": said[p.key]["words"], "known": said[p.key]["known"]} for p in questions.parts_of(kinds) if p.key in said],
                     "wishes": [r[0] for r in connection.execute("SELECT words FROM research_words WHERE session_id=? AND part='report_change' ORDER BY id", (session_id,))]},
         "questions": [{k: q[k] for k in ("id", "text", "kind", "aspect", "done_when", "state", "tries", "missing", "findings")} | {"answer": _last_answer(connection, session_id, q["id"])}
-                      for q in standing.values()],
+                      for q in standing.values() if q.get("added_by") != plan.FOR_REPORT],
         "findings": found, "evidence": [register[key] for key in sorted(register)], "calculations": calculations,
         "contradictions": findings.list_contradictions(connection, session_id), "assumptions": body.get("assumptions") or [],
         "comparison": {"must_haves": body.get("must_haves") or [], "criteria": body.get("criteria") or [], "candidates": listed,
@@ -285,7 +285,7 @@ def context(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
             "Every sentence that states a fact names what it rests on: [Q1-F1], [Q1-F1, Q2-F3], [CAL-002], [EST-001]. Dridh turns these into small numbers.",
             "Words carry the confidence. A finding with proof \"weak\" or judged \"doubted\" is told as what one source says (according to ..., one source says that ...). A sentence that "
             "rests only on INFERRED findings is worded as a conclusion (this suggests, likely). UNVERIFIED, CONTESTED or \"rejected\" ones stand only in open_points.",
-            "Every number is one recorded for what the sentence names, in the same currency or % and period. Key numbers name their record by ref; Dridh shows its value.",
+            "Every number is one recorded for what the sentence names, in the same currency or % and period. Key numbers name their record by ref, and Dridh shows its value: at most eight, those the person decides by.",
             "questions: say for each question that is not \"unable\" what was found. open_points: one for each question that is not \"proven\": what is missing, why, and who could know.",
             "Every part that is yours and required is written; when there is nothing to say, give state not_applicable or not_available, and why. Dridh draws its own parts from the records.",
             "Several kinds: say a thing once, in the first chapter where it belongs. together says what the chapters mean as a whole; disagree names where they do not agree.",
@@ -680,6 +680,7 @@ def key_record(dossier: dict[str, Any], structure: dict[str, Any], number: dict[
     return None
 
 
+KEY_NUMBERS = 8  # more is a table that nobody reads
 SHORT = {"answer.text": 90, "answer.why_sure": 45, "answer.would_change": 45}  # words: the box that everybody reads
 STYLE_ROUNDS = 3  # so often a report is sent back only because it is hard to read; what is wrong or without a source is never let through
 SENTENCE, REPEATED = 40, 14  # words in one sentence; words in a row that stand in two places
@@ -759,6 +760,8 @@ def check(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[st
                 labels.append((where, text))
             continue
         problems += _check_prose(where, kind, text, dossier, structure, known, supported)
+    if len(synthesis.get("key_numbers") or []) > KEY_NUMBERS:
+        problems.append(f"key_numbers: {len(synthesis['key_numbers'])}, at most {KEY_NUMBERS}. Keep those the person decides by; the others belong in the text")
     for index, number in enumerate(synthesis.get("key_numbers") or []):
         if not isinstance(number, dict):
             continue

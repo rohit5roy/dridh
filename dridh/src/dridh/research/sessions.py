@@ -174,7 +174,12 @@ def start(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, messages:
     if not installed:
         raise _error("Research is not possible here yet.", why, code=ErrorCode.DEPENDENCY_UNAVAILABLE)
     going = [r for r in connection.execute("SELECT * FROM research_session WHERE state IN ('ASKING','PLANNING','READY','RUNNING','PAUSED','REVIEW') ORDER BY number")]
-    same = next((r["id"] for r in going if original(connection, r["id"]) == str(redact(whole))), None)
+    alike = [r for r in going if original(connection, r["id"]) == str(redact(whole))]
+    same = next((r["id"] for r in alike if r["state"] != "PAUSED"), None)
+    if same is None and alike and not new:  # the person stopped it: whether it goes on or begins anew is theirs to say
+        stopped = alike[-1]["id"]
+        return {"created": False, "session_id": stopped, "state": "PAUSED", "stopped": True, "next": f"The person stopped {stopped}, which has this very question. Ask them once, with the question tool: go on with "
+                f"{stopped}, or begin again from the start? To go on, they resume it in /dridh-actions. To begin again, call research.start once more with new: true; {stopped} stays as it is."}
     if same is not None:  # the same message is the same research, whatever the agent says: what it now points at is added
         settled = settle(connection, same, parts or {}, suggestions or {}, messages=messages, actor=actor)
         return {**settled, "created": False, "next": settled.get("next") or "It is under way already. Say so in one line, and end your turn."}

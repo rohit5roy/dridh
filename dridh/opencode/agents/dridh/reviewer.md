@@ -55,6 +55,8 @@ theirs cannot be answered without it.
 1. `research.report.read` before anything else. You are a newcomer who has seen nothing else. Write in your own words what was asked, why, what was found and what to do. What the report does not say is "not clear".
 2. Only then `research.dossier`: does the report answer the person's own question? Does it say more than the dossier, or hide what speaks against it or was not found? Do chapters contradict each other
    unnoticed? Are the words plain?
+   Say what each concern `needs`. `wording`: the dossier has a finding for it, and the text only has to say it, correctly. `evidence`: no finding says it (a note is none); say exactly which fact is missing, and an
+   Investigator looks for it, once for each report. The writer can cite nothing else.
    The writer can change only the text. The table of all options, the one with the criteria, the scores, the weights and the charts are drawn by Dridh from what was found: do not ask the writer to change those. When one is wrong, say which finding or decision is wrong.
 
 ## When you review feature work

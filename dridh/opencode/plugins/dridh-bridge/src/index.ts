@@ -697,6 +697,23 @@ export default Plugin.define({
     const formDecisions = new Map<string, { decision: PendingDecision; sessionID: string; reviewer: string; followup?: boolean; card?: boolean;
       menu?: PendingDecision[]; parts?: ReportPart[] }>()
     interface ReportPart { title: string; text: string }
+    // An answer can come before Dridh has the number of the form it just posted (two apps on one chat, a script). It is kept, and
+    // taken up as soon as the form is known: otherwise the question is lost, because it counts as asked.
+    const early = new Map<string, () => void>()
+    const isOurs = (formID: string): boolean => formDecisions.has(formID) || cardPages.has(formID)
+    function formEvent(formID: string, act: () => void): void {
+      if (isOurs(formID)) { act(); return }
+      early.set(formID, act)  // most are forms of others: only the last few are kept
+      if (early.size > 50) early.delete(early.keys().next().value as string)
+    }
+    function catchUp(formID: string): void {
+      const act = early.get(formID)
+      if (act && isOurs(formID)) { early.delete(formID); act() }
+    }
+    function followForm(formID: string, entry: typeof formDecisions extends Map<string, infer Entry> ? Entry : never): void {
+      formDecisions.set(formID, entry)
+      catchUp(formID)
+    }
     const formTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
     function scheduleDecisionForms(sessionID: string, agent?: string): void {
@@ -760,7 +777,7 @@ export default Plugin.define({
             const existing = findForm(waiting, decision)
             if (existing) {
                 postedForms.add(key)
-                if (!formDecisions.has(existing.id)) formDecisions.set(existing.id, { decision, sessionID, reviewer: givenName || reviewer })
+                if (!formDecisions.has(existing.id)) followForm(existing.id, { decision, sessionID, reviewer: givenName || reviewer })
                 continue
             }
             const note = [doneNote, notes.get(decision.subject) ?? ""].filter(Boolean).join("\n")
@@ -773,7 +790,7 @@ export default Plugin.define({
                 notes.delete(decision.subject)
                 doneNote = ""
                 void notify(decision, sessionID, key)
-                formDecisions.set(madeID, { decision, sessionID, reviewer: givenName || reviewer })
+                followForm(madeID, { decision, sessionID, reviewer: givenName || reviewer })
             } catch (error) {
                 console.warn(`dridh: could not post the decision form (${(error as Error).message})`)
             }
@@ -810,15 +827,16 @@ export default Plugin.define({
     settledTimer.unref?.()
 
     /** One decision's form, posted now (an action chosen from /dridh-actions: it is not posted by itself). */
-    async function postOneDecision(decision: PendingDecision, sessionID: string, reviewer: string, view?: View): Promise<void> {
-      if (!forms) return
+    async function postOneDecision(decision: PendingDecision, sessionID: string, reviewer: string, view?: View): Promise<boolean> {
+      if (!forms) return false
       const fields = formFields(decision, givenName || reviewer, notes.get(decision.subject) ?? "", view)
       const made = await forms.create({ sessionID, title: decision.title, fields, metadata: formMetadata(decision) } as never)
         .catch((error) => { console.warn(`dridh: could not post the action (${(error as Error).message})`); return undefined })
       const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
-      if (!madeID) return
+      if (!madeID) return false
       notes.delete(decision.subject)
-      formDecisions.set(madeID, { decision, sessionID, reviewer: givenName || reviewer })
+      followForm(madeID, { decision, sessionID, reviewer: givenName || reviewer })
+      return true
     }
 
     // /dridh-actions: what the person may do now (start, pause or resume a run, deliver, merge, and the rest as they come), as
@@ -852,7 +870,7 @@ export default Plugin.define({
       const made = await forms.create({ sessionID, title, fields: [choiceField(title,
         `${title}\n\nNothing is decided by reading. The sources and notes are in the report's file.`, options)], metadata: { kind: "menu.report" } } as never).catch(() => undefined)
       const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
-      if (madeID) { formDecisions.set(madeID, { decision: known.decision, sessionID, reviewer: known.reviewer, parts: known.parts, followup: true }); return }
+      if (madeID) { followForm(madeID, { decision: known.decision, sessionID, reviewer: known.reviewer, parts: known.parts, followup: true }); return }
       postedForms.delete(formKey(known.decision))
       scheduleDecisionForms(sessionID)
     }
@@ -865,7 +883,7 @@ export default Plugin.define({
         "Choose one; its own card follows, and nothing is done until you answer it.", options)], metadata: { kind: "menu.actions" } } as never)
         .catch(() => undefined)
       const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
-      if (madeID) formDecisions.set(madeID, { decision: offers[0], sessionID, reviewer, menu: offers })
+      if (madeID) followForm(madeID, { decision: offers[0], sessionID, reviewer, menu: offers })
     }
 
     // An action runs once, in the background (a run or a delivery takes minutes): a card says it started. The result, from
@@ -950,14 +968,14 @@ export default Plugin.define({
         }
         if (reading && answerFrom({ answer: (detail as { state?: { answer?: Record<string, unknown> } }).state?.answer }) === "next") {
           const nextID = await postPage(sessionID, { ...reading, page: reading.page + 1 })
-          if (nextID) { formDecisions.set(nextID, known); return }
+          if (nextID) { followForm(nextID, known); return }
         }
         if (known.parts) {  // the report's parts: read the chosen one, then the list again; nothing is decided
           const chosen = answerFrom({ answer: (detail as { state?: { answer?: Record<string, unknown> } }).state?.answer })
           const part = known.card ? undefined : known.parts[Number(chosen ?? -1)]
           if (part) {
             const cardID = await postCard(sessionID, part.title, part.text, "card.report-text", "Back to the report's parts")
-            if (cardID) { formDecisions.set(cardID, { ...known, followup: true, card: true }); return }
+            if (cardID) { followForm(cardID, { ...known, followup: true, card: true }); return }
           }
           if (known.card || viewOf(chosen)) { await postParts(known, sessionID, known.card ? undefined : viewOf(chosen) ?? undefined); return }
           postedForms.delete(formKey(known.decision))
@@ -975,14 +993,17 @@ export default Plugin.define({
         if (known.card) { postedForms.delete(formKey(known.decision)); scheduleDecisionForms(sessionID); return }  // the card was read: the decision again
         if (!isCurrent(detail.metadata, known.decision)) { postedForms.delete(formKey(known.decision)); return }  // an older card: Dridh would refuse it too
         const part = known.followup ? null : viewOf(answerFrom({ answer: (detail as { state?: { answer?: Record<string, unknown> } }).state?.answer }))
-        if (part) { await postOneDecision(known.decision, sessionID, known.reviewer, part); return }  // another part of a long list: nothing is decided
+        if (part) {
+          if (!await postOneDecision(known.decision, sessionID, known.reviewer, part)) { postedForms.delete(formKey(known.decision)); scheduleDecisionForms(sessionID) }
+          return
+        }  // another part of a long list: nothing is decided
         const next = settledAnswer(detail, known.decision)
         if (!next) { postedForms.delete(formKey(known.decision)); return }
         if (next.step === "followup" && next.kind === "show") {
           // A card, then the same decision again: nothing is decided by looking.
           if (next.answer === "show-all") {
             const cardID = await postCard(sessionID, known.decision.title, known.decision.detail ?? "", "card.detail", "Back to the decision")
-            if (cardID) { formDecisions.set(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
+            if (cardID) { followForm(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
             postedForms.delete(formKey(known.decision))
             scheduleDecisionForms(sessionID)
             return
@@ -993,7 +1014,7 @@ export default Plugin.define({
           if (shown?.text) {
             // The app shows one form at a time, the oldest first: the decision is posted again when the card is answered.
             const cardID = await postCard(sessionID, String(shown.title ?? "Dridh"), shown.text, "card.report-text", "Back to the decision")
-            if (cardID) { formDecisions.set(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
+            if (cardID) { followForm(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
           }
           postedForms.delete(formKey(known.decision))
           scheduleDecisionForms(sessionID)
@@ -1006,7 +1027,7 @@ export default Plugin.define({
             const made = await forms.create({ sessionID, title: known.decision.title, fields: followupFields(next.kind, known.decision, next.answer, drafts.get(draftKey(known.decision, next.answer))),
               metadata: followupMetadata(known.decision, next.kind, next.answer) } as never)
             const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
-            if (madeID) { formDecisions.set(madeID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true }); return }
+            if (madeID) { followForm(madeID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true }); return }
           } catch (error) { console.warn(`dridh: could not ask for the rest (${(error as Error).message})`) }
           postedForms.delete(formKey(known.decision))
           return
@@ -1071,7 +1092,10 @@ export default Plugin.define({
         `${card.title}${place}\n\n${card.pages[card.page]}`, [...(more ? [{ value: "next", label: "Next page" }] : []), { value: "ok", label: card.done }])],
         metadata: { kind: card.kind } } as never).catch((error) => { console.warn(`dridh: could not show a card (${(error as Error).message})`); return undefined })
       const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
-      if (madeID && more) cardPages.set(madeID, card)
+      if (madeID && more) {
+        cardPages.set(madeID, card)
+        setTimeout(() => catchUp(madeID), 0)  // after the caller said which decision the card belongs to
+      }
       return madeID
     }
 
@@ -1248,8 +1272,10 @@ export default Plugin.define({
         } else if (chat) runner?.heard(chat, /^session\.(text|reasoning|tool)\./.test(raw.type))
         const outcome = /^session\.execution\.(succeeded|failed|interrupted)$/.exec(raw.type)?.[1] as "succeeded" | "failed" | "interrupted" | undefined
         if (outcome && runner) quietly(runner.ended(chat, outcome, String((raw.data as { error?: { message?: unknown } } | undefined)?.error?.message ?? ""), dridhSessions.get(chat)))
-        if (raw.type === "form.replied" && raw.data?.sessionID) void settleDecisionForm(String(raw.data.sessionID), String((raw.data as { id?: string }).id ?? ""))
-        else if (raw.type === "form.cancelled" && raw.data?.sessionID) formDismissed(String(raw.data.sessionID), String((raw.data as { id?: string }).id ?? ""))
+        if ((raw.type === "form.replied" || raw.type === "form.cancelled") && raw.data?.sessionID) {
+          const [sessionID, formID] = [String(raw.data.sessionID), String((raw.data as { id?: string }).id ?? "")]
+          formEvent(formID, raw.type === "form.replied" ? () => void settleDecisionForm(sessionID, formID) : () => formDismissed(sessionID, formID))
+        }
         else if (["session.idle", "session.step.ended", "session.execution.succeeded"].includes(raw.type) && raw.data?.sessionID && dridhSessions.has(raw.data.sessionID)) scheduleDecisionForms(raw.data.sessionID)
         if (!(RECORDED_EVENTS as readonly string[]).includes(raw.type)) return
         const sessionID = raw.data?.sessionID
