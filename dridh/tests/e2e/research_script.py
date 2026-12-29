@@ -47,7 +47,7 @@ def _op(operation: str, **payload: Any) -> dict[str, Any]:
 def _plan(task: str, results: list[str], control: dict[str, Any]) -> list[dict[str, Any]]:
     said = " ".join(line[2:] for line in _json(results[0]).get("content", "").splitlines() if line.startswith("> ")) if results else ""
     changed = "wants the plan changed" in task
-    longer = [{"text": text, "aspect": "flow", "done_when": f"Case {n} is known"} for n, text in enumerate(control.get("more_questions") or [], start=1)]
+    longer = [{"text": text, "aspect": "flow", "done_when": f"Case {n} is known", "needs": [f"what case {n} shows"]} for n, text in enumerate(control.get("more_questions") or [], start=1)]
     questions = [{**q, "serves": said[:60].rsplit(" ", 1)[0]} for q in [*PLAN["questions"][: 2 if changed else None], *longer]]
     if changed:
         questions[0]["also"] = ["flow", "tests", "change"]

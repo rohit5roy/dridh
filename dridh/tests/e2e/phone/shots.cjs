@@ -17,7 +17,7 @@ const STEPS = {
     { name: "question", wait: "About your question" },
     { name: "question-name", wait: "About your question", taps: ["Change it when it is small"], after: "Your name" },
   ],
-  "2-start-form": [{ name: "start-research", wait: "Looks into:" }],
+  "2-start-form": [{ name: "start-research", wait: "Looks into " }],
   "2b-choose-the-small-model": [{ name: "choose-a-model", wait: "Choose the small model" }],
   "2c-outdated-refused": [{ name: "outdated-refused", wait: "wasn't recorded" }],
   "1d-status-card": [{ name: "status-card", wait: "Research: 1" }],

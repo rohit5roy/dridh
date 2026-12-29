@@ -86,9 +86,10 @@ def test_with_docker_and_no_configuration_the_first_check_starts_searxng_and_a_r
         assert first["status"] == "ready", first
         (provider,), _why = sessions.search_providers(fresh)
         with StateStore(fresh.state_db, fresh.workspace_id) as store, store.transaction() as connection:
-            sessions.start(connection, fresh, question="Which job queue libraries suit a small Python service?", mode="technology", actor=ACTOR)
-            record = search.search(connection, session_id="RS-001", query="Python job queue library", actor=ACTOR,
-                                   providers=[sx.resolve(provider)], fallback=False)
+            q = "Which job queue libraries suit a small Python service?"
+            sessions.start(connection, fresh, messages=[q], question=q, given_kinds=["technology"], actor=ACTOR)
+            found = search.run([sx.resolve(provider)], fallback=False, query="Python job queue library")
+            record = search.save(connection, "RS-001", found, ACTOR)
         assert record["results"] and all(r["url"].startswith(("http://", "https://")) for r in record["results"])
         row = next(i for i in status_view(fresh)["items"] if i["id"] == "search")
         assert row["state"] == "ok" and "SearXNG" in row["reason"]
