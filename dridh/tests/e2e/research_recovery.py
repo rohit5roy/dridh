@@ -163,11 +163,17 @@ def main() -> int:
         form(server, session, lambda f: f["metadata"].get("kind") == "research.report", 300)
         tried = {row[0]: row[1] for row in database(project).execute("SELECT question, MAX(attempt) FROM research_task WHERE role='investigate' GROUP BY question")}
         step("4-no-try-was-lost", tried and set(tried.values()) == {1}, tried)
-        _, listed = server.call("GET", "/api/session?limit=100")
-        mine = [x for x in (listed or {}).get("data", []) if str(x.get("title")).startswith("RS-001")]  # type: ignore[union-attr]
-        theirs = sum(sum((x.get("tokens") or {}).get(k) or 0 for k in ("input", "output", "reasoning")) for x in mine)
-        ours = database(project).execute("SELECT COALESCE(SUM(amount), 0) FROM research_usage WHERE session_id='RS-001' AND kind='tokens'").fetchone()[0]
-        step("4a-everything-used-is-counted", ours and abs(ours - theirs) <= 0.02 * theirs, f"Dridh {ours:g}, OpenCode {theirs:g} tokens in {len(mine)} conversations")
+        def counted() -> tuple[float, float, int]:
+            _, listed = server.call("GET", "/api/session?limit=100")
+            mine = [x for x in (listed or {}).get("data", []) if str(x.get("title")).startswith("RS-001")]  # type: ignore[union-attr]
+            theirs = sum(sum((x.get("tokens") or {}).get(k) or 0 for k in ("input", "output", "reasoning")) for x in mine)
+            ours = database(project).execute("SELECT COALESCE(SUM(amount), 0) FROM research_usage WHERE session_id='RS-001' AND kind='tokens'").fetchone()[0]
+            return ours, theirs, len(mine)
+
+        # The report form can appear before the final Reviewer turn finishes and reports its tokens.
+        wait_until(lambda: (c := counted())[0] and abs(c[0] - c[1]) <= 0.02 * c[1], 15, 0.5)
+        ours, theirs, count = counted()
+        step("4a-everything-used-is-counted", ours and abs(ours - theirs) <= 0.02 * theirs, f"Dridh {ours:g}, OpenCode {theirs:g} tokens in {count} conversations")
         return 0
     except Failed as error:
         print(f"stopped: {error}", flush=True)

@@ -347,11 +347,14 @@ def main() -> int:
         chat, stale = next_form("research.start", not_ids=(start["id"],))
         change_plan(project)  # from somewhere else, while its form is still open here
         server.reply(chat, stale["id"], {"answer": "start"})
-        told = wait_until(lambda: [f for f in server.forms(chat) if f["metadata"].get("kind") == "card.note"], 60)
+        told = wait_until(lambda: [f for f in server.forms(chat) if f["metadata"].get("kind") == "card.note"
+                                   or (f["metadata"].get("kind") == "research.start" and f["id"] not in (start["id"], stale["id"]))], 60)
+        is_note = bool(told) and told[0]["metadata"].get("kind") == "card.note"
         note = server.form(chat, told[0]["id"])["fields"][0].get("description", "") if told else ""
         used = one("SELECT 1 FROM approval_form_use WHERE form_id=?", stale["id"])
-        step("2c-outdated-refused", used is None and "wasn't recorded" in note, f"nothing was recorded, and a card says so: {note[:80]!r}", chat)
-        server.reply(chat, told[0]["id"], {"answer": "ok"})
+        step("2c-outdated-refused", used is None and "wasn't recorded" in note, f"nothing was recorded, and a card says so: {note[:80]!r} [used={used}, is_note={is_note}]", chat)
+        if is_note:
+            server.reply(chat, told[0]["id"], {"answer": "ok"})
         chat, fresh = next_form("research.start", not_ids=(start["id"], stale["id"]))
         step("2d-the-changed-plan", "Narrowed" in str(one("SELECT plan_json FROM research_plan ORDER BY revision DESC LIMIT 1")) and "What would change if jobs were stored?" not in fresh["fields"][0]["description"],
              "the Researcher wrote the plan again with the person's words", chat)
