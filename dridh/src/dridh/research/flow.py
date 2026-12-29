@@ -352,10 +352,12 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
     limit = 0 if no_room(workspace) else max(1, sessions.research_config(workspace).parallel - refused_now)
     offered = {m["id"] for m in model_choice.available(workspace.project_root)}
     connection.execute("UPDATE research_task SET seen_at=? WHERE state='RUNNING' AND owner=?", (utc_now(), owner))
-    start, gone = [], False
+    start, gone, reclaimed = [], False, {}
     for session in connection.execute("SELECT id FROM research_session WHERE state IN ('PLANNING','RUNNING') ORDER BY number").fetchall():
         for item in tasks(connection, session["id"], state="RUNNING"):  # its OpenCode went away: the same try begins again
             if _older(item["seen_at"] or item["started_at"], now, SILENT_SECONDS):
+                if item["opencode_session_id"]:
+                    reclaimed[item["id"]] = item["opencode_session_id"]
                 connection.execute("UPDATE research_task SET state='READY', owner='', result='' WHERE id=?", (item["id"],))
         connection.execute("SAVEPOINT one_research")
         try:
@@ -384,7 +386,8 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
             connection.execute("UPDATE research_task SET state='RUNNING', owner=?, model=?, starts=starts+1, started_at=?, seen_at=?, opencode_session_id=NULL "
                                "WHERE id=?", (owner, model, utc_now(), utc_now(), item["id"]))
             start.append({"task": item["id"], "session_id": session["id"], "agent": AGENTS[item["role"]], "model": model, "title": _title(session["id"], item),
-                          "prompt": prompt(connection, workspace, session["id"], item), "chat": sessions.get(connection, session["id"])["chat"]})
+                          "prompt": prompt(connection, workspace, session["id"], item), "chat": sessions.get(connection, session["id"])["chat"],
+                          **({"previous_chat": reclaimed[item["id"]]} if item["id"] in reclaimed else {})})
             room -= 1
     stop = moved + [r[0] for r in connection.execute("SELECT opencode_session_id FROM research_task WHERE state='CANCELLED' AND owner=? AND opencode_session_id IS NOT NULL "
                                              "AND ended_at>?", (owner, (now - timedelta(seconds=120)).isoformat()))]

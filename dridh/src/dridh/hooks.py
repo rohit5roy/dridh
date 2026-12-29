@@ -303,6 +303,8 @@ def _research(request: Any, payload: dict[str, Any], session_id: str | None) -> 
                 if not isinstance(task, int) or isinstance(task, bool):
                     raise DridhError(ErrorCode.VALIDATION_FAILED, "task must be a number.")
                 flow.began(connection, task, session_id)
+                if previous := _figures(payload.get("previous_totals")):
+                    flow.count(connection, flow.task(connection, task), previous)
                 return {"recorded": True}
             outcome = payload.get("outcome")
             if outcome not in ("succeeded", "failed", "interrupted"):

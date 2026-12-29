@@ -1244,7 +1244,7 @@ export default Plugin.define({
         const next = await client.call("hook.research_next", { agent: "dridh/coordinator", owner, ...(busy.length ? { busy } : {}) }, { caller: hookCaller("dridh/coordinator", coordinatorSession ?? "dridh"), timeoutMs: 30_000 }) as unknown as Next | undefined
         return next && Array.isArray(next.start) ? next : undefined
       },
-      began: (agent, sessionID, task) => { markDridh(sessionID, agent); return client.call("hook.research_began", { agent, session_id: sessionID, task }, { caller: hookCaller(agent, sessionID), timeoutMs: 20_000 }) },
+      began: (agent, sessionID, task, previousTotals) => { markDridh(sessionID, agent); return client.call("hook.research_began", { agent, session_id: sessionID, task, ...(previousTotals ? { previous_totals: previousTotals } : {}) }, { caller: hookCaller(agent, sessionID), timeoutMs: 20_000 }) },
       ended: (agent, sessionID, outcome, detail, totals) => client.call("hook.research_ended", { agent, session_id: sessionID, outcome, detail, ...(totals ? { totals } : {}) },
         { caller: hookCaller(agent, sessionID), timeoutMs: 60_000 }) as Promise<{ go_on?: string | null }>,
       create: async (input) => {

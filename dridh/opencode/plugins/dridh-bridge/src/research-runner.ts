@@ -4,14 +4,14 @@
  * decides what comes next. Pure of the host, so it is tested without one.
  */
 
-export interface TaskToStart { task: number; session_id: string; agent: string; model: string; title: string; prompt: string; chat?: string | null }
+export interface TaskToStart { task: number; session_id: string; agent: string; model: string; title: string; prompt: string; chat?: string | null; previous_chat?: string | null }
 export interface Next { start: TaskToStart[]; interrupt: string[]; running?: { chat: string; starts: number; agent?: string }[]; working: number; waiting: number; progress?: { chat: string; line: string }[]; asks?: boolean }
 export interface Totals { tokens: number; cost_usd: number; cache_read_tokens: number }
 
 export interface RunnerHost {
   /** What to do next. `busy`: the conversations whose provider refuses for now, what it says, and for how many minutes nothing else came. */
   next(busy: { chat: string; why: string; minutes: number }[]): Promise<Next | undefined>
-  began(agent: string, sessionID: string, task: number): Promise<unknown>
+  began(agent: string, sessionID: string, task: number, previousTotals?: Totals): Promise<unknown>
   ended(agent: string, sessionID: string, outcome: string, detail: string, totals?: Totals): Promise<{ go_on?: string | null } | undefined>
   create(input: Record<string, unknown>): Promise<string>
   prompt(sessionID: string, text: string): Promise<unknown>
@@ -160,7 +160,8 @@ export class ResearchRunner {
       if (!sessionID) throw new Error("OpenCode opened no conversation")
       this.mine.set(sessionID, task.agent)
       if (task.chat) this.parents.set(sessionID, { chat: task.chat })
-      await this.host.began(task.agent, sessionID, task.task)
+      const previous = task.previous_chat ? totalsOf(await this.host.info(task.previous_chat).catch(() => undefined)) : undefined
+      await this.host.began(task.agent, sessionID, task.task, previous)
       await this.host.prompt(sessionID, task.prompt)
     } catch (error) {
       // it is taken up again a little later, as the same try
