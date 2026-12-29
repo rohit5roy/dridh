@@ -14,10 +14,12 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
@@ -26,10 +28,58 @@ from dridh.state.store import append_ledger, canonical_json, utc_now
 
 MAX_RESULTS = 20
 TIMEOUT_SECONDS = 20.0
+ENGINE_COOLDOWN_SECONDS = 600.0  # refusing or unresponsive engines are skipped for 10 minutes
 DEFAULT_URLS = {"brave": "https://api.search.brave.com/res/v1/web/search", "tavily": "https://api.tavily.com/search",
                 "exa": "https://api.exa.ai/search"}
 
 Transport = Callable[[urllib.request.Request, float], bytes]
+
+
+def engine_name(entry: str) -> str:
+    """The engine name from a SearXNG unresponsive entry such as ``google: CAPTCHA``."""
+    return str(entry).split(":", 1)[0].strip().lower()
+
+
+def load_cooldown(path: Path) -> dict[str, dict[str, float]]:
+    """Read per-provider engine cooldown timestamps (epoch seconds); missing or corrupt files start empty."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cooldown(path: Path, state: dict[str, dict[str, float]], *, now: float | None = None) -> None:
+    """Persist non-expired engine cooldown timestamps atomically."""
+    at = time.time() if now is None else now
+    kept = {key: {eng: float(until) for eng, until in engines.items() if isinstance(until, int | float) and until > at}
+            for key, engines in state.items() if isinstance(engines, dict)}
+    kept = {key: engines for key, engines in kept.items() if engines}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(kept, sort_keys=True), encoding="utf-8")
+    tmp.replace(path)
+
+
+def cooling(state: dict[str, dict[str, float]], provider_key: str, *, now: float | None = None) -> set[str]:
+    """Engines still cooling down for this provider at ``now``."""
+    at = time.time() if now is None else now
+    entries = state.get(provider_key)
+    if not isinstance(entries, dict):
+        return set()
+    return {eng for eng, until in entries.items() if isinstance(until, int | float) and until > at}
+
+
+def cool(state: dict[str, dict[str, float]], provider_key: str, unresponsive: list[str], *, now: float | None = None) -> None:
+    """Leave out each refusing or unresponsive engine for ``ENGINE_COOLDOWN_SECONDS``."""
+    if not unresponsive:
+        return
+    at = time.time() if now is None else now
+    bucket = state.setdefault(provider_key, {})
+    for entry in unresponsive:
+        name = engine_name(entry)
+        if name:
+            bucket[name] = at + ENGINE_COOLDOWN_SECONDS
 
 
 def _transport(request: urllib.request.Request, timeout: float) -> bytes:
@@ -108,13 +158,15 @@ def _unresponsive(data: Any) -> list[str]:
 
 
 def _request(provider: ResearchSearchProviderConfig, query: str, limit: int,
-             filters: dict[str, Any] | None = None) -> urllib.request.Request:
+             filters: dict[str, Any] | None = None, disabled_engines: set[str] | None = None) -> urllib.request.Request:
     key = _key(provider)
     headers = {"Accept": "application/json", "User-Agent": "dridh-research"}
     if provider.kind == "searxng":
         if not provider.base_url:
             raise DridhError(ErrorCode.CONFIGURATION_ERROR, "A SearXNG provider needs base_url.")
         params = {"q": query, "format": "json", **applied_filters(provider, filters)}
+        if disabled_engines:
+            params["disabled_engines"] = ",".join(sorted(disabled_engines))
         url = provider.base_url.rstrip("/") + "/search?" + urllib.parse.urlencode(params)
         return urllib.request.Request(url, headers=headers)
     base = provider.base_url or DEFAULT_URLS[provider.kind]
@@ -183,7 +235,7 @@ def _results(provider: ResearchSearchProviderConfig, data: Any) -> list[dict[str
 
 
 def run(providers: list[ResearchSearchProviderConfig], *, fallback: bool, query: str, limit: int = 10, filters: dict[str, Any] | None = None,
-        transport: Transport = _transport) -> dict[str, Any]:
+        disabled_engines: set[str] | None = None, transport: Transport = _transport) -> dict[str, Any]:
     """Ask the search service. No database: Investigators search at the same time. Only the first provider is asked unless fallback is on."""
     if not providers:
         raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "No web search provider is configured.", recovery="Add one under research.search.providers in dridh.yaml.")
@@ -191,7 +243,7 @@ def run(providers: list[ResearchSearchProviderConfig], *, fallback: bool, query:
         raise DridhError(ErrorCode.VALIDATION_FAILED, "A search needs a query.")
     for index, provider in enumerate(providers if fallback else providers[:1]):
         try:
-            data = json.loads(transport(_request(provider, query, max(1, min(limit, MAX_RESULTS)), filters), TIMEOUT_SECONDS))
+            data = json.loads(transport(_request(provider, query, max(1, min(limit, MAX_RESULTS)), filters, disabled_engines), TIMEOUT_SECONDS))
             results = _results(provider, data)
         except (OSError, ValueError) as exc:
             if fallback and index + 1 < len(providers):

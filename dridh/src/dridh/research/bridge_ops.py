@@ -386,13 +386,25 @@ def _search(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task:
                 limits.searched(connection, task, payload)
             return {**same, "note": "This search was done already; these are its results."}
         found = failed = None
+        cooldown_path = workspace.root / ".opencode" / "dridh" / "state" / "search-engines.json"
+        cooldown = search.load_cooldown(cooldown_path)
         for again in (False, True):
             try:
                 providers, why = sessions.search_providers(workspace)
                 if not providers:
                     raise _error("Web search does not work here.", why, code=ErrorCode.DEPENDENCY_UNAVAILABLE)
-                found = search.run([searxng_local.resolve(p) for p in providers], fallback=sessions.research_config(workspace).search.fallback, query=payload["query"],
-                                   limit=payload.get("limit", 10), filters=payload.get("filters"))
+                resolved = [searxng_local.resolve(p) for p in providers]
+                primary_key = resolved[0].base_url or resolved[0].name
+                skip = search.cooling(cooldown, primary_key) if resolved[0].kind == "searxng" else set()
+                extra = {"disabled_engines": skip} if skip else {}
+                found = search.run(resolved, fallback=sessions.research_config(workspace).search.fallback, query=payload["query"],
+                                   limit=payload.get("limit", 10), filters=payload.get("filters"), **extra)
+                if skip and not found["results"]:  # nothing left to ask: ask all engines again
+                    found = search.run(resolved, fallback=sessions.research_config(workspace).search.fallback, query=payload["query"],
+                                       limit=payload.get("limit", 10), filters=payload.get("filters"))
+                if found["diagnostics"]["engines_unresponsive"]:
+                    search.cool(cooldown, primary_key, found["diagnostics"]["engines_unresponsive"])
+                search.save_cooldown(cooldown_path, cooldown)
                 if found["results"] or not found["diagnostics"]["engines_unresponsive"]:
                     break
             except DridhError as error:

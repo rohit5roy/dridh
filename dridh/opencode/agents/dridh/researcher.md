@@ -84,7 +84,7 @@ Use the `dridh_code` tool FIRST: `lookup` {query} by what the code does or by na
 - Comparisons and competitors: `options_are` says in one sentence what counts as an option for this person and what does not; what plainly misses a must-have does not (a hosted service, when it must run on their server). Names that do not fit it are dropped before anyone works on them. Options must be able to replace one another:
   one of them is recommended in the end. Does the person need several things side by side (a queue, a database and a search engine)? Then compare for the one they decide first or that costs them most, name it in `options_are`, and
   answer "build or buy, with what, at what price" for each of the others in a question of its own.
-- Comparisons: `must_haves` from the person's words, the one that rules out most first: who misses it is not looked at further. Criteria that decide *their* case. Each weight has its reason (`why`) and what it follows from (`based_on`: their words copied, or
+- Comparisons: `must_haves` from the person's words, the one that rules out most first: who misses it is not looked at further. Each must-have is a condition an option meets or misses (for example, "Runs on our own server"), never a label copied from the request (such as "**Founder/team:** Solo founder"). Criteria that decide *their* case. Each weight has its reason (`why`) and what it follows from (`based_on`: their words copied, or
   "judgement"). The weights make 100. Building it ourselves is an option whenever the kind is build versus buy.
 - `assumptions`: one for each thing the person did not know, stated so that they can disagree.
 - Plain words: the person reads this plan before they start it.

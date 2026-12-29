@@ -228,7 +228,7 @@ def sort(connection: sqlite3.Connection, workspace: Any, session_id: str, task_i
             left = [(n, {**c, "line": f"{c['line']} | Its own page: {doors.get(c['key'], 'not opened')}"}) for n, c in left[:GROUP]] + left[GROUP:]
         width, page = (700, GROUP) if doors else (160, SORT_PAGE)
         return {**({"an_option_is": body["options_are"]} if body.get("options_are") else {}),"done": False, **({} if before or marks else {"the_person_asked": sessions.words(connection, session_id)["question"]["words"][:6000]}), "options": "\n".join(f"{n}. {c['name']}: {c['line'][:width] or 'nothing is said about it'}" for n, c in left[:page]), "still_to_place": len(left),
-                "must_haves": [m["text"] for m in must], "next": "Mark every one of these with research.sort {marks: {\"number\": mark}}: 0 when it is something else altogether, does not do what the "
+                "must_haves": [m["text"] for m in must], "next": "Mark every one of these with research.sort {marks: {\"number\": mark}}: 0 when it is something else altogether, is at another level than an_option_is (a single product or provider when it names approaches, or an approach when it names products), does not do what the "
                 "person asks for, or plainly misses a must-have; else 1 to 10, how well it seems to fit their must-haves and their case. Judge by the name, the line and what you know. The next page follows."}
     if not choose:
         return {"done": True, "next": "All are placed. End your turn."}
@@ -358,7 +358,11 @@ def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage:
     if stage == "short" and len(others) >= at_most:
         raise _error(f"The short list is full: {at_most} at most.", ", ".join(others),
                      recovery=f"Leave {name} as \"in\". If it fits the person's case clearly better than one of these, put that one back to \"in\" first, each with why.")
-    why = f"{why} (misses {misses})" if stage == "out" and misses and misses not in why else why
+    if stage == "out" and misses:
+        why = re.sub(r"\b(M\d+)\b", lambda m: f"\u201c{must[m.group(1)]}\u201d" if m.group(1) in must else m.group(0), why)
+        missing = must.get(misses, misses)
+        if missing and missing.lower() not in why.lower():
+            why = f"{why} (misses: {missing})"
     connection.execute("INSERT INTO research_candidate_verdict (session_id, key, stage, why, finding, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
                        (session_id, key_of(name), stage, questions.flat(why), finding, utc_now()))
     if asked and stage in ("in", "out") and not any(c["stage"] == "new" for c in candidates(connection, session_id)):

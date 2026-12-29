@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.13.*"
 
 [[package]]
@@ -138,6 +138,7 @@ name = "dridh"
 source = { editable = "." }
 dependencies = [
     { name = "pydantic" },
+    { name = "pypdf" },
     { name = "pyyaml" },
     { name = "sqlite-vec" },
     { name = "tree-sitter" },
@@ -153,7 +154,6 @@ embeddings = [
     { name = "fastembed" },
 ]
 research-web = [
-    { name = "pypdf" },
     { name = "rapidfuzz" },
     { name = "tldextract" },
     { name = "trafilatura" },
@@ -170,7 +170,7 @@ dev = [
 requires-dist = [
     { name = "fastembed", marker = "extra == 'embeddings'", specifier = "==0.9.1" },
     { name = "pydantic", specifier = "==2.14.3" },
-    { name = "pypdf", marker = "extra == 'research-web'", specifier = "==7.2.0" },
+    { name = "pypdf", specifier = "==7.2.0" },
     { name = "pyyaml", specifier = "==6.0.2" },
     { name = "rapidfuzz", marker = "extra == 'research-web'", specifier = "==3.14.7" },
     { name = "sqlite-vec", specifier = "==0.1.9" },

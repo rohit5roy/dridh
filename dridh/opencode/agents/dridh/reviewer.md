@@ -47,7 +47,7 @@ theirs cannot be answered without it.
 
 **Looking at options** (`research.sort`; only when Dridh asks for it)
 - New names come in small groups, each with what its own page says. Does it do what the person asks for, by the plan's own sentence on what counts as an option? 0 when it is something else; else 1 to 10, how well it seems
-  to fit. Go by the page, not by the name or by how well known it is. When the page is plainly about another thing with the same name, judge by
+  to fit. Check that it is at the same level as that sentence: a single product or provider when the plan names approaches or ways (or an approach or way when it names single products or providers) cannot replace one another, so mark it 0. Go by the page, not by the name or by how well known it is. When the page is plainly about another thing with the same name, judge by
   the line instead. That a page was not found or could not be opened says nothing against it: then judge by its line and by what you know, and mark it low when that
   says little. Leave none out.
 - When the list is complete, you choose the best ones. Only those are looked into. See that different ways to solve it are among them.

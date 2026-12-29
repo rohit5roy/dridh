@@ -193,7 +193,7 @@ def fetch(url: str, *, resolver: Resolver = system_resolver, opener: Opener = _o
         parsed = urlparse(current)
         path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
         headers = {"Host": host if port in (80, 443) else f"{host}:{port}", "User-Agent": USER_AGENT,
-                   "Accept": "text/html,application/xhtml+xml,text/plain,application/json,application/pdf;q=0.9",
+                   "Accept": "text/html,application/xhtml+xml,text/plain,application/json,application/pdf;q=0.9,*/*;q=0.8",
                    "Accept-Encoding": "identity", "Connection": "close"}
         try:
             response = opener(scheme, host, port, address, path, headers, timeout, proxy)
@@ -284,8 +284,8 @@ def extract(fetched: Fetched) -> tuple[str, dict[str, Any]]:
 
             from pypdf import PdfReader
         except ImportError:
-            raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "Capturing PDFs needs the research-web extra.",
-                             recovery="Install dridh[research-web].") from None
+            raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "The PDF reader (pypdf) is not available.",
+                             recovery="Reinstall Dridh; pypdf is a runtime dependency.") from None
         reader = PdfReader(io.BytesIO(fetched.body))
         meta = {"extractor": "pypdf", "pages": len(reader.pages)}
         return normalise("\n".join(page.extract_text() or "" for page in reader.pages)), meta

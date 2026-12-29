@@ -106,7 +106,13 @@ def record(connection: sqlite3.Connection, session_id: str, given: dict[str, Any
         if source.get("kind") == "mcp" and not source.get("name"):
             problems.append("sources: an mcp source has the server's name")
     compares = any(kind in questions.COMPARES for kind in kinds)
-    must = [{"id": f"M{i}", "text": questions.flat(m.get("text") if isinstance(m, dict) else m)} for i, m in enumerate(given.get("must_haves") or [], start=1)]
+    must = []
+    for i, raw_item in enumerate(given.get("must_haves") or [], start=1):
+        raw_text = str(raw_item.get("text") if isinstance(raw_item, dict) else raw_item or "")
+        text = questions.flat(raw_text)
+        if _is_request_label(raw_text, text, theirs):
+            problems.append(f"must_haves[{i}]: {text!r} is a label copied from the request, not a condition an option meets or misses. Rewrite it as a checkable condition (for example, 'Runs on our own server').")
+        must.append({"id": f"M{i}", "text": text})
     criteria = _criteria(given.get("criteria") or [], theirs, problems) if compares else []
     if compares and not criteria:
         problems.append("criteria: what the options are compared by, each with its weight and why it has that weight")
@@ -130,6 +136,16 @@ def record(connection: sqlite3.Connection, session_id: str, given: dict[str, Any
     return _save(connection, session_id, {**({"left_out": left_out} if left_out else {}), "title": title, "questions": planned, "sources": sources, "must_haves": must, "criteria": criteria,
                                           "assumptions": assumed, "rules": RULES, **({"for_report": asked_for} if asked_for else {}),
                                           **({"why_so_many": questions.flat(given["why_so_many"])} if many > NORMAL else {}), **({"options_are": options_are} if chooses else {})}, actor)
+
+
+def _is_request_label(raw: str, flat_text: str, theirs: list[str]) -> bool:
+    """True when a must-have looks like a label line copied from the request (for example ``**Founder/team:** Solo founder``) rather than a checkable condition."""
+    stripped = str(raw or "").strip()
+    if re.match(r"^(?:[-*]\s*)?\*\*[^*\n]{1,60}:\*\*\s+\S", stripped):
+        return True
+    if re.match(r"^[A-Za-z][A-Za-z0-9 /&()-]{1,40}:\s+\S", flat_text):
+        return questions.said(flat_text, theirs) is not None
+    return False
 
 
 def _for_report(given: list[Any], theirs: list[str], original: str, problems: list[str]) -> list[dict[str, str]]:

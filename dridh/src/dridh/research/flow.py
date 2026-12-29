@@ -493,7 +493,9 @@ def prompt(connection: sqlite3.Connection, workspace: Any, session_id: str, item
     if told == DOOR:
         missing = (" If a well-known name is missing that this person could end up choosing, add it (research.candidate, with its link)." if plan.rounds(connection, session_id) else "")
         return (f"Research {session_id} collects options, and new names came in. For each, say whether it does what the person asks for. Call research.sort without anything: it gives you the names, "
-                "each with what its own page says, and what counts as an option. Judge by that page, not by the name; look nothing else up." + missing + " End your turn when all are placed.")
+                "each with what its own page says, and what counts as an option. Check the level against the plan's sentence on what counts as an option: if the plan names approaches or ways of doing it, "
+                "a single product or provider is 0; if the plan names products or providers, an approach or way is 0. They cannot replace one another. Judge by that page, not by the name; look nothing else up."
+                + missing + " End your turn when all are placed.")
     if told == SORT:
         return (f"Research {session_id} found many options, too many to look into each. Call research.sort without anything: it tells you what the person asked for, gives you the options a page at "
                 "a time, and says what to do. You judge by name and description only, and look nothing up.")

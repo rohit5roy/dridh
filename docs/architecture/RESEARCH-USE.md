@@ -169,7 +169,7 @@ research:
       credentials_env: RESEARCH_PROXY_CREDENTIALS
 ```
 
-Install the optional extra for better page text, PDFs, domains and copy detection: `dridh[research-web]`.
+Install the optional extra for better page text, domains and copy detection: `dridh[research-web]`. PDFs are supported without extras.
 
 ### Checking a SearXNG instance
 
