@@ -745,15 +745,29 @@ export default Plugin.define({
       await ctx.experimental?.push?.clear?.([id] as never)?.catch?.(() => undefined)
     }
 
+    // OpenCode 2.7+ includes `location` on form.created, so the terminal shows a form immediately once created.
+    // Delay unsolicited forms while the terminal plugin reports recent keystrokes; explicit requests pass force=true.
+    const FORM_QUIET_MS = 2000
+    const typingFile = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "dridh", "tui-typing")
+    let typingTimer: ReturnType<typeof setTimeout> | undefined
+    async function typingWaitMs(): Promise<number> {
+      try {
+        const raw = Number((await readFile(typingFile, "utf8")).trim())
+        return Number.isFinite(raw) ? Math.max(0, raw + FORM_QUIET_MS - Date.now()) : 0
+      } catch {
+        return 0
+      }
+    }
+
     // One run at a time: two polls that both found nothing posted would each post the decision, and a person would be
     // asked twice (and the second form would still carry the name from before a change).
     let posting: Promise<void> = Promise.resolve()
-    function postDecisionForms(triggering: string): Promise<void> {
-      posting = posting.then(() => postDecisionFormsNow(triggering)).catch((error) => console.warn(`dridh: forms (${(error as Error).message})`))
+    function postDecisionForms(triggering: string, force = false): Promise<void> {
+      posting = posting.then(() => postDecisionFormsNow(triggering, force)).catch((error) => console.warn(`dridh: forms (${(error as Error).message})`))
       return posting
     }
 
-    async function postDecisionFormsNow(triggering: string): Promise<void> {
+    async function postDecisionFormsNow(triggering: string, force = false): Promise<void> {
         if (!forms) return
         // One session for every form of the project: where the work started (the Coordinator's), never several.
         const sessionID = formSession(triggering, coordinatorSession, dridhSessions.get(triggering))
@@ -779,6 +793,13 @@ export default Plugin.define({
                 postedForms.add(key)
                 if (!formDecisions.has(existing.id)) followForm(existing.id, { decision, sessionID, reviewer: givenName || reviewer })
                 continue
+            }
+            const wait = force ? 0 : await typingWaitMs()
+            if (wait > 0) {
+                clearTimeout(typingTimer)
+                typingTimer = setTimeout(() => { typingTimer = undefined; void postDecisionForms(sessionID) }, Math.max(wait, 250))
+                typingTimer.unref?.()
+                return
             }
             const note = [doneNote, notes.get(decision.subject) ?? ""].filter(Boolean).join("\n")
             const fields = formFields(decision, givenName || reviewer, note)
@@ -1047,7 +1068,7 @@ export default Plugin.define({
             // when nothing waits any more, on a card of its own.
             notes.set(known.decision.subject, refusalNotice(why))
             postedForms.delete(formKey(known.decision))
-            await postDecisionForms(sessionID)
+            await postDecisionForms(sessionID, true)
             const left = notes.get(known.decision.subject)
             if (left) { notes.delete(known.decision.subject); await postCard(sessionID, "Not recorded", left, "card.note") }
             return
@@ -1122,7 +1143,7 @@ export default Plugin.define({
         // The forms themselves, not a list that points at them: the ones the person closed come back, and after a restart the
         // ones the last OpenCode had. A list is shown only when they are open in another chat already.
         dismissed.clear()
-        await postDecisionForms(sessionID)
+        await postDecisionForms(sessionID, true)
         if ([...formDecisions.values()].some((entry) => entry.sessionID === sessionID && !entry.card && !entry.menu && !entry.decision.offer)) return
       }
       if (which === "decisions" && reply.items?.length) {

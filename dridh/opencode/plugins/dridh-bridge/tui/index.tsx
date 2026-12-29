@@ -18,7 +18,8 @@ import { Plugin } from "@opencode/plugin/tui"
 import { useKeyboard as useKeyboardAlways } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { execFile, spawn } from "node:child_process"
-import { readFile, stat } from "node:fs/promises"
+import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { createStateReader } from "../dist/state-reader.js"
 import { takeOver } from "../dist/instance.js"
@@ -331,11 +332,22 @@ export default Plugin.define({
     // would be answered by it. So a form is shown once the person has not typed for FORM_QUIET_MS; one that follows their own
     // answer (the next page, a reason) comes at once.
     const FORM_QUIET_MS = 2000
+    const typingFile = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "dridh", "tui-typing")
     let lastKey = 0
+    let typingSent = 0
+    let typingReady: Promise<unknown> | undefined
+    const clearTyping = (): void => { lastKey = 0; typingSent = 0; void unlink(typingFile).catch(() => undefined) }
     const formWaits = new Map<string, ReturnType<typeof setTimeout>>()
-    const typed = (): void => { lastKey = Date.now() }
+    const typed = (): void => {
+      const now = Date.now()
+      lastKey = now
+      if (now - typingSent < 300) return
+      typingSent = now
+      typingReady ??= mkdir(join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "dridh"), { recursive: true }).catch(() => undefined)
+      void typingReady.then(() => writeFile(typingFile, String(now), "utf8")).catch(() => undefined)
+    }
     ctx.renderer.keyInput.on("keypress", typed)  // not useKeyboard: this runs while the plugin starts, outside any view
-    atEnd(() => ctx.renderer.keyInput.off("keypress", typed))
+    atEnd(() => { ctx.renderer.keyInput.off("keypress", typed); clearTyping() })
     const showForms = (sessionID: string): void => {
       clearTimeout(formWaits.get(sessionID))
       formWaits.delete(sessionID)
@@ -347,7 +359,7 @@ export default Plugin.define({
     atEnd(ctx.data.on("form.created", (event) => {
       if (!(event as { location?: unknown }).location) showForms(event.data.form.sessionID)
     }))
-    atEnd(ctx.data.on("form.replied", () => { lastKey = 0 }))
+    atEnd(ctx.data.on("form.replied", clearTyping))
     atEnd(() => { for (const timer of formWaits.values()) clearTimeout(timer) })
     // What waits for the person is announced once each time it changes; the form itself is in the chat.
     const announced = new Map<string, string>()

@@ -167,7 +167,7 @@ def main() -> int:
             tmux("send-keys", "-t", "forms", "-l", "a")
             time.sleep(0.25)
             interrupted = interrupted or "Read the report" in screen()
-            if not posted_at and server.forms(chat):
+            if not posted_at and (server.forms(chat) or state() == "REVIEW"):
                 posted_at = time.monotonic()
             if posted_at and time.monotonic() - posted_at > 5:
                 break

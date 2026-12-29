@@ -205,7 +205,10 @@ def main() -> int:
         folder.mkdir(parents=True)
     stub_port, server_port = free_port(), free_port()
     control, stub_log = work / "control.json", out / "stub-provider.jsonl"
-    control.write_text(json.dumps({"said": SAID, "look_seconds": 4}))
+    hold_file = work / "hold-investigators"
+    if args.on_step:
+        hold_file.touch()
+    control.write_text(json.dumps({"said": SAID, "look_seconds": 4, **({"hold_file": str(hold_file)} if args.on_step else {})}))
     keep = ("PATH", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE",
             "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE")
     env = {k: v for k, v in os.environ.items() if k in keep}
@@ -401,6 +404,7 @@ def main() -> int:
              + f" [methods {methods}; card {bool(key_card)}; saved file {saved.exists()}]", session)
         if key_card:
             server.reply(session, key_card[0]["id"], {"answer": "ok"})
+        hold_file.unlink(missing_ok=True)
 
         # 4 · the report: nobody was asked anything on the way
         chat, ready = next_form("research.report")

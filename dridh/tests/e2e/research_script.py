@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 ROLES = ("dridh/researcher", "dridh/investigator", "dridh/reviewer", "dridh/reporter")
@@ -58,6 +59,10 @@ def _look(task: str, results: list[str], control: dict[str, Any]) -> list[dict[s
     question = (re.search(r"\bQ\d+\b", task) or ["Q1"])[0]
     if len(results) == 1:
         time.sleep(float(control.get("look_seconds", 0)))  # long enough to see them work side by side, or to stop one
+        hold = control.get("hold_file")
+        deadline = time.monotonic() + 300
+        while hold and Path(str(hold)).exists() and time.monotonic() < deadline:
+            time.sleep(0.2)
     if "speaks against" in task:
         return [_op("dossier", question=question), _op("note", kind="dead_end", text="Nothing in the callers speaks against it"), _op("done", answer="A job is appended to a list.")]
     source = _json(results[1]).get("evidence", "EV-001") if len(results) > 1 else "EV-001"
