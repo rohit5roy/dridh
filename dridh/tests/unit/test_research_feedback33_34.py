@@ -426,14 +426,25 @@ def test_failed_plan_does_not_respawn_infinitely_until_reentered(tmp_path, monke
 
 
 def test_tool_schema_omits_empty_property_anyof_branches():
-    """Grammar compilers reject empty properties: {} branches in payload.anyOf; zero-field ops stay in enum and omit payload."""
+    """Grammar compilers reject empty properties: {} branches or bare type=object nodes without additionalProperties."""
     from dridh.research import operations
+
+    def _check_objects(node: object, path: str) -> None:
+        if isinstance(node, dict):
+            if node.get("type") == "object" and not node.get("properties"):
+                assert node.get("additionalProperties"), f"{path}: bare object without properties or additionalProperties breaks xgrammar"
+            for key, value in node.items():
+                _check_objects(value, f"{path}.{key}")
+        elif isinstance(node, list):
+            for idx, item in enumerate(node):
+                _check_objects(item, f"{path}[{idx}]")
 
     for agent in (None, *operations.agents()):
         schema = operations.tool_schema(agent)
         payload = schema["properties"]["payload"]
         for branch in payload.get("anyOf", []):
             assert branch.get("properties"), f"{agent or 'all'}: empty properties branch {branch.get('title')} breaks xgrammar"
+        _check_objects(schema, agent or "all")
     assert "research.capabilities" in operations.tool_schema("dridh/researcher")["properties"]["operation"]["enum"]
     assert "research.report.read" in operations.tool_schema("dridh/reviewer")["properties"]["operation"]["enum"]
 

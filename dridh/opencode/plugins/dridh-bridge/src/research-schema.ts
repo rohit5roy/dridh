@@ -989,6 +989,7 @@ export const RESEARCH_INPUT_SCHEMA = {
        "type": "array"
       },
       "change": {
+       "additionalProperties": true,
        "description": "Only when the person asked for a change of a plan that is there: nothing but what changes. questions: new ones, or {id, and the fields that change}; remove: ids; or any other field of the plan. Everything you leave out stays as it is.",
        "type": "object"
       },
@@ -1028,6 +1029,7 @@ export const RESEARCH_INPUT_SCHEMA = {
           ]
          },
          "mapping": {
+          "additionalProperties": true,
           "description": "For categorical: each possible answer to a score from 0 to 1.",
           "type": "object"
          },
@@ -1699,6 +1701,7 @@ export const RESEARCH_INPUT_SCHEMA = {
          "type": "array"
         },
         "parts": {
+         "additionalProperties": true,
          "description": "By part id: {paragraphs: [...]} for the parts written_by agent; for any part with nothing to show, {state: not_applicable|not_available, why}; a part only partly covered adds state: partial and why.",
          "type": "object"
         },

@@ -41,7 +41,7 @@ CRITERION = {"type": "object", "required": ["id", "weight", "why"], "properties"
     "template": {"type": "string", "description": "A ready-made criterion (research.capabilities lists them)."}, "kind": {"enum": ["numeric", "categorical"]},
     "direction": {"enum": ["higher", "lower"], "description": "Whether higher or lower is better."}, "definition": {"type": "string"},
     "evidence": {"type": "string", "description": "What counts as evidence for it."}, "unit": {"type": "string"}, "bounds": {"type": "string"},
-    "mapping": {"type": "object", "description": "For categorical: each possible answer to a score from 0 to 1."}}}
+    "mapping": {"type": "object", "additionalProperties": True, "description": "For categorical: each possible answer to a score from 0 to 1."}}}
 PLANNED = {"type": "object", "required": ["text", "aspect", "done_when", "serves"], "properties": {
     "text": TEXT, "kind": {"enum": list(KINDS), "description": "Which kind of research it belongs to; needed when there are several."},
     "aspect": {**TEXT, "description": "What of its kind it finds out (research.capabilities lists them), or asked: anything else the person asks, such as how to move over."},
@@ -99,7 +99,7 @@ OPERATIONS: dict[str, dict[str, Any]] = {
         PLANS, "Record the plan. The person sees it before anything starts.",
         {"title": {**TEXT, "description": "At most 80 characters."}, "questions": {"type": "array", "minItems": 1, "maxItems": 60, "items": PLANNED, "description": "10 to 15 are normal, 25 the most."},
          "for_report": FOR_REPORT, "why_so_many": {"type": "string", "description": "Only for more than 15 questions: what would be missing with fewer."},
-         "change": {"type": "object", "description": "Only when the person asked for a change of a plan that is there: nothing but what changes. questions: new ones, or {id, and the fields that change}; remove: ids; "
+         "change": {"type": "object", "additionalProperties": True, "description": "Only when the person asked for a change of a plan that is there: nothing but what changes. questions: new ones, or {id, and the fields that change}; remove: ids; "
                                                      "or any other field of the plan. Everything you leave out stays as it is."},
          "sources": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["kind", "why"], "properties": {
              "kind": {"enum": list(SOURCES)}, "name": {"type": "string", "description": "For mcp: the server."}, "why": TEXT,
@@ -292,7 +292,7 @@ OPERATIONS: dict[str, dict[str, Any]] = {
                 "label": TEXT, "value": {"type": ["string", "number"]}, "unit": {"type": "string"},
                 "ref": {"type": "string", "pattern": "^(Q[0-9]+-F|CAL-|EST-)[0-9]+$"},
                 "metric": {"type": "string", "description": "The recorded metric, when the record has one."}}}},
-            "parts": {"type": "object", "description": "By part id: {paragraphs: [...]} for the parts written_by agent; for any "
+            "parts": {"type": "object", "additionalProperties": True, "description": "By part id: {paragraphs: [...]} for the parts written_by agent; for any "
                                                        "part with nothing to show, {state: not_applicable|not_available, why}; a "
                                                        "part only partly covered adds state: partial and why."},
             "options": {"type": "array", "items": {"type": "object", "required": ["id", "verdict", "facts"], "properties": {
