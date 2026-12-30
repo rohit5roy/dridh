@@ -398,3 +398,42 @@ def test_d63_deduplicates_search_warnings_and_chunks_long_jev_claims(tmp_path, m
     res = review.judge(info, [claim])
     assert res["answers"]["Q1-F1"] == pytest.approx(0.91)
     assert len(evaluated) >= 2, "quotes were chunked so Jev evaluated all of them under MAX_STATE_CHARS"
+
+
+def test_failed_plan_does_not_respawn_infinitely_until_reentered(tmp_path, monkeypatch):
+    """When a plan task fails after MAX_RESTARTS, advance() stops spawning new plan tasks until PLANNING is re-entered."""
+    info, parts, _ = _start_code_research(tmp_path, monkeypatch)
+    driver = Driver(info, {})
+    driver.bridge(
+        "research.start",
+        {"kinds": ["codebase"], "person_messages": ["hello", "can our queue send the same job twice? need to know if we fix it or replace it"], "parts": parts},
+        agent="dridh/coordinator",
+        session="ses_chat",
+    )
+    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as conn:
+        t1 = flow.tasks(conn, "RS-001", role="plan")[0]
+        conn.execute("UPDATE research_task SET state='RUNNING', starts=?, opencode_session_id='ses_plan_1' WHERE id=?", (flow.MAX_RESTARTS, t1["id"]))
+        res = flow.ended(conn, "ses_plan_1", "failed", "upstream invalid_request_error")
+        assert res["failed"] is True
+        flow.advance(conn, info, "RS-001")
+        flow.advance(conn, info, "RS-001")
+        assert len(flow.tasks(conn, "RS-001", role="plan")) == 1
+        # Pausing and resuming re-enters PLANNING and allows a fresh plan attempt.
+        sessions.stop(conn, "RS-001", "person")
+        sessions.resume(conn, "RS-001", "person")
+        flow.advance(conn, info, "RS-001")
+        assert len(flow.tasks(conn, "RS-001", role="plan")) == 2
+
+
+def test_tool_schema_omits_empty_property_anyof_branches():
+    """Grammar compilers reject empty properties: {} branches in payload.anyOf; zero-field ops stay in enum and omit payload."""
+    from dridh.research import operations
+
+    for agent in (None, *operations.agents()):
+        schema = operations.tool_schema(agent)
+        payload = schema["properties"]["payload"]
+        for branch in payload.get("anyOf", []):
+            assert branch.get("properties"), f"{agent or 'all'}: empty properties branch {branch.get('title')} breaks xgrammar"
+    assert "research.capabilities" in operations.tool_schema("dridh/researcher")["properties"]["operation"]["enum"]
+    assert "research.report.read" in operations.tool_schema("dridh/reviewer")["properties"]["operation"]["enum"]
+

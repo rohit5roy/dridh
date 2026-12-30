@@ -203,10 +203,21 @@ def _answered(item: dict[str, Any]) -> bool:
     return bool(item["checks_ok"] and item["reviewed"] and not item["missing"])
 
 
+def _plan_failed(connection: sqlite3.Connection, session_id: str) -> bool:
+    """Whether planning already failed since this research last entered PLANNING."""
+    row = connection.execute(
+        "SELECT event FROM research_session_event WHERE session_id=? "
+        "AND (to_state='PLANNING' OR (event='task_failed' AND json_extract(detail_json, '$.role')='plan')) "
+        "ORDER BY id DESC LIMIT 1",
+        (session_id,),
+    ).fetchone()
+    return row is not None and row["event"] == "task_failed"
+
+
 def advance(connection: sqlite3.Connection, workspace: Any, session_id: str) -> None:
     """Add the tasks that can be done now. Called after every change; adding nothing is normal."""
     session = sessions.get(connection, session_id)
-    if session["state"] == "PLANNING" and not _open(connection, session_id):
+    if session["state"] == "PLANNING" and not _open(connection, session_id) and not _plan_failed(connection, session_id):
         add(connection, session_id, "plan", told=_last_wish(connection, session_id, "plan_change"))
     if session["state"] != "RUNNING":
         return

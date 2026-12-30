@@ -407,13 +407,19 @@ def check(operation: str, payload: dict[str, Any]) -> None:
 
 
 def tool_schema(agent: str | None = None) -> dict[str, Any]:
-    """The dridh_research tool's input schema: the operation, and a payload whose shape depends on it (``anyOf``, one branch per operation, each
-    titled with its operation so the model can match them). With ``agent``, only what that agent may do."""
+    """The dridh_research tool's input schema: the operation, and a payload whose shape depends on it (``anyOf``, one branch per operation with
+    fields, each titled with its operation so the model can match them; operations with no fields omit ``payload`` so grammar compilers never see
+    an empty ``properties: {}`` branch inside ``anyOf``). With ``agent``, only what that agent may do."""
     mine = {op: spec for op, spec in sorted(OPERATIONS.items()) if agent is None or agent in ALLOWED[op]}
+    branches = [{"title": op, "description": spec["summary"], **spec["schema"]} for op, spec in mine.items() if spec["schema"].get("properties")]
+    payload_schema: dict[str, Any] = {"description": "The operation's fields. Use the branch titled with your operation; omit payload for operations with no fields."}
+    if branches:
+        payload_schema["anyOf"] = branches
+    else:
+        payload_schema["type"] = "object"
     return {"type": "object", "additionalProperties": False, "required": ["operation"], "properties": {
         "operation": {"type": "string", "enum": list(mine), "description": "One research operation."},
-        "payload": {"description": "The operation's fields. Use the branch titled with your operation.",
-                    "anyOf": [{"title": op, "description": spec["summary"], **spec["schema"]} for op, spec in mine.items()]},
+        "payload": payload_schema,
     }}
 
 

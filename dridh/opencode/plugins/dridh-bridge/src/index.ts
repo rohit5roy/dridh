@@ -584,7 +584,7 @@ export default Plugin.define({
         const tool = input.tools?.dridh_research
         if (tool) Object.assign(tool, researchToolFor(input.agent))  // each agent sees only its own operations
         if (RESEARCH_AGENTS.has(input.agent)) {
-          for (const name of Object.keys(input.tools ?? {})) if (/^(opencode|automation)_/.test(name)) delete (input.tools as Record<string, unknown>)[name]  // OpenCode's own, refused anyway
+          for (const name of Object.keys(input.tools ?? {})) if (/^(opencode|automation)_|^generate_(image|video)$/.test(name)) delete (input.tools as Record<string, unknown>)[name]  // OpenCode's own, refused anyway
         }
         if (RESEARCH_AGENTS.has(input.agent)) return  // it gets its task and the dossier, nothing else
         let cached = contextCache.get(input.sessionID)

@@ -179,14 +179,6 @@ export const RESEARCH_INPUT_SCHEMA = {
     },
     {
      "additionalProperties": false,
-     "description": "What can be researched here: kinds with what each must find out, sources, ready-made criteria.",
-     "properties": {},
-     "required": [],
-     "title": "research.capabilities",
-     "type": "object"
-    },
-    {
-     "additionalProperties": false,
      "description": "One cell of the comparison: a value with the finding that proves it, or why there is none.",
      "properties": {
       "calculation": {
@@ -1446,14 +1438,6 @@ export const RESEARCH_INPUT_SCHEMA = {
     },
     {
      "additionalProperties": false,
-     "description": "The report as the person will read it.",
-     "properties": {},
-     "required": [],
-     "title": "research.report.read",
-     "type": "object"
-    },
-    {
-     "additionalProperties": false,
      "description": "What a newcomer understands from the report alone, and what has to change in it.",
      "properties": {
       "asked": {
@@ -2352,7 +2336,7 @@ export const RESEARCH_INPUT_SCHEMA = {
      "type": "object"
     }
    ],
-   "description": "The operation's fields. Use the branch titled with your operation."
+   "description": "The operation's fields. Use the branch titled with your operation; omit payload for operations with no fields."
   }
  },
  "required": [
