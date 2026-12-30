@@ -40,26 +40,35 @@ def troubles(connection: sqlite3.Connection, session_id: str) -> list[str]:
     """What failed or was replaced during the research, consolidated per service so warnings never repeat (D63)."""
     import re
 
-    out: dict[str, None] = {}
+    grouped: dict[tuple[str, str], tuple[str, str, list[str]]] = {}
     refused_engines: set[str] = set()
     refusal_seen = False
     for r in connection.execute("SELECT * FROM research_service_check WHERE session_id=? AND (ok=0 OR did<>'') ORDER BY id", (session_id,)):
         detail = str(r["detail"] or "").rstrip(".")
-        did = str(r["did"] or "").strip()
+        did = str(r["did"] or "").strip().rstrip(".")
         if r["service"] == "search":
             match = re.search(r"these engines refuse now:\s*(.+)$", detail, re.IGNORECASE)
             if match:
                 refusal_seen = True
                 for eng in re.split(r",\s*", match.group(1)):
-                    if eng.strip():
-                        refused_engines.add(eng.strip())
+                    clean = re.sub(r":\s*Suspended:\s*", ": ", eng.strip(), flags=re.IGNORECASE)
+                    if clean:
+                        refused_engines.add(clean)
                 continue
-        line = f"{NAMES[r['service']]}: {detail}" + (f". {did[:1].upper()}{did[1:]}" if did else "") + "."
-        out[line] = None
+        key = (str(r["service"]), detail.casefold())
+        if key not in grouped:
+            grouped[key] = (str(r["service"]), detail, [])
+        dids = grouped[key][2]
+        if did and did.casefold() not in {d.casefold() for d in dids}:
+            dids.append(did)
+    out: list[str] = []
+    for service, detail, dids in grouped.values():
+        did_text = "; ".join(f"{d[:1].upper() if i == 0 else d[:1].lower()}{d[1:]}" for i, d in enumerate(dids))
+        out.append(f"{NAMES[service]}: {detail}" + (f". {did_text}" if did_text else "") + ".")
     if refusal_seen:
         engines = ", ".join(sorted(refused_engines))
-        out[f"Search: works, but these engines refused during the research: {engines}. Fewer engines answered, so less may have been found."] = None
-    return list(out)
+        out.append(f"Search: works, but these engines refused during the research: {engines}. Fewer engines answered, so less may have been found.")
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ the checks

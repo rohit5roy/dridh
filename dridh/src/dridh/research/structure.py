@@ -161,6 +161,15 @@ def _store(connection: sqlite3.Connection, session_id: str, kind: str, data: dic
     return {"session_id": session_id, "kind": kind, "subject": subject or None, "revision": revision}
 
 
+def _trim(text: str, limit: int) -> str:
+    """Keep whitespace collapsed and never cut inside a word when trimming stored chart labels."""
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-—–(")
+    return cut or clean[:limit].rstrip(" ,;:-—–(")
+
+
 def phases(connection: sqlite3.Connection, session_id: str, record: dict[str, Any], actor: str) -> dict[str, Any]:
     """``research.phases``: the phases of a plan or roadmap, each with dates or a length in days and the phases it follows.
     Drawn as a Gantt chart and a dependency diagram. Phases the research proposes are marked as a proposal; phases a
@@ -189,12 +198,12 @@ def phases(connection: sqlite3.Connection, session_id: str, record: dict[str, An
         if unknown:
             raise _invalid(f"{where}: it follows phases recorded before it, by id.", *unknown)
         ids.append(pid)
-        out.append({"id": pid, "name": name[:80], "start": start, "end": end, "days": days, "after": after,
+        out.append({"id": pid, "name": _trim(name, 140), "start": start, "end": end, "days": days, "after": after,
                     "findings": _cited(connection, session_id, phase, where, required=False)})
     proposal = bool(record.get("proposal"))
     if not proposal and not any(p["findings"] for p in out):
         raise _invalid("Phases a source states cite the findings that say so; phases the research proposes set proposal: true.")
-    return _store(connection, session_id, "phases", {"title": str(record.get("title") or "Phases")[:80], "proposal": proposal,
+    return _store(connection, session_id, "phases", {"title": _trim(str(record.get("title") or "Phases"), 120), "proposal": proposal,
                                                      "phases": out}, actor)
 
 
@@ -215,9 +224,9 @@ def events(connection: sqlite3.Connection, session_id: str, record: dict[str, An
         if not any(date[:4] in _claim(connection, session_id, f) for f in cited):
             raise _invalid(f"{where}: none of its findings states the year {date[:4]}: a date is drawn only from what a "
                            "finding says.")
-        out.append({"date": date, "text": text[:120], "findings": cited})
+        out.append({"date": date, "text": _trim(text, 140), "findings": cited})
     out.sort(key=lambda e: e["date"])
-    return _store(connection, session_id, "events", {"title": str(record.get("title") or "Timeline")[:80], "events": out}, actor)
+    return _store(connection, session_id, "events", {"title": _trim(str(record.get("title") or "Timeline"), 120), "events": out}, actor)
 
 
 def positions(connection: sqlite3.Connection, session_id: str, record: dict[str, Any], actor: str) -> dict[str, Any]:
@@ -243,7 +252,7 @@ def positions(connection: sqlite3.Connection, session_id: str, record: dict[str,
         out.append({"name": name[:40], "x": float(values[0]), "y": float(values[1]),
                     "findings": _cited(connection, session_id, item, where)})
     quadrants = [str(q)[:30] for q in (record.get("quadrants") or [])][:4]
-    return _store(connection, session_id, "positions", {"title": str(record.get("title") or "Positions")[:80], **axes,
+    return _store(connection, session_id, "positions", {"title": _trim(str(record.get("title") or "Positions"), 120), **axes,
                                                         "quadrants": quadrants, "items": out}, actor)
 
 
@@ -259,8 +268,8 @@ def walkthrough(connection: sqlite3.Connection, session_id: str, record: dict[st
         source, target, text = (str(step.get(k) or "").strip() for k in ("from", "to", "text"))
         if not (source and target and text):
             raise _invalid(f"{where} says who acts (from), on whom (to) and what happens (text).")
-        out.append({"from": source[:30], "to": target[:30], "text": text[:80], "findings": _cited(connection, session_id, step, where)})
-    return _store(connection, session_id, "walkthrough", {"title": str(record.get("title") or "Walk-through")[:80], "steps": out}, actor)
+        out.append({"from": source[:30], "to": target[:30], "text": _trim(text, 100), "findings": _cited(connection, session_id, step, where)})
+    return _store(connection, session_id, "walkthrough", {"title": _trim(str(record.get("title") or "Walk-through"), 120), "steps": out}, actor)
 
 
 def estimate_detail(connection: sqlite3.Connection, session_id: str, estimate_id: str, record: dict[str, Any], unit: str, actor: str,

@@ -614,7 +614,7 @@ def prompt(connection: sqlite3.Connection, workspace: Any, session_id: str, item
             read_hint = "Call research.dossier {question} for each question above first. Pass `question` in research.finding and research.note for the specific question you update."
         return (f"{head}\nHandle all of these points together in this single run (what speaks against the answers and any concerns from the whole-document review):\n{told}\n"
                 f"{read_hint} You have two searches per question/point, in a place nobody looked yet. Record what you find (research.finding with contradicts true for counter-evidence; "
-                "research.disagree when sources contradict; research.withdraw what was wrong). If counter-evidence is not there, say where you looked (research.note, dead_end). "
+                "research.disagree when sources contradict; research.withdraw what was wrong). Record clean factual claims only — never put edit instructions ('must be reworded', 'Q14 should ...') or internal IDs (Q5, CAL-051, EV-001) inside a finding's claim; withdraw superseded findings instead. If counter-evidence is not there, say where you looked (research.note, dead_end). "
                 "`.git` and `.opencode/dridh` are closed; the history is in research.code.history. Then call research.done with a summary of the answers as they stand now.")
     if role == "challenge":
         question = plan.find(connection, session_id, item["question"])

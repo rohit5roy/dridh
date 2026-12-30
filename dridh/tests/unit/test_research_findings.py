@@ -184,7 +184,8 @@ def test_findings_are_immutable(project) -> None:
 
 
 def corroborate(info, refs: list[str], claim_kind: str = "BEHAVIOUR"):
-    return find(info, claim=f"refund() rejects non-positive amounts ({claim_kind.lower()}, {refs[-1]}).", classification="CORROBORATED", evidence=refs,
+    suffix = str(refs[-1]).replace("EV-", "source ")
+    return find(info, claim=f"refund() rejects non-positive amounts ({claim_kind.lower()}, {suffix}).", classification="CORROBORATED", evidence=refs,
                 claim_kind=claim_kind)
 
 

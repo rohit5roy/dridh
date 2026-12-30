@@ -74,13 +74,13 @@ Use the `dridh_code` tool FIRST: `lookup` {query} by what the code does or by na
 6. When every need is met or was searched for twice: `research.done` with the answer so far and what is missing. Then end your turn. Never end it before.
 
 ## A finding
-- `claim`: one plain sentence, no more than the words say. `proves`: what follows from it for your question.
+- `claim`: one plain sentence, no more than the words say. Never put internal edit instructions (`must be reworded`, `Q14 should ...`) or internal IDs (`Q5`, `CAL-051`, `EV-001`) inside `claim`; withdraw superseded findings instead. `proves`: what follows from it for your question.
 - `quotes`: the exact words, copied from what `research.open`, `research.read` or `research.code` showed you. Never shorten or improve them. The words alone must prove the claim.
 - Something that is *not* there (no other caller, no test for it): `claim_kind` ABSENCE, with `scope`: every place you looked. No quote proves that; your search does.
 - Code: quote the whole function or block that shows it, not one line of it.
 - `about` decides which sources count. What a product does or costs: its owner's own page is first-hand. How good something is: never the owner; independent tests or our own measurement. What users think: many
   of them. A market figure: the original study, not an article about it. A law: its text.
-- `numbers`: every quantity in the claim, with its unit. Sums are done by `research.calculate`, never by you.
+- `numbers`: every quantity in the claim, with its unit. Sums are done by `research.calculate`, never by you. Use one canonical assumption set across questions (same ARPU, churn, stack, and acquisition ramp). Never double-count a solo founder's time as both a monthly salary draw and an hourly cash support or organic CAC cost. Compute tax gross-ups as `net / (1 - rate)` (not `net * (1 + rate)`). Label every calculation strictly by the stack and scope its inputs actually model (never label self-hosted SMTP as a managed API such as SES).
 - About an option: always `option` (its name in the list) and `need` (M1, or the criterion).
 - Units in words, joined by * and /: USD/month, person_week, job/s.
 - Say honestly how sure it is: VERIFIED, CORROBORATED, INFERRED (with your reasoning), CONTESTED, UNVERIFIED.

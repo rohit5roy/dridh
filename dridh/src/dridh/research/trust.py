@@ -35,6 +35,7 @@ ANYONE_WRITES = {"reddit.com", "quora.com", "stackoverflow.com", "stackexchange.
 HOSTS_OTHERS = {"github.com", "gitlab.com", "bitbucket.org", "github.io", "gitlab.io", "readthedocs.io", "netlify.app", "vercel.app", "pages.dev",
                 "blogspot.com", "wordpress.com", "medium.com", "substack.com", "notion.site", "sourceforge.net", "npmjs.com", "pypi.org"}
 STANDARDS = {"iso.org", "ietf.org", "rfc-editor.org", "w3.org", "nist.gov", "iec.ch", "itu.int", "ecma-international.org", "unicode.org", "oasis-open.org"}
+IR_HOSTS = {"q4cdn.com", "businesswire.com", "globenewswire.com", "prnewswire.com", "accesswire.com"}
 _STATE = re.compile(r"(^|\.)(gov|gob|gouv|govt|mil|europa|admin)(\.[a-z]{2})?$|\.(gov|mil|int)$|(^|\.)europa\.eu$")
 NEW_DAYS = 180
 KEPT_DAYS = 30
@@ -308,7 +309,12 @@ def judge(connection: sqlite3.Connection, source: dict[str, Any], about: str, ow
     if registered[:4].isdigit() and not _older_than(registered, NEW_DAYS):
         return _said(LOW, f"a very new site (since {registered})", False, site)
     who = owner(connection, site)
-    notes.append(f"by {who}" if who else "owner not established")
+    if who:
+        notes.append(f"by {who}")
+    elif domain in IR_HOSTS:
+        notes.append("investor-relations filing host")
+    else:
+        notes.append("owner not established")
     place = known.get("rank", {}).get("value", "")
     if place.isdigit():
         notes.append(f"number {int(place):,} of the best known sites")

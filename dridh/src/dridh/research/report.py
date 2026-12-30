@@ -286,13 +286,13 @@ def context(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
             "Every sentence that states a fact names what it rests on: [Q1-F1], [Q1-F1, Q2-F3], [CAL-002], [EST-001]. Dridh turns these into small numbers.",
             "Words carry the confidence. A finding with proof \"weak\" or judged \"doubted\" is told as what one source says (according to ..., one source says that ...). A sentence that "
             "rests only on INFERRED findings is worded as a conclusion (this suggests, likely). UNVERIFIED, CONTESTED or \"rejected\" ones stand only in open_points.",
-            "Every number is one recorded for what the sentence names, in the same currency or % and period. Key numbers name their record by ref, and Dridh shows its value: at most eight, those the person decides by.",
+            "Every number is one recorded for what the sentence names (in prose, a cited finding's numbers or a cited calculation's result or recorded inputs), in the same currency or % and period. Key numbers name their record by ref, and Dridh shows its output value: at most eight, those the person decides by.",
             "questions: say for each question that is not \"unable\" what was found. open_points: one for each question that is not \"proven\": what is missing, why, and who could know.",
             "Every part that is yours and required is written; when there is nothing to say, give state not_applicable or not_available, and why. Dridh draws its own parts from the records.",
             "Several kinds: say a thing once, in the first chapter where it belongs. together says what the chapters mean as a whole; disagree names where they do not agree.",
             "words: explain each word a newcomer would not know. Labels name no reference.",
             *(["asked_of_the_report has the person's own words for what this report must contain (content) and how it must be (rule). asked: one entry for each content, with everything those words ask for, "
-               "concluded from the records with references. What another part says already, name that part in one sentence instead of repeating it. What the records do not settle, say so."] if asked else []),
+               "concluded from the records with references. For any part listing 3 or more items, format your answer as scannable bulleted or numbered items (one per line, e.g., `- **Item:** ... [Q1-F1]` or `1. ... [Q1-F1]`), never a single semicolon-separated paragraph. What another part says already, name that part in one sentence instead of repeating it. What the records do not settle, say so."] if asked else []),
         ],
         "shape": {
             "title": "short title", "answer": {"text": "2-3 sentences that answer the person's own question", "sure": "high|medium|low", "why_sure": "one reason", "would_change": "what would change it"},
@@ -367,12 +367,14 @@ def _sentences(text: str) -> list[str]:
 
 
 _PLACES = re.compile(r"[\w./-]+\.\w+:\d+(?:\s?[-\u2013]\s?\d+)?(?:,\s?\d+(?:[-\u2013]\d+)?)*|\blines?\s+\d+(?:\s?(?:[-\u2013]|to|and)\s?\d+)?", re.IGNORECASE)
+_LIST_ORDINAL = re.compile(r"(?m)^(\s*(?:[-*•]\s+)?(?:\*\*)?)(\d{1,3})([.)](?:\*\*)?(?=\s))")
 
 
 def _blank(text: str) -> str:
-    """References and question ids blanked out, keeping every other character where it was."""
+    """References, question ids, and list ordinals blanked out, keeping every other character where it was."""
     blank = lambda m: " " * len(m.group(0))  # noqa: E731
     text = _PLACES.sub(blank, text)  # billing/fees.py:4-5, line 3: where something stands, no quantity
+    text = _LIST_ORDINAL.sub(lambda m: f"{m.group(1)}{' ' * len(m.group(2))}{m.group(3)}", text)
     return re.sub(r"\bQ\d+\b", blank, REF_TOKEN.sub(blank, text))
 
 
@@ -430,8 +432,9 @@ def _values(text: Any) -> list[Decimal]:
 
 def _recorded(dossier: dict[str, Any], structure: dict[str, Any], refs: list[str], *, typed_only: bool = False) -> list[dict[str, Any]]:
     """The numbers recorded for these references: a finding's numbers (and the calculations they name), a calculation's
-    result, an estimate's scenarios, each with its unit and metric. A calculation's inputs are not its result, so they
-    are not among them. Unless ``typed_only``, the plain numbers a finding's claim states (years, versions, counts)
+    result, an estimate's scenarios, each with its unit and metric. When ``typed_only`` is true (for ``key_numbers``),
+    a calculation's inputs are excluded so only results are shown; in prose checking, a cited calculation's recorded
+    inputs are allowed too. Unless ``typed_only``, the plain numbers a finding's claim states (years, versions, counts)
     count too, without a unit."""
     findings = {f["finding_id"]: f for f in dossier["findings"]}
     calculations = {c["calculation_id"]: c for c in dossier.get("calculations") or []}
@@ -442,6 +445,11 @@ def _recorded(dossier: dict[str, Any], structure: dict[str, Any], refs: list[str
         for number in _values(value):
             out.append({"ref": ref, "value": number, "shown": str(value), "unit": unit, "metric": metric, "label": label})
 
+    def add_calc_inputs(ref: str, calc: dict[str, Any]) -> None:
+        for inp in calc.get("inputs") or []:
+            if isinstance(inp, dict) and inp.get("value") is not None:
+                add(ref, inp.get("value"), inp.get("unit"), calc.get("metric"), inp.get("name"))
+
     for ref in refs:
         if ref in findings:
             finding = findings[ref]
@@ -450,6 +458,8 @@ def _recorded(dossier: dict[str, Any], structure: dict[str, Any], refs: list[str
                 if number.get("calculation") in calculations:
                     calc = calculations[number["calculation"]]
                     add(ref, calc["output"]["value"], calc["output"].get("unit"), calc.get("metric"))
+                    if not typed_only:
+                        add_calc_inputs(ref, calc)
             if not typed_only:
                 for written in _written(finding["claim"]):
                     value = written["value"]
@@ -458,6 +468,8 @@ def _recorded(dossier: dict[str, Any], structure: dict[str, Any], refs: list[str
         elif ref in calculations:
             calc = calculations[ref]
             add(ref, calc["output"]["value"], calc["output"].get("unit"), calc.get("metric"))
+            if not typed_only:
+                add_calc_inputs(ref, calc)
         elif ref in estimates:
             estimate = estimates[ref]
             for name, scenario in estimate["scenarios"].items():
@@ -672,11 +684,18 @@ def key_record(dossier: dict[str, Any], structure: dict[str, Any], number: dict[
     values = _numbers(str(number.get("value", "")))
     metric = " ".join(str(number.get("metric") or "").split()).casefold()
     for record in _recorded(dossier, structure, [ref], typed_only=True):
-        if not any(_close(v, t, record["value"]) for v, t in values):
-            continue
         currency, period = _unit_parts(record.get("unit"))
-        if said["unit"] and said["unit"] != currency and str(number.get("unit")).strip() != str(record.get("unit")).strip():
-            continue
+        pct_match = (
+            said["unit"] == "%"
+            and currency is None
+            and abs(record["value"]) <= 1
+            and any(_close(v, t, record["value"] * 100) for v, t in values)
+        )
+        if not pct_match:
+            if not any(_close(v, t, record["value"]) for v, t in values):
+                continue
+            if said["unit"] and said["unit"] != currency and str(number.get("unit")).strip() != str(record.get("unit")).strip():
+                continue
         if said["period"] and period and said["period"] != period:
             continue
         if metric and metric != " ".join(str(record.get("metric") or "").split()).casefold():  # a named metric must be the record's
@@ -844,8 +863,11 @@ def _bar(low: float, high: float, scale: float, width: int = 20) -> str:
 
 
 def _mermaid_label(text: str, limit: int = 60) -> str:
-    text = re.sub(r"[\"\[\]{}()<>|]", "", text).strip()
-    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+    text = " ".join(re.sub(r"[\"\[\]{}()<>|]", "", text).split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-—–(")
+    return (cut or text[:limit].rstrip(" ,;:-—–(")) + "…"
 
 
 def _auto(part: str, dossier: dict[str, Any], structure: dict[str, Any]) -> list[str]:
@@ -1110,13 +1132,43 @@ def _noun(unit: str, one: bool) -> str:
     return "people" if unit == "person" else unit[:-1] + "ies" if re.search(r"[^aeiou]y$", unit) else unit + "s"
 
 
-def measure(value: Any, unit: Any) -> str:
-    """A recorded value with its unit, in words: "54 customers", "9,126 USD a month", "1.53" (a ratio has no unit), "12%"."""
-    shown = " to ".join(_figure(v) for v in value) if isinstance(value, list) else _figure(value)
+_RATIO_UNITS = frozenset({"ratio", "rate", "share", "fraction"})
+_PERCENT_METRIC = re.compile(r"\b(?:margin|share|rate|churn|conversion|percentage|pct)\b", re.IGNORECASE)
+
+
+def _as_percent_metric(label: str, metric: str, unit: Any, requested_unit: Any = None) -> bool:
+    """True when a dimensionless output represents a percentage metric (margin, share, rate, churn, conversion)."""
+    clean_unit = str(unit or "").strip().lower().replace("_", " ")
+    if clean_unit not in ("", "1", *_RATIO_UNITS):
+        return False
+    return str(requested_unit or "").strip() == "%" or bool(_PERCENT_METRIC.search(f"{label} {metric}"))
+
+
+def _percent_text(value: Any) -> str | None:
+    items = value if isinstance(value, list) else [value]
+    scaled: list[str] = []
+    for item in items:
+        try:
+            number = Decimal(str(item))
+        except (ArithmeticError, ValueError):
+            return None
+        if not number.is_finite() or abs(number) > 1:
+            return None
+        scaled.append(_figure(number * Decimal(100)))
+    return (" to ".join(scaled) if isinstance(value, list) else scaled[0]) + "%"
+
+
+def measure(value: Any, unit: Any, *, as_percent: bool = False) -> str:
+    """A recorded value with its unit, in words: "54 customers", "9,126 USD a month", "85.58%" (for ratios in [-1, 1]), "1.53", "12%"."""
     unit = str(unit or "").strip().replace("_", " ")
+    unit_lower = unit.lower()
+    if (as_percent or unit_lower in _RATIO_UNITS) and unit_lower in ("", "1", *_RATIO_UNITS):
+        if (pct := _percent_text(value)) is not None:
+            return pct
+    shown = " to ".join(_figure(v) for v in value) if isinstance(value, list) else _figure(value)
     if unit in ("year", "years") and re.fullmatch(r"(?:19|20)\d\d", str(value)):
         return str(value)  # the year 2011, not 2,011 of them
-    if unit in ("", "1"):
+    if unit in ("", "1") or unit_lower in _RATIO_UNITS:
         return shown
     if unit == "%":
         return f"{shown}%"
@@ -1172,7 +1224,8 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
         lines += ["", "| Key numbers | |", "|---|---|"]
         for number in synthesis["key_numbers"]:
             record = key_record(dossier, structure, number) or {"shown": number.get("value"), "unit": number.get("unit")}
-            lines.append(f"| {_cell(number.get('label'))} | {_cell(measure(record['shown'], record.get('unit')))} [^{number['ref']}] |")
+            as_pct = _as_percent_metric(str(number.get("label") or ""), str(record.get("metric") or number.get("metric") or ""), record.get("unit"), number.get("unit"))
+            lines.append(f"| {_cell(number.get('label'))} | {_cell(measure(record['shown'], record.get('unit'), as_percent=as_pct))} [^{number['ref']}] |")
     lines += ["", "## What we were asked, and why", "", *_asked_block(session["question"])]
     if session["said"]:
         lines += ["", "| | |", "|---|---|", *(f"| {_cell(s['asks'])} | {_cell(s['words']) if s['known'] else '*Not known: we state what we assume*'} |" for s in session["said"])]
@@ -1271,8 +1324,25 @@ def _how(dossier: dict[str, Any], synthesis: dict[str, Any]) -> list[str]:
     return lines
 
 
+_PRIVATE_IP = re.compile(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b")
+
+
+def _plain_looked(text: str) -> str:
+    """Remove internal record IDs, need labels, error codes, and private IPs from dead-end notes shown to readers."""
+    out = _PRIVATE_IP.sub("a private address", str(text))
+    out = re.sub(r"\bAUTHORIZATION_DENIED\b", "blocked", out)
+    out = re.sub(r"\bD-\d+(?:#\d+(?:/#?\d+)*)?\b", "", out)
+    out = re.sub(r"\b(?:EV|CAL|EST)-\d+(?:\.\d+)?(?:@\d+)?\b|\bQ\d+-F\d+\b", "", out)
+    out = re.sub(r"(?:^|(?<=[;:]))\s*N\d+\b[: ]*", " ", out)
+    out = re.sub(r"\(\s*[,;:/\s]*\)", "", out)
+    out = re.sub(r"\s*,\s*(?=[.);]|$)", "", out)
+    out = re.sub(r"\s+([,.;:)])", r"\1", out)
+    out = re.sub(r"\(\s+", "(", out)
+    return " ".join(out.split()).strip(" .;,:")
+
+
 def _unable(dossier: dict[str, Any], question: dict[str, Any]) -> str:
-    looked = [str(n["text"]).rstrip(".") for n in dossier.get("looked") or [] if n["question"] == question["id"]]
+    looked = [cleaned for n in dossier.get("looked") or [] if n["question"] == question["id"] and (cleaned := _plain_looked(str(n["text"])))]
     return f"We were unable to find an answer in {question['tries']} tries." + (f" Where we looked: {'; '.join(looked)}." if looked else "")
 
 
@@ -1343,21 +1413,26 @@ def _cost(dossier: dict[str, Any]) -> list[str]:
 _MARK = re.compile(rf"\[\^({_ID})\]")
 
 
-def _quote_score(words: str, title: str) -> tuple[int, int, int, int]:
-    """Prefer substantive sentences over page headers, titles, or breadcrumb bars for report footnotes (D59)."""
+_CTA_QUOTE = re.compile(r"\b(?:browse our|view our|explore our|learn more|get started|sign up|read more|see full|click here|full catalog|docs?\s+home)\b|^guided\s+\S+\s+and\s+\S+\s+registration$", re.IGNORECASE)
+
+
+def _quote_score(words: str, title: str) -> tuple[int, int, int, int, int]:
+    """Prefer substantive sentences over page headers, titles, breadcrumb bars, or nav/CTA boilerplate for report footnotes (D59)."""
     clean = " ".join(words.split())
     clean_title = " ".join(title.split())
     is_title = int(bool(clean_title) and (clean.casefold() == clean_title.casefold() or (len(clean) <= 60 and clean.casefold() in clean_title.casefold())))
     looks_nav = int((" | " in clean or " › " in clean or " / " in clean or " » " in clean) and len(clean) < 100)
+    has_num = bool(re.search(r"[$€£₹]|\d", clean))
+    looks_cta = int((len(clean) < 90 and not has_num and bool(_CTA_QUOTE.search(clean))) or (len(clean) < 40 and not has_num))
     has_sentence = int(bool(re.search(r"[.!?]|\d", clean)) and len(clean.split()) >= 6)
-    return (1 - is_title, 1 - looks_nav, has_sentence, min(len(clean), 240))
+    return (1 - is_title, 1 - looks_nav, 1 - looks_cta, has_sentence, min(len(clean), 240))
 
 
 def _best_evidence(finding: dict[str, Any], register: dict[tuple[str, int], dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
     """Pick the most substantive quoted excerpt for a footnote rather than blindly taking the first (D59)."""
     from dridh.research.dossier import title_of
 
-    candidates: list[tuple[tuple[int, int, int, int], int, dict[str, Any], str]] = []
+    candidates: list[tuple[tuple[int, int, int, int, int], int, dict[str, Any], str]] = []
     for index, item in enumerate(finding["evidence"]):
         entry = register[(item["evidence_id"], item["revision"])]
         words = next((x["text"] for x in entry["excerpts"] if x["id"] == item["ref"].split("@")[0]), "")
@@ -1388,7 +1463,7 @@ def _numbered(text: str, dossier: dict[str, Any], structure: dict[str, Any]) -> 
             notes.append(f"[^{number}]: {finding['claim'].rstrip('.')} ({CLASS_WORDS[finding['classification']]}{sure}). {' · '.join(quotes)}".rstrip())
         elif ref in calculations:
             c = calculations[ref]
-            notes.append(f"[^{number}]: Calculated by Dridh: {c.get('metric')} = {measure(c['output']['value'], c['output']['unit'])} ({c.get('formula')})"
+            notes.append(f"[^{number}]: Calculated by Dridh: {c.get('metric')} = {measure(c['output']['value'], c['output']['unit'], as_percent=_as_percent_metric('', str(c.get('metric') or ''), c['output'].get('unit')))} ({c.get('formula')})"
                          + (", with assumed values" if c.get("uses_assumption") else "") + ".")
         else:
             e = estimates[ref]
@@ -1466,7 +1541,7 @@ def keep_draft(workspace: WorkspaceInfo, task: dict[str, Any], synthesis: dict[s
     atomic_write(_draft(workspace, task), canonical_json(synthesis))
 
 
-_LIST_ITEM = re.compile(r"^\s*(?:\d+[.)|]\s*\S|[-*•]\s+\S|[A-Z][.)]\s+\S)", re.MULTILINE)
+_LIST_ITEM = re.compile(r"^\s*(?:\*{0,2}\d+[.)|]\*{0,2}\s*\S|[-*•]\s+\S|\*{0,2}[A-Z][.)]\*{0,2}\s+\S)", re.MULTILINE)
 _HANDWAVE = re.compile(r"\b(?:covered|addressed|answered|included|presented|discussed)\s+(?:across|throughout|in|within)\s+(?:the\s+|its\s+)?(?:other\s+|earlier\s+|various\s+)?(?:parts?|sections?|chapters?|report)\b", re.IGNORECASE)
 
 
@@ -1478,7 +1553,7 @@ def _requested_items(their_words: str) -> int:
 
 
 def _check_asked_sections(asked_specs: list[dict[str, str]], written: dict[str, str]) -> list[str]:
-    """Reject one-sentence hand-waves when a requested section lists multiple specific items (D61)."""
+    """Reject one-paragraph hand-waves when a requested section lists multiple specific items (D61)."""
     problems: list[str] = []
     for spec in asked_specs:
         part, text = spec["part"], written.get(spec["part"], "")
@@ -1490,8 +1565,8 @@ def _check_asked_sections(asked_specs: list[dict[str, str]], written: dict[str, 
         answered_lines = len(_LIST_ITEM.findall(text)) + sum(1 for line in text.splitlines() if "|" in line and not re.fullmatch(r"[\s|:-]+", line))
         if _HANDWAVE.search(text) and answered_lines < min(item_count, 3):
             problems.append(f"asked[{part}]: the person's request lists {item_count} specific items here; do not claim they are covered across other parts in one paragraph. Answer each item explicitly or state plainly what was not found.")
-        elif answered_lines < min(item_count, 3) and len(text) < min(300, item_count * 40):
-            problems.append(f"asked[{part}]: the person's request lists {item_count} specific items here; provide an explicit item-by-item answer (or state \"not found\" for any missing item) instead of a brief summary.")
+        elif answered_lines < min(item_count, 3):
+            problems.append(f"asked[{part}]: the person's request lists {item_count} specific items here; format them as scannable bulleted or numbered items (one per line) instead of a single paragraph.")
     return problems
 
 

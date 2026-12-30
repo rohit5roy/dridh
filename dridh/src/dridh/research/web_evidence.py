@@ -23,8 +23,9 @@ from dridh.research.web_capture import extract, fetch, normalise, proxy_from_con
 from dridh.state.store import append_ledger, canonical_json, utc_now
 from dridh.workspace.layout import WorkspaceInfo
 
-_EARNS = re.compile(r"\b(affiliate (?:link|commission|program|partner)|(?:earn|receive) (?:a |an )?(?:small )?(?:affiliate )?commission|sponsored (?:post|content|article)|"
-                    r"paid (?:partnership|promotion)|in partnership with)", re.IGNORECASE)
+_EARNS = re.compile(r"\b(affiliate (?:link|commission|program|partner)|(?:earn|receive) (?:a |an )?(?:small )?(?:affiliate )?commission|sponsored (?:post|content|article|partnership)|"
+                    r"paid (?:partnership|promotion))", re.IGNORECASE)
+IR_HOSTS = frozenset({"q4cdn.com", "sec.gov", "businesswire.com", "globenewswire.com", "prnewswire.com", "accesswire.com"})
 
 
 @dataclass
@@ -44,8 +45,11 @@ def read_page(config: Any, url: str, *, look_up: bool, fetcher: Any = fetch) -> 
     if not text.strip():
         raise DridhError(ErrorCode.VALIDATION_FAILED, "The page has no readable text.", details=(url,),
                          recovery="It may need a browser: open it there when the plan has one, or look for another source.")
-    earns = _EARNS.search(text)
-    source = {"url": url, "final_url": fetched.final_url, "redirects": fetched.redirects, "registered_domain": registered_domain(urlparse(fetched.final_url).hostname or ""),
+    domain = registered_domain(urlparse(fetched.final_url).hostname or "")
+    earns = None if domain in IR_HOSTS else _EARNS.search(text)
+    if earns and "pdf" in str(fetched.content_type or "").lower() and earns.group(0).lower() in ("affiliate program", "affiliate partner"):
+        earns = None
+    source = {"url": url, "final_url": fetched.final_url, "redirects": fetched.redirects, "registered_domain": domain,
               "publisher": meta.get("site"), "author": meta.get("author"), "title": meta.get("title"), "published": meta.get("published"), "retrieved_at": utc_now(),
               "content_type": fetched.content_type, "extractor": meta.get("extractor"), "via_proxy": fetched.via_proxy,
               **({"sponsored": " ".join(earns.group(0).split())} if earns else {})}

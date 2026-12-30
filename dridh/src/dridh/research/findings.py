@@ -124,6 +124,15 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
     if re.search(r"\bparaphrased\s+from\s+(?:the\s+)?source\b", f"{claim} {notes}", re.IGNORECASE):
         raise _invalid("A finding must cite exact words from the source, never a paraphrase labeled as a quote.", claim.strip()[:200],
                        recovery="Copy the exact sentence from the saved source via research.read and state your claim plainly.")
+    if re.search(
+        r"\bQ\d+(?:'s)?\s+(?:#\d+|answer|finding|MVP|in/out|rationale|headline|table|section|claim|model|channel|gates?|must|should|needs?\s+to)\b"
+        r"|\b(?:must|should)\s+be\s+(?:reworded|rewritten|aligned\s+with|reconciled\s+with|removed\s+from\s+the\s+(?:report|dossier))\b"
+        r"|\b(?:CAL|EV|EST|D)-\d{2,}\b",
+        claim,
+        re.IGNORECASE,
+    ):
+        raise _invalid("A finding states a fact about the subject, not an internal edit instruction or record ID.", claim.strip()[:200],
+                       recovery="Record the corrected factual claim plainly (without Q/CAL/EV IDs or 'must be reworded' directives) and withdraw any superseded finding via research.withdraw.")
     if not proves.strip():
         raise _invalid("A finding says what it proves: what follows from it for the question.")
     support = _support(classification, support)
