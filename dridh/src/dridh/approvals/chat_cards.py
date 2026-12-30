@@ -63,6 +63,8 @@ def start_text(view: dict[str, Any], plan: dict[str, Any], models: list[str], se
     parts.append("Where it looks:\n" + "\n".join(f"- {SOURCES[s['kind']]}{' ' + s['name'] if s.get('name') else ''}: {s.get('why', '')}" for s in plan["sources"]))
     if any(s.get("page_actions") for s in plan["sources"]):
         parts.append(f"In your browser it may {MAY}. Nothing else is pressed or typed.")
+    if view.get("agents_max"):
+        parts.append(f"Agent limit: at most {view['agents_max']} agents in all (at most 2 tries per question, 1 agent per try, at most 2 document-level fix rounds).")
     if plan["assumptions"]:
         parts.append("Assumed:\n" + _bullets(plan["assumptions"], 99))
     if any(s["kind"] == "web" for s in plan["sources"]):

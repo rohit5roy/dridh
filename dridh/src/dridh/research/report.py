@@ -1173,7 +1173,7 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
         for number in synthesis["key_numbers"]:
             record = key_record(dossier, structure, number) or {"shown": number.get("value"), "unit": number.get("unit")}
             lines.append(f"| {_cell(number.get('label'))} | {_cell(measure(record['shown'], record.get('unit')))} [^{number['ref']}] |")
-    lines += ["", "## What we were asked, and why", "", *("> " + line for line in session["question"].splitlines())]
+    lines += ["", "## What we were asked, and why", "", *_asked_block(session["question"])]
     if session["said"]:
         lines += ["", "| | |", "|---|---|", *(f"| {_cell(s['asks'])} | {_cell(s['words']) if s['known'] else '*Not known: we state what we assume*'} |" for s in session["said"])]
     if dossier.get("assumptions"):
@@ -1226,6 +1226,29 @@ def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[
         if line or (clean and clean[-1]):
             clean.append(line)
     return _numbered("\n".join(clean).rstrip(), dossier, structure)
+
+
+LONG_QUERY_CHARS, LONG_QUERY_LINES = 800, 15  # above this, summarize in report and point to verbatim dossier (D62)
+
+
+def _asked_block(question_text: str) -> list[str]:
+    """Keep short requests verbatim in the report; summarize huge requests and point to the verbatim dossier (D62)."""
+    raw_lines = question_text.splitlines()
+    if len(question_text) <= LONG_QUERY_CHARS and len(raw_lines) <= LONG_QUERY_LINES:
+        return ["> " + line for line in raw_lines]
+    preview: list[str] = []
+    chars = 0
+    for line in raw_lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if len(preview) >= 8 or chars + len(stripped) > 520:
+            break
+        preview.append("> " + stripped)
+        chars += len(stripped)
+    if not preview:
+        preview = ["> " + question_text[:500].strip() + "…"]
+    return [*preview, "", f"*Full original request ({len(raw_lines)} lines, {len(question_text):,} characters) is kept word for word in the research dossier (`001-RESEARCH-DOSSIER.md`).*"]
 
 
 def used(dossier: dict[str, Any], synthesis: dict[str, Any]) -> int:
@@ -1320,6 +1343,31 @@ def _cost(dossier: dict[str, Any]) -> list[str]:
 _MARK = re.compile(rf"\[\^({_ID})\]")
 
 
+def _quote_score(words: str, title: str) -> tuple[int, int, int, int]:
+    """Prefer substantive sentences over page headers, titles, or breadcrumb bars for report footnotes (D59)."""
+    clean = " ".join(words.split())
+    clean_title = " ".join(title.split())
+    is_title = int(bool(clean_title) and (clean.casefold() == clean_title.casefold() or (len(clean) <= 60 and clean.casefold() in clean_title.casefold())))
+    looks_nav = int((" | " in clean or " › " in clean or " / " in clean or " » " in clean) and len(clean) < 100)
+    has_sentence = int(bool(re.search(r"[.!?]|\d", clean)) and len(clean.split()) >= 6)
+    return (1 - is_title, 1 - looks_nav, has_sentence, min(len(clean), 240))
+
+
+def _best_evidence(finding: dict[str, Any], register: dict[tuple[str, int], dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
+    """Pick the most substantive quoted excerpt for a footnote rather than blindly taking the first (D59)."""
+    from dridh.research.dossier import title_of
+
+    candidates: list[tuple[tuple[int, int, int, int], int, dict[str, Any], str]] = []
+    for index, item in enumerate(finding["evidence"]):
+        entry = register[(item["evidence_id"], item["revision"])]
+        words = next((x["text"] for x in entry["excerpts"] if x["id"] == item["ref"].split("@")[0]), "")
+        candidates.append((_quote_score(words, title_of(entry)), -index, entry, words))
+    if not candidates:
+        return []
+    best = max(candidates, key=lambda c: (c[0], c[1]))
+    return [(best[2], best[3])]
+
+
 def _numbered(text: str, dossier: dict[str, Any], structure: dict[str, Any]) -> str:
     """References become 1, 2, 3 in the order they appear, each with a note: what it says, its exact words and where they are."""
     findings = {f["finding_id"]: f for f in dossier["findings"]}
@@ -1334,11 +1382,8 @@ def _numbered(text: str, dossier: dict[str, Any], structure: dict[str, Any]) -> 
     notes = []
     for ref, number in order.items():
         if ref in findings:
-            finding, quotes = findings[ref], []
-            for item in finding["evidence"][:1]:  # the dossier has them all
-                entry = register[(item["evidence_id"], item["revision"])]
-                words = next((x["text"] for x in entry["excerpts"] if x["id"] == item["ref"].split("@")[0]), "")
-                quotes.append(f"“{_quote(words)}” {_short(entry)}")
+            finding = findings[ref]
+            quotes = [f"“{_quote(words)}” {_short(entry)}" for entry, words in _best_evidence(finding, register)]
             sure = {"doubted": ", not fully confirmed"}.get(finding.get("judged") or "", "")
             notes.append(f"[^{number}]: {finding['claim'].rstrip('.')} ({CLASS_WORDS[finding['classification']]}{sure}). {' · '.join(quotes)}".rstrip())
         elif ref in calculations:
@@ -1421,6 +1466,35 @@ def keep_draft(workspace: WorkspaceInfo, task: dict[str, Any], synthesis: dict[s
     atomic_write(_draft(workspace, task), canonical_json(synthesis))
 
 
+_LIST_ITEM = re.compile(r"^\s*(?:\d+[.)|]\s*\S|[-*•]\s+\S|[A-Z][.)]\s+\S)", re.MULTILINE)
+_HANDWAVE = re.compile(r"\b(?:covered|addressed|answered|included|presented|discussed)\s+(?:across|throughout|in|within)\s+(?:the\s+|its\s+)?(?:other\s+|earlier\s+|various\s+)?(?:parts?|sections?|chapters?|report)\b", re.IGNORECASE)
+
+
+def _requested_items(their_words: str) -> int:
+    """Count numbered, bulleted, lettered, or tabular deliverable rows in a requested report section."""
+    rows = len(_LIST_ITEM.findall(their_words or ""))
+    table_rows = sum(1 for line in (their_words or "").splitlines() if "|" in line and not re.fullmatch(r"[\s|:-]+", line) and not re.match(r"^\s*#?\s*\|\s*Deliverable", line, re.IGNORECASE))
+    return max(rows, max(0, table_rows - 1))
+
+
+def _check_asked_sections(asked_specs: list[dict[str, str]], written: dict[str, str]) -> list[str]:
+    """Reject one-sentence hand-waves when a requested section lists multiple specific items (D61)."""
+    problems: list[str] = []
+    for spec in asked_specs:
+        part, text = spec["part"], written.get(spec["part"], "")
+        if not text:
+            continue
+        item_count = _requested_items(spec.get("their_words") or "")
+        if item_count < 3:
+            continue
+        answered_lines = len(_LIST_ITEM.findall(text)) + sum(1 for line in text.splitlines() if "|" in line and not re.fullmatch(r"[\s|:-]+", line))
+        if _HANDWAVE.search(text) and answered_lines < min(item_count, 3):
+            problems.append(f"asked[{part}]: the person's request lists {item_count} specific items here; do not claim they are covered across other parts in one paragraph. Answer each item explicitly or state plainly what was not found.")
+        elif answered_lines < min(item_count, 3) and len(text) < min(300, item_count * 40):
+            problems.append(f"asked[{part}]: the person's request lists {item_count} specific items here; provide an explicit item-by-item answer (or state \"not found\" for any missing item) instead of a brief summary.")
+    return problems
+
+
 def write(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[str, Any], synthesis: dict[str, Any], actor: str) -> dict[str, Any]:
     """``research.report.write``: check it, put the report together, and keep it. Every problem is named at once."""
     from dridh.research import flow, plan, sessions
@@ -1430,11 +1504,13 @@ def write(connection: sqlite3.Connection, workspace: WorkspaceInfo, task: dict[s
     body = records(connection, workspace, session_id)
     problems = check(body, body["structure"], synthesis)
     written = {" ".join(str(a.get("part") or "").split()): str(a.get("text") or "").strip() for a in synthesis.get("asked") or [] if isinstance(a, dict)}
-    asked = [a["part"] for a in plan.asked_of_report(connection, session_id) if a["as"] == "content"]
+    asked_specs = [a for a in plan.asked_of_report(connection, session_id) if a["as"] == "content"]
+    asked = [a["part"] for a in asked_specs]
     if left := [part for part in asked if not written.get(part)]:
         problems.append(f"asked: the person asks the report itself for these; write each, or name the part that says it already: {'; '.join(left)}")
     if extra := [part for part in written if part not in asked]:
         problems.append(f"asked: only what is named in asked_of_the_report, with its part copied exactly; not {'; '.join(extra)}")
+    problems += _check_asked_sections(asked_specs, written)
     counted = _draft(workspace, task).with_suffix(".style")
     rounds = len(counted.read_text(encoding="utf-8")) if counted.is_file() else 0
     fields = _walk(synthesis)[0]

@@ -244,7 +244,7 @@ def test_several_questions_are_reviewed_together_once_and_only_what_matters_gets
             {"place": "Q2", "what": "Find where the retry is called", "why": "It decides between fix and replace", "needs": "evidence"}]})
 
     def against(call, task):
-        challenges.append(question(task))
+        challenges.append(task["title"])
         with pytest.raises(Refused, match="The research is at its end"):  # in a real run one more question here cost ten minutes
             call("question", {"text": "Is there another queue?", "done_when": "We know", "serves": "our queue", "needs": ["its name"]})
         AGENTS["challenge"](call, task)
@@ -257,7 +257,8 @@ def test_several_questions_are_reviewed_together_once_and_only_what_matters_gets
     assert [questions_of(r) for r in reviews] == [["Q1", "Q2", "Q3", "Q4", "Q5"], []], "five together, once; then the whole"
     assert "Q3" in reviews[0]["prompt"] and "Nothing was found; is that important for the decision?" in reviews[0]["prompt"]
     counted = {q: sum(name == q for name, _ in looks) for q in ("Q1", "Q2", "Q3", "Q4", "Q5")}
-    assert counted == {"Q1": 2, "Q2": 2, "Q3": 1, "Q4": 1, "Q5": 1} and challenges == ["Q1", "Q2", "Q4"]
+    assert counted == {"Q1": 2, "Q2": 2, "Q3": 1, "Q4": 1, "Q5": 1}
+    assert len(challenges) == 1 and "Q1 and Q2 and Q4" in challenges[0], "one single doc-level challenge agent handles all counter-evidence items together"
     assert "This is try 2 of 2" in next(p for q, p in reversed(looks) if q == "Q2") and "Find where the retry is called" in next(p for q, p in reversed(looks) if q == "Q2")
     from dridh.state.store import StateStore
 
@@ -322,33 +323,35 @@ def test_a_comparison_goes_through_the_funnel_with_one_review_of_the_finalists(w
             for words in ("another word for queues", "background work for services"):
                 call("search", {"query": words})
             assert call("done", {"answer": "They are listed."})["done"] is True, "that the names are still judged is not its work"
-        elif qid == "Q2" and "Choose the short list" in task["prompt"]:
+        elif qid == "Q2":
+            assert "no cells, no scores" in task["prompt"]
+            with pytest.raises(Refused, match="no short list yet"):
+                call("cell", {"option": names[0], "criterion": "cost", "why": "Not stated"})
+            mine = task["prompt"].split("Your options: ")[1].splitlines()[0].split("; ")
+            assert len(mine) == 10, "single agent handles all 10 options in one try"
+            world.pages[f"https://github.com/maker/{mine[0].lower()}"] = f"{mine[0]} keeps jobs."
+            assert call("open", {"url": f"https://github.com/maker/{mine[0].lower()}"})["evidence"], "its repository is its own page"
+            for name in mine:
+                for must, words in (("M1", "It runs on your own servers."), ("M2", "It retries failed jobs.")):
+                    call("decide", {"name": name, "stage": "meets", "meets": must, "why": words, "finding": fact(call, name, must, words)})
+            # Choose the short list in the same single try (no extra agent spawned)
             left = [n for n, stage in stages(world).items() if stage == "in"]
             for name in left[:3]:
                 with store(world) as opened:
                     kept = opened.read().execute("SELECT id FROM research_finding WHERE question='Q2' AND claim LIKE ?", (f"{name}:%",)).fetchone()[0]
                 call("decide", {"name": name, "stage": "short", "why": "It fits best", "finding": kept})
-            call("done", {"answer": "Three are left."})
-        elif qid == "Q2":
-            assert "no cells, no scores" in task["prompt"]
-            with pytest.raises(Refused, match="no short list yet"):
-                call("cell", {"option": names[0], "criterion": "cost", "why": "Not stated"})
-            own = task["prompt"].split("Your options: ")[1].splitlines()[0].split("; ")[0]
-            world.pages[f"https://github.com/maker/{own.lower()}"] = f"{own} keeps jobs."
-            assert call("open", {"url": f"https://github.com/maker/{own.lower()}"})["evidence"], "its repository is its own page"
-            for name in task["prompt"].split("Your options: ")[1].splitlines()[0].split("; "):
-                for must, words in (("M1", "It runs on your own servers."), ("M2", "It retries failed jobs.")):
-                    call("decide", {"name": name, "stage": "meets", "meets": must, "why": words, "finding": fact(call, name, must, words)})
-            call("done", {"answer": "All are decided."})
+            call("done", {"answer": "All are decided and three finalists chosen."})
         else:
-            name = task["prompt"].split("Your options: ")[1].splitlines()[0]
+            mine = task["prompt"].split("Your options: ")[1].splitlines()[0].split("; ")
+            assert len(mine) == 3, "single agent handles all 3 finalists in one try"
             assert "- cost (Cost a year): a number in USD" in task["prompt"]
-            kept = fact(call, name, "cost", "a licence costs 90 USD a year.", "/price")
-            for criterion in ("cost", *(c["id"] for c in PLAN["criteria"] if c["id"] != "cost")):
-                call("cell", {"option": name, "criterion": criterion, "value": "90", "finding": kept} if criterion == "cost" else {"option": name, "criterion": criterion, "why": "Not stated"})
-            for what in ("since", "maintainers", "users"):
-                assert call("cell", {"option": name, "criterion": what, "value": "?", "why": "Not stated"})["state"] == "MISSING"
-            assert "Dridh calculates the scores" in call("done", {"answer": f"{name} has a weighted score of 92/100."})["next"]
+            for name in mine:
+                kept = fact(call, name, "cost", "a licence costs 90 USD a year.", "/price")
+                for criterion in ("cost", *(c["id"] for c in PLAN["criteria"] if c["id"] != "cost")):
+                    call("cell", {"option": name, "criterion": criterion, "value": "90", "finding": kept} if criterion == "cost" else {"option": name, "criterion": criterion, "why": "Not stated"})
+                for what in ("since", "maintainers", "users"):
+                    assert call("cell", {"option": name, "criterion": what, "value": "?", "why": "Not stated"})["state"] == "MISSING"
+            assert "Dridh calculates the scores" in call("done", {"answer": f"{mine[0]} has a weighted score of 92/100."})["next"]
             call("done", {"answer": "The values are filled in."})
 
     def judges(call, task):
@@ -360,8 +363,7 @@ def test_a_comparison_goes_through_the_funnel_with_one_review_of_the_finalists(w
     found = list(stages(world).values())
     assert (found.count("short"), found.count("later"), found.count("other")) == (3, 6, 6)
     assert reviewed == ["Q2 and Q3", "the whole"], "nothing is reviewed before there is something to choose from"
-    assert order[:4] == ["Q1", "Q2", "Q2", "Q2"], "three share the ten options"
-    assert order[0] == "Q1" and order.index("Q3") > max(n for n, q in enumerate(order) if q == "Q2")
+    assert order == ["Q1", "Q2", "Q3"], "strictly one agent per question per try: no parallel shares"
     assert driver.waiting()["kind"] == "research.report", driver.roles()
 
 

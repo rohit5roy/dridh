@@ -64,21 +64,26 @@ def summary(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
     if state == "RUNNING":
         stuck = flow.provider_busy(connection, session_id, 120, "stuck")
         busy = flow.provider_busy(connection, session_id)
-        again = next((t for t in flow.tasks(connection, session_id) if t["state"] in ("READY", "RUNNING") and t["result"] == flow.NO_RESULT and t["starts"] >= 3), None)
+        again = next((t for t in flow.tasks(connection, session_id) if t["state"] in ("READY", "RUNNING", "FAILED") and flow.NO_RESULT in str(t["result"]) and t["starts"] >= flow.MAX_EMPTY_RETRIES), None)
         if full := flow.no_room(workspace):
             text = full
         elif stuck:
             text = f"a fault in Dridh stops it ({stuck[:110]}). Please report this line on Dridh's GitHub page"
         elif again:
-            text = f"{WORK[again['role']].format(q=again['question'].replace('+', ' and ') or 'the whole of it')} ended {again['starts']} times without a result; it is tried again, a little later each time"
+            text = (f"{WORK[again['role']].format(q=again['question'].replace('+', ' and ') or 'the whole of it')} ended {again['starts']} times without a result and stopped"
+                    if again["state"] == "FAILED" else
+                    f"{WORK[again['role']].format(q=again['question'].replace('+', ' and ') or 'the whole of it')} ended {again['starts']} times without a result; it is tried again, a little later each time")
         elif busy:
             text = f"the provider says: {busy[:90]} It goes on by itself"
         else:
             text = _doing(working) or ("waits: " + waits[0]["result"][:120] if waits else "the next step starts in a moment")
     file = dossier.relative_path(connection, session_id)
+    open_ids = {q["id"] for q in standing.values() if q["state"] == "open"}
     return {"session_id": session_id, "title": summary_title(connection, session_id), "question": sessions.original(connection, session_id),
             "kinds": [questions.KINDS[k] for k in json.loads(row["kinds_json"])], "state": state, "says": text, "running": bool(working), "folder": row["folder"],
-            "questions": len(standing), "settled": len(settled), "updated_at": row["updated_at"],
+            "questions": len(standing), "settled": len(settled), "reopened": flow._reopened_open(connection, session_id, open_ids),
+            "agents_used": flow.agents_used(connection, session_id), "agents_max": flow.max_agents(connection, session_id) if body else 0,
+            "updated_at": row["updated_at"],
             "dossier": {"path": file, "exists": (Path(workspace.project_root) / file).is_file()},
             "report": {k: written[k] for k in ("path", "revision", "markdown_sha256")} if written else None,
             "controls": _controls(state, sessions.write_up_asked(connection, session_id), bool(body)), "conversations": [t["opencode_session_id"] for t in working if t["opencode_session_id"]]}
@@ -116,6 +121,25 @@ def _activity(connection: sqlite3.Connection, session_id: str) -> list[dict[str,
         detail = json.loads(row["detail_json"])
         if row["event"] in EVENTS:
             found.append((row["created_at"], EVENTS[row["event"]]))
+        elif row["event"] == "reopened":
+            n = int(detail.get("concerns") or 0)
+            found.append((row["created_at"], f"{detail.get('question', '')} reopened: {n} concern{'s' if n != 1 else ''} from the Reviewer"))
+        elif row["event"] == "sort_summary":
+            deferred = detail.get("deferred") or []
+            excluded = detail.get("excluded") or []
+            parts = [f"kept {detail.get('kept', 0)}"]
+            if deferred:
+                parts.append(f"deferred {len(deferred)} ({', '.join(deferred[:5])}{'…' if len(deferred) > 5 else ''})")
+            if excluded:
+                parts.append(f"excluded {len(excluded)} as not matching")
+            found.append((row["created_at"], "Options sorted: " + "; ".join(parts)))
+        elif row["event"] == "options_dropped":
+            cancelled = detail.get("cancelled") or []
+            found.append((row["created_at"], f"Cancelled {len(cancelled)} queued option check{'s' if len(cancelled) != 1 else ''}: {detail.get('why', '')}"))
+        elif row["event"] == "task_failed":
+            found.append((row["created_at"], f"{AGENT_NAMES.get(detail.get('role', ''), 'Agent')} stopped after {detail.get('starts', 0)} starts: {str(detail.get('why', ''))[:120]}"))
+        elif row["event"] == "agent_cap_reached":
+            found.append((row["created_at"], f"Agent limit reached ({detail.get('used', 0)} of {detail.get('limit', 0)} used): moving to the report"))
         elif row["event"] == "busy":
             found.append((row["created_at"], f"The provider refused for now: {detail['why'][:140]}"))
         elif row["event"] == "waits":

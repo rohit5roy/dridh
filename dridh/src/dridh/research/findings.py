@@ -121,6 +121,9 @@ def record_finding(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
             raise _invalid(f"Unknown {what}.", given, f"one of {', '.join(allowed)}")
     if not claim.strip():
         raise _invalid("A finding needs its claim: one plain sentence.")
+    if re.search(r"\bparaphrased\s+from\s+(?:the\s+)?source\b", f"{claim} {notes}", re.IGNORECASE):
+        raise _invalid("A finding must cite exact words from the source, never a paraphrase labeled as a quote.", claim.strip()[:200],
+                       recovery="Copy the exact sentence from the saved source via research.read and state your claim plainly.")
     if not proves.strip():
         raise _invalid("A finding says what it proves: what follows from it for the question.")
     support = _support(classification, support)

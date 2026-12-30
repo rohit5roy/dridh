@@ -188,7 +188,9 @@ def _options(connection: sqlite3.Connection, session_id: str, question: dict[str
         if len(comparison.to_sort(connection, session_id)) > 0:
             return [f"Which of the {len(listed)} options to look into: the best {comparison.rules(connection, session_id)[0]} are chosen first"]
         left = [f"In or out, with the reason (research.decide): {', '.join(undecided)}"] if undecided else []
-        if not undecided and not comparison.short_list(connection, session_id) and any(c["stage"] == "in" for c in listed):
+        short_now = comparison.short_list(connection, session_id)
+        in_now = [c for c in listed if c["stage"] == "in"]
+        if not undecided and in_now and (not short_now or (plan.funnel(connection, session_id) and len(short_now) < min(2, len(short_now) + len(in_now)))):
             left.append("The short list: the few that fit the person's case best (research.decide with stage short)")
         return left
     if not comparison.short_list(connection, session_id):

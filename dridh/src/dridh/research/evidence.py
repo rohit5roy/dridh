@@ -181,8 +181,14 @@ def locate(text: str, words: str) -> str | None:
     return found.group(0) if found else None
 
 
+_PARAPHRASE = re.compile(r"^\s*(?:paraphras(?:ed|ing|e)|summariz(?:ed|ing|e)|summaris(?:ed|ing|e)|in other words|restat(?:ed|ing|e)d?|gist)\b", re.IGNORECASE)
+
+
 def quote(connection: sqlite3.Connection, workspace: WorkspaceInfo, evidence_id: str, words: str) -> dict[str, Any]:
     """The words as an excerpt of a saved source (EV-012.3), word for word. The same words of the same source are one excerpt."""
+    if _PARAPHRASE.search(words or ""):
+        raise DridhError(ErrorCode.VALIDATION_FAILED, "A quote must be exact words copied from the source, never a paraphrase or summary.", details=(" ".join(words.split())[:240],),
+                         recovery=f"Copy the exact words from {evidence_id} using research.read instead of paraphrasing.")
     record = get(connection, workspace, evidence_id, with_text=True)
     base, exact = record["evidence_id"], locate(record["text"], words)
     if exact is None:

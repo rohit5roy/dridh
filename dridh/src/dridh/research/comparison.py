@@ -256,13 +256,19 @@ def finish_sort(connection: sqlite3.Connection, session_id: str, task_id: int, b
     from dridh.research import sessions
 
     marks, extra = _marks(connection, session_id)[0], {}
+    listed = candidates(connection, session_id)
     if best is None:
-        open_ones = [c for c in candidates(connection, session_id) if c["stage"] != "out"]
+        open_ones = [c for c in listed if c["stage"] != "out"]
         extra = {c["key"]: 1 for c in open_ones if c["key"] not in marks}
         marks = {**marks, **extra}
         ranked = sorted((c for c in open_ones if marks[c["key"]]), key=lambda c: (not _named_by_person(connection, session_id, c), -marks[c["key"]]))
         best = [c["key"] for c in ranked or open_ones][:rules(connection, session_id)[0]]
     sessions._event(connection, session_id, "sorted", "dridh", detail={"task": task_id, "marks": extra, "best": best})
+    best_set = set(best)
+    deferred = [c["name"] for c in listed if c["stage"] == "new" and marks.get(c["key"], 0) > 0 and c["key"] not in best_set]
+    excluded = [c["name"] for c in listed if c["stage"] in ("new", "other") and marks.get(c["key"]) == 0]
+    if deferred or excluded:
+        sessions._event(connection, session_id, "sort_summary", "dridh", detail={"task": task_id, "kept": len(best_set), "deferred": deferred[:40], "excluded": excluded[:40]})
 
 
 def is_ours(name: str) -> bool:
@@ -307,6 +313,47 @@ def about_it(connection: sqlite3.Connection, session_id: str, finding: str, name
         raise _error(f"{finding} says nothing about {name}.", recovery=f"Record a finding about {name} itself.")
 
 
+_EXEMPLAR = re.compile(r"\b(?:exemplar|proxy|stand[- ]in|scored using|modeled? (?:on|using|via)|representative provider|single-provider exemplar|same (?:thing )?as)\b", re.IGNORECASE)
+
+
+def _check_not_exemplar(connection: sqlite3.Connection, session_id: str, option_key: str, option_name: str, text: str, finding_id: str = "") -> None:
+    """Prevent scoring an approach/path alongside a specific provider it uses as its exemplar (D51)."""
+    from dridh.research.findings import get_finding
+
+    combined = text
+    if finding_id:
+        f = get_finding(connection, session_id, finding_id)
+        combined = " ".join(x for x in (text, f.get("claim") or "", f.get("proves") or "", f.get("notes") or "", f.get("reasoning") or "") if x)
+    if not _EXEMPLAR.search(combined):
+        return
+    for other in short_list(connection, session_id):
+        if other["key"] != option_key and other["name"].casefold() in combined.casefold():
+            raise _error(
+                f"{option_name} cannot be scored using another shortlisted option ({other['name']}) as its exemplar or proxy.",
+                recovery="Options on the short list must be at the same level and replace one another; do not score the same provider twice under two names.",
+            )
+
+
+def _check_no_assumed_out(connection: sqlite3.Connection, session_id: str, name: str, finding_id: str) -> None:
+    """Prevent ruling an option out on a must-have using assumed/invented numbers or retail prices (D55)."""
+    from dridh.research.calculator import get_calculation
+    from dridh.research.findings import get_finding
+
+    f = get_finding(connection, session_id, finding_id)
+    if f.get("assumptions"):
+        raise _error(
+            f"{name} cannot be ruled out on a must-have using assumptions ({finding_id}).",
+            recovery="Rule an option out only on sourced facts that directly miss a must-have; move margin or price comparisons to scored criteria.",
+        )
+    for num in f.get("numbers") or []:
+        calc_id = num.get("calculation")
+        if calc_id and get_calculation(connection, session_id, str(calc_id)).get("uses_assumption"):
+            raise _error(
+                f"{name} cannot be ruled out on a must-have using a calculation with assumed values ({calc_id}).",
+                recovery="Rule an option out only on sourced facts that directly miss a must-have; do not reject options using an invented retail price or modelled margin.",
+            )
+
+
 def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage: str, why: str, finding: str = "", misses: str = "", meets: str = "") -> dict[str, Any]:
     """An option goes out only for a must-have it misses, and every verdict rests on a finding about that very option. With the funnel it is asked one must-have after the
     other; after the first it misses, nothing more is spent on it."""
@@ -321,7 +368,7 @@ def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage:
     must = {m["id"]: m["text"] for m in (plan.current(connection, session_id) or {}).get("must_haves") or []}
     now = next(c for c in candidates(connection, session_id) if c["key"] == key_of(name))
     asked = plan.funnel(connection, session_id) and bool(must)
-    if asked and now["stage"] == "out":
+    if now["stage"] == "out" and (asked or stage == "short"):
         raise _error(f"{name} is out already: {now['why']}", recovery="Spend nothing more on it. Go on with the next option.")
     left = open_must_haves(connection, session_id, now["key"]) if asked else []
     if asked and stage in ("in", "meets") and (meets not in must or (left and meets != left[0])):
@@ -341,6 +388,7 @@ def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage:
         raise _error("Name the finding that shows it.", recovery="Record it first with research.finding.")
     about_it(connection, session_id, finding, name)
     if stage == "out":
+        _check_no_assumed_out(connection, session_id, name, finding)
         _looked_for(connection, session_id, name, finding, why, must.get(misses, misses))
     if asked and stage in ("in", "meets"):
         from dridh.research import sessions
@@ -354,6 +402,8 @@ def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage:
     if asked and stage == "short" and (waiting := [c["name"] for c in candidates(connection, session_id) if c["stage"] == "new"]):
         raise _error("The finalists are chosen when every option was checked, from all that are left.", f"not checked yet: {', '.join(waiting)}",
                      recovery="Go on with your own options and call research.done. Dridh has the finalists chosen afterwards.")
+    if stage == "short":
+        _check_not_exemplar(connection, session_id, now["key"], name, why, finding)
     others, at_most = [c["name"] for c in short_list(connection, session_id) if c["key"] != key_of(name)], rules(connection, session_id)[2]
     if stage == "short" and len(others) >= at_most:
         raise _error(f"The short list is full: {at_most} at most.", ", ".join(others),
@@ -363,8 +413,13 @@ def decide(connection: sqlite3.Connection, session_id: str, *, name: str, stage:
         missing = must.get(misses, misses)
         if missing and missing.lower() not in why.lower():
             why = f"{why} (misses: {missing})"
+    was_short = now["stage"] == "short"
     connection.execute("INSERT INTO research_candidate_verdict (session_id, key, stage, why, finding, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
                        (session_id, key_of(name), stage, questions.flat(why), finding, utc_now()))
+    if was_short and stage == "out":
+        from dridh.research import sessions
+
+        sessions._event(connection, session_id, "shortlist_changed", "dridh", detail={"removed": name, "remaining": len(short_list(connection, session_id))})
     if asked and stage in ("in", "out") and not any(c["stage"] == "new" for c in candidates(connection, session_id)):
         few_enough(connection, session_id)
     return {"candidate": name, "stage": stage}
@@ -451,6 +506,7 @@ def record_cell(connection: sqlite3.Connection, session_id: str, *, option: str,
     if key not in chosen or criterion not in known:
         raise _error("A cell is for an option on the short list and a criterion of the plan.", f"options: {', '.join(c['name'] for c in chosen.values()) or 'none yet'}",
                      f"criteria: {', '.join([*known, *(e for e in ESTABLISHED if e not in known)])}")
+    _check_not_exemplar(connection, session_id, key, chosen[key]["name"], why, finding)
     if str(value if value is not None else "").strip().casefold() in ("", "?", "unknown", "not stated", "not known", "n/a", "none") and not calculation and "none" not in {str(a).casefold() for a in known[criterion].get("mapping") or {}}:
         value = None
     if known[criterion].get("kind") == "numeric" and value is not None and not unit:

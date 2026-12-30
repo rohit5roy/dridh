@@ -37,10 +37,28 @@ def lines(connection: sqlite3.Connection, session_id: str) -> list[str]:
 
 
 def troubles(connection: sqlite3.Connection, session_id: str) -> list[str]:
-    """What failed or was replaced during the research, each once, for the dossier and the report."""
+    """What failed or was replaced during the research, consolidated per service so warnings never repeat (D63)."""
+    import re
+
     out: dict[str, None] = {}
+    refused_engines: set[str] = set()
+    refusal_seen = False
     for r in connection.execute("SELECT * FROM research_service_check WHERE session_id=? AND (ok=0 OR did<>'') ORDER BY id", (session_id,)):
-        out[f"{NAMES[r['service']]}: {r['detail'].rstrip('.')}" + (f". {r['did'][:1].upper()}{r['did'][1:]}" if r["did"] else "") + "."] = None
+        detail = str(r["detail"] or "").rstrip(".")
+        did = str(r["did"] or "").strip()
+        if r["service"] == "search":
+            match = re.search(r"these engines refuse now:\s*(.+)$", detail, re.IGNORECASE)
+            if match:
+                refusal_seen = True
+                for eng in re.split(r",\s*", match.group(1)):
+                    if eng.strip():
+                        refused_engines.add(eng.strip())
+                continue
+        line = f"{NAMES[r['service']]}: {detail}" + (f". {did[:1].upper()}{did[1:]}" if did else "") + "."
+        out[line] = None
+    if refusal_seen:
+        engines = ", ".join(sorted(refused_engines))
+        out[f"Search: works, but these engines refused during the research: {engines}. Fewer engines answered, so less may have been found."] = None
     return list(out)
 
 

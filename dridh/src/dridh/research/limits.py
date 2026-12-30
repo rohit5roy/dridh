@@ -69,19 +69,21 @@ def _used_up(connection: sqlite3.Connection, task: dict[str, Any], need: str) ->
     """Two searches for a fact, then it is not found: looking a third time costs more than the fact is worth."""
     if not plan.rounds(connection, task["session_id"]):
         return
-    question, each = plan.find(connection, task["session_id"], task["question"]), searches(connection, task["session_id"])
-    if question["kind"] in questions.WIDE and question["aspect"] == "wide":
-        return  # it ends when search after search brings no new name
+    each = searches(connection, task["session_id"])
     done, mine = _searched(connection, task), flow.share_of(task)
-    needs = [n["id"] for n in question.get("needs") or []]
     if task["role"] == "challenge":
-        facts = 1
-    elif question["kind"] in questions.COMPARES and question["aspect"] in ("must", "deep"):
-        facts = max(1, len(mine)) * (1 if question["aspect"] == "must" else max(1, len(comparison.criteria(connection, task["session_id"]))))
+        facts = max(1, len([q for q in str(task["question"]).split("+") if q]))
     else:
-        facts = max(1, len(needs))
-        if need in needs and sum(r["need"] == need for r in done) >= each:
-            raise _error(f"{each} searches for {need} are done, the most for one fact.", recovery="Record what you have for it. If that is nothing, it is not found: go on with the next need, or call research.done and say so.")
+        question = plan.find(connection, task["session_id"], task["question"])
+        if question["kind"] in questions.WIDE and question["aspect"] == "wide":
+            return  # it ends when search after search brings no new name
+        needs = [n["id"] for n in question.get("needs") or []]
+        if question["kind"] in questions.COMPARES and question["aspect"] in ("must", "deep"):
+            facts = max(1, len(mine)) * (1 if question["aspect"] == "must" else max(1, len(comparison.criteria(connection, task["session_id"]))))
+        else:
+            facts = max(1, len(needs))
+            if need in needs and sum(r["need"] == need for r in done) >= each:
+                raise _error(f"{each} searches for {need} are done, the most for one fact.", recovery="Record what you have for it. If that is nothing, it is not found: go on with the next need, or call research.done and say so.")
     if len(done) >= each * facts:
         raise _error(f"{len(done)} searches are done, the most for this step.", recovery="Record what you have and call research.done. What was not found stays open, and the report says so.")
 
@@ -92,6 +94,8 @@ def _open_needs(connection: sqlite3.Connection, workspace: Any, task: dict[str, 
 
 def _satisfied(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any]) -> bool:
     """Every need of the question is met and the Reviewer wants nothing more: looking further would only cost."""
+    if "+" in str(task["question"]):
+        return False
     question = plan.find(connection, task["session_id"], task["question"])
     return (task["role"] == "investigate" and bool(question.get("needs")) and not _open_needs(connection, workspace, task)
             and not flow.concerns(connection, task["session_id"], task["question"]))
@@ -114,6 +118,8 @@ def search(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any],
 
 def _collecting(connection: sqlite3.Connection, task: dict[str, Any]) -> None:
     """Names are written down as they are seen, not looked up one by one: Dridh opens each one's page itself. And when search after search brings nothing new, the list is done."""
+    if "+" in str(task["question"]):
+        return
     question = plan.find(connection, task["session_id"], task["question"])
     if question["kind"] not in questions.WIDE or question["aspect"] != "wide" or flow.concerns(connection, task["session_id"], task["question"]):
         return
@@ -196,6 +202,8 @@ def opening(connection: sqlite3.Connection, workspace: Any, task: dict[str, Any]
 
 def _of_options(connection: sqlite3.Connection, task: dict[str, Any]) -> bool:
     """Whether the question looks at the options themselves."""
+    if "+" in str(task["question"]):
+        return False
     asked = plan.find(connection, task["session_id"], task["question"])
     return asked["kind"] in questions.WIDE and asked["aspect"] not in ("wide", questions.ASKED)
 
@@ -241,6 +249,8 @@ def _linked_from(connection: sqlite3.Connection, session_id: str, site: str, roo
 
 
 def _for_finalist(connection: sqlite3.Connection, session_id: str, question: str, place: str, options: dict[str, str]) -> int:
+    if "+" in question:
+        return 0
     asked = plan.find(connection, session_id, question)
     if asked["aspect"] != "deep" or asked["kind"] not in questions.COMPARES:
         return 0

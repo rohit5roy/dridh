@@ -692,6 +692,11 @@ export const RESEARCH_INPUT_SCHEMA = {
        "minLength": 1,
        "type": "string"
       },
+      "question": {
+       "description": "Only in a multi-question document-level fix run: which question this finding belongs to.",
+       "pattern": "^Q[0-9]+$",
+       "type": "string"
+      },
       "quotes": {
        "items": {
         "additionalProperties": false,
@@ -813,6 +818,11 @@ export const RESEARCH_INPUT_SCHEMA = {
         "dead_end",
         "remark"
        ]
+      },
+      "question": {
+       "description": "Only in a multi-question document-level fix run: which question this note belongs to.",
+       "pattern": "^Q[0-9]+$",
+       "type": "string"
       },
       "source": {
        "pattern": "^(EV|D)-[0-9]{3,}$",
@@ -2367,11 +2377,11 @@ export const RESEARCH_REFERENCE: Record<string, string> = {
  "research.dossier": "research.dossier { | session_id, question, page}: The dossier: the person's question, the plan, and everything found so far. With question, only that part.",
  "research.estimate": "research.estimate {estimate}: One estimate with named scenarios (low, mid, high), each a calculation in the same unit; supersede an older one.",
  "research.events": "research.events {events}: Dated events for a timeline; each cites a finding whose claim states the year.",
- "research.finding": "research.finding {claim, proves, about, classification | quotes, claim_kind, notes, reasoning, why_unverified, contradiction_id, limitations, assumptions, need, option, contradicts, numbers, scope}: Write one row of the evidence table, at once when you find it. Dridh refuses a claim whose words are not in the source.",
+ "research.finding": "research.finding {claim, proves, about, classification | quotes, claim_kind, notes, reasoning, why_unverified, contradiction_id, limitations, assumptions, need, option, question, contradicts, numbers, scope}: Write one row of the evidence table, at once when you find it. Dridh refuses a claim whose words are not in the source.",
  "research.handoff.context": "research.handoff.context {feature}: The findings the person accepted for a feature.",
  "research.handoff.link": "research.handoff.link {session_id, feature}: A feature uses this approved research.",
  "research.link": "research.link {from, to, relation}: Relate two findings (draws the chain of causes).",
- "research.note": "research.note {kind, text | source}: Keep a lead to check next, a place where you looked and found nothing, or a remark.",
+ "research.note": "research.note {kind, text | source, question}: Keep a lead to check next, a place where you looked and found nothing, or a remark.",
  "research.official": "research.official {product | package}: Find a product's official places by a second source (Wikidata, its package registry), so its own pages count as first-hand.",
  "research.open": "research.open { | url, github, result, found_in, find}: Read a public web page: a search result, the page of an option, or or, for an option you check, a further page of it. Dridh saves it and says how far its site can be trusted. github: a repository's facts.",
  "research.owner": "research.owner {source, words, owner}: Record who is behind a site, from its own legal, about or imprint page.",
