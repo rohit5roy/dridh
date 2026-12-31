@@ -94,7 +94,9 @@ def test_who_works_next_is_decided_without_weighing_under_the_lock_and_keeps_the
     driver, work = big
     monkeypatch.setattr(dossier, "_written", {})
     weighed, locked, files = work.of(lambda: driver.hook("research_next", "dridh/coordinator", owner=driver.owner))
-    assert locked == 0 and files == 1
+    assert locked == 0 and files == 0  # deferred when tasks are dispatched so the claim reply returns immediately
+    weighed2, locked2, files2 = work.of(lambda: driver.hook("research_next", "dridh/coordinator", owner=driver.owner))
+    assert locked2 == 0 and files2 == 1
     assert work.of(lambda: driver.hook("research_next", "dridh/coordinator", owner=driver.owner)) == (0, 0, 0)
 
 
