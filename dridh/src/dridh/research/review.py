@@ -356,9 +356,14 @@ def record_report(connection: sqlite3.Connection, task: dict[str, Any], payload:
             problems.append(f"concerns: \"{drawn.group(0)}\" is drawn by Dridh from what was found; the writer cannot change it. Say what the text has to explain to the person instead, or leave it out")
     concerns += lacking
     facts = [c["what"] for c in concerns if c["needs"] == "evidence"]
-    if facts and connection.execute("SELECT 1 FROM research_session_event WHERE session_id=? AND event='facts_for_report' AND json_extract(detail_json, '$.task')>?",
-                                    (session_id, flow._changes_since(connection, session_id))).fetchone():
-        problems.append("concerns: missing facts were looked for once already. What was not found then stays open: ask that the sentence says so, or is left out (needs: wording)")
+    if facts:
+        since = flow._changes_since(connection, session_id)
+        writes = [t for t in flow.tasks(connection, session_id, role="write") if t["state"] in ("DONE", "FAILED") and t["id"] > since]
+        if connection.execute("SELECT 1 FROM research_session_event WHERE session_id=? AND event='facts_for_report' AND json_extract(detail_json, '$.task')>?",
+                              (session_id, since)).fetchone():
+            problems.append("concerns: missing facts were looked for once already. What was not found then stays open: ask that the sentence says so, or is left out (needs: wording)")
+        elif len(writes) >= flow.tries_of(connection, session_id):
+            problems.append("concerns: this is the final report review and no rewrite remains. Record missing facts as wording concerns so the report states them openly as gaps (needs: wording)")
     unclear = [k for k, v in understood.items() if questions.flat(v or "").casefold().startswith("not clear")]
     if unclear and not concerns:
         problems.append(f"concerns: say what is missing in the report ({', '.join(unclear)} not clear)")

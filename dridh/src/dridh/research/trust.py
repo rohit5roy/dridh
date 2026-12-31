@@ -58,6 +58,8 @@ def site_of(url: str) -> str:
         return f"github.com/{first.lower()}"
     if host == "api.github.com" and parsed.path.startswith("/repos/"):
         return f"github.com/{parsed.path.split('/')[2].lower()}"
+    if domain == "q4cdn.com" and first:
+        return f"{host}/{first}"
     if host != domain and domain in HOSTS_OTHERS:
         return host
     return host if host.endswith((".github.io", ".gitlab.io", ".readthedocs.io", ".netlify.app", ".vercel.app", ".pages.dev")) else domain
@@ -101,9 +103,14 @@ def to_look_up(connection: sqlite3.Connection, url: str) -> bool:
 
 def owner(connection: sqlite3.Connection, site: str) -> str | None:
     """Who is behind the site, when that is established: said on its own legal page, or by the person."""
+    domain = registered_domain(urllib.parse.urlparse(f"//{site}").hostname or "")
+    if domain in IR_HOSTS and "/" not in site:
+        return None  # wire services carry press releases for many issuers; never cache one company as the host owner
     known = facts(connection, site).get("owner")
     if known and known["basis"] != "directory":
         return known["value"]
+    if domain in IR_HOSTS:
+        return None
     return site if "/" in site else None  # github.com/owner is its owner's
 
 

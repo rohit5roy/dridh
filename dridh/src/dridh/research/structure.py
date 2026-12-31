@@ -238,7 +238,7 @@ def positions(connection: sqlite3.Connection, session_id: str, record: dict[str,
         name, low, high = (str(value.get(k) or "").strip() for k in ("name", "low", "high"))
         if not (name and low and high):
             raise _invalid(f"The {axis} axis has a name and what its low and high ends mean.")
-        axes[axis] = {"name": name[:40], "low": low[:30], "high": high[:30]}
+        axes[axis] = {"name": _trim(name, 48), "low": _trim(low, 40), "high": _trim(high, 40)}
     items = record.get("items") or []
     if not isinstance(items, list) or len(items) < 2:
         raise _invalid("Place two or more items.")
@@ -249,9 +249,9 @@ def positions(connection: sqlite3.Connection, session_id: str, record: dict[str,
         values = [item.get("x"), item.get("y")]
         if not name or not all(isinstance(v, int | float) and not isinstance(v, bool) and 0 <= v <= 1 for v in values):
             raise _invalid(f"{where} has a name, and x and y from 0 to 1.")
-        out.append({"name": name[:40], "x": float(values[0]), "y": float(values[1]),
+        out.append({"name": _trim(name, 48), "x": float(values[0]), "y": float(values[1]),
                     "findings": _cited(connection, session_id, item, where)})
-    quadrants = [str(q)[:30] for q in (record.get("quadrants") or [])][:4]
+    quadrants = [_trim(str(q), 40) for q in (record.get("quadrants") or [])][:4]
     return _store(connection, session_id, "positions", {"title": _trim(str(record.get("title") or "Positions"), 120), **axes,
                                                         "quadrants": quadrants, "items": out}, actor)
 

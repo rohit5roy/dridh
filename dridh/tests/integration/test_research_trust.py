@@ -369,15 +369,15 @@ def test_a_correction_goes_first_and_no_question_takes_every_agent(info, monkeyp
         judge = flow.add(connection, "RS-001", "review", question="Q3")
         small = flow.add(connection, "RS-001", "investigate", question="Q1", told=flow.CORRECT + "say it right")
     given = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
-    assert [t["task"] for t in given] == [small, judge, waits[0]]
+    assert [t["task"] for t in given] == [small, judge, waits[0], waits[1]]
     with store(info) as opened, opened.transaction() as connection:
         connection.execute("UPDATE research_task SET state='DONE' WHERE id IN (?, ?)", (small, judge))
     given = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
-    assert [t["task"] for t in given] == [waits[1], waits[4]], "the third agent is for the other question"
+    assert [t["task"] for t in given] == [waits[2], waits[4]], "the fourth agent is for the other question"
     with store(info) as opened, opened.transaction() as connection:
         connection.execute("UPDATE research_task SET state='DONE' WHERE id=?", (waits[4],))
     given = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
-    assert waits[2] in [t["task"] for t in given], "when nobody else waits it may have them all"
+    assert waits[3] in [t["task"] for t in given], "when nobody else waits it may have them all"
 
 
 def test_the_short_list_stays_short_and_the_reviewer_knows_it(info):

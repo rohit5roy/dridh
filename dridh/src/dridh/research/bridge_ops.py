@@ -532,8 +532,29 @@ def _finding(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task
     with store.reading() as connection:
         weighed = coverage.weigh(connection, workspace, kept)
         left = coverage.checks(connection, workspace, task["session_id"], target_q)
+        unmet = _unmet_needs(connection, task["session_id"], target_q)
     return {"finding": kept["finding_id"], "proof": weighed["proof"], **({"kept_as": kept["kept_as"]} if kept.get("kept_as") else {}), **({"needs": weighed["missing"]} if weighed["missing"] else {}),
-            "sources": [f"{s['level']}: {s['why']}" for s in weighed["sources"]], "your_question_still_needs": left["missing"] or "nothing a script can see; check \"done when\" yourself"}
+            "sources": [f"{s['level']}: {s['why']}" for s in weighed["sources"]],
+            **({"unmet_needs": unmet} if unmet is not None else {}),
+            "your_question_still_needs": left["missing"] or "nothing a script can see; check \"done when\" yourself"}
+
+
+def _unmet_needs(connection: sqlite3.Connection, session_id: str, qid: str) -> list[str] | None:
+    """Short list of question needs that still have no linked finding, so cheaper investigators wrap up promptly."""
+    if not qid or "+" in qid:
+        return None
+    item = plan.find(connection, session_id, qid)
+    needs = item.get("needs") or [] if isinstance(item, dict) else []
+    if not needs:
+        return None
+    met = set(coverage.serves(connection, session_id, qid).values())
+    out: list[str] = []
+    for i, entry in enumerate(needs, 1):
+        nid = str(entry.get("id") or f"N{i}") if isinstance(entry, dict) else f"N{i}"
+        text = str(entry.get("text") or "") if isinstance(entry, dict) else str(entry)
+        if nid not in met:
+            out.append(f"{nid}: {text[:80]}")
+    return out
 
 
 def _candidate(store: Any, workspace: WorkspaceInfo, payload: dict[str, Any], task: dict[str, Any], actor: str) -> dict[str, Any]:

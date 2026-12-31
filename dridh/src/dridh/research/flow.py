@@ -435,7 +435,7 @@ def next_tasks(connection: sqlite3.Connection, workspace: Any, owner: str, busy:
     refused_now = len({task for task, model in said if not model or not chosen_now or model in chosen_now})  # what a model said that is no longer used slows nobody down
     limit = 0 if no_room(workspace) else max(1, sessions.research_config(workspace).parallel - refused_now)
     offered = {m["id"] for m in model_choice.available(workspace.project_root)}
-    connection.execute("UPDATE research_task SET seen_at=? WHERE state='RUNNING' AND owner=?", (utc_now(), owner))
+    connection.execute("UPDATE research_task SET seen_at=? WHERE state='RUNNING' AND owner=? AND opencode_session_id IS NOT NULL", (utc_now(), owner))
     start, gone, reclaimed = [], False, {}
     for session in connection.execute("SELECT id FROM research_session WHERE state IN ('PLANNING','RUNNING') ORDER BY number").fetchall():
         for item in tasks(connection, session["id"], state="RUNNING"):  # its OpenCode went away: the same try begins again
@@ -549,7 +549,7 @@ def _progress(connection: sqlite3.Connection, workspace: Any, owner: str) -> lis
             if reopened := _reopened_open(connection, row["id"], open_ids):
                 said += f" ({'; '.join(reopened[:3])})"
             if plan.rounds(connection, row["id"]):
-                said += f" · agents: {agents_used(connection, row['id'])} of {max_agents(connection, row['id'])} used"
+                said += f" · agents: {agents_used(connection, row['id'])} used"
         out.append({"chat": row["chat"], "line": f"Dridh · {row['id']} · {said}"})
     return out
 

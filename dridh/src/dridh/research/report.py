@@ -201,13 +201,89 @@ def records(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
     return body
 
 
+def _compact_source(src: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    for k in ("url", "final_url", "title", "published", "repository", "path"):
+        if src.get(k):
+            out[k] = src[k]
+    return out
+
+
+def _for_writer(body: dict[str, Any]) -> dict[str, Any]:
+    """Slimmed view sent via research.report.context pages: drops raw excerpt text and empty/internal fields so the writer
+    reads ~10-15 pages instead of 70+, while keeping every ID, claim, number, unit, formula, input, URL, and trust label."""
+    slim_findings = []
+    for f in body.get("findings") or []:
+        ev_ids = list(dict.fromkeys(str(e.get("evidence_id")) for e in f.get("evidence") or [] if e.get("evidence_id")))
+        item: dict[str, Any] = {
+            "finding_id": f["finding_id"], "question": f["question"], "claim": f["claim"],
+            "classification": f["classification"], "proof": f.get("proof"), "judged": f.get("judged"),
+        }
+        if ev_ids:
+            item["sources"] = ev_ids
+        for k in ("about", "claim_kind", "proves", "numbers", "limitations", "assumptions", "needs", "why_unverified", "notes"):
+            val = f.get(k)
+            if val:
+                item[k] = val
+        slim_findings.append(item)
+    slim_evidence = [
+        {
+            "evidence_id": e["evidence_id"],
+            "type": e["type"],
+            "source": _compact_source(e.get("source") or {}),
+            "trust": e.get("trust"),
+        }
+        for e in body.get("evidence") or []
+    ]
+    slim_calcs = []
+    for c in body.get("calculations") or []:
+        slim_inputs = [
+            {k: inp[k] for k in ("name", "value", "unit") if inp.get(k) is not None}
+            for inp in c.get("inputs") or []
+            if isinstance(inp, dict)
+        ]
+        sc: dict[str, Any] = {
+            "calculation_id": c["calculation_id"],
+            "output": c.get("output"),
+        }
+        if c.get("metric"):
+            sc["metric"] = c["metric"]
+        if c.get("formula"):
+            sc["formula"] = c["formula"]
+        if slim_inputs:
+            sc["inputs"] = slim_inputs
+        if c.get("uses_assumption"):
+            sc["uses_assumption"] = True
+        slim_calcs.append(sc)
+    slim_questions = [
+        {k: q[k] for k in ("id", "text", "kind", "aspect", "done_when", "state", "answer", "findings") if q.get(k) not in (None, "", [])}
+        | ({"missing": q["missing"]} if q.get("missing") else {})
+        for q in body.get("questions") or []
+    ]
+    out: dict[str, Any] = {}
+    for k, v in body.items():
+        if k == "work":
+            continue
+        if k == "findings":
+            out[k] = slim_findings
+        elif k == "evidence":
+            out[k] = slim_evidence
+        elif k == "calculations":
+            out[k] = slim_calcs
+        elif k == "questions":
+            out[k] = slim_questions
+        elif v not in (None, "", [], {}):
+            out[k] = v
+    return out
+
+
 def _paged(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """The records and their pages, made once for as long as nothing changed: the Report Writer reads dozens of pages in a row."""
+    """The records and their pages, made once for as long as nothing changed: the Report Writer reads the compact pages."""
     now = remembered.fingerprint(connection)
     kept = _records.get(session_id)
     if kept is None or kept[0] != now:
         body = _gather(connection, workspace, session_id)
-        kept = (now, body, pages({k: v for k, v in body.items() if k != "work"}))
+        kept = (now, body, pages(_for_writer(body)))
         _records.clear()  # one research at a time is written up
         _records[session_id] = kept
     return kept[1], kept[2]
@@ -307,7 +383,12 @@ def context(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
             "open_points": [{"question": "Q2", "text": "what is missing", "why": "...", "who": "who could tell"}], "words": [{"word": "...", "means": "..."}],
         },
         "pages": len(paged), "holds": [{"page": n, "what": item["what"]} for n, item in enumerate(paged, start=1)],
-        "next": f"Read pages 1 to {len(paged)} (research.report.context {{page}}), then write (research.report.write).",
+        "next": (
+            f"You have your_last_report: send ONLY the changed fields to research.report.write (Dridh merges them into your last report). "
+            f"Check pages 1 to {len(paged)} (research.report.context {{page}}) only if you need new facts."
+            if before else
+            f"Read pages 1 to {len(paged)} (research.report.context {{page}}), then write (research.report.write)."
+        ),
     }
 
 
@@ -481,6 +562,48 @@ def _close(value: Decimal, tolerance: Decimal, recorded: Decimal) -> bool:
     return abs(value - recorded) <= max(tolerance, abs(recorded) * Decimal("0.005"))
 
 
+def _unit_same(said: str, recorded: str) -> bool:
+    """Match identical units or singular/plural non-currency count nouns (e.g. 'customers' == 'customer')."""
+    a, b = str(said or "").strip().casefold(), str(recorded or "").strip().casefold()
+    if a == b:
+        return True
+    return bool(a and b and a.rstrip("s") == b.rstrip("s"))
+
+
+def _find_owner_refs(dossier: dict[str, Any], structure: dict[str, Any], value: Decimal, tolerance: Decimal, *, exclude: set[str], limit: int = 3) -> list[str]:
+    """Return up to `limit` calculation/estimate/finding IDs whose output or typed numbers match `value`."""
+    found: list[str] = []
+    for calc in dossier.get("calculations") or []:
+        cid = calc["calculation_id"]
+        if cid in exclude:
+            continue
+        if any(_close(value, tolerance, v) for v in _values(calc["output"]["value"])):
+            found.append(cid)
+            if len(found) >= limit:
+                return found
+    for est in structure.get("estimates") or []:
+        eid = est["estimate_id"]
+        if eid in exclude or not est.get("current"):
+            continue
+        for scenario in (est.get("scenarios") or {}).values():
+            if any(_close(value, tolerance, v) for v in _values(scenario["output"]["value"])):
+                found.append(eid)
+                if len(found) >= limit:
+                    return found
+                break
+    for f in dossier.get("findings") or []:
+        fid = f["finding_id"]
+        if fid in exclude or f.get("classification") in ("UNVERIFIED", "CONTESTED") or f.get("judged") == "rejected":
+            continue
+        for num in f.get("numbers") or []:
+            if any(_close(value, tolerance, v) for v in _values(num.get("value"))):
+                found.append(fid)
+                if len(found) >= limit:
+                    return found
+                break
+    return found
+
+
 def _fits(said: dict[str, Any], record: dict[str, Any]) -> bool:
     """The unit and period said beside a number agree with the record's."""
     if record.get("plain"):
@@ -504,7 +627,14 @@ def _check_numbers(where: str, sentence: str, refs: list[str], dossier: dict[str
             supported.append(said["value"])  # 0.029 in the code is 2.9%
             continue
         if not same:
-            problems.append(f"{where}: {said['value'].normalize():f} is not a number in {', '.join(refs)}")
+            available = ", ".join(dict.fromkeys(r["shown"] for r in records[:8]))
+            elsewhere = _find_owner_refs(dossier, structure, said["value"], said["tolerance"], exclude=set(refs))
+            hint = ""
+            if elsewhere:
+                hint += f" (recorded in {', '.join(elsewhere)})"
+            elif available:
+                hint += f" (cited refs hold: {available})"
+            problems.append(f"{where}: {said['value'].normalize():f} is not a number in {', '.join(refs)}{hint}")
         elif not any(_fits(said, r) for r in same):
             first = next((r for r in same if not r.get("plain")), same[0])
             recorded = f"{first['shown']} {first['unit']}" if first.get("unit") else f"{first['shown']}, with no unit"
@@ -694,7 +824,7 @@ def key_record(dossier: dict[str, Any], structure: dict[str, Any], number: dict[
         if not pct_match:
             if not any(_close(v, t, record["value"]) for v, t in values):
                 continue
-            if said["unit"] and said["unit"] != currency and str(number.get("unit")).strip() != str(record.get("unit")).strip():
+            if said["unit"] and said["unit"] != currency and not _unit_same(str(number.get("unit")), str(record.get("unit") or "")):
                 continue
         if said["period"] and period and said["period"] != period:
             continue

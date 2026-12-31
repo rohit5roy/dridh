@@ -235,8 +235,8 @@ def test_at_most_three_work_at_the_same_time_and_two_windows_share_the_work(info
     driver = begin(info)
     first = driver.hook("research_next", "dridh/coordinator", owner="window-1")
     second = driver.hook("research_next", "dridh/coordinator", owner="window-2")
-    assert len(first["start"]) == 3 and second["start"] == [] and second["working"] == 3 and second["waiting"] == 2
-    assert len({t["title"] for t in first["start"]}) == 3
+    assert len(first["start"]) == 4 and second["start"] == [] and second["working"] == 4 and second["waiting"] == 1
+    assert len({t["title"] for t in first["start"]}) == 4
 
 
 def test_a_provider_with_too_many_requests_gets_fewer_agents_and_the_person_reads_why(info):
@@ -246,9 +246,9 @@ def test_a_provider_with_too_many_requests_gets_fewer_agents_and_the_person_read
     given = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
     for n, task in enumerate(given):
         driver.hook("research_began", task["agent"], f"ses_{n}", task=task["task"])
-    assert len(given) == 3
+    assert len(given) == 4
     asked = driver.hook("research_next", "dridh/coordinator", owner="window-1", busy=[{"chat": "ses_0", "why": "Rate limit exceeded."}])
-    assert asked["progress"] == [{"chat": "ses_chat", "line": "Dridh · RS-001 · 0 of 5 questions looked into, 0 settled · agents: 6 of 21 used"}]
+    assert asked["progress"] == [{"chat": "ses_chat", "line": "Dridh · RS-001 · 0 of 5 questions looked into, 0 settled · agents: 6 used"}]
     with StateStore(info.state_db, info.workspace_id) as store:
         assert view.summary(store.read(), info, "RS-001")["says"] == "the provider says: Rate limit exceeded. It goes on by itself"
 
@@ -258,7 +258,7 @@ def test_a_provider_with_too_many_requests_gets_fewer_agents_and_the_person_read
             connection.execute("UPDATE research_task SET not_before=NULL")
 
     end(1)
-    assert driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"] == [], "two are at work, one fewer than three"
+    assert driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"] == [], "three are at work, one fewer than four"
     end(2)
     assert len(driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]) == 1, "one refusal does not stop the others"
 
@@ -278,11 +278,11 @@ def test_a_fault_in_dridh_is_said_and_the_other_research_goes_on(info, monkeypat
 def test_what_was_found_is_judged_before_more_is_looked_for(info):
     driver = begin(info)
     first = driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]
-    assert [question(t) for t in first] == ["Q1", "Q2", "Q3"]
+    assert [question(t) for t in first] == ["Q1", "Q2", "Q3", "Q4"]
     for n, task in enumerate(first):
         driver.hook("research_began", task["agent"], f"ses_{n}", task=task["task"])
         look_in_code(lambda op, payload=None, n=n, task=task: driver.bridge(f"research.{op}", payload or {}, agent=task["agent"], session=f"ses_{n}"), task)
-    assert [t["title"] for t in driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]] == [f"RS-001: review of Q{n}" for n in (1, 2, 3)]
+    assert [t["title"] for t in driver.hook("research_next", "dridh/coordinator", owner="window-1")["start"]] == [f"RS-001: review of Q{n}" for n in (1, 2, 3, 4)]
 
 
 def test_an_answer_that_tells_about_the_work_is_asked_for_again_once(info):
@@ -334,7 +334,7 @@ def test_an_agent_that_stops_without_finishing_is_asked_to_go_on_twice(info):
 
     driver = begin(info, {"investigate": lazy})
     driver.step()
-    assert len(seen) == 9 and all(seen.count(task) == 3 for task in set(seen))
+    assert len(seen) == 12 and all(seen.count(task) == 3 for task in set(seen))
     assert {r["state"] for r in rows(info, "SELECT state FROM research_task WHERE role='investigate' AND attempt=1 LIMIT 3")} == {"DONE"}
 
 
@@ -664,7 +664,10 @@ def test_the_dossier_file_keeps_up_by_itself_and_no_agent_waits_for_it(info, mon
     monkeypatch.setattr(file, "_written", real)
     monkeypatch.setattr(file, "write", lambda workspace, session: times.append(session) or "path")
     asked()
+    assert len(times) == 0, "deferred while tasks are returned to start immediately"
+    asked()
     first = len(times)
+    assert first == 1
     asked()
     assert len(times) == first, "nothing changed, or it was written a moment ago"
     real.clear()

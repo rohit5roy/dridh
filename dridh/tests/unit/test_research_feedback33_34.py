@@ -171,7 +171,7 @@ def test_total_agent_cap_and_start_form_and_reopen_status(tmp_path, monkeypatch)
     driver.run()
 
     start_card = driver.waiting()["detail"]
-    assert "Agent limit: at most " in start_card
+    assert "Limits: at most 2 tries per question" in start_card
     driver.answer("start")
 
     with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as conn:
@@ -180,7 +180,7 @@ def test_total_agent_cap_and_start_form_and_reopen_status(tmp_path, monkeypatch)
         sessions._event(conn, "RS-001", "reopened", "agent:dridh/reviewer", detail={"question": "Q1", "concerns": 3, "task": 99})
         progress = flow._progress(conn, info, "w1")
         assert progress and "Q1 reopened: 3 concerns" in progress[0]["line"]
-        assert "agents:" in progress[0]["line"] and "used" in progress[0]["line"]
+        assert "agents:" in progress[0]["line"] and "used" in progress[0]["line"] and " of " not in progress[0]["line"].split("agents:")[1]
 
         summary = view.summary(conn, info, "RS-001")
         assert summary["agents_max"] >= 12 and summary["agents_used"] >= 1

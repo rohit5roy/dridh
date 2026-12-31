@@ -377,7 +377,7 @@ class ResearchConfig(BaseModel):
 
     search: ResearchSearchConfig = Field(default_factory=ResearchSearchConfig)
     web: ResearchWebConfig = Field(default_factory=ResearchWebConfig)
-    parallel: int = Field(default=3, ge=1, le=5)  # Investigators at work at the same time, each on its own question
+    parallel: int = Field(default=4, ge=1, le=5)  # Investigators at work at the same time, each on its own question
     mcp: ResearchMcpConfig = Field(default_factory=ResearchMcpConfig)
 
 

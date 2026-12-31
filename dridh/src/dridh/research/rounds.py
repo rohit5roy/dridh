@@ -137,18 +137,24 @@ def advance(connection: sqlite3.Connection, workspace: Any, session_id: str) -> 
 
 def _review_together(connection: sqlite3.Connection, session_id: str, now: dict[str, dict[str, Any]], busy: set[str]) -> None:
     ready = [q for q, item in now.items() if item["next"] == "review" and q not in busy]
-    more = any(item["next"] == "look" for item in now.values()) or any(t["role"] in flow.LOOKING for t in flow._open(connection, session_id))
-    while ready and (len(ready) >= GROUP or not more):
+    active_looking = [t for t in flow._open(connection, session_id) if t["role"] in flow.LOOKING]
+    more = any(item["next"] == "look" for item in now.values()) or bool(active_looking)
+    only_tail_retries = bool(active_looking) and all(t["attempt"] >= TRIES for t in active_looking) and not any(item["next"] == "look" for item in now.values())
+    while ready and (len(ready) >= GROUP or not more or only_tail_retries):
         group, ready = ready[:GROUP], ready[GROUP:]
         musts = [q for q, item in now.items() if item["aspect"] == "must" and is_list(item) and not item["reviewed"] and any(now[g]["aspect"] == "deep" and now[g]["kind"] == item["kind"] for g in group)]
         flow.add(connection, session_id, "review", question="+".join([*musts, *group]))
 
 
+CHALLENGE_CHUNK = 3  # questions per parallel challenge agent so one giant session never bottlenecks the round
+
+
 def _finish(connection: sqlite3.Connection, workspace: Any, session_id: str) -> None:
-    """Every question is settled: whole review -> at most 2 single-agent doc-level fix/counter-evidence rounds -> report."""
+    """Every question is settled: the Reviewer looks at the whole, then at most 2 parallel doc-level fix/counter-evidence rounds -> report."""
     if not sessions.write_up_asked(connection, session_id):
         wholes = [t for t in flow.tasks(connection, session_id, role="review", question="") if t["state"] in ("DONE", "FAILED")]
         fixes = [t for t in flow.tasks(connection, session_id, role="challenge") if t["state"] in ("DONE", "FAILED")]
+        rounds_done = len({t["attempt"] for t in fixes})
         if not wholes:
             flow.add(connection, session_id, "review")
             return
@@ -157,18 +163,22 @@ def _finish(connection: sqlite3.Connection, workspace: Any, session_id: str) -> 
             ran_after = any(f["id"] > last_whole["id"] for f in fixes)
             if ran_after:
                 had_concerns = bool(connection.execute("SELECT 1 FROM research_concern WHERE session_id=? AND task_id=?", (session_id, last_whole["id"])).fetchone())
-                if had_concerns and len(fixes) < DOC_FIX_ROUNDS and len(wholes) < DOC_FIX_ROUNDS:
+                if had_concerns and rounds_done < DOC_FIX_ROUNDS and len(wholes) < DOC_FIX_ROUNDS:
                     flow.add(connection, session_id, "review")
                     return
-            elif len(fixes) < DOC_FIX_ROUNDS:
+            elif rounds_done < DOC_FIX_ROUNDS:
                 whole_concerns = [c for c in flow.concerns(connection, session_id) if c["task_id"] == last_whole["id"]]
                 named = [] if fixes else [json.loads(r[0]) for r in connection.execute(
                     "SELECT detail_json FROM research_session_event WHERE session_id=? AND event='against' AND json_extract(detail_json, '$.task')=?",
                     (session_id, last_whole["id"]))][:AGAINST]
                 if whole_concerns or named:
                     targets = list(dict.fromkeys([*(c["place"] for c in whole_concerns), *(item["question"] for item in named)]))
-                    lines = [*(f"- Fix ({c['place']}): {c['what']} ({c['why']})" for c in whole_concerns),
-                             *(f"- What speaks against {item['question']}: {item['what']}" for item in named)]
-                    flow.add(connection, session_id, "challenge", question="+".join(targets), attempt=len(fixes) + 1, told="\n".join(lines))
+                    attempt_no = rounds_done + 1
+                    for i in range(0, len(targets), CHALLENGE_CHUNK):
+                        chunk = targets[i:i + CHALLENGE_CHUNK]
+                        chunk_set = set(chunk)
+                        lines = [*(f"- Fix ({c['place']}): {c['what']} ({c['why']})" for c in whole_concerns if c["place"] in chunk_set),
+                                 *(f"- What speaks against {item['question']}: {item['what']}" for item in named if item["question"] in chunk_set)]
+                        flow.add(connection, session_id, "challenge", question="+".join(chunk), attempt=attempt_no, told="\n".join(lines))
                     return
     flow._write_up(connection, workspace, session_id)

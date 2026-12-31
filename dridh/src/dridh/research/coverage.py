@@ -47,10 +47,15 @@ def weigh(connection: sqlite3.Connection, workspace: Any, finding: dict[str, Any
     return remembered.weighed(connection, finding, lambda: _weigh(connection, workspace, finding))
 
 
-def prepare(store: Any, workspace: Any, session_id: str, question: str = "") -> None:
+def prepare(store: Any, workspace: Any, session_id: str, question: str = "", *, max_seconds: float | None = None) -> None:
     """Weigh what is not weighed yet (remembered.py keeps it), before the database is locked for a step that needs it: others go on working meanwhile."""
+    import time
+
+    deadline = (time.monotonic() + max_seconds) if max_seconds is not None else None
     with store.reading() as connection:
         for finding in findings.list_findings(connection, session_id, question=question):
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             weigh(connection, workspace, finding)
 
 

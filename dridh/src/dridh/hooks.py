@@ -283,7 +283,7 @@ def _research(request: Any, payload: dict[str, Any], session_id: str | None) -> 
         if request.operation == "hook.research_next":
             going = [r[0] for r in store.read().execute("SELECT id FROM research_session WHERE state='RUNNING'")]
             for research in going:
-                coverage.prepare(store, info, research)
+                coverage.prepare(store, info, research, max_seconds=5.0)
             # Asked every few seconds while agents work: it counts as a change only when it was one, or asking would lead to asking again.
             with store.transaction(audit=True) as connection:
                 before = view.stamp(connection)
@@ -292,8 +292,9 @@ def _research(request: Any, payload: dict[str, Any], session_id: str | None) -> 
                 changed = view.stamp(connection) != before
             if changed:
                 stamp.write(info.root, store.read())
-            for research in going:
-                dossier.keep_up(info, store.read(), research)
+            if not found.get("start"):
+                for research in going:
+                    dossier.keep_up(info, store.read(), research)
             return found
         if session_id is None:
             raise DridhError(ErrorCode.VALIDATION_FAILED, "session_id is required.")
