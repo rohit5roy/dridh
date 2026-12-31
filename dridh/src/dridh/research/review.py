@@ -159,7 +159,7 @@ def _want(connection: sqlite3.Connection, session_id: str, concerns: list[dict[s
                            (session_id, item["place"], item["what"], item["why"], task_id, utc_now()))
 
 
-_DRAWN = re.compile(r"From every option to the short list|Every option (?:we )?found|Option against criteria|the scores? table|How sensitive the lead is|What counts, and why|How established each one is|Sources, and how far to trust them", re.IGNORECASE)
+_DRAWN = re.compile(r"From every option to the short list|Every option (?:we )?found|Competitor directory|Option against criteria|the scores? table|How sensitive the lead is|What counts, and why|How established each one is|Sources, and how far to trust them", re.IGNORECASE)
 
 
 def _verdict(connection: sqlite3.Connection, session_id: str, finding_id: str, judge: str, proven: bool, probability: float | None, why: str, model: str) -> None:

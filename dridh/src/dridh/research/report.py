@@ -72,8 +72,8 @@ FORMATS: dict[str, list[tuple[str, str, str]]] = {
                     ("assumptions", "Cost assumptions", "agent"), ("next_step", "The smallest next step", "agent")],
     "market": [("segments", "Segments", "agent"), ("size", "Size and growth", "agent"), ("cost", "Estimates", "auto"), ("demand", "Demand signals", "agent"),
                ("timeline", "Timeline", "auto"), ("positions", "Positioning", "auto")],
-    "competitive": [("landscape", "Landscape", "agent"), ("positions", "Positioning", "auto"), ("capabilities", "Who does what", "agent"),
-                    ("timeline", "Timeline", "auto"), ("gaps", "Gaps", "agent")],
+    "competitive": [("landscape", "Landscape", "agent"), ("directory", "Competitor directory", "auto"), ("positions", "Positioning", "auto"),
+                    ("capabilities", "Who does what", "agent"), ("timeline", "Timeline", "auto"), ("gaps", "Gaps", "agent")],
 }
 
 def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_FAILED, recovery: str | None = None) -> DridhError:
@@ -83,7 +83,7 @@ def _error(message: str, *details: str, code: ErrorCode = ErrorCode.VALIDATION_F
 # ------------------------------------------------------------------------------------------------- reading
 
 
-FOOTNOTE_MARKS = re.compile(r"(?:\[\^\d+\])+")
+FOOTNOTE_MARKS = re.compile(r"\[\^\d+\](?:[ \t]*\[\^\d+\])*")
 FOOTNOTE_LINE = re.compile(r"^\[\^(\d+)\]:\s*(.*)$")
 
 
@@ -358,21 +358,21 @@ def context(connection: sqlite3.Connection, workspace: WorkspaceInfo, session_id
         "questions": [{k: q[k] for k in ("id", "text", "state", "missing")} for q in body["questions"]], "parts": parts,
         "rules": [
             "Use only what the records say. Add no facts. Read every page of them first.",
-            "Write for a busy person who knows nothing about this: plain words, short sentences, the answer first. No internal numbers in the text except in the references.",
+            "Write for an executive reader scanning the document: plain words, short sentences, the answer first. Use clean Markdown tables inside thematic chapters whenever comparing 3 or more providers, pricing tiers, regulations, or financial scenarios. No internal numbers in the text except in the references.",
             "Every sentence that states a fact names what it rests on: [Q1-F1], [Q1-F1, Q2-F3], [CAL-002], [EST-001]. Dridh turns these into small numbers.",
             "Words carry the confidence. A finding with proof \"weak\" or judged \"doubted\" is told as what one source says (according to ..., one source says that ...). A sentence that "
             "rests only on INFERRED findings is worded as a conclusion (this suggests, likely). UNVERIFIED, CONTESTED or \"rejected\" ones stand only in open_points.",
-            "Every number is one recorded for what the sentence names (in prose, a cited finding's numbers or a cited calculation's result or recorded inputs), in the same currency or % and period. Key numbers name their record by ref, and Dridh shows its output value: at most eight, those the person decides by.",
-            "questions: say for each question that is not \"unable\" what was found. open_points: one for each question that is not \"proven\": what is missing, why, and who could know.",
+            "Every number is one recorded for what the sentence names (in prose, a cited finding's numbers or a cited calculation's result or recorded inputs), in the same currency or % and period. Write money cleanly with commas (e.g. $50, $60,000, $3.88 billion), never raw 8-digit integers or snake-case units. Key numbers name their record by ref, and Dridh shows its output value: at most eight, those the person decides by.",
+            "questions: a crisp 1-2 sentence takeaway for each question that is not \"unable\" (Dridh places these in a compact Appendix table; put deep analysis and comparison tables in the chapters). open_points: one for each question that is not \"proven\": what is missing, why, and who could know.",
             "Every part that is yours and required is written; when there is nothing to say, give state not_applicable or not_available, and why. Dridh draws its own parts from the records.",
             "Several kinds: say a thing once, in the first chapter where it belongs. together says what the chapters mean as a whole; disagree names where they do not agree.",
             "words: explain each word a newcomer would not know. Labels name no reference.",
             *(["asked_of_the_report has the person's own words for what this report must contain (content) and how it must be (rule). asked: one entry for each content, with everything those words ask for, "
-               "concluded from the records with references. For any part listing 3 or more items, format your answer as scannable bulleted or numbered items (one per line, e.g., `- **Item:** ... [Q1-F1]` or `1. ... [Q1-F1]`), never a single semicolon-separated paragraph. What another part says already, name that part in one sentence instead of repeating it. What the records do not settle, say so."] if asked else []),
+               "concluded from the records with references. For any part listing 3 or more items, format your answer as scannable bulleted, numbered, or Markdown table items (one per line, e.g., `- **Item:** ... [Q1-F1]` or `1. ... [Q1-F1]`), never a single semicolon-separated paragraph. What another part says already, name that part in one sentence instead of repeating it. What the records do not settle, say so."] if asked else []),
         ],
         "shape": {
             "title": "short title", "answer": {"text": "2-3 sentences that answer the person's own question", "sure": "high|medium|low", "why_sure": "one reason", "would_change": "what would change it"},
-            "questions": [{"question": "Q1", "text": "what was found, 1-4 sentences [Q1-F1]"}],
+            "questions": [{"question": "Q1", "text": "crisp 1-2 sentence takeaway for the Appendix table [Q1-F1]"}],
             "actions": [{"text": "what to do", "who": "optional", "when": "optional"}],
             "key_numbers": [{"label": "...", "value": "...", "unit": "...", "ref": "Q1-F1 | CAL-001 | EST-001", "metric": "optional"}],
             "parts": {**{pid: {"paragraphs": ["... [Q1-F1]"]} for pid, _, _, who in parts_of(kinds) if who == "agent"}, "<a part with nothing to show>": {"state": "not_applicable | not_available", "why": "..."}},
@@ -416,8 +416,8 @@ OPTIONAL_PARTS = {"build_vs_buy": {"sensitivity", "positions", "phases", "timeli
                   "comparison": {"sensitivity", "cost", "positions", "timeline", "phases"},
                   "codebase": {"architecture", "sequence"}, "problem": {"timeline", "sequence"},
                   "technology": {"phases", "timeline", "positions"}, "feasibility": {"positions", "phases"},
-                  "market": {"timeline", "positions"}, "competitive": {"timeline"}}
-AUTO_NEEDS = {"long_list": "candidates", "compare": "weighted criteria", "matrix": "comparison cells", "scores": "comparison cells",
+                  "market": {"timeline", "positions"}, "competitive": {"timeline", "directory"}}
+AUTO_NEEDS = {"long_list": "candidates", "directory": "candidates", "compare": "weighted criteria", "matrix": "comparison cells", "scores": "comparison cells",
               "sensitivity": "comparison cells", "cost": "a current estimate (research.estimate)",
               "architecture": "two or more components tagged on findings", "cause_chain": "findings linked by causes",
               "timeline": "dated events (research.events)", "phases": "phases (research.phases)",
@@ -748,10 +748,17 @@ def _walk(synthesis: dict[str, Any]) -> tuple[list[tuple[str, str, str]], list[s
 
 
 def parts_of(kinds: list[str]) -> list[tuple[str, str, str, str]]:
-    """(id, kind, title, who) of every part, in order: ``market.segments``. A view two kinds share is drawn once, in the first."""
+    """(id, kind, title, who) of every part, in order: ``market.segments``. A view two kinds share is drawn once, in the
+    most relevant chapter (competitive owns positioning when paired with market; comparison/build_vs_buy owns the option list)."""
     out, drawn = [], set()
+    has_competitive = "competitive" in kinds
+    has_long_list = any(k in ("comparison", "build_vs_buy") for k in kinds)
     for kind in kinds:
         for pid, title, who in FORMATS[kind]:
+            if pid == "positions" and kind == "market" and has_competitive:
+                continue
+            if pid == "directory" and has_long_list:
+                continue
             if who == "auto" and pid in drawn:
                 continue
             drawn.add(pid)
@@ -976,8 +983,8 @@ def check(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[st
 
 
 def _cites(text: str) -> str:
-    """[Q1-F1, CAL-002] → [^Q1-F1][^CAL-002]; they become small numbers when the report is put together."""
-    return re.sub(rf"[ \t]*({REF.pattern})", lambda m: "".join(f"[^{r}]" for r in REF_TOKEN.findall(m.group(0))), text)
+    """[Q1-F1, CAL-002] → [^Q1-F1] [^CAL-002]; space-separated so adjacent superscripts never glue into '123'."""
+    return re.sub(rf"[ \t]*({REF.pattern})", lambda m: " ".join(f"[^{r}]" for r in REF_TOKEN.findall(m.group(0))), text)
 
 
 def _cell(text: Any) -> str:
@@ -1000,6 +1007,43 @@ def _mermaid_label(text: str, limit: int = 60) -> str:
     return (cut or text[:limit].rstrip(" ,;:-—–(")) + "…"
 
 
+def _short_axis_labels(labels: list[str], limit: int = 24) -> list[str]:
+    """Strip shared leading/trailing boilerplate words across sibling chart labels so x-axis ticks stay distinct."""
+    if len(labels) < 2:
+        return [_mermaid_label(x, limit) for x in labels]
+    word_lists = [str(x).split() for x in labels]
+    prefix = 0
+    while all(len(w) > prefix + 1 and w[prefix].casefold() == word_lists[0][prefix].casefold() for w in word_lists):
+        prefix += 1
+    trimmed = [w[prefix:] for w in word_lists]
+    suffix = 0
+    while all(len(w) > suffix + 1 and w[-(suffix + 1)].casefold() == trimmed[0][-(suffix + 1)].casefold() for w in trimmed):
+        # Stop if stripping the next shared suffix word would reduce any label to a bare number without its unit (e.g. "6 months" -> "6").
+        candidate = [" ".join(w[:len(w) - (suffix + 1)]) for w in trimmed]
+        if any(re.fullmatch(r"\d+(?:\.\d+)?", c) for c in candidate):
+            break
+        suffix += 1
+    cleaned = [" ".join(w[:len(w) - suffix] if suffix else w) for w in trimmed]
+    if len(set(cleaned)) == len(set(labels)):
+        return [_mermaid_label(x, limit) for x in cleaned]
+    return [_mermaid_label(x, limit) for x in labels]
+
+
+def _directory(compared: dict[str, Any]) -> list[str]:
+    """Compact provider directory drawn directly from discovered candidates for Competitive analysis chapters."""
+    listed = compared.get("candidates") or []
+    if not listed:
+        return []
+    lines = [f"Discovered **{len(listed)}** relevant providers across the market:", "", "| Provider | What it does |", "|---|---|"]
+    for c in listed:
+        name = _cell(c.get("name") or "")
+        url = str(c.get("url") or "").strip()
+        label = f"[{name}]({url})" if url.startswith(("http://", "https://")) else name
+        desc = _cell(c.get("line") or "—")
+        lines.append(f"| {label} | {desc} |")
+    return lines
+
+
 def _auto(part: str, dossier: dict[str, Any], structure: dict[str, Any]) -> list[str]:
     """A part drawn by Dridh from recorded data; empty when there is nothing recorded for it."""
     part = part.partition(".")[2] or part
@@ -1007,21 +1051,24 @@ def _auto(part: str, dossier: dict[str, Any], structure: dict[str, Any]) -> list
     compared = dossier.get("comparison") or {}
     if part in ("long_list", "compare", "matrix", "scores", "sensitivity"):
         return _compared(part, compared)
+    if part == "directory":
+        return _directory(compared)
     if part == "cost":
         current = [e for e in structure.get("estimates") or [] if e.get("current")]
         if not current:
             return []
         lines = ["| Estimate | Low | Mid | High |", "|---|---|---|---|"]
         for e in current:
-            cell = {k: f"{_whole(v['output']['value'])} {v['output']['unit']} [^{v['calculation']}]" for k, v in e["scenarios"].items()}
+            cell = {k: f"{measure(v['output']['value'], v['output']['unit'])} [^{v['calculation']}]" for k, v in e["scenarios"].items()}
             lines.append(f"| {_cell(e['metric'])} [^{e['estimate_id']}] | {cell.get('low', '–')} | {cell.get('mid', '–')} | {cell.get('high', '–')} |")
         mids = [(e["metric"], e["scenarios"].get("mid") or next(iter(e["scenarios"].values()))) for e in current]
         try:
             values = [float(str(m[1]["output"]["value"]).split("..")[0]) for m in mids]
             units = {m[1]["output"]["unit"] for m in mids}
             if len(units) == 1 and len(values) > 1:
+                x_labels = _short_axis_labels([m[0] for m in mids], 24)
                 lines += ["", "```mermaid", "xychart-beta", f'    title "Mid estimates ({next(iter(units))})"',
-                          "    x-axis [" + ", ".join(f'"{_mermaid_label(m[0], 24)}"' for m in mids) + "]",
+                          "    x-axis [" + ", ".join(f'"{lbl}"' for lbl in x_labels) + "]",
                           "    bar [" + ", ".join(f"{v:g}" for v in values) + "]", "```"]
         except (ValueError, KeyError):
             pass
@@ -1127,8 +1174,12 @@ def _auto(part: str, dossier: dict[str, Any], structure: dict[str, Any]) -> list
                  f"    x-axis {_safe(x['low'])} --> {_safe(x['high'])}", f"    y-axis {_safe(y['low'])} --> {_safe(y['high'])}"]
         lines += [f"    quadrant-{i} {_safe(q)}" for i, q in enumerate(data.get("quadrants") or [], start=1)]
         lines += [f"    {_safe(item['name'])}: [{item['x']:.2f}, {item['y']:.2f}]" for item in data["items"]]
-        lines += ["```", "", f"| Option | {_cell(x['name'])} | {_cell(y['name'])} | Because |", "|---|---|---|---|"]
-        lines += [f"| {_cell(i['name'])} | {i['x']:.2f} | {i['y']:.2f} | {_marks(i['findings'])} |" for i in data["items"]]
+        lines += ["```", "", f"| Option | {_cell(x['name'])} | {_cell(y['name'])} | Basis |", "|---|---|---|---|"]
+        for item in data["items"]:
+            refs = [fid for fid in item.get("findings") or [] if fid in findings]
+            summary = _mermaid_label(findings[refs[0]]["claim"], 95) if refs else "—"
+            basis = f"{_cell(summary)} {_marks(item.get('findings') or [])}".strip() if item.get("findings") else "—"
+            lines.append(f"| {_cell(item['name'])} | {item['x']:.2f} | {item['y']:.2f} | {basis} |")
         return lines
     if part == "sequence" and charts.get("walkthrough"):
         data = charts["walkthrough"]
@@ -1327,83 +1378,154 @@ def _safe(text: str) -> str:
 
 
 def _marks(refs: list[str]) -> str:
-    return "".join(f"[^{r}]" for r in refs)
+    return " ".join(f"[^{r}]" for r in refs)
+
+
+def _readable_url_title(url: str) -> str:
+    """Turn a raw PDF/document URL into a short human-readable title when the page had no <title>."""
+    from urllib.parse import unquote, urlparse
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").removeprefix("www.")
+    tail = unquote(parsed.path.rstrip("/").rsplit("/", 1)[-1])
+    tail = re.sub(r"[_-]+", " ", tail).strip()
+    if tail and host:
+        return _mermaid_label(f"{host} — {tail}", 85)
+    return host or url[:80]
 
 
 def _short(entry: dict[str, Any]) -> str:
-    """A source as a link with its name."""
+    """A source as a link with its name (never repeating a raw 100-char URL as the link text)."""
     from dridh.research.dossier import address_of, title_of
 
     address = address_of(entry)
-    return f"[{_cell(title_of(entry))}]({address})" if address else f"`{title_of(entry)}`"
+    label = title_of(entry)
+    if address and label.startswith(("http://", "https://")):
+        label = _readable_url_title(address)
+    return f"[{_cell(label)}]({address})" if address else f"`{label}`"
+
+
+def _fmt_big_usd(raw: str) -> str:
+    val = Decimal(raw)
+    if val >= Decimal("1000000000"):
+        return f"${val / Decimal('1000000000'):.2f} billion"
+    if val >= Decimal("1000000"):
+        return f"${val / Decimal('1000000'):.2f} million"
+    return f"${val:,.0f}"
+
+
+def _humanize_prose(text: str) -> str:
+    """Clean machine-formatted numbers in prose without altering values: USD_billion, 9-digit raw integers, 2.50E+3."""
+    if not text:
+        return text
+    # 1. Snake-case units: 9.87819 USD_billion -> $9.88 billion
+    text = re.sub(
+        r"\b(\d+(?:\.\d+)?)\s*USD_(billion|million|thousand)\b",
+        lambda m: f"${_figure(m.group(1))} {m.group(2)}",
+        text,
+        flags=re.IGNORECASE,
+    )
+    # 2. Raw unformatted USD amounts: USD 3876000000 -> $3.88 billion; USD 60000 -> $60,000; USD 5000 -> $5,000
+    text = re.sub(r"\bUSD\s+(\d{4,})\b(?![.,]\d)", lambda m: _fmt_big_usd(m.group(1)), text)
+    text = re.sub(r"\b(\d{7,})\s+USD\b", lambda m: _fmt_big_usd(m.group(1)), text)
+    # 3. Scientific notation (e.g. 2.50E+3) -> 2,500
+    text = re.sub(r"\b(\d+(?:\.\d+)?[Ee][+-]?\d+)\b", lambda m: _figure(m.group(1)), text)
+    # 4. Bare 7+ digit integers in Markdown table cells (e.g. | 3876000000 | -> | 3,876,000,000 |)
+    text = re.sub(r"(?<=\|\s)([1-9]\d{6,})(?=\s*\|)", lambda m: f"{int(m.group(1)):,}", text)
+    return text
+
+
+def _sort_asked(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sort requested report sections numerically by leading section number (e.g., 18 -> 20 -> 22; unnumbered last)."""
+    def key(item: tuple[int, dict[str, Any]]) -> tuple[int, int, int]:
+        idx, entry = item
+        m = re.match(r"^\s*(\d+)[.):\s]", str(entry.get("part") or ""))
+        return (0, int(m.group(1)), idx) if m else (1, 0, idx)
+    return [entry for _, entry in sorted(enumerate(entries), key=key)]
+
+
+def _anchor(heading: str) -> str:
+    slug = re.sub(r"[^\w\s-]", "", heading.casefold())
+    return re.sub(r"[-\s]+", "-", slug).strip("-")
 
 
 def compose(dossier: dict[str, Any], structure: dict[str, Any], synthesis: dict[str, Any], *, revision: int, generated_at: str) -> str:
-    """The report's Markdown: the same records and text always give the same report."""
+    """The report's Markdown: executive-first order with TOC, thematic chapters up front, and audit/question appendix at the back."""
     from dridh.research.coverage import WORDS
     from dridh.research.question import KINDS
 
     session, kinds, answer = dossier["session"], dossier["session"]["kinds"], synthesis["answer"]
-    lines = [f"# {synthesis['title']}", "", f"*{', '.join(KINDS[k] for k in kinds)} · {session['id']} · {generated_at[:10]}*", "", "## In short", "", f"> {_cites(answer['text'])}", ">",
-             f"> **How sure:** {answer['sure']}. {_cites(str(answer.get('why_sure', '')))}"]
+    header = [f"# {synthesis['title']}", "", f"*{', '.join(KINDS[k] for k in kinds)} · {session['id']} · {generated_at[:10]}*"]
+    body_lines: list[str] = [
+        "", "## In short", "", f"> {_humanize_prose(_cites(answer['text']))}", ">",
+        f"> **How sure:** {answer['sure']}. {_humanize_prose(_cites(str(answer.get('why_sure', ''))))}",
+    ]
     if str(answer.get("would_change", "")).strip():
-        lines.append(f"> **What would change it:** {_cites(str(answer['would_change']))}")
+        body_lines.append(f"> **What would change it:** {_humanize_prose(_cites(str(answer['would_change'])))}")
     actions = synthesis.get("actions") or []
-    lines += [">", f"> **What to do:** {_cites(str(actions[0]['text']))}"]
+    body_lines += [">", f"> **What to do:** {_humanize_prose(_cites(str(actions[0]['text'])))}"]
     if synthesis.get("key_numbers"):  # shown from the record, not as the writer typed it
-        lines += ["", "| Key numbers | |", "|---|---|"]
+        body_lines += ["", "| Key numbers | |", "|---|---|"]
         for number in synthesis["key_numbers"]:
             record = key_record(dossier, structure, number) or {"shown": number.get("value"), "unit": number.get("unit")}
             as_pct = _as_percent_metric(str(number.get("label") or ""), str(record.get("metric") or number.get("metric") or ""), record.get("unit"), number.get("unit"))
-            lines.append(f"| {_cell(number.get('label'))} | {_cell(measure(record['shown'], record.get('unit'), as_percent=as_pct))} [^{number['ref']}] |")
-    lines += ["", "## What we were asked, and why", "", *_asked_block(session["question"])]
-    if session["said"]:
-        lines += ["", "| | |", "|---|---|", *(f"| {_cell(s['asks'])} | {_cell(s['words']) if s['known'] else '*Not known: we state what we assume*'} |" for s in session["said"])]
-    if dossier.get("assumptions"):
-        lines += ["", "**We assumed:** " + " ".join(f"{str(a).rstrip('.')}." for a in dossier["assumptions"])]
-    lines += ["", "## How we looked", "", *_how(dossier, synthesis)]
-    lines += ["", "## What we found, question by question", ""]
-    told = {q["question"]: q["text"] for q in synthesis.get("questions") or []}
-    for question in dossier["questions"]:
-        lines += [f"**{question['text']}** ({WORDS[question['state']]})", ""]
-        lines += [_cites(told[question["id"]]) if question["id"] in told else _unable(dossier, question), ""]
+            body_lines.append(f"| {_cell(_humanize_prose(str(number.get('label') or '')))} | {_cell(measure(record['shown'], record.get('unit'), as_percent=as_pct))} [^{number['ref']}] |")
+    # 1. Core thematic chapters immediately after the Executive Summary
     parts, chapter = synthesis.get("parts") or {}, ""
     for pid, kind, title, who in parts_of(kinds):
         part = parts.get(pid) or {}
-        body = _part(pid, who, title, part, dossier, structure, synthesis)
-        if not body:
+        part_body = _part(pid, who, title, part, dossier, structure, synthesis)
+        if not part_body:
             continue
         if len(kinds) > 1 and kind != chapter:
-            lines += ["", f"## {KINDS[kind]}"]
+            body_lines += ["", f"## {KINDS[kind]}"]
             chapter = kind
-        lines += ["", f"{'###' if len(kinds) > 1 else '##'} {title}", "", *body]
-    if synthesis.get("asked"):
-        lines += ["", "## What you asked the report to say"]
-        for entry in synthesis["asked"]:
-            lines += ["", f"### {entry['part']}", "", _cites(str(entry["text"]))]
+        rendered = part_body if who == "auto" else [_humanize_prose(line) for line in part_body]
+        body_lines += ["", f"{'###' if len(kinds) > 1 else '##'} {title}", "", *rendered]
+    # 2. Cross-chapter synthesis & next actions
     together = synthesis.get("together") or {}
     if together.get("text"):
-        lines += ["", "## How it fits together", "", _cites(str(together["text"]))]
+        body_lines += ["", "## How it fits together", "", _humanize_prose(_cites(str(together["text"])))]
         if together.get("disagree"):
-            lines += ["", f"**Where the chapters do not agree:** {_cites(str(together['disagree']))}"]
-    lines += ["", "## What to do next", ""]
+            body_lines += ["", f"**Where the chapters do not agree:** {_humanize_prose(_cites(str(together['disagree'])))}"]
+    body_lines += ["", "## What to do next", ""]
     for index, action in enumerate(actions, start=1):
         extra = ", ".join(x for x in (action.get("who"), action.get("when")) if x)
-        lines.append(f"{index}. {_cites(str(action['text']))}" + (f" *({extra})*" if extra else ""))
+        body_lines.append(f"{index}. {_humanize_prose(_cites(str(action['text'])))}" + (f" *({extra})*" if extra else ""))
+    # 3. Requested deliverables (sorted numerically), gaps, glossary
+    if synthesis.get("asked"):
+        body_lines += ["", "## What you asked the report to say"]
+        for entry in _sort_asked(synthesis["asked"]):
+            body_lines += ["", f"### {entry['part']}", "", _humanize_prose(_cites(str(entry["text"])))]
     if synthesis.get("open_points"):
         names = {q["id"]: q["text"] for q in dossier["questions"]}
-        lines += ["", "## What we could not find, and who could tell", ""]
+        body_lines += ["", "## What we could not find, and who could tell", ""]
         for point in synthesis["open_points"]:
             about = f"**{names[point['question']]}** " if point.get("question") in names else ""
             who = f" Who could tell: {str(point['who']).rstrip('.')}." if point.get("who") else ""
-            lines.append(f"- {about}{_cites(str(point.get('text', '')))} {_cites(str(point.get('why', '')).strip())}{who}")
+            body_lines.append(f"- {about}{_humanize_prose(_cites(str(point.get('text', ''))))} {_humanize_prose(_cites(str(point.get('why', '')).strip()))}{who}")
     if synthesis.get("words"):
-        lines += ["", "## Words explained", "", *(f"- **{w['word']}:** {w['means']}" for w in synthesis["words"])]
+        body_lines += ["", "## Words explained", "", *(f"- **{w['word']}:** {w['means']}" for w in synthesis["words"])]
+    # 4. Audit & traceability appendix (scope, method, compact Question Index table, options, sources, models)
+    body_lines += ["", "## What we were asked, and why", "", *_asked_block(session["question"])]
+    if session["said"]:
+        body_lines += ["", "| | |", "|---|---|", *(f"| {_cell(s['asks'])} | {_cell(s['words']) if s['known'] else '*Not known: we state what we assume*'} |" for s in session["said"])]
+    if dossier.get("assumptions"):
+        body_lines += ["", "**We assumed:** " + " ".join(f"{str(a).rstrip('.')}." for a in dossier["assumptions"])]
+    body_lines += ["", "## How we looked", "", *_how(dossier, synthesis)]
+    body_lines += ["", "## What we found, question by question", "", "| # | Question | Status | Summary |", "|---|---|---|---|"]
+    told = {q["question"]: q["text"] for q in synthesis.get("questions") or []}
+    for index, question in enumerate(dossier["questions"], start=1):
+        summary = _humanize_prose(_cites(told[question["id"]])) if question["id"] in told else _unable(dossier, question)
+        body_lines.append(f"| {index} | {_cell(question['text'])} | {WORDS[question['state']]} | {_cell(summary)} |")
     listed = dossier.get("comparison") or {}
     if len(listed.get("candidates") or []) > FEW_OPTIONS and any(pid.endswith(".long_list") for pid, *_ in parts_of(kinds)):
-        lines += ["", f"## {EVERY_OPTION}", "", *_every_option(listed)]
-    lines += _sources(dossier, set(re.findall(r"\[\^([A-Z][\w-]*)\]", "\n".join(lines))))
-    lines += _cost(dossier)
+        body_lines += ["", f"## {EVERY_OPTION}", "", *_every_option(listed)]
+    body_lines += _sources(dossier, set(re.findall(r"\[\^([A-Z][\w-]*)\]", "\n".join(body_lines))))
+    body_lines += _cost(dossier)
+    h2s = [line[3:].strip() for line in body_lines if line.startswith("## ")]
+    toc = ["", "## Contents", "", *(f"- [{h}](#{_anchor(h)})" for h in h2s)] if len(h2s) >= 5 else []
+    lines = [*header, *toc, *body_lines]
     clean: list[str] = []
     for line in "\n".join(lines).split("\n"):
         if line or (clean and clean[-1]):
@@ -1512,8 +1634,9 @@ def _sources(dossier: dict[str, Any], cited: set[str]) -> list[str]:
                 continue
             seen.add(_short(entry))
             source = entry["source"]
-            why = entry["trust"]["why"] + ("; visible after login" if source.get("needs_login") and "login" not in entry["trust"]["why"] else "")
-            dated = source.get("published") or ("not stated" if entry["type"] != "CODE" else str(entry["captured_at"])[:10])
+            raw_why = re.sub(r"\bof Q\d+ \(wikidata\)", "(wikidata)", str(entry["trust"]["why"]))
+            why = raw_why + ("; visible after login" if source.get("needs_login") and "login" not in raw_why else "")
+            dated = source.get("published") or ("—" if entry["type"] != "CODE" else str(entry["captured_at"])[:10])
             lines.append(f"| {trust.MARKS[level]} | {_short(entry)} | {_cell(why)} | {_cell(dated)} |")
     if more := len({_short(e) for e in dossier["evidence"]} - seen):
         lines += ["", f"We read {more} more; they are in the dossier."]

@@ -99,8 +99,8 @@ def _cut(text: str, limit: int) -> str:
     return (whole if len(whole) > limit * 0.6 else kept).rstrip(" ,;:(-") + "…"
 
 
-NOT_IN_CHAT = ("What we were asked, and why", "Sources, and how far to trust them", "Models and cost")  # the record behind the report: in its file, with every note
-MARKS = re.compile(r"\s*(?:\[\^\d+\])+")
+NOT_IN_CHAT = ("Contents", "What we were asked, and why", "Sources, and how far to trust them", "Models and cost")  # the record behind the report: in its file, with every note
+MARKS = re.compile(r"\s*\[\^\d+\](?:[ \t]*\[\^\d+\])*")
 
 
 def report_parts(markdown: str) -> list[dict[str, str]]:

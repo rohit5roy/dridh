@@ -153,8 +153,9 @@ def test_from_the_question_to_the_approved_report(info):
     assert text.count("✅ Enough evidence") == 5 and "| Q1-F1 |" in text and "“return deliver(job)”" in text and "🟢 our own code" in text
     written = report_text(info)
     heads = re.findall(r"^## (.*)$", written, re.M)
-    assert heads[:4] == ["In short", "What we were asked, and why", "How we looked", "What we found, question by question"]
-    assert heads[-3:] == ["What to do next", "Sources, and how far to trust them", "Models and cost"]
+    assert heads[:2] == ["Contents", "In short"]
+    assert heads[-5:] == ["What we were asked, and why", "How we looked", "What we found, question by question", "Sources, and how far to trust them", "Models and cost"]
+    assert heads.index("In short") < heads.index("What to do next") < heads.index("What we found, question by question")
     assert ASK in written and not re.search(r"Q\d-F\d|EV-\d|CAL-\d", written.split("\n---\n")[0])
     assert driver.answer("approve")["report"]["decision"] == "APPROVED"
     assert driver.waiting() is None and driver.step() == []

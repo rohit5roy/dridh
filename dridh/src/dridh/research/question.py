@@ -125,10 +125,10 @@ _ABOUT_WORK = re.compile(r"\b(?:stale )?reviewer(?:'s)? (?:note|concern|point|co
                          r"|\b(?:my|the) (?:\w+[ -]){0,3}assigned (?:[\w-]+ )?options?\b|\b(?:current )?dossier (?:state|now|already)\b|\bin this (?:pass|try)\b", re.IGNORECASE)
 
 
-_INSIDE = re.compile(r"\bQ\d+[- ](?:F\d+|dossier|findings?|must-haves?|list|review|claims?|cells?|scores?|evidence|section|results?|pass(?:ed|ers)?)\b"
-                     r"|\[Q\d+(?:\s*,\s*Q\d+)*\]"
+_INSIDE = re.compile(r"\bQ\d+[- ](?:F\d+|F\?|dossier|findings?|must-haves?|list|review|claims?|cells?|scores?|evidence|section|results?|pass(?:ed|ers)?)\b"
+                     r"|\[Q\d+(?:\s*,\s*Q\d+)*\]|\[Q\d+-F\?\]"
                      r"|\b(?:build_vs_buy|comparison|codebase|problem|technology|feasibility|market|competitive)\."
-                     r"(?:long_list|options|compare|matrix|scores|sensitivity|cost|positions|conditions|risks|phasing|phases|timeline|overview|architecture|flow|sequence|change_points|surprises|what_happens|cause_chain|why|where|hypotheses|fix|confirm_fix|what_it_is|fit|limitations|adoption|alternatives|verdict|what_it_takes|assumptions|next_step|segments|size|demand|landscape|capabilities|gaps)\b"
+                     r"(?:long_list|options|compare|matrix|scores|sensitivity|cost|positions|conditions|risks|phasing|phases|timeline|overview|architecture|flow|sequence|change_points|surprises|what_happens|cause_chain|why|where|hypotheses|fix|confirm_fix|what_it_is|fit|limitations|adoption|alternatives|verdict|what_it_takes|assumptions|next_step|segments|size|demand|landscape|directory|capabilities|gaps)\b"
                      r"|\b(?:the|this|these|our|recorded) (?:research )?(?:dossier|records)\b|\brecorded (?:scores?|cells?|evidence|findings?)\b|\b(?:comparison|research) cells?\b"
                      r"|\breviewer(?:'s)? (?:note|concern|point|comment|request|flag)\w*\b|\b(?:is|are) not missing\b|\bnow uses? the same\b|\bto claim\b.{0,20}\bmatch(?:es)?\b", re.IGNORECASE)
 
