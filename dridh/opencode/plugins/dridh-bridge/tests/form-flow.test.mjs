@@ -24,7 +24,7 @@ const until = async (test, what) => {
   assert.fail(`did not happen in 10 s: ${what}`)
 }
 
-async function opencode(state, { sessions = [], worker = false } = {}) {
+async function opencode(state, { sessions = [], worker = false, quick } = {}) {
   const folder = mkdtempSync(join(tmpdir(), "dridh-forms-"))
   const file = join(folder, "state.json")
   writeFileSync(file, JSON.stringify(state))
@@ -42,7 +42,10 @@ async function opencode(state, { sessions = [], worker = false } = {}) {
     command: { transform: async (build) => { build({ add: (command) => commands.set(command.name, command) }) }, reload: async () => {} },
     session: { hook, list: async () => ({ data: sessions }), get: async () => ({ data: {} }), synthetic: async (input) => { woken.push(input) },
       form: {
-        create: async (input) => { const id = `frm_${++count}`; made.set(id, { id, ...input, open: true }); return { id } },
+        create: async (input) => { const id = `frm_${++count}`; made.set(id, { id, ...input, open: true })
+          const now = quick?.(made.get(id))  // answered before the plugin is told the form's number
+          if (now) { if (now === "close") close(made.get(id)); else answer(made.get(id), now); await new Promise((r) => setTimeout(r, 30)) }
+          return { id } },
         list: async ({ sessionID }) => [...made.values()].filter((form) => form.open && form.sessionID === sessionID),
         get: async ({ formID }) => made.get(formID), cancel: async ({ formID }) => { made.get(formID).open = false },
       } },
@@ -56,8 +59,9 @@ async function opencode(state, { sessions = [], worker = false } = {}) {
     form.state = { status: "answered", answer: values }
     say({ type: "form.replied", data: { sessionID: form.sessionID, id: form.id } })
   }
+  const close = (form) => { form.open = false; say({ type: "form.cancelled", data: { sessionID: form.sessionID, id: form.id } }) }
   const read = () => readState(file)
-  return { folder, open, made, woken, answer, read, stop, commands, write: (more) => changeState(file, (state) => { Object.assign(state, more) }),
+  return { folder, open, made, woken, answer, close, read, stop, commands, write: (more) => changeState(file, (state) => { Object.assign(state, more) }),
     form: (match, what) => until(() => open().find(match), what) }
 }
 const chat = [{ id: "ses_c", agent: COORDINATOR }]
@@ -92,19 +96,28 @@ test("an OpenCode that Dridh started for an agent registers nothing, asks nothin
 })
 
 test("the name is asked once, also when the first answer only shows something", async () => {
-  const plan = { ...DOCUMENT, kind: "research.plan", subject: "RS-1", answers: [{ value: "start", label: "Start" }, { value: "show-plan", label: "Show the full plan" }] }
+  const plan = { ...DOCUMENT, kind: "research.report", subject: "RS-1", answers: [{ value: "approve", label: "Approve" }, { value: "read-report", label: "Read the report" }] }
   const app = await opencode({ decisions: [plan] }, { sessions: chat })
   try {
-    const first = await app.form(isDecision("research.plan"), "the form")
+    const first = await app.form(isDecision("research.report"), "the form")
     assert.deepEqual(first.fields.map((field) => field.key), ["answer", "name"])
-    app.answer(first, { answer: "show-plan", name: "Asha" })
-    app.answer(await app.form((form) => form.metadata.kind === "card.plan", "the plan"), { answer: "ok" })
-    const again = await app.form(isDecision("research.plan"), "the decision again")
+    app.answer(first, { answer: "read-report", name: "Asha" })
+    app.answer(await app.form((form) => form.metadata.kind === "card.report-text", "the report"), { answer: "ok" })
+    const again = await app.form(isDecision("research.report"), "the decision again")
     assert.deepEqual(again.fields.map((field) => field.key), ["answer"])
     assert.equal(app.read().reviewer, "Asha")  // and kept for the next start
-    app.answer(again, { answer: "start" })
+    app.answer(again, { answer: "approve" })
     await until(() => app.read().recorded?.length, "the decision to be recorded")
     assert.equal(app.read().recorded[0].reviewer, "Asha")
+  } finally { await app.stop() }
+})
+
+test("the next question comes right after an answer, without waiting for any agent", async () => {
+  const ask = (n) => ({ ...DOCUMENT, kind: "research.question", subject: "RS-1", revision: n, title: `Question ${n}`, question: `Question ${n}`, answers: [{ value: "unknown", label: "I don't know" }] })
+  const app = await opencode({ decisions: [ask(1)], reviewer: "Asha", next: [ask(2)] }, { sessions: chat })
+  try {
+    app.answer(await app.form((form) => form.title === "Question 1", "the first question"), { answer: "unknown" })
+    await app.form((form) => form.title === "Question 2", "the second question")
   } finally { await app.stop() }
 })
 
@@ -173,3 +186,37 @@ for (const [answer, goesOn] of [["resume", true], ["close", false]]) {
     } finally { await app.stop() }
   })
 }
+
+test("an answer that is faster than the form's number still counts, and the next part of the list comes", async () => {
+  const answers = Array.from({ length: 20 }, (_, i) => ({ value: `shop/model-${i}`, label: `Model ${i}` }))
+  const PICK = { kind: "models.pick", subject: "strong", title: "Which strong model?", question: "Which strong model?", sha256: "b".repeat(64), answers }
+  let asked = 0
+  const app = await opencode({ decisions: [PICK], reviewer: "Rohit" }, { sessions: chat, quick: (form) => {
+    if (form.metadata.kind !== "models.pick") return undefined
+    asked += 1
+    const options = form.fields[0].options.map((option) => option.value)
+    return { answer: options.includes("shop/model-12") ? "shop/model-12" : options.filter((value) => value.startsWith("view:")).at(asked === 1 ? 0 : -1) }
+  } })
+  try {
+    await until(() => app.read().recorded?.length, "the model to be recorded")
+    assert.equal(app.read().recorded[0].answer, "shop/model-12")
+    assert.ok(asked >= 2, "it was on a later part of the list")
+  } finally { await app.stop() }
+})
+
+test("closing a card brings its decision back, however fast; closing the decision leaves it alone", async () => {
+  const plan = { ...DOCUMENT, kind: "research.report", subject: "RS-1", answers: [{ value: "approve", label: "Approve" }, { value: "read-report", label: "Read the report" }] }
+  for (const quick of [undefined, (form) => form.metadata.kind === "card.report-text" ? "close" : undefined]) {
+    const app = await opencode({ decisions: [plan], reviewer: "Rohit" }, { sessions: chat, quick })
+    try {
+      app.answer(await app.form(isDecision("research.report"), "the form"), { answer: "read-report" })
+      if (!quick) app.close(await app.form((form) => form.metadata.kind === "card.report-text", "the report"))
+      const again = await app.form(isDecision("research.report"), "the decision again")
+      app.close(again)
+      const count = app.made.size
+      await new Promise((r) => setTimeout(r, 2000))
+      assert.equal(app.made.size, count, "it is not pushed back at the person")
+      assert.ok(!app.read().recorded?.length)
+    } finally { await app.stop() }
+  }
+})

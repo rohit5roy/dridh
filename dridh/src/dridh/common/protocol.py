@@ -36,11 +36,10 @@ CODE_REACHER_OPERATIONS = frozenset({
 WORKSPACE_OPERATIONS = frozenset({"workspace.init", "workspace.status"})
 ORCHESTRATION_OPERATIONS = WORKSPACE_OPERATIONS | IDEATOR_OPERATIONS | DESIGNER_OPERATIONS | PLANNER_OPERATIONS | COORDINATOR_OPERATIONS
 # Called by the plugin's OpenCode hooks only (not in the agent tool's allow-list); see dridh.hooks.
-HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event", "hook.research_event",
-                             "hook.research_reconcile", "hook.research_model",
-                             "hook.mcp_check", "hook.mcp_capture", "hook.brief_answer"})
+HOOK_OPERATIONS = frozenset({"hook.context", "hook.tool_call", "hook.session_event", "hook.model", "hook.research_next", "hook.research_began",
+                             "hook.research_ended", "hook.mcp_check", "hook.mcp_capture", "hook.mcp_failed"})
 from dridh.approvals.pending import APPROVAL_OPERATIONS  # noqa: E402
-from dridh.research.bridge_ops import RESEARCH_OPERATIONS  # noqa: E402
+from dridh.research.operations import RESEARCH_OPERATIONS  # noqa: E402
 
 ALLOWED_OPERATIONS = (RUNTIME_OPERATIONS | JEV_OPERATIONS | ORCHESTRATION_OPERATIONS | CODE_REACHER_OPERATIONS | HOOK_OPERATIONS
                       | RESEARCH_OPERATIONS | APPROVAL_OPERATIONS)
@@ -234,6 +233,7 @@ def _runtime_info(workspace_root: Path) -> dict[str, Any]:
 # What the plugin asks again and again to know what waits. These change nothing, and their own audit row would change the
 # database the plugin watches: it would then ask again, every three seconds, for as long as a form is open.
 PLUGIN_READS = frozenset({"approval.pending", "approval.job"})
+RESEARCH_READS = frozenset({"research.dossier", "research.read", "research.report.context", "research.report.read"})  # they never take the database's lock
 
 
 def _audit_invocation(request: BridgeRequest, ok: bool, error_code: str | None, started: float) -> None:
@@ -249,10 +249,13 @@ def _audit_invocation(request: BridgeRequest, ok: bool, error_code: str | None, 
         from dridh.workspace.layout import open_workspace
 
         info = open_workspace(validate_workspace_root(request.workspace_root))
-        with StateStore(info.state_db, info.workspace_id) as store, store.transaction(audit=True) as connection:
-            InvocationRepository(connection, info.workspace_id).record(
-                request_id=request.request_id, operation=request.operation, caller=request.caller, payload=request.payload,
-                ok=ok, error_code=error_code, started=started)
+        with StateStore(info.state_db, info.workspace_id) as store:
+            if ok and request.operation in RESEARCH_READS:  # its answer is ready: while another one writes for long, it goes out without this row
+                store.read().execute("PRAGMA busy_timeout = 250")
+            with store.transaction(audit=True) as connection:
+                InvocationRepository(connection, info.workspace_id).record(
+                    request_id=request.request_id, operation=request.operation, caller=request.caller, payload=request.payload,
+                    ok=ok, error_code=error_code, started=started)
     except Exception:  # noqa: BLE001 - auditing must never break a request (no workspace yet, older schema, locked database)
         return
 
@@ -272,9 +275,9 @@ def dispatch(request: BridgeRequest) -> BridgeSuccess:
 
 def _dispatch(request: BridgeRequest) -> BridgeSuccess:
     workspace_root = validate_workspace_root(request.workspace_root)
-    from dridh.research.bridge_ops import refuse_researcher_elsewhere
+    from dridh.research.operations import refuse_elsewhere
 
-    refuse_researcher_elsewhere(request.operation, request.caller.agent if request.caller else None)
+    refuse_elsewhere(request.operation, request.caller.agent if request.caller else None)
     if request.operation == "runtime.ping":
         data: dict[str, Any] = {
             "status": "healthy",

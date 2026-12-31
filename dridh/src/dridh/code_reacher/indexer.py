@@ -486,6 +486,26 @@ def _reread(root: Path, path: str, language: str, sha256: str, python_packages: 
     return embedding_texts(parse(item, python_packages, source), source)
 
 
+def ensure_index(workspace: Any) -> None:
+    """Build the index when there is none yet, without the vectors that need a model: a few seconds, once. One process does it, the others wait."""
+    import fcntl
+
+    from dridh.state.store import StateStore
+
+    def there() -> bool:
+        with StateStore(workspace.state_db, workspace.workspace_id) as store:
+            return _current_run(store.read(), workspace.workspace_id, ".") is not None
+
+    if there():
+        return
+    lock = Path(workspace.root) / "state" / "index.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        if not there():
+            CodeIndexer(workspace).index(embed=False)
+
+
 def require_index(connection: Any, workspace_id: str, repository: str = ".") -> Any:
     run = _current_run(connection, workspace_id, repository)
     if run is None and repository != ".":
@@ -493,5 +513,5 @@ def require_index(connection: Any, workspace_id: str, repository: str = ".") -> 
                          recovery=f"Run `dridh index --repository {repository}`.")
     if run is None:
         raise DridhError(ErrorCode.DEPENDENCY_NOT_READY, "No successful Code Reacher index exists for this workspace.",
-                         recovery="The Dridh Coordinator builds the index with code_reacher.index; from a terminal, run `dridh index`.")
+                         recovery="Read the files themselves for now. The Dridh Coordinator builds the index with code_reacher.index; from a terminal, run `dridh index`.")
     return run

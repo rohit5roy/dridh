@@ -242,35 +242,34 @@ def _sessions(state: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _research_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
-    """Stop, resume or close a research session. Resuming hands it back to the Researcher. One that reached a limit cannot
-    go on until the limit is raised, which has its own form."""
+    """Stop or resume a research, have its report written now, or close it."""
+    labels = {"stop": "Stop it now", "resume": "Go on where it stopped", "write-up": "Write the report with what was found so far", "close": "Close it for good"}
     found = []
     for session in _sessions(state):
-        sid, current = str(session.get("session_id")), str(session.get("state") or "")
-        answers, argv = [], {}
-        if current == "OPEN":
-            answers.append(Answer("stop", "Stop it now"))
-            argv["stop"] = ["research", "stop", sid]
-        reached = (session.get("budget_shown") or {}).get("cause") == "limit reached"
-        if current == "PAUSED" and not reached:
-            answers.append(Answer("resume", "Resume it where it stopped"))
-            argv["resume"] = ["research", "continue", sid]
-        if current == "OPEN" and not session.get("running"):  # open with nobody at work: the last turn failed or ended early
-            answers.insert(0, Answer("resume", "Continue it now"))
-            argv["resume"] = ["research", "continue", sid]
-        if current in ("BRIEFING", "OPEN", "PAUSED"):
-            answers.append(Answer("close", "Close it for good"))
-            argv["close"] = ["research", "close", sid, "--yes"]
-        if answers:
-            verbs = " or ".join(a.label.split()[0].lower() for a in answers)
-            found.append(Decision("research.control", sid, f"{verbs[0].upper()}{verbs[1:]} research {sid}",
-                                  detail=f"**{sid}**\n\n{session.get('question') or session.get('title') or ''}\n\n"
-                                         + ("It stopped at a limit: raise it on its own form in this chat (/dridh-decisions shows it).\n\n"
-                                            if current == "PAUSED" and reached else "")
-                                         + "Closing is final: the session becomes read-only and cannot be resumed.",
-                                  answers=(*answers, Answer(NOT_NOW, "Not now")),
-                                  extra={"argv": argv, "continues": f"Continue {sid}: hand the same session to the Researcher now."}))
+        sid, verbs = str(session["session_id"]), list(session.get("controls") or [])
+        if verbs:
+            named = ", ".join(verb.replace("-", " ") for verb in verbs[:-1]) + (" or " if len(verbs) > 1 else "") + verbs[-1].replace("-", " ")
+            found.append(Decision("research.control", sid, f"{named[0].upper()}{named[1:]}: {sid}",
+                                  detail=f"**{sid}: {session['title']}**\n\nNow: {session['says']}.\n\nClosing is final: its files stay, and it cannot go on.",
+                                  answers=(*(Answer(verb, labels[verb]) for verb in verbs), Answer(NOT_NOW, "Not now")),
+                                  extra={"argv": {verb: ["research", verb, sid, *(["--yes"] if verb == "close" else [])] for verb in verbs}}))
     return found
+
+
+def _model_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
+    """The two models, for research and for the narrow work of building a feature."""
+    from dridh.observability import model_choice
+
+    offered, now = model_choice.available(info.project_root), model_choice.chosen(info)
+    if not offered:
+        return []
+    names = {m["id"]: m["name"] for m in offered}
+    shown = {size: names.get(str(now[size]), now[size] or "not chosen yet") for size in ("small", "strong")}
+    return [Decision("models.change", "models", "Change the models",
+                     detail=f"**The models**\n\nSmall: {shown['small']}. It looks things up and summarises.\n\nStrong: {shown['strong']}. It plans, checks and writes reports.\n\n"
+                            "Every new research shows them before it starts.",
+                     answers=(Answer("small", "Change the small one"), Answer("strong", "Change the strong one"), Answer(NOT_NOW, "Not now")),
+                     extra={"argv": {size: ["models", "choose", size] for size in ("small", "strong")}})]
 
 
 def _prune_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
@@ -282,55 +281,30 @@ def _prune_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
     if not candidates:
         return []
     return [Decision("research.prune", "captures", f"Remove {len(candidates)} old capture(s) never cited",
-                     detail=f"**Remove old captures**\n\n{len(candidates)} capture(s) were never cited by a finding, and their sessions "
+                     detail=f"**Remove old captures**\n\n{len(candidates)} capture(s) were never cited by a finding, and their research "
                             "closed over 30 days ago. Their stored text is removed; the evidence records stay.",
                      answers=(Answer("prune", "Remove them"), Answer(NOT_NOW, "Not now")), extra={"argv": {"prune": ["research", "prune"]}})]
 
 
-def _owner_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
-    if not _sessions(state):
-        return []
-    return [Decision("research.owner", "domain", "Record who owns a web domain",
-                     detail="**Who owns a publisher's domain**\n\nSo Dridh can tell independent web sources apart: two sites run by the "
-                            "same organisation do not corroborate each other.",
-                     answers=(Answer("record", "Record an owner"), Answer(NOT_NOW, "Not now")),
-                     extra={"argv": {"record": ["research", "owner", "{domain}", "{owner}", "--basis", "{basis}", "--detail", "{detail?}"]},
-                            "inputs": {"record": [_input("domain", "string", "The domain, e.g. vendor.example"),
-                                                  _input("owner", "string", "The organisation that owns it"),
-                                                  _input("basis", "string", "How do you know?",
-                                                         options=[{"value": "person", "label": "I confirm it myself"},
-                                                                  {"value": "legal_notice", "label": "Its legal notice says so"}]),
-                                                  {**_input("detail", "string", "Where it says so, e.g. the legal notice's address (optional)"),
-                                                   "required": False}]}})]
-
-
 def _accept_offers(info: Any, state: dict[str, Any]) -> list[Decision]:
-    """Accept findings of an approved dossier as proposed context for a feature (the person still confirms each answer there)."""
+    """Accept findings of an approved report as proposed context for a feature (the person still confirms each answer there)."""
+    from dridh.research import findings
+    from dridh.state.store import StateStore
+
     found = []
     for session in _sessions(state):
-        dossier = session.get("dossier") or {}
-        if dossier.get("status") != "APPROVED" or not dossier.get("revision"):
-            continue
-        try:
-            from dridh.research import dossier as dossiers
-            from dridh.state.store import StateStore
-
-            with StateStore(info.state_db, info.workspace_id) as store:
-                body = dossiers.dossier_json(store.read(), session["session_id"], int(dossier["revision"]))
-        except Exception:  # noqa: BLE001
-            continue
-        options = [{"value": str(item["finding_id"]), "label": f"{item['finding_id']}: {str(item.get('claim') or '')[:70]}"}
-                   for item in body.get("findings") or [] if item.get("finding_id") and not item.get("withdrawn")]
-        if not options:
+        if session.get("state") != "APPROVED":
             continue
         sid = session["session_id"]
-        found.append(Decision("research.accept", sid, f"Accept findings of {sid} for a feature",
-                              detail=f"**Accept findings of {sid}**\n\nAccepted findings become proposed context for the Ideator and the "
-                                     "Technical Designer; you still confirm each answer there.",
-                              answers=(Answer("accept", "Choose the findings"), Answer(NOT_NOW, "Not now")),
-                              extra={"argv": {"accept": ["research", "accept", sid, "{findings*}", "--reviewer", "{reviewer}"]},
-                                     "inputs": {"accept": [_input("findings", "multiselect", "Which findings?", minItems=1,
-                                                                  maxItems=len(options), options=options)]}}))
+        with StateStore(info.state_db, info.workspace_id) as store:
+            options = [{"value": f["finding_id"], "label": f"{f['finding_id']}: {f['claim'][:70]}"} for f in findings.list_findings(store.read(), sid)]
+        if options:
+            found.append(Decision("research.accept", sid, f"Use findings of {sid} for a feature",
+                                  detail=f"**Findings of {sid}**\n\nThe findings you choose become proposed context for the Ideator and the Technical Designer; you still confirm "
+                                         "each answer there.",
+                                  answers=(Answer("accept", "Choose the findings"), Answer(NOT_NOW, "Not now")),
+                                  extra={"argv": {"accept": ["research", "accept", sid, "{findings*}", "--reviewer", "{reviewer}"]},
+                                         "inputs": {"accept": [_input("findings", "multiselect", "Which findings?", minItems=1, maxItems=len(options), options=options)]}}))
     return found
 
 
@@ -666,7 +640,7 @@ SPECS: tuple[Spec, ...] = (
     Spec("feature.complete", waiting=lambda info, state: _delivery_review(info, state)[:1], offers=lambda info, state: _delivery_review(info, state)[1:]),
     Spec("research.control", offers=_research_offers),
     Spec("research.prune", offers=_prune_offers),
-    Spec("research.owner", offers=_owner_offers),
+    Spec("models.change", offers=_model_offers),
     Spec("research.accept", offers=_accept_offers),
     Spec("document.open_review", waiting=_plan_review_waiting),
     Spec("search.setup", offers=_search_offers),
@@ -687,7 +661,7 @@ NOT_NOW = "not-now"
 def kinds() -> set[str]:
     """Every decision kind an action can have (deliver.run and deliver.merge share one spec)."""
     return {"execute.run", "execute.combine", "execute.control", "execute.lot", "execute.discard", "feature.handover", "deliver.run", "deliver.merge", "feature.complete",
-            "research.control", "research.prune", "research.owner", "research.accept", "document.open_review",
+            "research.control", "research.prune", "models.change", "research.accept", "document.open_review",
             "search.setup", "update.run", "settings.edit", "jev.setup", "ledger.decision", "automation.signoff",
             "automation.dependency", "automation.control", "quality.exception", "repo.change"}
 
@@ -748,6 +722,8 @@ def command_for(now: dict[str, Any], answer: str, values: dict[str, Any], review
                 raise DridhError(ErrorCode.VALIDATION_FAILED, f"{key} must be a number.") from None
             if field.get("minimum") is not None and number < float(field["minimum"]):
                 raise DridhError(ErrorCode.VALIDATION_FAILED, f"{key} must be at least {field['minimum']}.")
+            if field.get("maximum") is not None and number > float(field["maximum"]):
+                raise DridhError(ErrorCode.VALIDATION_FAILED, f"{key} must be at most {field['maximum']}.")
         filled[key] = text
 
     def fill(argv: list[str]) -> list[str]:

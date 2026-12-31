@@ -1,7 +1,7 @@
 """Optional Jev System One client with bounded behaviour and a deterministic fallback.
 
-Jev is never on the critical path of a Dridh workflow. The client makes at most two
-attempts per call, each with a hard timeout, and never retries indefinitely. Every
+Jev is never on the critical path of a Dridh workflow. The client asks at most
+twice, each with a hard timeout, then once more for each answer still missing, and never retries indefinitely. Every
 failure, including a missing configuration, returns an outcome that carries the
 deterministic fallback answers. Nothing here raises into the workflow, except for
 invalid questions, which are programming errors and are refused before any network
@@ -257,24 +257,30 @@ class JevClient:
         if not self.enabled:
             return JevOutcome(JevStatus.DISABLED, fallback_answers, True, 0, "Jev is not configured; the deterministic fallback was used.")
 
-        url, body = self._request(state, questions)
-        status = JevStatus.UNAVAILABLE
-        detail = "Jev did not answer."
-        attempts = 0
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            attempts = attempt
-            outcome = self._attempt(url, body)
+        # An answer that is badly formed is asked for again; one that is missing is then asked for alone.
+        got: dict[str, Any] = {}
+        status, detail, attempts, failures = JevStatus.UNAVAILABLE, "Jev did not answer.", 0, 0
+        rounds = [questions] * MAX_ATTEMPTS
+        while rounds:
+            left = [question for question in rounds.pop(0) if question.key not in got]
+            if not left:
+                continue
+            attempts += 1
+            outcome = self._attempt(*self._request(state, left))
             if isinstance(outcome, dict):
-                parsed = self._parse(outcome, questions)
-                if parsed is not None:
-                    return self._labelled(JevOutcome(JevStatus.ANSWERED, parsed, False, attempts, "Jev answered."))
+                got.update(self._parse(outcome, left))
+                missing = [question for question in questions if question.key not in got]
+                if not missing:
+                    return self._labelled(JevOutcome(JevStatus.ANSWERED, {q.key: got[q.key] for q in questions}, False, attempts, "Jev answered."))
                 status, detail = JevStatus.MALFORMED, _malformed_detail(outcome, self.kind)
-                break
+                if not rounds and len(questions) > 1 and len(left) > 1:
+                    rounds = [[question] for question in missing]
+                continue
             status, detail, retry_after, retryable = outcome
-            if not retryable:
+            failures += 1
+            if not retryable or failures >= MAX_ATTEMPTS:
                 break
-            if attempt < MAX_ATTEMPTS:
-                self._sleep(min(retry_after if retry_after is not None else RETRY_BACKOFF_SECONDS, MAX_RETRY_AFTER_SECONDS))
+            self._sleep(min(retry_after if retry_after is not None else RETRY_BACKOFF_SECONDS, MAX_RETRY_AFTER_SECONDS))
         if status is JevStatus.TIMEOUT:
             detail = (f"Jev did not answer: {attempts} attempt{'s' if attempts != 1 else ''} of {self.timeout_seconds:g} seconds each "
                       f"({self.name} · {self.model}). A slower model needs a longer timeout (timeout_seconds, up to "
@@ -368,26 +374,20 @@ class JevClient:
             text = f"{service} refused {where}. Save the right key on OpenCode's key screen (Integrations, then “Dridh: Jev evaluator”), or fix the variable."
         return text + (f" Provider detail: {provider_detail}" if provider_detail else "")
 
-    def _parse(self, document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any] | None:
+    def _parse(self, document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any]:
+        """The answers that can be used; what is missing or badly formed is left out."""
         if self.kind == "openai_compatible":
             return _parse_chat_completion(document, questions)
         return self._parse_systemone(document, questions)
 
     @staticmethod
-    def _parse_systemone(document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any] | None:
+    def _parse_systemone(document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any]:
         if set(document) - {"model", "answers", "usage", "id", "provider"}:  # id and provider: a gateway's own bookkeeping (OpenRouter)
-            return None
+            return {}
         answers = document.get("answers")
-        expected_keys = {question.key for question in questions}
-        if not isinstance(answers, dict) or set(answers) != expected_keys:
-            return None
-        parsed: dict[str, Any] = {}
-        for question in questions:
-            answer = answers.get(question.key)
-            if not _answer_is_well_formed(question, answer):
-                return None
-            parsed[question.key] = answer
-        return parsed
+        if not isinstance(answers, dict) or set(answers) - {question.key for question in questions}:
+            return {}
+        return {question.key: answers[question.key] for question in questions if _answer_is_well_formed(question, answers.get(question.key))}
 
 
 def _is_opencode_gateway(url: str) -> bool:
@@ -452,47 +452,35 @@ def _strip_fences(text: str) -> str:
     return text.strip()
 
 
-def _parse_chat_completion(document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any] | None:
-    """Turn a chat-completions reply into the same strict typed answers SystemOne returns. Anything off is MALFORMED."""
+def _parse_chat_completion(document: dict[str, Any], questions: list[JevQuestion]) -> dict[str, Any]:
+    """The usable answers of a chat-completions reply, in the strict typed shape SystemOne returns."""
     try:
         content = document["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
-        return None
+        return {}
     if not isinstance(content, str) or len(content) > MAX_OPENAI_ANSWER_CHARS:
-        return None
+        return {}
     try:
         reply = json.loads(_strip_fences(content))
     except ValueError:
-        return None
+        return {}
     raw = reply.get("answers") if isinstance(reply, dict) else None
-    if not isinstance(raw, dict) or set(raw) != {question.key for question in questions}:
+    if not isinstance(raw, dict) or set(raw) - {question.key for question in questions}:
+        return {}
+    answers = {question.key: _stated_answer(question, raw.get(question.key)) for question in questions}
+    return {question.key: answers[question.key] for question in questions if _answer_is_well_formed(question, answers[question.key], stated=True)}
+
+
+def _stated_answer(question: JevQuestion, item: Any) -> dict[str, Any] | None:
+    if not isinstance(item, dict) or item.get("type", question.type) != question.type:
         return None
-    parsed: dict[str, Any] = {}
-    for question in questions:
-        item = raw[question.key]
-        if not isinstance(item, dict) or item.get("type", question.type) != question.type:
-            return None
-        if question.type == "noul":
-            answer: dict[str, Any] = {"type": "noul", "noul": item.get("noul")}
-        else:
-            confidence = item.get("confidence")
-            if not isinstance(confidence, int | float) or isinstance(confidence, bool) or not 0.0 <= float(confidence) <= 1.0:
-                return None
-            confidence = float(confidence)
-            if question.type == "choice":
-                criteria = question.criteria if isinstance(question.criteria, dict) else {}
-                choice = item.get("choice")
-                if not isinstance(choice, str) or choice not in criteria:
-                    return None
-                answer = {"type": "choice", "choice": choice, "confidence": confidence}
-            else:
-                labels = question.criteria if isinstance(question.criteria, list) else []
-                score = item.get("score")
-                if not isinstance(score, int | float) or isinstance(score, bool) or int(score) != score or not 0 <= int(score) < max(1, len(labels)):
-                    return None
-                answer = {"type": "score", "score": int(score), "confidence": confidence,
-                          "legend": {str(index): label for index, label in enumerate(labels)}}
-        if not _answer_is_well_formed(question, answer, stated=True):
-            return None
-        parsed[question.key] = answer
-    return parsed
+    if question.type == "noul":
+        return {"type": "noul", "noul": item.get("noul")}
+    confidence = item.get("confidence")
+    if question.type == "choice":
+        return {"type": "choice", "choice": item.get("choice"), "confidence": confidence}
+    labels = question.criteria if isinstance(question.criteria, list) else []
+    score = item.get("score")
+    if not isinstance(score, int | float) or isinstance(score, bool) or int(score) != score or not 0 <= int(score) < max(1, len(labels)):
+        return None
+    return {"type": "score", "score": int(score), "confidence": confidence, "legend": {str(index): label for index, label in enumerate(labels)}}

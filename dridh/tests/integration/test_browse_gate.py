@@ -75,7 +75,7 @@ def test_each_live_state_is_reported_and_only_connected_passes(project: Path, st
 def test_configured_is_not_connected_when_nothing_live_is_known(project: Path) -> None:
     result = browse(project)  # Browse is in opencode.json, but OpenCode's plugin has written nothing
     assert result["configured"] is True and result["state"] == "unknown" and result["connected"] is False and result["fresh"] is False
-    assert any(s["name"] == "browse" for s in call(project, "research.capabilities")["data"]["mcp_servers"])
+    assert "browse" in call(project, "research.capabilities")["data"]["mcp_servers"]
 
 
 def test_a_stale_list_is_unknown_even_if_it_once_said_connected(project: Path) -> None:

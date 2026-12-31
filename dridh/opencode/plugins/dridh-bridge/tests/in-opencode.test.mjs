@@ -6,11 +6,11 @@ import { readFileSync } from "node:fs"
 const { actionFor, inOpenCodeRoute, isKey } = await import(new URL("../dist/in-opencode.js", import.meta.url))
 
 test("decisions that are forms in the chat, and the evaluator's key, have a route inside OpenCode", () => {
-  for (const args of [["research", "approve", "RS-001", "--reviewer", "R"], ["research", "reject", "RS-001"], ["research", "request-changes", "RS-001"],
-    ["research", "budget", "RS-001", "--max-total-tokens", "8000000"], ["research", "continue", "RS-001"], ["research", "confirm", "RS-001"],
+  for (const args of [["research", "approve", "RS-001", "--reviewer", "R"], ["research", "begin", "RS-001"], ["research", "request-changes", "RS-001"],
+    ["research", "write-up", "RS-001"], ["research", "resume", "RS-001"], ["research", "answer", "RS-001"], ["models", "choose", "small"],
     ["ideator", "approve", "s1"], ["designer", "approve", "s1"], ["planner", "approve", "s1"], ["reviews", "checklist", "r1", "--all"],
     ["execute", "start", "f"], ["execute", "review", "r", "1"], ["execute", "discard", "r", "ST-1"], ["deliver", "run", "r"], ["deliver", "merge", "r"],
-    ["feature", "complete", "f"], ["research", "close", "RS-001"], ["research", "accept", "RS-001", "F-001"], ["research", "owner", "d", "o"],
+    ["feature", "complete", "f"], ["research", "close", "RS-001"], ["research", "accept", "RS-001", "Q1-F1"],
     ["reviews", "comment", "r1", "text"], ["planner", "review", "s1"], ["update"], ["update", "rollback"], ["config", "edit"], ["searxng", "install", "--native"],
     ["ledger", "approve", "LDG-01"], ["quality", "accept", "E1"], ["repo", "add", "x", "y"], ["jev", "setup"], ["automation", "signoff", "q"],
     ["workspace", "relocate"], ["recovery", "migration"]]) {

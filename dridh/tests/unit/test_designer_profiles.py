@@ -11,7 +11,6 @@ EXPECTED = {
     "dridh/technical-designer": "opencode/agents/dridh/technical-designer.md",
     "dridh/workers/designer-inquirer": "opencode/agents/dridh/workers/designer-inquirer.md",
     "dridh/workers/designer-doc-generator": "opencode/agents/dridh/workers/designer-doc-generator.md",
-    "dridh/workers/designer-handoff": "opencode/agents/dridh/workers/designer-handoff.md",
 }
 
 

@@ -82,10 +82,9 @@ TESTING = {"summary": "One phase.", "blockers": [], "mock_policy": "Do not mock 
 WORKERS = {
     "dridh/workers/ideator-inquirer": {"summary": "A clerk submits orders.", "key_facts": ["At most 50 items."], "gaps": [], "unresolved": []},
     "dridh/workers/ideator-doc-generator": PROPOSAL,
-    "dridh/workers/ideator-handoff": {"summary": "Ready to read.", "concerns": []},
+    "dridh/reviewer": {"summary": "It says what was asked.", "must_fix": [], "consider": []},
     "dridh/workers/designer-inquirer": {"summary": "Small and clear.", "key_facts": [], "gaps": [], "recommended_questions": []},
     "dridh/workers/designer-doc-generator": DESIGN,
-    "dridh/workers/designer-handoff": {"summary": "It follows the use cases.", "concerns": [], "open_blockers": [], "conflicts": []},
     "dridh/workers/planner-indexer": _plan(),
     "dridh/workers/planner-component": COMPONENTS,
     "dridh/workers/planner-testing": TESTING,

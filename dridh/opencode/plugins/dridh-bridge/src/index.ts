@@ -14,12 +14,11 @@
  * - session `context`: adds a compact summary of the feature, stage, next human step and blockers to the request;
  * - tool `execute.before`/`execute.after`: records each tool call's metadata (tool, agent, session, status, duration,
  *   input keys and SHA-256, never the input itself) in Dridh's audit table;
- * - the event stream: records execution, idle and compaction events of Dridh sessions for correlation and status, and
- *   for Researcher conversations keeps an all-events cursor and forwards execution events with their sequence numbers,
- *   reconciling after every (re)subscription and gap (RESEARCH.md §3.2; see research-events.ts).
+ * - session `model.request`: an agent with a model of its own is blocked before anything is sent when the request goes to another model;
+ * - the event stream: records execution, idle and compaction events of Dridh sessions for correlation and status, and tells the research
+ *   runner when a turn ended (research-runner.ts), which starts the agents Dridh names.
  * The experimental idle hook is not used, so no workflow correctness depends on it.
  */
-import { PLAN_QUESTION_REFUSED, briefAnswerNote, briefAnswerRequest, isPlanQuestion, type Recorded, type ToolAfter } from "./brief-answer.js"
 import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { appendFileSync, watch } from "node:fs"
@@ -30,9 +29,11 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { RELOAD_NEEDED, codeChanged, registryFor, reloadScope, type Registry } from "./reload-scope.js"
-import { MIN_SUPPORTED_OPENCODE, ResearchEvents, subscriptionLoop, supported, turnOf, usageTotals } from "./research-events.js"
-import { RESEARCH_OPERATIONS } from "./bridge-client.js"
-import { RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
+import { MIN_SUPPORTED_OPENCODE, subscriptionLoop, supported } from "./event-loop.js"
+import { RESEARCH_ALLOWED, RESEARCH_INPUT_SCHEMA, RESEARCH_REFERENCE } from "./research-schema.js"
+import { RESEARCH_AGENTS, ResearchRunner, type Next } from "./research-runner.js"
+import { offeredModels, writeModels } from "./models-live.js"
+import { PersonWords } from "./person-words.js"
 import { refuseFromTools } from "./tool-operations.js"
 import { PROTECTED_REASON, protects } from "./agent-guard.js"
 import { fit } from "./cards.js"
@@ -72,13 +73,67 @@ export const SEARCH_FIRST_MESSAGE =
 // Decisions belong to people (typed, in a terminal) or to Dridh's own scripts, never to an agent. A shell call that
 // would record one is refused before it runs; Dridh's commands also refuse when DRIDH_AGENT_SESSION is set.
 export const SHELL_TOOLS = ["bash", "shell"] as const
-export const RESEARCHER = "dridh/researcher"
 
-/** Why a Researcher model call was stopped, in words the person can act on. */
-export function modelRefusal(model: string, message?: string): string {
-  return message || `Dridh could not confirm that research may be sent to ${model}, so the call was stopped. ` +
-    "Check `dridh research status`, then resume the research."
+/** The agents with a model of their own (observability/model_choice.py): each of their requests is checked before it is sent. */
+export const MODEL_AGENTS: ReadonlySet<string> = new Set([...RESEARCH_AGENTS, "dridh/workers/code-summarizer", "dridh/workers/ideator-inquirer", "dridh/workers/designer-inquirer"])
+
+/** What the dridh_research tool shows an agent: only what it may do. */
+export function researchToolFor(agent: string): { description: string; input: Record<string, unknown> } {
+  const mine = new Set(RESEARCH_ALLOWED[agent] ?? [])
+  const schema = structuredClone(RESEARCH_INPUT_SCHEMA) as unknown as { properties: { operation: { enum: string[] }; payload: { anyOf: { title: string }[] } } }
+  schema.properties.operation.enum = schema.properties.operation.enum.filter((operation) => mine.has(operation))
+  schema.properties.payload.anyOf = schema.properties.payload.anyOf.filter((branch) => mine.has(branch.title))
+  return { description: `${RESEARCH_TOOL} Each operation's fields go in \`payload\` (required | optional):\n${[...mine].map((operation) => RESEARCH_REFERENCE[operation]).join("\n")}`,
+    input: schema as unknown as Record<string, unknown> }
 }
+/** Ask up to four times before giving up: an agent full of work must not end because Dridh was busy for a moment. An answer, also a "no", ends the asking. */
+export async function patiently<T extends { allowed?: boolean } | undefined>(ask: () => Promise<T>, pauseMs = 2_000): Promise<{ reply?: T; why: string }> {
+  let why = "no answer"
+  for (let n = 0; n < 4; n++) {
+    if (n) await new Promise((resolve) => setTimeout(resolve, pauseMs))
+    try {
+      const reply = await ask()
+      if (typeof reply?.allowed === "boolean") return { reply, why: "" }
+    } catch (error) { why = String((error as Error).message ?? error).split("\n")[0]!.slice(0, 160) }
+  }
+  return { why }
+}
+
+/** The payload as an object. Some models send it as one JSON text; text that is no JSON is said to be that, not taken apart letter by letter. */
+/** The brackets a model forgot to close at the very end of a long JSON text. Only after a closed object or list: a text that breaks off in the
+ *  middle of a sentence or a value is not completed. */
+function missingBrackets(text: string): string {
+  if (!/[}\]]$/.test(text)) return ""
+  const open: string[] = []
+  let quoted = false
+  for (let at = 0; at < text.length; at += 1) {
+    const sign = text[at]
+    if (quoted) { if (sign === "\\") at += 1; else if (sign === "\"") quoted = false }
+    else if (sign === "\"") quoted = true
+    else if (sign === "{") open.push("}")
+    else if (sign === "[") open.push("]")
+    else if ((sign === "}" || sign === "]") && open.pop() !== sign) return ""
+  }
+  return quoted ? "" : open.reverse().join("")
+}
+
+export function payloadOf(given: unknown): Record<string, unknown> {
+  if (given === undefined || given === null) return {}
+  let value = given
+  if (typeof value === "string") {
+    const text = value.trim()
+    try { value = text ? JSON.parse(text) : {} } catch (error) {
+      try { value = JSON.parse(text + missingBrackets(text)) } catch {
+        throw new Error(`\`payload\` is a text that is no valid JSON (${(error as Error).message}). Send it as an object: {operation, payload: {field: value}}.`)
+      }
+    }
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("`payload` has to be an object: {operation, payload: {field: value}}.")
+  return value as Record<string, unknown>
+}
+
+const RESEARCH_TOOL = "Dridh research: the only way to research. Dridh saves the sources, checks every finding and writes the files. A payload that does not fit is refused with the fields to change. " +
+  "Every decision belongs to the person, not to this tool."
 
 /** A bridge refusal as the model sees it: "CODE: message", the details (what to change) and what to do, all in the text
  *  (the model reads the message, not properties on the error), then one line naming the operation, request, caller agent
@@ -103,7 +158,7 @@ export function researchError(error: BridgeError, context: { operation?: string;
 }
 
 export const DECISION_COMMAND =
-  /\bdridh\b[^\n;&|]*\b(?:approve|signoff|review-lot|release|deliver\s+merge|execute\s+start|feature\s+complete|automation\s+(?:dependency|signoff|qualify|run|resume)|research\s+(?:reject|request-changes|confirm|stop|resume|close|prune|owner|accept|agree|change|cancel)|jev\s+(?:key|add|use|remove|setup))\b/i
+  /\bdridh\b[^\n;&|]*\b(?:approve|signoff|review-lot|release|deliver\s+merge|execute\s+start|feature\s+complete|automation\s+(?:dependency|signoff|qualify|run|resume)|research\s+(?:answer|begin|change|approve|request-changes|stop|resume|write-up|close|prune|accept)|models\s+(?:set|choose)|jev\s+(?:key|add|use|remove|setup))\b/i
 export const DECISION_REFUSED_MESSAGE =
   "Agents cannot record approvals, releases or other decisions. Tell the person which Dridh command to run in their terminal."
 
@@ -240,27 +295,54 @@ export default Plugin.define({
     const stopLiveWriter = worker ? undefined : startLiveWriter(async () => (ctx as unknown as { mcp?: { list?: () => Promise<unknown> } }).mcp?.list?.(), workspaceRoot(ctx))
 
     const registration = await ctx.tool.transform((editor) => {
+      const doResearch = async (input: unknown, context: ToolContext) => {
+        const { operation: named, payload: given } = input as { operation?: string; payload?: unknown }
+        const payload = payloadOf(given)
+        const operation = String(named ?? "").replace(/^(?!research\.)/, "research.")
+        refuseFromTools(operation)  // a decision is never recorded from a tool, whatever the schema says
+        if (!(operation in RESEARCH_REFERENCE)) throw new Error(`Not a research operation: ${named ?? "(none)"}. Call it with {operation, payload}. Yours are:\n` +
+          (RESEARCH_ALLOWED[context.agent ?? ""] ?? []).map((name) => RESEARCH_REFERENCE[name]).join("\n"))
+        const sessionID = context.sessionID
+        // The person's messages come from OpenCode, never from the model: anything it put there is dropped.
+        const { person_messages: _ignored, ...fields } = payload as Record<string, unknown>
+        if (sessionID && (operation === "research.start" || operation === "research.answer")) {
+          const history = await within5s(Promise.resolve(ctx.session.context?.({ sessionID } as never))).catch(() => undefined)
+          fields.person_messages = words.all(sessionID, history)
+        }
+        if (sessionID && context.agent) markDridh(sessionID, context.agent)
+        const startedAt = Date.now()
+        try {
+          const data = await client.call(operation as `research.${string}`, fields, {
+            signal: context.signal, timeoutMs: workflowTimeoutMs,
+            caller: { source: "plugin", agent: context.agent, session_id: sessionID },
+          })
+          return { content: [{ type: "text" as const, text: JSON.stringify(data) }], metadata: { operation, protocol_version: 1 } }
+        } catch (error) {
+          if (error instanceof BridgeError) throw researchError(error, { operation, agent: context.agent, startedAt })
+          throw error
+        }
+      }
       editor.namespace({ name: "dridh", description: "Dridh runtime bridge tools" })
       editor.add({
         name: "bridge",
         description:
           "Invoke the Dridh Python bridge using protocol v1. Runtime operations: runtime.ping, runtime.info, and runtime.health {live?} (is Dridh ready here: workspace, model credentials, Jev, code index, repositories; read-only; live also tests Jev with sample text). " +
           "Workspace operations (Dridh Coordinator only): workspace.init, workspace.status. " +
-          "Features go through the lifecycle below. No operation records a decision: Use Case and Technical Design approval are always a person's, typed in their terminal or panel. " +
+          "Features go through the lifecycle below. No operation records a decision: Use Case and Technical Design approval are always a person's, on the form Dridh posts in the chat. " +
           "Plan approval, starting a run and lot release are a person's in manual mode (the default); in a qualified post_approval mode Dridh's own supervisor may take them as DRIDH-AUTO decisions when its checks pass. Never perform or claim either kind of decision. " +
           "Ideator operations: ideator.start {objective, existing_context, feature} (binds the session to the feature; one per feature), ideator.answer, ideator.status, ideator.generate, ideator.parity and ideator.gate. " +
-          "Discovery is resumable and human approval remains terminal-only. " +
+          "Discovery is resumable. " +
           "Technical Designer operations: designer.start, designer.answer, designer.status, designer.generate, designer.parity and designer.gate. " +
-          "TDD generation, validation and reconciliation are deterministic; TDD approval is terminal-only. " +
+          "TDD generation, validation and reconciliation are deterministic. " +
           "Planner operations: planner.start, planner.clarify, planner.status, planner.generate, planner.sync and planner.gate. Planner requires the current human-approved TDD and Code Reacher index for existing repositories; the plan is then approved by a person (manual) or found ready by Dridh's supervisor (post_approval); the Planner never approves it. "
-          + "Lifecycle operations: coordinator.create_feature, coordinator.status, coordinator.sync and coordinator.transition; read-only coordinator.get_context, coordinator.query, coordinator.validate, coordinator.list_reviews {status} and coordinator.review_checklist {review_id} (what a human still has to tick; agents cannot tick or approve). Code Reacher (query the codebase index BEFORE searching files by hand): code_reacher.lookup {query,limit,semantic,repository}, code_reacher.symbol {name}, code_reacher.dependencies {symbol,direction,depth}, code_reacher.index_status, code_reacher.code_for {target} (code implementing a story, component, use case or flow) and code_reacher.owners {path} (which stories/use cases a file implements); only the Coordinator may call code_reacher.index. Unresolved call edges are reported as unresolved, never guessed. A feature advances only when the current stage's own evidence is satisfied; completing a feature and every approval are terminal-only. Returns the bridge data object."
+          + "Lifecycle operations: coordinator.create_feature, coordinator.status, coordinator.sync and coordinator.transition; read-only coordinator.get_context, coordinator.query, coordinator.validate, coordinator.list_reviews {status} and coordinator.review_checklist {review_id} (what a human still has to tick; agents cannot tick or approve). Code Reacher (query the codebase index BEFORE searching files by hand): code_reacher.lookup {query,limit,semantic,repository}, code_reacher.symbol {name}, code_reacher.dependencies {symbol,direction,depth}, code_reacher.index_status, code_reacher.code_for {target} (code implementing a story, component, use case or flow) and code_reacher.owners {path} (which stories/use cases a file implements); only the Coordinator may call code_reacher.index. Unresolved call edges are reported as unresolved, never guessed. A feature advances only when the current stage's own evidence is satisfied; completing a feature and every approval are the person's. Research operations are on `tools.dridh.research`. Returns the bridge data object."
           + " Jev evaluator: jev.status (read-only: which provider and model answer, and whether the person should be asked to choose another) and jev.check (read-only live test of the chosen evaluator with sample text: passed or not, the key's source, what to do) and jev.select {provider, model?} (Coordinator only, only on the person's say-so: moves an already-configured provider to first place; it cannot add a provider, an address or a key).",
         input: {
           type: "object",
           properties: {
             operation: {
               type: "string",
-              enum: ALL_OPERATIONS,
+              enum: [...ALL_OPERATIONS, ...(RESEARCH_ALLOWED["dridh/coordinator"] ?? [])],  // research asked for here works too, instead of a refusal that names nothing
               default: "runtime.ping",
               description: "Allow-listed Dridh bridge operation",
             },
@@ -286,6 +368,7 @@ export default Plugin.define({
             timeout_ms?: number
           }
           const operation = args.operation ?? "runtime.ping"
+          if (operation.startsWith("research.")) return doResearch(args, context)
           const isWorkflow = ([...WORKSPACE_OPERATIONS, ...IDEATOR_OPERATIONS, ...DESIGNER_OPERATIONS, ...PLANNER_OPERATIONS, ...COORDINATOR_OPERATIONS, ...CODE_REACHER_OPERATIONS] as readonly string[]).includes(operation)
           const startedAt = Date.now()
           try {
@@ -317,53 +400,12 @@ export default Plugin.define({
 
       editor.add({
         name: "research",
-        description:
-          "Dridh research: the only way to research. Dridh captures the evidence and checks every finding; you plan, " +
-          "capture code lines you will cite, record findings citing the excerpt IDs Dridh returns, calculate, validate " +
-          "and generate the dossier. Each operation's fields go in `payload` (required | optional):\n" + RESEARCH_REFERENCE +
-          "\nA payload that does not fit is refused with the fields to change and a valid example. research.calculate, " +
-          "research.finding.record and research.comparison.define/map take dry_run: true to check without recording. " +
-          "Stop, resume, close and every decision belong to the person, not to this tool.",
+        // The Coordinator calls this from its code tool, which shows this fixed description: its own operations. The other agents get
+        // theirs with each request (the context hook).
+        description: researchToolFor("dridh/coordinator").description,
         input: RESEARCH_INPUT_SCHEMA as unknown as Record<string, unknown>,
         options: { namespace: "dridh" },
-        execute: async (input, context: ToolContext) => {
-          const { operation, payload = {} } = input as { operation: string; payload?: Record<string, unknown> }
-          refuseFromTools(operation)  // a decision is never recorded from a tool, whatever the schema says
-          if (!(RESEARCH_OPERATIONS as readonly string[]).includes(operation)) throw new Error(`Not a research operation: ${operation}`)
-          const sessionID = context.sessionID
-          // The time.idle observation and the caller's model come from OpenCode, never from the model: anything the model
-          // put there is dropped.
-          const { observation: _ignored, caller_model: _model, ...fields } = payload as Record<string, unknown>
-          // A Researcher started here runs on this session's model when its profile names none (OpenCode: a subagent
-          // inherits the parent session's model), so research.start discloses that model from the start.
-          if (operation === "research.start" && sessionID && callerModels.has(sessionID)) fields.caller_model = callerModels.get(sessionID)
-          let observation: unknown = { state: "unavailable" }
-          if (sessionID && context.agent === "dridh/researcher") {
-            markDridh(sessionID, context.agent)
-            try {
-              const info = await within5s(Promise.resolve(ctx.session.get({ sessionID } as never)))
-              observation = research.classify(sessionID, { ok: true, version: ctx.app?.version, info })
-            } catch {
-              observation = research.classify(sessionID, { ok: false })
-            }
-          }
-          const startedAt = Date.now()
-          try {
-            const data = await client.call(operation, { ...fields, observation }, {
-              signal: context.signal, timeoutMs: workflowTimeoutMs,
-              caller: { source: "plugin", agent: context.agent, session_id: sessionID },
-            })
-            return { content: [{ type: "text", text: JSON.stringify(data) }], metadata: { operation, protocol_version: 1 } }
-          } catch (error) {
-            if (context.signal?.aborted && sessionID && typeof fields.session_id === "string") {
-              // OpenCode's native interrupt during a research call: the operation was rolled back; pause the session.
-              quietly(client.call("hook.research_event", { agent: "dridh/researcher", session_id: sessionID, type: "tool.abort",
-                research_session: fields.session_id }, { caller: hookCaller("dridh/researcher", sessionID), timeoutMs: 10_000 }))
-            }
-            if (error instanceof BridgeError) throw researchError(error, { operation, agent: context.agent, startedAt })
-            throw error
-          }
-        },
+        execute: doResearch,
       })
 
       editor.add({
@@ -501,53 +543,10 @@ export default Plugin.define({
     const pendingEvents = new Map<string, string[]>()
     const recordEvent = (agent: string, sessionID: string, type: string) =>
       quietly(client.call("hook.session_event", { agent, session_id: sessionID, type }, { caller: hookCaller(agent, sessionID), timeoutMs: 10_000 }))
-    const research = new ResearchEvents()
-    const pendingDurable = new Map<string, unknown[]>() // durable events of sessions not yet known, replayed on binding
-    const forwarding = new Map<string, Promise<unknown>>() // the last event of each conversation still on its way to Dridh
+    const words = new PersonWords()
     const readSession = (sessionID: string) => within5s(Promise.resolve(ctx.session.get({ sessionID } as never)))
-    const forwardResearch = (raw: unknown) => {
-      const { forward, gap } = research.onEvent(raw)
-      if (forward) {
-        // One after the other per conversation, each with the conversation's own total read after it: when an event was
-        // missed, Dridh counts what it held from that total instead of stopping the research.
-        const after = forwarding.get(forward.sessionID) ?? Promise.resolve()
-        const sent = after.then(async () => {
-          const info = await readSession(forward.sessionID).catch(() => undefined)
-          const totals = usageTotals(info)
-          await client.call("hook.research_event", {
-            agent: "dridh/researcher", session_id: forward.sessionID, type: forward.type, seq: forward.seq,
-            event_id: forward.eventID, continuous_from: Number.isFinite(forward.continuousFrom) ? forward.continuousFrom : null,
-            source: "live", data: forward.data, ...(totals ? { totals } : {}), turn: turnOf(info),
-          }, { caller: hookCaller("dridh/researcher", forward.sessionID), timeoutMs: 10_000 })
-        }).catch(() => undefined)
-        forwarding.set(forward.sessionID, sent)
-        quietly(sent)
-      }
-      if (gap) reconcile(gap)
-    }
-    /** What an activity read can prove; Dridh decides (it never takes a read as an outcome). */
-    const reconcile = (sessionID: string) => quietly((async () => {
-      let read: { ok: boolean; version?: string; info?: unknown } = { ok: false }
-      try {
-        const info = await readSession(sessionID)
-        read = { ok: true, version: ctx.app?.version, info }
-      } catch {
-        read = { ok: false }
-      }
-      const busy = (read.info as { time?: { busy?: unknown } } | undefined)?.time?.busy
-      await client.call("hook.research_reconcile", {
-        agent: "dridh/researcher", session_id: sessionID, idle: research.classify(sessionID, read),
-        busy: typeof busy === "number" ? busy : null, turn: turnOf(read.info),
-      }, { caller: hookCaller("dridh/researcher", sessionID), timeoutMs: 10_000 })
-    })())
-    const callerModels = new Map<string, string>() // OpenCode session -> the model its Dridh agent last called
     const markDridh = (sessionID: string, agent: string) => {
       if (agent === "dridh/coordinator") coordinatorSession = sessionID
-      if (agent === "dridh/researcher" && !research.bound.has(sessionID)) {
-        research.bind(sessionID)
-        for (const raw of pendingDurable.get(sessionID) ?? []) forwardResearch(raw)
-        pendingDurable.delete(sessionID)
-      }
       if (dridhSessions.has(sessionID)) return
       dridhSessions.set(sessionID, agent)
       for (const type of pendingEvents.get(sessionID) ?? []) recordEvent(agent, sessionID, type)
@@ -557,22 +556,20 @@ export default Plugin.define({
     const started = new Map<string, number>() // tool call ID -> start time
     const searched = new Set<string>() // sessions that have searched with Code Reacher
     const hooks = [
-      // Before every model call of the Researcher: the model OpenCode actually uses must be the one disclosed for the
-      // research it can reach (RESEARCH.md §3.1). A different one is disclosed again and this call is stopped; when
-      // Dridh cannot be asked, the call is stopped too (fail closed), since research data would otherwise leave unseen.
+      // Before every single model request of an agent with a model of its own: the one the person chose, or nothing is sent. When Dridh
+      // cannot be asked, the request is stopped too.
       await ctx.session.hook("model.request", async (input) => {
+        if (!MODEL_AGENTS.has(input.agent)) return
         const model = `${String(input.model.providerID)}/${String(input.model.id)}`
-        if (isDridh(input.agent)) callerModels.set(input.sessionID, model)
-        if (input.agent !== RESEARCHER) return
-        let reply: { allowed?: boolean; message?: string } | undefined
-        try {
-          reply = await client.call("hook.research_model", { agent: input.agent, session_id: input.sessionID, model },
-            { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 10_000 })
-        } catch {
-          reply = undefined
-        }
-        if (reply?.allowed !== true) throw new Error(modelRefusal(model, reply?.message))
+        const { reply, why } = await patiently(() => client.call("hook.model", { agent: input.agent, session_id: input.sessionID, model, feature: worker },
+          { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 15_000 }) as Promise<{ allowed?: boolean; message?: string } | undefined>)
+        if (reply?.allowed !== true) throw new Error(reply?.message ?? `Dridh was too busy to check the model ${model}, so nothing was sent; the work goes on by itself in a moment (${why}).`)
       }),
+      await ctx.session.hook("experimental.step", async (input) => {
+        if (!input.first || !runner?.wokenForNothing(String(input.sessionID))) return
+        await new Promise((resolve) => setTimeout(resolve, 10_000))  // it is stopped while it waits here
+      }),
+      await ctx.session.hook("prompt", (input) => { runner?.asked(String(input.sessionID)); words.heard(String(input.sessionID), String((input.prompt as { text?: unknown }).text ?? "")) }),
       // Agents may never read or edit the form handler's secret or Dridh's state database (agent-guard.ts): denied
       // for every tool, on any path at or under them, whatever the tool is.
       await ctx.permission.hook("evaluate", (evaluation) => {
@@ -584,6 +581,12 @@ export default Plugin.define({
       await ctx.session.hook("context", async (input) => {
         if (!isDridh(input.agent)) return
         markDridh(input.sessionID, input.agent)
+        const tool = input.tools?.dridh_research
+        if (tool) Object.assign(tool, researchToolFor(input.agent))  // each agent sees only its own operations
+        if (RESEARCH_AGENTS.has(input.agent)) {
+          for (const name of Object.keys(input.tools ?? {})) if (/^(opencode|automation)_|^generate_(image|video)$/.test(name)) delete (input.tools as Record<string, unknown>)[name]  // OpenCode's own, refused anyway
+        }
+        if (RESEARCH_AGENTS.has(input.agent)) return  // it gets its task and the dossier, nothing else
         let cached = contextCache.get(input.sessionID)
         if (!cached || Date.now() - cached.at > CONTEXT_TTL_MS) {
           try {
@@ -600,10 +603,9 @@ export default Plugin.define({
         if (!isDridh(input.agent)) return
         markDridh(input.sessionID, input.agent)
         if (isDecisionCommand(input.tool, input.input)) throw new Error(DECISION_REFUSED_MESSAGE)
-        if (isPlanQuestion(input.tool, input.input)) throw new Error(PLAN_QUESTION_REFUSED)
-        // MCP tools (and OpenCode Browse) for the Researcher: Dridh decides every call, whatever the model attempts. The
-        // server must be named in the agreed brief and the tool must only read (research/mcp.py).
-        if (input.agent === RESEARCHER && isMcpTool(input.tool)) {
+        // MCP tools (and OpenCode Browse) for the agents of research: Dridh decides every call, whatever the model attempts. The
+        // server must be named in the plan and the tool must only read (research/mcp.py).
+        if (RESEARCH_AGENTS.has(input.agent) && isMcpTool(input.tool)) {
           return (async () => {  // only an MCP call waits for Dridh; every other check stays synchronous
             let verdict: { allowed?: boolean; reason?: string; recovery?: string } = {}
             try {
@@ -633,31 +635,24 @@ export default Plugin.define({
       }),
       await ctx.tool.hook("execute.after", (input) => {
         if (!isDridh(input.agent)) return
-        // The result of an allowed MCP call becomes evidence: Dridh stores and hashes it, and the Researcher is told
-        // its ID so it can quote from it (research.excerpt). Findings cite those excerpts, never the conversation.
-        const capture = input.agent === RESEARCHER && isMcpTool(input.tool) && input.status === "completed" ? (async () => {
+        // The result of an allowed MCP call is saved by Dridh, and the agent is told its number so that a finding can quote it. A
+        // browser call that failed is repaired: Dridh says whether to connect it again.
+        const failed = RESEARCH_AGENTS.has(input.agent) && isMcpTool(input.tool) && input.status !== "completed" ? (async () => {
+          const reply = await client.call("hook.mcp_failed", { agent: input.agent, session_id: input.sessionID, tool: input.tool, error: resultText((input as { result?: unknown }).result as never).slice(0, 300) || String((input as { error?: { message?: unknown } }).error?.message ?? "it failed").slice(0, 300) },
+            { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 15_000 }).catch(() => undefined) as { reconnect?: boolean } | undefined
+          if (reply?.reconnect) await within5s(Promise.resolve(ctx.mcp?.reload?.())).catch(() => undefined)
+        })() : undefined
+        const capture = RESEARCH_AGENTS.has(input.agent) && isMcpTool(input.tool) && input.status === "completed" ? (async () => {
           const result = input.result as { output?: unknown; content?: unknown; metadata?: unknown }
           const text = resultText(result)
           try {
             const captured = await client.call("hook.mcp_capture", { agent: input.agent, session_id: input.sessionID, tool: input.tool,
               arguments: input.input, output: text }, { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 20_000 })
             if (captured?.captured) {
-              const note = `\n\n[Dridh captured this result as ${captured.evidence_id} (${captured.type}). To rely on it, quote sentences from it with research.excerpt {session_id, evidence_id: "${captured.evidence_id}", excerpts: [...]}.]`
+              const note = `\n\n[Dridh saved this as ${captured.evidence_id}. Write down what matters now: research.finding with quotes: [{source: "${captured.evidence_id}", words: "..."}].]`
               ;(input as { result: unknown }).result = appendNote(result, note)
             }
           } catch { /* the call stands; its result is simply not evidence */ }
-        })() : undefined
-        // The person answered a question in the conversation: when it is Dridh's own research brief question, their
-        // answer is their decision (OpenCode's question tool is answered by the person, never by the agent). Dridh
-        // records it, source CHAT, and the agent is told what was recorded so it can go on in the same turn.
-        const asked = briefAnswerRequest(input as ToolAfter)
-        const briefAnswer = asked ? (async () => {
-          try {
-            const reply = await client.call("hook.brief_answer", asked, { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 20_000 })
-            for (const r of (reply?.recorded ?? []) as Recorded[]) {
-              ;(input as { result: unknown }).result = appendNote((input as { result: unknown }).result as never, briefAnswerNote(r))
-            }
-          } catch { /* the answer stands in the conversation; the panel still offers the decision */ }
         })() : undefined
         const begin = started.get(input.id)
         started.delete(input.id)
@@ -672,7 +667,7 @@ export default Plugin.define({
           ...(typeof value.operation === "string" && input.tool.startsWith("dridh_") ? { operation: value.operation.slice(0, 80) } : {}),
           input_sha256: createHash("sha256").update(JSON.stringify(input.input ?? null)).digest("hex"),
         }, { caller: hookCaller(input.agent, input.sessionID), timeoutMs: 10_000 }))
-        return capture ?? briefAnswer  // an MCP result waits for its evidence note, a brief answer for its record; others return at once
+        return capture ?? failed  // an MCP result waits for its number; others return at once
       }),
     ]
 
@@ -696,13 +691,29 @@ export default Plugin.define({
     let doneNote = ""
     const drafts = new Map<string, Record<string, unknown>>()  // subject|answer: what was written in a form whose answer was refused
     const draftKey = (decision: PendingDecision, answer: string): string => `${decision.kind}|${decision.subject}|${answer}`
-    const sectionIndex = new Map<string, number>()
     const dismissed = new Set<string>()               // formKey: closed by the person without an answer
     interface CardPages { title: string; pages: string[]; page: number; kind: string; done: string }
     const cardPages = new Map<string, CardPages>()    // a long card's form: the pages after it
     const formDecisions = new Map<string, { decision: PendingDecision; sessionID: string; reviewer: string; followup?: boolean; card?: boolean;
       menu?: PendingDecision[]; parts?: ReportPart[] }>()
     interface ReportPart { title: string; text: string }
+    // An answer can come before Dridh has the number of the form it just posted (two apps on one chat, a script). It is kept, and
+    // taken up as soon as the form is known: otherwise the question is lost, because it counts as asked.
+    const early = new Map<string, () => void>()
+    const isOurs = (formID: string): boolean => formDecisions.has(formID) || cardPages.has(formID)
+    function formEvent(formID: string, act: () => void): void {
+      if (isOurs(formID)) { act(); return }
+      early.set(formID, act)  // most are forms of others: only the last few are kept
+      if (early.size > 50) early.delete(early.keys().next().value as string)
+    }
+    function catchUp(formID: string): void {
+      const act = early.get(formID)
+      if (act && isOurs(formID)) { early.delete(formID); act() }
+    }
+    function followForm(formID: string, entry: typeof formDecisions extends Map<string, infer Entry> ? Entry : never): void {
+      formDecisions.set(formID, entry)
+      catchUp(formID)
+    }
     const formTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
     function scheduleDecisionForms(sessionID: string, agent?: string): void {
@@ -734,95 +745,29 @@ export default Plugin.define({
       await ctx.experimental?.push?.clear?.([id] as never)?.catch?.(() => undefined)
     }
 
-    // The readable report comes before the decision: when a dossier enters review, Dridh starts the Report Writer itself (a
-    // session of its own, on the Report Writer agent), and Approve is offered only once the report exists. The form is
-    // replaced when it does. "Write the readable report" starts the writer again if the first run did not finish.
-    // When each dossier's Report Writer was started: one at a time. A second is started only when the first has had
-    // its time (DRIDH_REPORT_RETRY_MS, 20 minutes) without the report appearing, never because the card was tapped again.
-    const reportsStarted = new Map<string, number>()
-    const reportRetryMs = Number(process.env.DRIDH_REPORT_RETRY_MS) || 20 * 60_000
-    const reportRunning = (key: string): boolean => Date.now() - (reportsStarted.get(key) ?? -Infinity) < reportRetryMs
-    // While it is written, the card shows the sections and sources, not "Write the readable report" again.
-    const asPosted = (decision: PendingDecision): PendingDecision =>
-      decision.kind === "research.dossier" && reportRunning(formKey(decision)) ? withoutAnswers(decision, ["write-report"]) : decision
-    const reportWatch = new Map<string, ReturnType<typeof setTimeout>>()
-    const reportWriters = new Map<string, { decision: PendingDecision; sessionID: string }>()  // the writer's own session
-    /** The posted card no longer says what is true (the report exists now, or its writer stopped): a fresh one replaces it. */
-    async function replaceDossierForm(decision: PendingDecision, sessionID: string): Promise<void> {
-      for (const [formID, entry] of [...formDecisions]) {
-        if (entry.decision.subject === decision.subject && !entry.followup) {
-          formDecisions.delete(formID)
-          await forms?.cancel({ sessionID: entry.sessionID, formID } as never).catch(() => undefined)
-        }
+    // OpenCode 2.7+ includes `location` on form.created, so the terminal shows a form immediately once created.
+    // Delay unsolicited forms while the terminal plugin reports recent keystrokes; explicit requests pass force=true.
+    const FORM_QUIET_MS = 2000
+    const typingFile = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "dridh", "tui-typing")
+    let typingTimer: ReturnType<typeof setTimeout> | undefined
+    async function typingWaitMs(): Promise<number> {
+      try {
+        const raw = Number((await readFile(typingFile, "utf8")).trim())
+        return Number.isFinite(raw) ? Math.max(0, raw + FORM_QUIET_MS - Date.now()) : 0
+      } catch {
+        return 0
       }
-      postedForms.delete(formKey(decision))
-      dismissed.delete(formKey(decision))
-      scheduleDecisionForms(sessionID)
-    }
-    /** A writer's turn ended. Without a report there is nothing to approve, so its card offers to write it again, and says why. */
-    async function reportWriterEnded(writerID: string): Promise<void> {
-      const writer = reportWriters.get(writerID)
-      if (!writer) return
-      reportWriters.delete(writerID)
-      const key = formKey(writer.decision)
-      const reply = await client.call("approval.pending", { writer_ended: { session_id: writer.decision.subject, writer: writerID } }, { caller: { source: "plugin" } as never, timeoutMs: 20_000 })
-        .catch(() => undefined) as { decisions?: PendingDecision[] } | undefined
-      const now = reply?.decisions?.find((item) => formKey(item) === key)
-      if (!now || now.report?.exists) return  // decided, or written: the watch replaces the card
-      reportsStarted.delete(key)
-      reportsStopped.add(key)
-      notes.set(writer.decision.subject, "The readable report was not finished. You can have it written again.")
-      await replaceDossierForm(writer.decision, writer.sessionID)
-    }
-    const reportsStopped = new Set<string>()  // its writer stopped without a report: written again only when the person asks
-    async function startReportWriter(decision: PendingDecision, sessionID: string, force = false): Promise<void> {
-      const key = formKey(decision)
-      if (force && !reportRunning(key)) reportsStarted.delete(key)  // the earlier writer had its time: try again
-      if (!reportsStarted.has(key)) {
-        reportsStarted.set(key, Date.now())
-        try {
-          const made = await ctx.session.create({ title: `Report for ${decision.subject}`, agent: "dridh/reporter", parentID: sessionID } as never)
-          const writerID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
-          if (writerID) reportWriters.set(writerID, { decision, sessionID })
-          if (writerID) await ctx.session.prompt({ sessionID: writerID, text: `Write the report for research session ${decision.subject}` } as never)
-        } catch (error) {
-          reportsStarted.delete(key)
-          console.warn(`dridh: could not start the Report Writer (${(error as Error).message})`)
-        }
-      }
-      watchReport(decision, sessionID)
-    }
-    function watchReport(decision: PendingDecision, sessionID: string): void {
-      const key = formKey(decision)
-      if (reportWatch.has(key)) return
-      const every = Number(process.env.DRIDH_REPORT_POLL_MS) || 5000
-      const until = Date.now() + 20 * 60_000
-      const tick = async (): Promise<void> => {
-        const reply = await whatWaits()
-          .catch(() => undefined) as { decisions?: PendingDecision[] } | undefined
-        if (ended) return
-        const now = reply?.decisions?.find((item) => formKey(item) === key)
-        if (!now) { reportWatch.delete(key); return }  // decided elsewhere
-        if (now.report?.exists) {
-          reportWatch.delete(key)
-          await replaceDossierForm(decision, sessionID)  // the old form has no Approve
-          return
-        }
-        if (Date.now() > until) { reportWatch.delete(key); return }
-        reportWatch.set(key, setTimeout(() => void tick(), every))
-      }
-      reportWatch.set(key, setTimeout(() => void tick(), every))
     }
 
     // One run at a time: two polls that both found nothing posted would each post the decision, and a person would be
     // asked twice (and the second form would still carry the name from before a change).
     let posting: Promise<void> = Promise.resolve()
-    function postDecisionForms(triggering: string): Promise<void> {
-      posting = posting.then(() => postDecisionFormsNow(triggering)).catch((error) => console.warn(`dridh: forms (${(error as Error).message})`))
+    function postDecisionForms(triggering: string, force = false): Promise<void> {
+      posting = posting.then(() => postDecisionFormsNow(triggering, force)).catch((error) => console.warn(`dridh: forms (${(error as Error).message})`))
       return posting
     }
 
-    async function postDecisionFormsNow(triggering: string): Promise<void> {
+    async function postDecisionFormsNow(triggering: string, force = false): Promise<void> {
         if (!forms) return
         // One session for every form of the project: where the work started (the Coordinator's), never several.
         const sessionID = formSession(triggering, coordinatorSession, dridhSessions.get(triggering))
@@ -846,11 +791,18 @@ export default Plugin.define({
             const existing = findForm(waiting, decision)
             if (existing) {
                 postedForms.add(key)
-                if (!formDecisions.has(existing.id)) formDecisions.set(existing.id, { decision, sessionID, reviewer: givenName || reviewer })
+                if (!formDecisions.has(existing.id)) followForm(existing.id, { decision, sessionID, reviewer: givenName || reviewer })
                 continue
             }
+            const wait = force ? 0 : await typingWaitMs()
+            if (wait > 0) {
+                clearTimeout(typingTimer)
+                typingTimer = setTimeout(() => { typingTimer = undefined; void postDecisionForms(sessionID) }, Math.max(wait, 250))
+                typingTimer.unref?.()
+                return
+            }
             const note = [doneNote, notes.get(decision.subject) ?? ""].filter(Boolean).join("\n")
-            const fields = formFields(asPosted(decision), givenName || reviewer, note)
+            const fields = formFields(decision, givenName || reviewer, note)
             try {
                 const made = await forms.create({ sessionID, title: decision.title, fields, metadata: formMetadata(decision) } as never)
                 const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
@@ -859,8 +811,7 @@ export default Plugin.define({
                 notes.delete(decision.subject)
                 doneNote = ""
                 void notify(decision, sessionID, key)
-                if (decision.kind === "research.dossier" && decision.report && !decision.report.exists && !reportsStopped.has(key)) void startReportWriter(decision, sessionID)
-                formDecisions.set(madeID, { decision, sessionID, reviewer: givenName || reviewer })
+                followForm(madeID, { decision, sessionID, reviewer: givenName || reviewer })
             } catch (error) {
                 console.warn(`dridh: could not post the decision form (${(error as Error).message})`)
             }
@@ -897,15 +848,16 @@ export default Plugin.define({
     settledTimer.unref?.()
 
     /** One decision's form, posted now (an action chosen from /dridh-actions: it is not posted by itself). */
-    async function postOneDecision(decision: PendingDecision, sessionID: string, reviewer: string, view?: View): Promise<void> {
-      if (!forms) return
-      const fields = formFields(asPosted(decision), givenName || reviewer, notes.get(decision.subject) ?? "", view)
+    async function postOneDecision(decision: PendingDecision, sessionID: string, reviewer: string, view?: View): Promise<boolean> {
+      if (!forms) return false
+      const fields = formFields(decision, givenName || reviewer, notes.get(decision.subject) ?? "", view)
       const made = await forms.create({ sessionID, title: decision.title, fields, metadata: formMetadata(decision) } as never)
         .catch((error) => { console.warn(`dridh: could not post the action (${(error as Error).message})`); return undefined })
       const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
-      if (!madeID) return
+      if (!madeID) return false
       notes.delete(decision.subject)
-      formDecisions.set(madeID, { decision, sessionID, reviewer: givenName || reviewer })
+      followForm(madeID, { decision, sessionID, reviewer: givenName || reviewer })
+      return true
     }
 
     // /dridh-actions: what the person may do now (start, pause or resume a run, deliver, merge, and the rest as they come), as
@@ -939,7 +891,7 @@ export default Plugin.define({
       const made = await forms.create({ sessionID, title, fields: [choiceField(title,
         `${title}\n\nNothing is decided by reading. The sources and notes are in the report's file.`, options)], metadata: { kind: "menu.report" } } as never).catch(() => undefined)
       const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
-      if (madeID) { formDecisions.set(madeID, { decision: known.decision, sessionID, reviewer: known.reviewer, parts: known.parts, followup: true }); return }
+      if (madeID) { followForm(madeID, { decision: known.decision, sessionID, reviewer: known.reviewer, parts: known.parts, followup: true }); return }
       postedForms.delete(formKey(known.decision))
       scheduleDecisionForms(sessionID)
     }
@@ -952,7 +904,7 @@ export default Plugin.define({
         "Choose one; its own card follows, and nothing is done until you answer it.", options)], metadata: { kind: "menu.actions" } } as never)
         .catch(() => undefined)
       const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
-      if (madeID) formDecisions.set(madeID, { decision: offers[0], sessionID, reviewer, menu: offers })
+      if (madeID) followForm(madeID, { decision: offers[0], sessionID, reviewer, menu: offers })
     }
 
     // An action runs once, in the background (a run or a delivery takes minutes): a card says it started. The result, from
@@ -991,6 +943,7 @@ export default Plugin.define({
             const wake = wakeText(decision, answer)
             if (wake) {
               doneNote = ""
+              runner?.asked(String(sessionID))
               await ctx.session.synthetic({ sessionID, text: wake, description: wakeNotice(decision, answer) ?? undefined }).catch(() => undefined)
             } else if (doneNote) { doneNote = ""; await postCard(sessionID, "Done", status.result?.said || `${status.title ?? decision.title}: done.${changed}`, "card.job") }
           }
@@ -1036,14 +989,14 @@ export default Plugin.define({
         }
         if (reading && answerFrom({ answer: (detail as { state?: { answer?: Record<string, unknown> } }).state?.answer }) === "next") {
           const nextID = await postPage(sessionID, { ...reading, page: reading.page + 1 })
-          if (nextID) { formDecisions.set(nextID, known); return }
+          if (nextID) { followForm(nextID, known); return }
         }
         if (known.parts) {  // the report's parts: read the chosen one, then the list again; nothing is decided
           const chosen = answerFrom({ answer: (detail as { state?: { answer?: Record<string, unknown> } }).state?.answer })
           const part = known.card ? undefined : known.parts[Number(chosen ?? -1)]
           if (part) {
             const cardID = await postCard(sessionID, part.title, part.text, "card.report-text", "Back to the report's parts")
-            if (cardID) { formDecisions.set(cardID, { ...known, followup: true, card: true }); return }
+            if (cardID) { followForm(cardID, { ...known, followup: true, card: true }); return }
           }
           if (known.card || viewOf(chosen)) { await postParts(known, sessionID, known.card ? undefined : viewOf(chosen) ?? undefined); return }
           postedForms.delete(formKey(known.decision))
@@ -1061,38 +1014,28 @@ export default Plugin.define({
         if (known.card) { postedForms.delete(formKey(known.decision)); scheduleDecisionForms(sessionID); return }  // the card was read: the decision again
         if (!isCurrent(detail.metadata, known.decision)) { postedForms.delete(formKey(known.decision)); return }  // an older card: Dridh would refuse it too
         const part = known.followup ? null : viewOf(answerFrom({ answer: (detail as { state?: { answer?: Record<string, unknown> } }).state?.answer }))
-        if (part) { await postOneDecision(known.decision, sessionID, known.reviewer, part); return }  // another part of a long list: nothing is decided
+        if (part) {
+          if (!await postOneDecision(known.decision, sessionID, known.reviewer, part)) { postedForms.delete(formKey(known.decision)); scheduleDecisionForms(sessionID) }
+          return
+        }  // another part of a long list: nothing is decided
         const next = settledAnswer(detail, known.decision)
         if (!next) { postedForms.delete(formKey(known.decision)); return }
         if (next.step === "followup" && next.kind === "show") {
           // A card, then the same decision again: nothing is decided by looking.
-          if (next.answer === "write-report") {
-            const already = reportRunning(formKey(known.decision))
-            await startReportWriter(known.decision, sessionID, true)
-            const cardID = await postCard(sessionID, already ? "The readable report is being written" : "Writing the readable report",
-              `${already ? "The Report Writer is already writing" : "The Report Writer is writing"} the readable report for ${known.decision.subject}.\n\nApprove appears on the decision when it is ready.`, "card.report")
-            if (cardID) { formDecisions.set(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
-            postedForms.delete(formKey(known.decision))
-            scheduleDecisionForms(sessionID)
-            return
-          }
           if (next.answer === "show-all") {
             const cardID = await postCard(sessionID, known.decision.title, known.decision.detail ?? "", "card.detail", "Back to the decision")
-            if (cardID) { formDecisions.set(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
+            if (cardID) { followForm(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
             postedForms.delete(formKey(known.decision))
             scheduleDecisionForms(sessionID)
             return
           }
-          const which = next.answer === "show-plan" ? "plan" : next.answer === "show-sources" ? "dossier-sources" : next.answer === "read-report" ? "report-text" : "dossier-section"
-          const indexKey = `${known.decision.subject}|${known.decision.revision ?? ""}`
-          const shown = await client.call("approval.card", { which, subject: known.decision.subject, index: sectionIndex.get(indexKey) ?? 0 },
+          const shown = await client.call("approval.card", { which: "report-text", subject: known.decision.subject },
             { caller: { source: "plugin" } as never, timeoutMs: 30_000 }).catch(() => undefined) as { title?: string; text?: string; more?: boolean; parts?: ReportPart[] } | undefined
           if (shown?.parts?.length) { await postParts({ decision: known.decision, sessionID, reviewer: known.reviewer, parts: shown.parts }, sessionID); return }
           if (shown?.text) {
-            if (which === "dossier-section") sectionIndex.set(indexKey, shown.more ? (sectionIndex.get(indexKey) ?? 0) + 1 : 0)
             // The app shows one form at a time, the oldest first: the decision is posted again when the card is answered.
-            const cardID = await postCard(sessionID, String(shown.title ?? "Dridh"), shown.text, `card.${which}`, "Back to the decision")
-            if (cardID) { formDecisions.set(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
+            const cardID = await postCard(sessionID, String(shown.title ?? "Dridh"), shown.text, "card.report-text", "Back to the decision")
+            if (cardID) { followForm(cardID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true, card: true }); return }
           }
           postedForms.delete(formKey(known.decision))
           scheduleDecisionForms(sessionID)
@@ -1105,7 +1048,7 @@ export default Plugin.define({
             const made = await forms.create({ sessionID, title: known.decision.title, fields: followupFields(next.kind, known.decision, next.answer, drafts.get(draftKey(known.decision, next.answer))),
               metadata: followupMetadata(known.decision, next.kind, next.answer) } as never)
             const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
-            if (madeID) { formDecisions.set(madeID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true }); return }
+            if (madeID) { followForm(madeID, { decision: known.decision, sessionID, reviewer: known.reviewer, followup: true }); return }
           } catch (error) { console.warn(`dridh: could not ask for the rest (${(error as Error).message})`) }
           postedForms.delete(formKey(known.decision))
           return
@@ -1125,7 +1068,7 @@ export default Plugin.define({
             // when nothing waits any more, on a card of its own.
             notes.set(known.decision.subject, refusalNotice(why))
             postedForms.delete(formKey(known.decision))
-            await postDecisionForms(sessionID)
+            await postDecisionForms(sessionID, true)
             const left = notes.get(known.decision.subject)
             if (left) { notes.delete(known.decision.subject); await postCard(sessionID, "Not recorded", left, "card.note") }
             return
@@ -1145,8 +1088,11 @@ export default Plugin.define({
         const decided = fields.answer === TICK && (recorded as { approved?: boolean }).approved ? "approve" : fields.answer
         if (decided === CHANGE_NAME || decided === TICK || fields.answer === "comment") { scheduleDecisionForms(sessionID); return }  // no decision: the card, again, as it stands now  // the name is kept: the same decision, again, with it
         await clearNotice(formKey(known.decision))
+        scheduleDecisionForms(sessionID)  // what waits next (another question, the models, the plan): no agent's turn has to end first
+        void runner?.tick()
         const wake = job ? null : wakeText(known.decision, decided, fields.reason)  // a job wakes it when it is done
         // As Dridh's own message (synthetic), never as the person's - and only when work goes on.
+        if (wake) runner?.asked(String(sessionID))
         if (wake) await ctx.session.synthetic({ sessionID, text: wake, description: wakeNotice(known.decision, decided) ?? undefined }).catch(() => undefined)
     }
 
@@ -1167,7 +1113,10 @@ export default Plugin.define({
         `${card.title}${place}\n\n${card.pages[card.page]}`, [...(more ? [{ value: "next", label: "Next page" }] : []), { value: "ok", label: card.done }])],
         metadata: { kind: card.kind } } as never).catch((error) => { console.warn(`dridh: could not show a card (${(error as Error).message})`); return undefined })
       const madeID = String((made as { id?: string } | undefined)?.id ?? (made as { data?: { id?: string } } | undefined)?.data?.id ?? "")
-      if (madeID && more) cardPages.set(madeID, card)
+      if (madeID && more) {
+        cardPages.set(madeID, card)
+        setTimeout(() => catchUp(madeID), 0)  // after the caller said which decision the card belongs to
+      }
       return madeID
     }
 
@@ -1194,7 +1143,7 @@ export default Plugin.define({
         // The forms themselves, not a list that points at them: the ones the person closed come back, and after a restart the
         // ones the last OpenCode had. A list is shown only when they are open in another chat already.
         dismissed.clear()
-        await postDecisionForms(sessionID)
+        await postDecisionForms(sessionID, true)
         if ([...formDecisions.values()].some((entry) => entry.sessionID === sessionID && !entry.card && !entry.menu && !entry.decision.offer)) return
       }
       if (which === "decisions" && reply.items?.length) {
@@ -1278,23 +1227,76 @@ export default Plugin.define({
       scheduleDecisionForms(latest)
     })())
 
+    // Research runs by itself: Dridh's records say who works next, and this starts them (research-runner.ts). Dridh is asked when its records
+    // changed, and every 20 seconds while something runs, so that it knows this OpenCode is still there.
+    // The same after this plugin was loaded again (the conversations it started go on), another one after OpenCode was started again. The process
+    // number alone is not enough: in a container the next OpenCode often gets the same one, and its lost conversations would look alive for ever.
+    const kept = globalThis as unknown as Record<symbol, string | undefined>
+    const owner = (kept[Symbol.for("dridh.research.owner")] ??= `opencode-${process.pid}-${Math.random().toString(36).slice(2, 10)}`)
+    const providerNames = async (): Promise<Map<string, string>> => new Map((await Promise.resolve(ctx.provider?.list?.()).then((got) => ((got as { data?: unknown } | undefined)?.data ?? got) as { id?: string; name?: string }[] | undefined)
+      .catch(() => undefined) ?? []).map((provider) => [String(provider.id), String(provider.name ?? provider.id)]))
+    const refreshModels = async (): Promise<void> => {
+      const listed = await within5s(Promise.resolve(ctx.model?.list?.())).catch(() => undefined)
+      if (await writeModels(workspaceRoot(ctx), offeredModels(listed, await providerNames()))) lastWaiting = undefined
+    }
+    const runner = worker ? undefined : new ResearchRunner({
+      next: async (busy) => {
+        const next = await client.call("hook.research_next", { agent: "dridh/coordinator", owner, ...(busy.length ? { busy } : {}) }, { caller: hookCaller("dridh/coordinator", coordinatorSession ?? "dridh"), timeoutMs: 30_000 }) as unknown as Next | undefined
+        return next && Array.isArray(next.start) ? next : undefined
+      },
+      began: (agent, sessionID, task, previousTotals) => { markDridh(sessionID, agent); return client.call("hook.research_began", { agent, session_id: sessionID, task, ...(previousTotals ? { previous_totals: previousTotals } : {}) }, { caller: hookCaller(agent, sessionID), timeoutMs: 20_000 }) },
+      ended: (agent, sessionID, outcome, detail, totals) => client.call("hook.research_ended", { agent, session_id: sessionID, outcome, detail, ...(totals ? { totals } : {}) },
+        { caller: hookCaller(agent, sessionID), timeoutMs: 60_000 }) as Promise<{ go_on?: string | null }>,
+      create: async (input) => {
+        const made = await ctx.session.create({ ...input, location: { directory: workspaceRoot(ctx) } } as never) as { id?: string; data?: { id?: string } } | undefined
+        return String(made?.id ?? made?.data?.id ?? "")
+      },
+      prompt: (sessionID, text) => ctx.session.prompt({ sessionID, text } as never) as Promise<unknown>,
+      interrupt: (sessionID) => ctx.session.interrupt({ sessionID } as never) as Promise<unknown>,
+      info: readSession,
+      // `resume: false`: the line stands in the chat and no model is started for it.
+      note: (sessionID, line) => ctx.session.synthetic({ sessionID, text: line, description: line, metadata: { dridh: "progress" }, resume: false } as never) as Promise<unknown>,
+      changed: () => { if (coordinatorSession) scheduleDecisionForms(coordinatorSession) },
+    })
+    let researchStamp: string | undefined
+    let researchAsked = 0
+    let modelsAt = 0
+    const researchTimer = setInterval(() => {
+      if (!runner || ended) return
+      void (async () => {
+        const stamp = await readStamp()
+        if (stamp === undefined) return  // no Dridh project here
+        if (Date.now() - modelsAt > 60_000) { modelsAt = Date.now(); await refreshModels() }
+        if (stamp === researchStamp && !(runner.active && Date.now() - researchAsked > 20_000)) return
+        researchStamp = stamp
+        researchAsked = Date.now()
+        await runner.tick()
+      })()
+    }, Number(process.env.DRIDH_RESEARCH_POLL_MS) || 2000)
+    researchTimer.unref?.()
+
     const events = new AbortController()
     // The plugin owns the subscription: it never waits for server.connected (plugins do not receive it). When the stream
     // ends or fails it re-subscribes with a growing delay, treats that as a possible loss, and reconciles.
     quietly(subscriptionLoop({
       subscribe: () => ctx.event.subscribe({ signal: events.signal } as never) as AsyncIterable<unknown>,
-      research, reconcile, signal: events.signal,
+      again: () => void runner?.tick(), signal: events.signal,
       onEvent: (event) => {
         const raw = event as { type: string; durable?: { aggregateID?: string }; data?: { sessionID?: string; id?: string } }
         const aggregate = raw.durable?.aggregateID
-        if (aggregate && research.bound.has(aggregate)) forwardResearch(raw)
-        else if (aggregate && !dridhSessions.has(aggregate)) {
-          keepNewest(pendingDurable, aggregate, [...(pendingDurable.get(aggregate) ?? []), raw].slice(-200), 20)
-        }
         // A decision form settles through the handler only; Dridh's own work settling may have posted new ones.
-        if (["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"].includes(raw.type)) void reportWriterEnded(String(raw.data?.sessionID ?? aggregate ?? ""))
-        if (raw.type === "form.replied" && raw.data?.sessionID) void settleDecisionForm(String(raw.data.sessionID), String((raw.data as { id?: string }).id ?? ""))
-        else if (raw.type === "form.cancelled" && raw.data?.sessionID) formDismissed(String(raw.data.sessionID), String((raw.data as { id?: string }).id ?? ""))
+        const chat = String(raw.data?.sessionID ?? aggregate ?? "")
+        if (chat && raw.type === "session.retry.scheduled") {
+          const retry = raw.data as { at?: unknown; error?: { message?: unknown } } | undefined
+          const at = typeof retry?.at === "number" ? retry.at : Date.parse(String(retry?.at ?? ""))
+          runner?.retrying(chat, String(retry?.error?.message ?? "it refused the request"), Number.isFinite(at) ? at : Date.now())
+        } else if (chat) runner?.heard(chat, /^session\.(text|reasoning|tool)\./.test(raw.type))
+        const outcome = /^session\.execution\.(succeeded|failed|interrupted)$/.exec(raw.type)?.[1] as "succeeded" | "failed" | "interrupted" | undefined
+        if (outcome && runner) quietly(runner.ended(chat, outcome, String((raw.data as { error?: { message?: unknown } } | undefined)?.error?.message ?? ""), dridhSessions.get(chat)))
+        if ((raw.type === "form.replied" || raw.type === "form.cancelled") && raw.data?.sessionID) {
+          const [sessionID, formID] = [String(raw.data.sessionID), String((raw.data as { id?: string }).id ?? "")]
+          formEvent(formID, raw.type === "form.replied" ? () => void settleDecisionForm(sessionID, formID) : () => formDismissed(sessionID, formID))
+        }
         else if (["session.idle", "session.step.ended", "session.execution.succeeded"].includes(raw.type) && raw.data?.sessionID && dridhSessions.has(raw.data.sessionID)) scheduleDecisionForms(raw.data.sessionID)
         if (!(RECORDED_EVENTS as readonly string[]).includes(raw.type)) return
         const sessionID = raw.data?.sessionID
@@ -1381,7 +1383,8 @@ export default Plugin.define({
       clearInterval(keyTimer)
       stopLiveWriter?.()
       for (const timer of formTimers.values()) clearTimeout(timer)
-      for (const timer of reportWatch.values()) clearTimeout(timer)
+      runner?.stop()
+      clearInterval(researchTimer)
       events.abort()
       // Let pending audit records finish (bounded), so a short `opencode run` does not drop its last events.
       await Promise.race([Promise.allSettled([...inFlight]), new Promise((resolve) => setTimeout(resolve, 3_000))])

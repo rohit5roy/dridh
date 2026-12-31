@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from reviewer_double import reviewed
 
 from dridh.common.errors import DridhError, ErrorCode
 from dridh.config.dridh_yaml import ExecutionConfig
@@ -64,10 +65,13 @@ def _story(story_id: str, deps: tuple[str, ...] = (), owns: str = "src") -> dict
 class ScriptedAgent:
     """Writes the files a script says, in the worktree it is given, and replies like the Executor."""
 
-    def __init__(self, script) -> None:
-        self.script, self.calls = script, []
+    def __init__(self, script, reviews: list[dict] | None = None) -> None:
+        self.script, self.calls, self.reviews, self.asked = script, [], list(reviews or []), []
 
     async def run(self, **kwargs: Any) -> Any:
+        if kwargs["agent"] == "dridh/reviewer":
+            self.asked.append(kwargs["prompt"])
+            return reviewed(kwargs, self.reviews.pop(0) if self.reviews else None)
         self.calls.append(kwargs)
         story_id = kwargs["title"].split()[-1]
         reply = self.script(story_id, len(self.calls), Path(kwargs["worktree_path"]), kwargs)
@@ -229,6 +233,46 @@ def test_new_mocks_and_out_of_scope_edits_fail_the_attempt(env):
     assert "New mocks are not allowed" in joined and "outside the story's ownership" in joined
 
 
+MUST = {"summary": "One thing is wrong.", "must_fix": [{"where": "src/st-001.py", "what": "Refuse an empty input", "why": "The story says that it is refused"}], "consider": ["The name is short."]}
+
+
+def test_what_the_reviewer_finds_wrong_uses_a_repair_try_and_is_checked_again(env):
+    info, feature = env
+    agent = ScriptedAgent(lambda story, call, root, kwargs: _good(story, call, root, kwargs) if call == 1 else _changed(root, call), reviews=[MUST])
+    planner = FakePlanner([_story("ST-001")])
+    run = _run(info, feature)
+    asyncio.run(_controller(info, planner, agent).drive(run["id"]))
+    assert planner.stories["ST-001"]["status"] == "IN_REVIEW" and len(agent.calls) == 2
+    assert "Refuse an empty input" in agent.calls[1]["prompt"] and "Refuse an empty input" in agent.asked[1] and "+VALUE = 2" in agent.asked[1]
+
+
+def test_what_is_still_wrong_after_the_last_try_is_shown_to_the_person(env):
+    from dridh.ui.state import lot_view
+
+    info, feature = env
+    agent = ScriptedAgent(lambda story, call, root, kwargs: _good(story, call, root, kwargs) if call == 1 else _changed(root, call), reviews=[MUST] * 9)
+    planner = FakePlanner([_story("ST-001")])
+    run = _run(info, feature)
+    asyncio.run(_controller(info, planner, agent).drive(run["id"]))
+    assert planner.stories["ST-001"]["status"] == "IN_REVIEW" and len(agent.calls) == 2  # a repair that leaves the same points open is not repeated: a person decides
+    shown = lot_view(info, run["id"], 1)["stories"][0]["warnings"]
+    assert any("Refuse an empty input" in item for item in shown) and "The name is short." in shown
+
+
+def test_a_reviewer_that_does_not_answer_never_stops_a_story(env):
+    info, feature = env
+    agent = ScriptedAgent(_good, reviews=[{"nonsense": True}] * 9)
+    planner = FakePlanner([_story("ST-001")])
+    run = _run(info, feature)
+    asyncio.run(_controller(info, planner, agent).drive(run["id"]))
+    assert planner.stories["ST-001"]["status"] == "IN_REVIEW" and len(agent.calls) == 1 and len(agent.asked) == 2
+
+
+def _changed(root: Path, call: int) -> dict:
+    (root / "src" / "st-001.py").write_text(f"VALUE = {call}\n")
+    return {"status": "DONE", "summary": "changed", "files_changed": ["src/st-001.py"]}
+
+
 def test_provider_failures_are_not_repaired(env):
     info, feature = env
 
@@ -236,6 +280,8 @@ def test_provider_failures_are_not_repaired(env):
         calls = 0
 
         async def run(self, **kwargs):
+            if (reply := reviewed(kwargs)) is not None:
+                return reply
             Down.calls += 1
             raise AgentRunError(AgentErrorCode.PROVIDER_FAILURE if hasattr(AgentErrorCode, "PROVIDER_FAILURE") else list(AgentErrorCode)[0], "quota exceeded")
 
@@ -251,6 +297,8 @@ def test_a_completed_plan_completes_the_run_and_parallelism_is_bounded(env):
 
     class Slow:
         async def run(self, **kwargs):
+            if (reply := reviewed(kwargs)) is not None:
+                return reply
             active["now"] += 1
             active["max"] = max(active["max"], active["now"])
             await asyncio.sleep(0.2)
@@ -658,6 +706,8 @@ class SlowAgent:
         self.started = asyncio.Event()
 
     async def run(self, **kwargs: Any) -> Any:
+        if (reply := reviewed(kwargs)) is not None:
+            return reply
         root = Path(kwargs["worktree_path"])
         (root / "src").mkdir(exist_ok=True)
         (root / "src" / "half-done.txt").write_text("work before the pause\n")

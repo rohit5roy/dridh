@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from research_driver import AGENTS, COMPLETE, Driver, make_project
 
 from dridh.approvals import actions, jobs
 from dridh.common.protocol import handle_request
@@ -176,25 +177,14 @@ def test_the_runner_is_a_process_of_its_own_that_claims_the_job_once(delivery_re
 
 # ------------------------------------------------------------------------------------------------ research (batch 2)
 
-BRIEF = {"title": "Job queues for a small service", "restated": "Which job queue libraries suit a small Python service?",
-         "questions": ["Which libraries are maintained?"], "scope": {"in": ["app"], "out": ["mobile"]},
-         "sources": [{"kind": "web", "why": "the libraries' own docs"}], "deliverables": ["a shortlist"], "method": "Read the docs."}
-
-
 @pytest.fixture
 def research(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("DRIDH_RESEARCH_BRIEF", "wait")
-    root = tmp_path / "queues"
-    root.mkdir()
-    subprocess.run(["git", "-C", str(root), "init", "-q", "-b", "main"], check=True)
-    info, _ = init_workspace(root, mode="new")
-    from dridh.research import brief, sessions
-    from dridh.state.store import StateStore
-
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        sessions.start(connection, info, question="Which job queue libraries suit a small Python service?", mode="technology",
-                       actor="agent:dridh/coordinator")
-        brief.record(connection, info, "RS-001", BRIEF, "agent:dridh/researcher")
+    """A research whose plan waits for the person."""
+    monkeypatch.setenv("DRIDH_SITE_RANKS", "off")
+    info = make_project(tmp_path)
+    driver = Driver(info, AGENTS)
+    driver.start(parts=COMPLETE)
+    driver.run()
     ok(call(info, "approval.secret", {"secret": SECRET}))
     return info
 
@@ -205,9 +195,9 @@ def _state(info, session: str = "RS-001") -> str:
 
 
 def test_cancelling_at_the_plan_closes_the_session_and_gathers_nothing(research) -> None:
-    plan = _decision(research, "research.plan")
+    plan = _decision(research, "research.start")
     assert "cancel" in [a["value"] for a in plan["answers"]]
-    ok(form(research, {"kind": "research.plan", "subject": "RS-001", "revision": plan["revision"], "sha256": plan["sha256"],
+    ok(form(research, {"kind": "research.start", "subject": "RS-001", "revision": plan["revision"], "sha256": plan["sha256"],
                        "answer": "cancel", "reviewer": "Rohit Roy"}, form_id="frm_cancel"))
     assert _state(research) == "CLOSED"
 
@@ -221,19 +211,6 @@ def test_a_session_is_closed_from_the_actions_menu_and_closing_is_final(research
     assert result and result["ok"], result
     assert _state(research) == "CLOSED"
     assert not any(item["kind"] == "research.control" for item in ok(call(research, "approval.pending", {"offers": True}))["decisions"])
-
-
-def test_a_domain_owner_is_recorded_from_a_form_and_its_optional_detail_may_be_left_out(research) -> None:
-    offer = _decision(research, "research.owner", offers=True)
-    fields = {field["key"]: field for field in offer["inputs"]["record"]}
-    assert set(fields) == {"domain", "owner", "basis", "detail"} and fields["detail"]["required"] is False
-    queued = ok(form(research, {"kind": "research.owner", "subject": "domain", "answer": "record", "reviewer": "Rohit Roy",
-                                "values": {"domain": "vendor.example", "owner": "Vendor Ltd", "basis": ["person"]}}, form_id="frm_owner"))
-    result = jobs.run(research, queued["job"])
-    assert result and result["ok"], result
-    # a basis outside the choices is refused before anything is queued
-    refused(form(research, {"kind": "research.owner", "subject": "domain", "answer": "record", "reviewer": "Rohit Roy",
-                            "values": {"domain": "other.example", "owner": "X", "basis": ["--all"]}}, form_id="frm_owner2"), "not one of the choices")
 
 
 def test_optional_and_list_values_fill_the_command_exactly() -> None:
@@ -262,35 +239,35 @@ def test_a_setting_is_chosen_by_what_it_is_for_and_asked_in_its_own_kind_of_fiel
     offer = _decision(info, "settings.edit", offers=True)
     labels = {a["value"]: a["label"] for a in offer["answers"]}
     # chosen by its purpose, with its value now: never a key, a secret or the workspace's identity
-    assert labels["research.budget.max_total_tokens"].startswith("Research · Token limit for a new session (now ")
+    assert labels["delivery.max_ci_repairs"].startswith("Delivery · Repair tries for failing CI (now ")
     assert not any(value.startswith(("workspace.", "jev.")) or value.endswith(("_key", "_token", "_secret")) for value in labels)
     assert all(not label.split(" (now")[0].count(".") for label in labels.values()), "a label shows a dotted key"
     # its own field: a number with its range, On/Off, or its choices; each says what it does and its value now
-    number = {f["key"]: f for f in offer["inputs"]["research.budget.max_total_tokens"]}
-    assert number["value"]["type"] == "integer" and number["value"]["minimum"] == 1000
-    assert "pauses and asks you" in number["value"]["description"] and "Now: 4000000." in number["value"]["description"]
+    number = {f["key"]: f for f in offer["inputs"]["delivery.max_ci_repairs"]}
+    assert number["value"]["type"] == "integer" and number["value"]["minimum"] == 0 and number["value"]["maximum"] == 3
+    assert "Now: 2." in number["value"]["description"]
     assert [o["label"] for o in number["scope"]["options"]] == ["This project only", "All my projects"]
     switch = {f["key"]: f for f in offer["inputs"]["delivery.enabled"]}["value"]
     assert [o["label"] for o in switch["options"]] == ["On", "Off"] and "Now: Off." in switch["description"]
     choice = {f["key"]: f for f in offer["inputs"]["delivery.merge_method"]}["value"]
     assert [o["value"] for o in choice["options"]] == ["merge", "squash", "rebase"]
 
-    queued = ok(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "research.budget.max_total_tokens", "reviewer": "Rohit Roy",
-                            "values": {"value": "9000000", "scope": ["project"]}}, form_id="frm_setting"))
+    queued = ok(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "delivery.max_ci_repairs", "reviewer": "Rohit Roy",
+                            "values": {"value": "3", "scope": ["project"]}}, form_id="frm_setting"))
     result = jobs.run(info, queued["job"])
-    assert result and result["ok"] and result["data"]["to"] == 9000000 and result["data"]["name"] == "Token limit for a new session", result
+    assert result and result["ok"] and result["data"]["to"] == 3 and result["data"]["name"] == "Repair tries for failing CI", result
     queued = ok(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "delivery.enabled", "reviewer": "Rohit Roy",
                             "values": {"value": ["true"], "scope": ["project"]}}, form_id="frm_switch"))
     assert jobs.run(info, queued["job"])["data"]["to"] is True
     queued = ok(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "delivery.required_checks", "reviewer": "Rohit Roy",
                             "values": {"value": "test, lint", "scope": ["project"]}}, form_id="frm_list"))
     assert jobs.run(info, queued["job"])["data"]["to"] == ["test", "lint"]  # words separated by commas become a list
-    # a number below the setting's own range is refused before anything runs
-    refused(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "research.budget.max_total_tokens", "reviewer": "Rohit Roy",
-                        "values": {"value": "5", "scope": ["project"]}}, form_id="frm_low"), "at least")
+    # a number outside the setting's own range is refused before anything runs
+    refused(form(info, {"kind": "settings.edit", "subject": "settings", "answer": "delivery.max_ci_repairs", "reviewer": "Rohit Roy",
+                        "values": {"value": "9", "scope": ["project"]}}, form_id="frm_low"), "at most")
     from dridh.config.dridh_yaml import load_config
 
-    assert load_config(info.root / "dridh.yaml").research.budget.max_total_tokens == 9000000
+    assert load_config(info.root / "dridh.yaml").delivery.max_ci_repairs == 3
 
 
 def test_every_setting_is_explained_or_says_why_it_is_not_offered() -> None:
@@ -370,19 +347,16 @@ def test_a_moved_project_is_repaired_from_the_chat_without_opening_its_workspace
     assert "decisions" in ok(request("approval.pending", {}))  # the workspace opens again: the usual decisions
 
 
-def test_the_findings_of_an_approved_dossier_are_offered_for_a_feature(research, monkeypatch: pytest.MonkeyPatch) -> None:
-    """0.19 read each finding's "id", which a dossier calls "finding_id": the action was never offered."""
-    from dridh.approvals import actions
-    from dridh.research import dossier
-
-    monkeypatch.setattr(dossier, "dossier_json", lambda connection, session, revision: {"findings": [
-        {"finding_id": "F-001", "claim": "Library A keeps jobs in the database"},
-        {"finding_id": "F-002", "claim": "A claim that was taken back", "withdrawn": True}]})
-    state = {"research": {"sessions": [{"session_id": "RS-001", "dossier": {"status": "APPROVED", "revision": 1}}]}}
-    offered = actions._accept_offers(research, state)
-    assert [offer.title for offer in offered] == ["Accept findings of RS-001 for a feature"]
-    options = offered[0].extra["inputs"]["accept"][0]["options"]
-    assert [option["value"] for option in options] == ["F-001"]
+def test_the_findings_of_an_approved_report_are_offered_for_a_feature(research) -> None:
+    driver = Driver(research, AGENTS)
+    driver.secret = SECRET
+    driver.answer("start")
+    driver.run()
+    assert not any(d["kind"] == "research.accept" for d in ok(call(research, "approval.pending", {"offers": True}))["decisions"])  # not approved yet
+    driver.answer("approve")
+    offer = _decision(research, "research.accept", offers=True)
+    options = offer["inputs"]["accept"][0]["options"]
+    assert offer["title"] == "Use findings of RS-001 for a feature" and options[0]["value"] == "Q1-F1" and "sends the job again" in options[0]["label"]
 
 
 def test_a_panel_asks_the_chat_for_the_form_and_decides_nothing(tmp_path) -> None:

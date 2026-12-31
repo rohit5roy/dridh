@@ -108,11 +108,10 @@ def test_a_code_search_records_its_operation_and_a_refused_grep_is_recorded_as_r
 
 def test_the_context_says_what_research_can_use_here(project: Path) -> None:
     """One line from research.capabilities (the tests run with Dridh's SearXNG off, so web search is exactly why it
-    is not available here), and that pages and the browser are read by the Researcher inside a research session
-    after the brief is agreed."""
+    is not available here), and that pages and the browser are read by the agents of a research."""
     text = _call(project, "hook.context", {"agent": "dridh/coordinator", "session_id": "ses_1"})["text"]
     assert "Research: available (" in text and "no web search:" in text
-    assert "Researcher inside a research session, after the brief is agreed" in text
+    assert "read by the agents of a research" in text
     assert "the Coordinator never browses" in text
     assert len(text) <= 1400
 

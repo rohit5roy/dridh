@@ -50,8 +50,7 @@ def test_plugin_never_exposes_approval_or_rejection() -> None:
     assert not {op for op in _array("HOOK_OPERATIONS") if "approve" in op or "reject" in op or "waive" in op or "complete" in op}
     from dridh.research.bridge_ops import RESEARCH_OPERATIONS
 
-    assert not {op for op in _array("RESEARCH_OPERATIONS") if "approve" in op or "reject" in op or "confirm" in op
-                or op.endswith((".stop", ".resume", ".close"))}
+    assert not {op for op in RESEARCH_OPERATIONS if "approve" in op or "reject" in op or "confirm" in op or "begin" in op or op.endswith((".stop", ".resume", ".close"))}
     assert ALLOWED_OPERATIONS == (set(RUNTIME_OPERATIONS) | set(JEV_OPERATIONS) | set(ORCHESTRATION_OPERATIONS)
                                   | set(CODE_REACHER_OPERATIONS) | set(HOOK_OPERATIONS) | set(RESEARCH_OPERATIONS) | set(APPROVAL_OPERATIONS))
 
@@ -101,9 +100,9 @@ def test_plugin_code_reacher_operations_match_the_bridge() -> None:
 def test_hook_operations_match_the_bridge_and_are_not_offered_to_agents() -> None:
     from dridh.common.protocol import HOOK_OPERATIONS
 
-    assert _array("HOOK_OPERATIONS") == set(HOOK_OPERATIONS) == {"hook.context", "hook.tool_call", "hook.session_event",
-                                                                 "hook.research_event", "hook.research_reconcile", "hook.research_model",
-                                                                 "hook.mcp_check", "hook.mcp_capture", "hook.brief_answer"}
+    assert _array("HOOK_OPERATIONS") == set(HOOK_OPERATIONS) == {
+        "hook.context", "hook.tool_call", "hook.session_event", "hook.model", "hook.research_next", "hook.research_began", "hook.research_ended", "hook.mcp_check",
+        "hook.mcp_capture", "hook.mcp_failed"}
     index = (CLIENT.parent / "index.ts").read_text()
     tool_list = re.search(r"const ALL_OPERATIONS = \[(.*?)\]", index, re.DOTALL)
     assert tool_list and "HOOK_OPERATIONS" not in tool_list.group(1)

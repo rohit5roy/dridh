@@ -121,7 +121,7 @@ def _integer(value: Any) -> bool:
 
 
 def compatibility(manifest: dict[str, Any] | None) -> tuple[str, str]:
-    """Whether a release can replace this install without stranding the person's projects (RESEARCH.md §2.2).
+    """Whether a release can replace this install without stranding the person's projects (MIGRATIONS.md §2).
 
     ``version``, ``schema_version`` and ``bridge_protocol`` are required. ``min_migratable_schema`` and ``migrations``
     are optional together: a release has both (it upgrades older project databases itself) or neither (a legacy
@@ -591,7 +591,7 @@ def _state_lock(base: Path) -> Iterator[None]:
 
 
 def record_migration(entry: dict[str, Any], base: Path | None = None) -> None:
-    """Remember a project this Dridh version upgraded, with its post-migration snapshot and backup (§2.3)."""
+    """Remember a project this Dridh version upgraded, with its post-migration snapshot and backup (§3)."""
     base = base or config_dir()
     with _state_lock(base):
         state = load_state(base)
@@ -629,7 +629,7 @@ def _write_rollback_intent(base: Path, intent: dict[str, Any]) -> None:
 
 
 def refuse_if_rollback_pending(workspace_dir: Path, base: Path | None = None) -> None:
-    """Every entry point refuses a project named by an unfinished rollback (§2.3)."""
+    """Every entry point refuses a project named by an unfinished rollback (§3)."""
     try:
         base = base or config_dir()
         intent = _read_rollback_intent(base)
@@ -773,7 +773,7 @@ def rollback(base: Path | None = None, runtime: Runtime | None = None, *, discar
              confirm: Callable[[str, str], None] | None = None) -> dict[str, Any]:
     """Put back the version the last update replaced, and hold the newer one back from automatic updates.
 
-    Projects that version upgraded are restored to their pre-migration state as one unit (RESEARCH.md §2.3): every
+    Projects that version upgraded are restored to their pre-migration state as one unit (MIGRATIONS.md §3): every
     project's lock is held through preflight, restore and the reinstall; nothing is touched unless every project is
     unchanged since its upgrade (or ``discard_changes`` after a confirmation) and every backup verifies; an
     interrupted rollback resumes from its record."""

@@ -29,16 +29,17 @@ dependencies = [
   "tree-sitter-typescript==0.23.2",
   "tree-sitter-javascript==0.25.0",
   "sqlite-vec==0.1.9",
+  "pypdf==7.2.0",
 ]
 
 [project.optional-dependencies]
 # Local embedding model (decision D-15). Large (ONNX Runtime + model download), so optional: without it Code
 # Reacher uses a deterministic hashing embedder and reports itself as degraded.
 embeddings = ["fastembed==0.9.1"]
-# Internet research (R8): main-text extraction, PDFs, registered domains from a bundled Public Suffix List, and copied-
-# text detection. Optional: without it, web capture uses Dridh's plain HTML-to-text reader, refuses PDFs, and treats
-# registered domains and copies more conservatively.
-research-web = ["trafilatura==2.4.0", "pypdf==7.2.0", "tldextract==5.4.0", "rapidfuzz==3.14.7"]
+# Internet research (R8): main-text extraction, registered domains from a bundled Public Suffix List, and copied-
+# text detection. Optional: without it, web capture uses Dridh's plain HTML-to-text reader and treats registered
+# domains and copies more conservatively. PDFs work in every installation (pypdf is a core dependency).
+research-web = ["trafilatura==2.4.0", "tldextract==5.4.0", "rapidfuzz==3.14.7"]
 
 [dependency-groups]
 dev = [
@@ -67,6 +68,7 @@ include = ["src/dridh", "tests", "opencode", "scripts/build_assets.py", "hatch_b
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests", "tests/e2e"]
 addopts = "-ra --strict-markers"
 markers = [
   "live: Category B - live OpenCode model execution; needs DRIDH_REAL_OPENCODE=1, a configured credential and a disposable configuration. Never enabled in ordinary CI.",

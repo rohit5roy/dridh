@@ -109,7 +109,8 @@ def _stage_documents(info: WorkspaceInfo, feature: dict[str, Any]) -> dict[str, 
             "label": "Plan", "session_id": planner["session_id"], "status": "APPROVED" if planner.get("approval") else planner["status"],
             "document": generated.get("central_plan"), "sha256": None,
             "review": _review(info, (planner.get("review") or {}).get("review_id")),
-            "concerns": [*(planner.get("indexer") or {}).get("blockers", []), *(planner.get("testing") or {}).get("blockers", [])],
+            "concerns": [*(planner.get("indexer") or {}).get("blockers", []), *(planner.get("testing") or {}).get("blockers", []), *((planner.get("handoff") or {}).get("concerns") or [])],
+            "conflicts": list((planner.get("handoff") or {}).get("conflicts") or []),
             "jev": planner.get("jev_checkpoint"), "approve": ["planner", "approve", planner["session_id"]],
             "story_titles": [str(item.get("title") or "") for item in (planner.get("indexer") or {}).get("stories") or []],
             "stories": generated.get("story_count"), "test_phases": generated.get("test_phase_count"),
@@ -419,36 +420,18 @@ def _guarded(work: Any) -> Any:
 
 
 def research_summary(info: WorkspaceInfo) -> dict[str, Any]:
-    """Research sessions for the panels (RESEARCH.md §8.4): the same status payload `dridh research status` gives, for
-    every session that is not closed, plus the most recently closed one. What needs the person comes first: dossiers
-    waiting for a decision, then paused sessions, then open ones, then decided ones; newest first within each. Never
-    fails the whole state."""
-    from dridh.research import sessions, view
+    """Every research for the panels: what waits for the person first, then what goes on, then the rest. Never fails the whole state."""
+    from dridh.research import view
     from dridh.state.store import StateStore
 
     try:
         with StateStore(info.state_db, info.workspace_id) as store:
             connection = store.read()
-            every = sessions.list_sessions(connection, info)
-            for item in every:  # what waits for the person, with the one action that answers it (same in both panels)
-                waiting = False
-                try:
-                    from dridh.research import comparison
-
-                    waiting = "comparison" in (sessions.current_plan(connection, item["session_id"]) or {}) and \
-                        comparison.confirmation(connection, item["session_id"]) is None
-                except Exception:  # noqa: BLE001 - shown by validation instead
-                    waiting = False
-                item["needs_you"] = view._needs_you(item, waiting)
-                item["next_action"] = item["needs_you"][0]["action"] if item["needs_you"] else None
-            stamp = view.stamp(connection)
+            every, stamp = view.summaries(connection, info), view.stamp(connection)
     except Exception:  # noqa: BLE001 - a research problem must not hide the rest of the panel
         return {"sessions": [], "closed": None, "error": "research status unavailable"}
-    live = [s for s in every if s["state"] != "CLOSED"]
     closed = [s for s in every if s["state"] == "CLOSED"]
-    order = {"BRIEFING": 0, "IN_REVIEW": 0, "PAUSED": 1, "OPEN": 2}
-    live = sorted(reversed(live), key=lambda s: order.get(s["state"], 3))  # stable: newest first within a group
-    return {"sessions": live, "closed": closed[-1] if closed else None, "stamp": stamp}
+    return {"sessions": [s for s in every if s["state"] != "CLOSED"], "closed": closed[0] if closed else None, "stamp": stamp}
 
 
 def _automation_action(automation: dict[str, Any]) -> dict[str, Any] | None:
@@ -644,7 +627,7 @@ def lot_view(info: WorkspaceInfo, run_id: str, ordinal: int) -> dict[str, Any]:
                 "tests": {"command": tests.get("command"), "exit_code": tests.get("exit_code"),
                           "tail": str(tests.get("output") or tests.get("stdout") or "")[-1500:]},
                 "new_mocks": evidence.get("new_mocks") or [], "findings": why_failed(evidence) if (last or {}).get("status") == "FAILED" else [],
-                "said": describe_tests(tests) if tests else "", "warnings": evidence.get("warnings") or [],
+                "said": describe_tests(tests) if tests else "", "warnings": [*((evidence.get("review") or {}).get("open") or []), *((evidence.get("review") or {}).get("consider") or []), *(evidence.get("warnings") or [])],
                 "deferred": evidence.get("deferred_to_other_stories") or [], "merge_resolved": evidence.get("merge_resolved") or [],
                 "jev": evidence.get("jev"), "diff": diff,
                 "engineering": _engineering_card(evidence.get("engineering") or {}, accepted),
@@ -830,8 +813,8 @@ def status_view(info: WorkspaceInfo, mcp_live: Any = None) -> dict[str, Any]:
         else:
             browse_state = "pending"  # configured, but OpenCode has not said (or is still connecting)
     if browse_state == "connected":
-        item("browse", "Browse", "ok", f"Browse ({browse_names[0]}) is connected in OpenCode. The Researcher uses it only in research, "
-             "after the brief is agreed." + other_note, details=others)
+        item("browse", "Browse", "ok", f"Browse ({browse_names[0]}) is connected in OpenCode. Agents use it only in research, "
+             "after you started it." + other_note, details=others)
     elif browse_state in ("failed", "needs_auth"):
         why = live[browse_names[0]]["error"] or ("it needs you to sign in" if browse_state == "needs_auth" else "it failed to start")
         item("browse", "Browse", "attention", f"Browse ({browse_names[0]}) is {browse_state.replace('_', ' ')}: {why}. Open OpenCode's MCP "

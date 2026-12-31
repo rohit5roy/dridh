@@ -1,5 +1,5 @@
-"""What arranges the readable report (RESEARCH-REPORT-FORMATS.md, "What Dridh needs to record"): what a finding is about,
-how findings relate, estimates with named scenarios, and what kind of source a capture is.
+"""What arranges the readable report (docs/architecture/RESEARCH.md): what a finding is about,
+how findings relate, and estimates with named scenarios.
 
 All are records like the rest of research: immutable rows, checked on write. None of them is evidence or changes what a
 finding says; they only say where it belongs in the report.
@@ -13,7 +13,7 @@ import sqlite3
 from typing import Any
 
 from dridh.common.errors import DridhError, ErrorCode
-from dridh.research.schema import FINDING_RELATIONS, FINDING_TAG_KINDS, SOURCE_TIERS
+from dridh.research.schema import FINDING_RELATIONS, FINDING_TAG_KINDS
 from dridh.state.store import append_ledger, canonical_json, utc_now
 
 SCENARIOS = ("low", "mid", "high")
@@ -91,18 +91,6 @@ def estimate(connection: sqlite3.Connection, session_id: str, record: dict[str, 
             "parts": record.get("parts") or None, "years": record.get("years") or None}
 
 
-def tier(connection: sqlite3.Connection, session_id: str, evidence_id: str, value: str, actor: str) -> dict[str, Any]:
-    """``research.source.tier``: what kind of source a capture is, as judged by the Researcher (the latest record wins)."""
-    if value not in SOURCE_TIERS:
-        raise _invalid("Unknown source tier.", f"one of {', '.join(SOURCE_TIERS)}")
-    base = evidence_id.split("@")[0].split(".")[0]
-    if connection.execute("SELECT 1 FROM research_evidence_revision WHERE evidence_id=?", (base,)).fetchone() is None:
-        raise _invalid("No such evidence.", evidence_id)
-    connection.execute("INSERT INTO research_source_tier (session_id, evidence_id, tier, recorded_by, recorded_at) VALUES (?, ?, ?, ?, ?)",
-                       (session_id, base, value, actor, utc_now()))
-    return {"evidence_id": base, "tier": value}
-
-
 def tags_of(connection: sqlite3.Connection, session_id: str) -> dict[str, list[dict[str, str]]]:
     out: dict[str, list[dict[str, str]]] = {}
     for row in connection.execute("SELECT finding_id, kind, value FROM research_finding_tag WHERE session_id=? ORDER BY finding_id, kind, value",
@@ -134,17 +122,10 @@ def estimates_of(connection: sqlite3.Connection, session_id: str) -> list[dict[s
     return out
 
 
-def tiers_of(connection: sqlite3.Connection, session_id: str) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for row in connection.execute("SELECT evidence_id, tier FROM research_source_tier WHERE session_id=? ORDER BY id", (session_id,)):
-        out[row[0]] = row[1]
-    return out
-
-
 def snapshot(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
-    """All of it, for the dossier JSON (and from there the report)."""
+    """All of it, for the report."""
     return {"tags": tags_of(connection, session_id), "links": links_of(connection, session_id),
-            "estimates": estimates_of(connection, session_id), "tiers": tiers_of(connection, session_id),
+            "estimates": estimates_of(connection, session_id),
             "charts": charts_of(connection, session_id)}
 
 
@@ -163,7 +144,7 @@ def _claim(connection: sqlite3.Connection, session_id: str, finding_id: str) -> 
 def _cited(connection: sqlite3.Connection, session_id: str, item: dict[str, Any], where: str, *, required: bool = True) -> list[str]:
     found = [str(f) for f in (item.get("findings") or [])]
     if required and not found:
-        raise _invalid(f"{where} cites the findings it rests on (findings: [F-001, ...]).")
+        raise _invalid(f"{where} cites the findings it rests on (findings: [Q1-F1, ...]).")
     for finding_id in found:
         _finding_exists(connection, session_id, finding_id)
     return found
@@ -178,6 +159,15 @@ def _store(connection: sqlite3.Connection, session_id: str, kind: str, data: dic
     append_ledger(connection, "RESEARCH_CHART_RECORDED", actor, {"session_id": session_id, "kind": kind, "subject": subject,
                                                                  "revision": revision})
     return {"session_id": session_id, "kind": kind, "subject": subject or None, "revision": revision}
+
+
+def _trim(text: str, limit: int) -> str:
+    """Keep whitespace collapsed and never cut inside a word when trimming stored chart labels."""
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-—–(")
+    return cut or clean[:limit].rstrip(" ,;:-—–(")
 
 
 def phases(connection: sqlite3.Connection, session_id: str, record: dict[str, Any], actor: str) -> dict[str, Any]:
@@ -208,12 +198,12 @@ def phases(connection: sqlite3.Connection, session_id: str, record: dict[str, An
         if unknown:
             raise _invalid(f"{where}: it follows phases recorded before it, by id.", *unknown)
         ids.append(pid)
-        out.append({"id": pid, "name": name[:80], "start": start, "end": end, "days": days, "after": after,
+        out.append({"id": pid, "name": _trim(name, 140), "start": start, "end": end, "days": days, "after": after,
                     "findings": _cited(connection, session_id, phase, where, required=False)})
     proposal = bool(record.get("proposal"))
     if not proposal and not any(p["findings"] for p in out):
         raise _invalid("Phases a source states cite the findings that say so; phases the research proposes set proposal: true.")
-    return _store(connection, session_id, "phases", {"title": str(record.get("title") or "Phases")[:80], "proposal": proposal,
+    return _store(connection, session_id, "phases", {"title": _trim(str(record.get("title") or "Phases"), 120), "proposal": proposal,
                                                      "phases": out}, actor)
 
 
@@ -234,9 +224,9 @@ def events(connection: sqlite3.Connection, session_id: str, record: dict[str, An
         if not any(date[:4] in _claim(connection, session_id, f) for f in cited):
             raise _invalid(f"{where}: none of its findings states the year {date[:4]}: a date is drawn only from what a "
                            "finding says.")
-        out.append({"date": date, "text": text[:120], "findings": cited})
+        out.append({"date": date, "text": _trim(text, 140), "findings": cited})
     out.sort(key=lambda e: e["date"])
-    return _store(connection, session_id, "events", {"title": str(record.get("title") or "Timeline")[:80], "events": out}, actor)
+    return _store(connection, session_id, "events", {"title": _trim(str(record.get("title") or "Timeline"), 120), "events": out}, actor)
 
 
 def positions(connection: sqlite3.Connection, session_id: str, record: dict[str, Any], actor: str) -> dict[str, Any]:
@@ -248,7 +238,7 @@ def positions(connection: sqlite3.Connection, session_id: str, record: dict[str,
         name, low, high = (str(value.get(k) or "").strip() for k in ("name", "low", "high"))
         if not (name and low and high):
             raise _invalid(f"The {axis} axis has a name and what its low and high ends mean.")
-        axes[axis] = {"name": name[:40], "low": low[:30], "high": high[:30]}
+        axes[axis] = {"name": _trim(name, 48), "low": _trim(low, 40), "high": _trim(high, 40)}
     items = record.get("items") or []
     if not isinstance(items, list) or len(items) < 2:
         raise _invalid("Place two or more items.")
@@ -259,10 +249,10 @@ def positions(connection: sqlite3.Connection, session_id: str, record: dict[str,
         values = [item.get("x"), item.get("y")]
         if not name or not all(isinstance(v, int | float) and not isinstance(v, bool) and 0 <= v <= 1 for v in values):
             raise _invalid(f"{where} has a name, and x and y from 0 to 1.")
-        out.append({"name": name[:40], "x": float(values[0]), "y": float(values[1]),
+        out.append({"name": _trim(name, 48), "x": float(values[0]), "y": float(values[1]),
                     "findings": _cited(connection, session_id, item, where)})
-    quadrants = [str(q)[:30] for q in (record.get("quadrants") or [])][:4]
-    return _store(connection, session_id, "positions", {"title": str(record.get("title") or "Positions")[:80], **axes,
+    quadrants = [_trim(str(q), 40) for q in (record.get("quadrants") or [])][:4]
+    return _store(connection, session_id, "positions", {"title": _trim(str(record.get("title") or "Positions"), 120), **axes,
                                                         "quadrants": quadrants, "items": out}, actor)
 
 
@@ -278,8 +268,8 @@ def walkthrough(connection: sqlite3.Connection, session_id: str, record: dict[st
         source, target, text = (str(step.get(k) or "").strip() for k in ("from", "to", "text"))
         if not (source and target and text):
             raise _invalid(f"{where} says who acts (from), on whom (to) and what happens (text).")
-        out.append({"from": source[:30], "to": target[:30], "text": text[:80], "findings": _cited(connection, session_id, step, where)})
-    return _store(connection, session_id, "walkthrough", {"title": str(record.get("title") or "Walk-through")[:80], "steps": out}, actor)
+        out.append({"from": source[:30], "to": target[:30], "text": _trim(text, 100), "findings": _cited(connection, session_id, step, where)})
+    return _store(connection, session_id, "walkthrough", {"title": _trim(str(record.get("title") or "Walk-through"), 120), "steps": out}, actor)
 
 
 def estimate_detail(connection: sqlite3.Connection, session_id: str, estimate_id: str, record: dict[str, Any], unit: str, actor: str,

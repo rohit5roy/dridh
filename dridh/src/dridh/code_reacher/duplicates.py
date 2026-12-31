@@ -1,6 +1,6 @@
 """What Code Reacher knows about a span of code: the entities defined in it, what they call (its call graph), and
 near-identical code elsewhere in the index (duplicate detection). Research uses it to decide relationships between
-pieces of evidence (RESEARCH.md §5.4): a test that calls a symbol ``tests_symbol``; near-identical code ``copied_from``.
+pieces of evidence: a test that calls a symbol ``tests_symbol``; near-identical code ``copied_from``.
 
 Duplicate detection compares normalised token sequences (comments, docstrings and layout removed; names and literals
 kept), so

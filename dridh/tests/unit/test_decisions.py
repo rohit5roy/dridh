@@ -107,31 +107,6 @@ def test_an_agent_session_neither_decides_nor_changes_the_remembered_name(monkey
     monkeypatch.setenv("DRIDH_AGENT_SESSION", "ses_agent")
     assert research_cli._reviewer("Mallory") == "Mallory"  # no side effect
     assert decisions.remembered() == "Rohit Roy"
-    with pytest.raises(DridhError):
-        research_cli._decide("APPROVED", "RS-900", "Mallory", "", None)
-    assert decisions.remembered() == "Rohit Roy"  # refused before anything was remembered
-
-
-def test_the_comparison_summary_is_one_readable_line_per_criterion() -> None:
-    from dridh.research import comparison
-
-    definition = {
-        "options": [{"id": "alpha", "label": "Alpha"}, {"id": "beta", "label": "Beta"}],
-        "criteria": [
-            {"id": "price", "definition": "The published price", "direction": "lower", "kind": "numeric", "unit": "USD"},
-            {"id": "licence", "definition": "How it is licensed", "direction": "higher", "kind": "categorical"},
-        ],
-        "weights": {"price": 60, "licence": 40},
-        "assumptions": [{"id": "volume", "rationale": "Messages a month", "value": "3000000", "unit": "messages"}],
-    }
-    assert comparison.summary_text(definition) == "\n".join([
-        "Options: Alpha, Beta",
-        "Criteria (2):",
-        "- price: weight 60, lower is better, in USD. The published price",
-        "- licence: weight 40, higher is better. How it is licensed",
-        "Assumptions (1):",
-        "- volume: Messages a month = 3000000 messages",
-    ])
 
 
 def test_nothing_passes_a_ready_answer_to_the_decision_question() -> None:

@@ -9,7 +9,7 @@ import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { existsSync, statSync } from "node:fs"
 import { resolveDridhExecutable } from "./executable.js"
-import { WARM_OPERATIONS, WarmBridge } from "./warm-bridge.js"
+import { AGENT_OPERATIONS, WARM_OPERATIONS, WarmBridge } from "./warm-bridge.js"
 
 export const RUNTIME_OPERATIONS = ["runtime.health", "runtime.info", "runtime.ping"] as const
 
@@ -52,17 +52,12 @@ export const COORDINATOR_OPERATIONS = ["coordinator.create_feature", "coordinato
 export const WORKSPACE_OPERATIONS = ["workspace.init", "workspace.status"] as const
 
 // Called by the plugin's own OpenCode hooks, never offered to agents through the dridh.bridge tool.
-/** The only operations the restricted dridh_research tool sends (RESEARCH.md §8.2); Dridh checks the caller again. */
-export const RESEARCH_OPERATIONS = ["research.capabilities", "research.start", "research.status", "research.pause", "research.plan",
-  "research.brief", "research.checkpoint", "research.excerpt", "research.finding.tag", "research.finding.link", "research.estimate", "research.source.tier", "research.phases", "research.events", "research.positions", "research.walkthrough",
-  "research.report.context", "research.report.write",
-  "research.capture_code", "research.code.call_paths", "research.git.history", "research.search", "research.capture", "research.evidence.get", "research.finding.record", "research.finding.withdraw",
-  "research.contradiction.record", "research.calculate", "research.comparison.define", "research.comparison.map",
-  "research.comparison.score", "research.evidence.view", "research.handoff.link", "research.handoff.context",
-  "research.validate", "research.generate", "research.review.respond"] as const
-export const HOOK_OPERATIONS = ["hook.context", "hook.tool_call", "hook.session_event", "hook.research_event", "hook.research_reconcile", "hook.research_model", "hook.mcp_check", "hook.mcp_capture", "hook.brief_answer"] as const
+export const HOOK_OPERATIONS = ["hook.context", "hook.tool_call", "hook.session_event", "hook.model", "hook.research_next", "hook.research_began", "hook.research_ended",
+  "hook.mcp_check", "hook.mcp_capture", "hook.mcp_failed"] as const
+/** The operations of the dridh_research tool come from Dridh's own list (research-schema.ts); Dridh checks the caller again. */
+export type ResearchOperation = `research.${string}`
 
-export type BridgeOperation = (typeof HOOK_OPERATIONS)[number] | (typeof RESEARCH_OPERATIONS)[number] | (typeof RUNTIME_OPERATIONS)[number] | (typeof JEV_OPERATIONS)[number] | (typeof IDEATOR_OPERATIONS)[number] | (typeof DESIGNER_OPERATIONS)[number] | (typeof PLANNER_OPERATIONS)[number] | (typeof COORDINATOR_OPERATIONS)[number] | (typeof CODE_REACHER_OPERATIONS)[number] | (typeof WORKSPACE_OPERATIONS)[number]
+export type BridgeOperation = (typeof HOOK_OPERATIONS)[number] | ResearchOperation | (typeof RUNTIME_OPERATIONS)[number] | (typeof JEV_OPERATIONS)[number] | (typeof IDEATOR_OPERATIONS)[number] | (typeof DESIGNER_OPERATIONS)[number] | (typeof PLANNER_OPERATIONS)[number] | (typeof COORDINATOR_OPERATIONS)[number] | (typeof CODE_REACHER_OPERATIONS)[number] | (typeof WORKSPACE_OPERATIONS)[number]
 
 export interface BridgeCaller {
   /** "plugin" everywhere a tool or hook calls; "plugin-form" only the server plugin's decision-form handler, which
@@ -197,7 +192,7 @@ export interface BridgeClientOptions {
   env?: Record<string, string>
   maxOutputBytes?: number
   killGraceMs?: number
-  /** Short questions share one helper process while they keep coming (warm-bridge.ts); call `close()` at the end. */
+  /** Short questions share a helper process while they keep coming, one for the hooks and one for the agents of a research (warm-bridge.ts); call `close()` at the end. */
   warm?: boolean
 }
 
@@ -235,6 +230,7 @@ export class BridgeClient {
   private readonly maxOutputBytes: number
   private readonly killGraceMs: number
   private readonly warm: WarmBridge | undefined
+  private readonly agents: WarmBridge | undefined
 
   constructor(options: BridgeClientOptions) {
     this.executable = options.executable ?? resolveDridhExecutable()
@@ -255,11 +251,15 @@ export class BridgeClient {
         details: [`workspace_root: ${this.workspaceRoot}`],
       })
     }
-    if (options.warm) this.warm = new WarmBridge({ executable: this.executable, cwd: this.workspaceRoot, env: this.env, maxOutputBytes: this.maxOutputBytes })
+    if (options.warm) {
+      const helper = { executable: this.executable, cwd: this.workspaceRoot, env: this.env, maxOutputBytes: this.maxOutputBytes }
+      this.warm = new WarmBridge(helper)
+      this.agents = new WarmBridge({ ...helper, idleMs: 300_000 }) // an agent thinks for minutes between two steps, and what the helper remembers saves seconds
+    }
   }
 
-  /** Ends the helper process, if one runs. Calls still work: each starts its own. */
-  close(): void { this.warm?.close() }
+  /** Ends the helper processes, if they run. Calls still work: each starts its own. */
+  close(): void { this.warm?.close(); this.agents?.close() }
 
   async call(
     operation: BridgeOperation | string,
@@ -281,7 +281,8 @@ export class BridgeClient {
       ...(options.caller ? { caller: options.caller } : {}),
     }
 
-    const warm = this.warm && WARM_OPERATIONS.has(operation) ? await this.warm.ask(JSON.stringify(request), timeoutMs, options.signal) : undefined
+    const helper = WARM_OPERATIONS.has(operation) ? this.warm : AGENT_OPERATIONS.has(operation) && options.caller?.agent !== "dridh/coordinator" ? this.agents : undefined
+    const warm = await helper?.ask(JSON.stringify(request), timeoutMs, options.signal)
     const transport = warm ? { ...warm, stdout: warm.line, stderr: "" } : await this.invoke(JSON.stringify(request), timeoutMs, options.signal)
     if (transport.timedOut) {
       throw new BridgeError("BRIDGE_TIMEOUT", `bridge timed out after ${timeoutMs}ms`, {

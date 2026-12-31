@@ -1,15 +1,15 @@
-"""Forward-only migrations of the workspace database (RESEARCH.md §2.1).
+"""Forward-only migrations of the workspace database (MIGRATIONS.md §1).
 
 A newer Dridh that opens an older workspace database upgrades it the first time, in this order, with a defined
 recovery for a crash at every point:
 
-1. take the workspace lock exclusively (§2.4);
+1. take the workspace lock exclusively (§4);
 2. back up the workspace with the existing backup routine, outside the workspace;
 3. verify the backup;
 4. write the intent record ``state/migration-intent.json`` with the database's stable fingerprint;
 5. in **one** transaction: every step, then ``integrity_check``, ``foreign_key_check`` and the ledger chain, then the
    new ``schema_version`` and the ``schema_migration`` log row, then ``COMMIT``;
-6. record the post-migration snapshot (§2.3) and delete the intent record.
+6. record the post-migration snapshot (§3) and delete the intent record.
 
 A migration changes the database only: never files under ``state/``, never the repository. A database newer than this
 Dridh is refused, as is one older than :data:`MIN_MIGRATABLE_SCHEMA`.
@@ -35,8 +35,7 @@ from dridh.state.fingerprint import fingerprint, require_foreign_keys
 # The oldest database version this Dridh can upgrade. Every step from here to the current version is kept.
 MIN_MIGRATABLE_SCHEMA = 20
 # from-version → statements that upgrade it by one version and that a new workspace also runs after the base schema
-# (new tables, indexes, triggers), so a new database and an upgraded one have the same schema. The research tables
-# arrive in 20 → 21.
+# (new tables, indexes, triggers), so a new database and an upgraded one have the same schema.
 ADDITIVE: dict[int, tuple[str, ...]] = {}
 # from-version → work an upgrade needs beyond ADDITIVE (rebuilding a table whose constraint changed, moving data),
 # run after that version's additive statements. A new workspace gets the result from its base schema directly. Each
@@ -60,7 +59,10 @@ def step_for(version: int) -> Callable[[sqlite3.Connection], None] | None:
 
 def created_schema_statements() -> list[str]:
     """What a new workspace runs after the base schema: every additive step up to this Dridh's version."""
-    return [statement for version in sorted(ADDITIVE) if version < target_version() for statement in ADDITIVE[version]]
+    from dridh.research.schema import RESEARCH_STATEMENTS
+
+    additive = [statement for version in sorted(ADDITIVE) if version < target_version() for statement in ADDITIVE[version]]
+    return [*additive, *RESEARCH_STATEMENTS]
 
 INTENT_NAME = "migration-intent.json"
 INTENT_FORMAT = "dridh-migration-intent-v1"
@@ -203,7 +205,7 @@ def _meta(connection: sqlite3.Connection, key: str) -> str | None:
 
 
 def state_manifest(db_path: Path) -> dict[str, Any]:
-    """The post-migration snapshot of one project (§2.3): the database's stable fingerprint and the SHA-256 of every
+    """The post-migration snapshot of one project (§3): the database's stable fingerprint and the SHA-256 of every
     file under ``state/``, including ``state/research/``, except the database files and the intent record."""
     state_dir = Path(db_path).parent
     files: dict[str, str] = {}
@@ -346,7 +348,7 @@ def recover(db_path: Path, workspace_id: str) -> dict[str, Any] | None:
 def continue_after_changed_hash(db_path: Path, workspace_id: str, descriptor_workspace_id: str,
                                 confirm: Callable[[str, str], None], operator: str) -> dict[str, Any]:
     """``dridh recovery migration --continue``: accept a database that changed after the intent was written as the
-    migration's new starting point, only after every check passes (§2.1). The caller holds the lock exclusively."""
+    migration's new starting point, only after every check passes (§1). The caller holds the lock exclusively."""
     from dridh.state.backup import verify_backup
 
     intent = read_intent(db_path)
@@ -406,48 +408,26 @@ def _rebuild_human_decision(connection: sqlite3.Connection) -> None:
         raise DridhError(ErrorCode.STATE_CORRUPT, "Human decisions were not all carried over; nothing was changed.")
 
 
-def _rebuild_research_tables(connection: sqlite3.Connection, tables: tuple[str, ...]) -> None:
-    """Rebuild each table with exactly the statement a new workspace runs: rows copied aside, the table dropped and
-    created again with its triggers and indexes, the rows copied back (a new column takes its default)."""
+def _replace_research_29(connection: sqlite3.Connection) -> None:
+    """28 → 29: research is built anew (its own tables only). Research from before is not carried over: its documents stay as
+    files, and the backup made before the upgrade has its records."""
     from dridh.research.schema import RESEARCH_STATEMENTS
 
     connection.execute("PRAGMA defer_foreign_keys = ON")
-    for table in tables:
-        before = connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: S608 - fixed table names
-        old_columns = [row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')]
-        connection.execute(f"CREATE TEMP TABLE {table}_copy AS SELECT * FROM {table}")  # noqa: S608
-        connection.execute(f"DROP TABLE {table}")  # its triggers and indexes go with it
-        for statement in RESEARCH_STATEMENTS:
-            head = statement.split("(", 1)[0]
-            if f"TABLE IF NOT EXISTS {table} " in head + " " or f" ON {table} " in statement:
-                connection.execute(statement)
-        new_columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
-        kept = ", ".join(c for c in old_columns if c in new_columns)
-        connection.execute(f"INSERT INTO {table} ({kept}) SELECT {kept} FROM {table}_copy")  # noqa: S608
-        connection.execute(f"DROP TABLE {table}_copy")
-        if connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != before:  # noqa: S608
-            raise DridhError(ErrorCode.STATE_CORRUPT, f"{table} rows were not all carried over; nothing was changed.")
-
-
-def _rebuild_research_22(connection: sqlite3.Connection) -> None:
-    """21 → 22: research sessions gain the BRIEFING state, evidence the MCP and BROWSER types, and discovery records
-    their diagnostics; new tables hold briefs, finding tags and links, estimates, source tiers and reports. The new
-    tables come from the statements every new workspace runs (CREATE ... IF NOT EXISTS). Each changed table is rebuilt
-    with exactly the statement a new workspace runs, as in 20 → 21: rows copied aside, the table dropped and created
-    again with its triggers and indexes, the rows copied back (a new column takes its default)."""
-    from dridh.research.schema import REBUILT_IN_22, RESEARCH_STATEMENTS
-
-    _rebuild_research_tables(connection, REBUILT_IN_22)
-    for statement in RESEARCH_STATEMENTS:  # the new tables, and anything else a new workspace has
+    names = [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'research_*'")]
+    for name in names:  # the triggers that refuse deletes go first: dropping a table deletes its rows
+        for (trigger,) in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?", (name,)).fetchall():
+            connection.execute(f'DROP TRIGGER "{trigger}"')
+    for name in names:
+        connection.execute(f'DELETE FROM "{name}"')  # noqa: S608 - names from the database's own list
+    for name in names:
+        connection.execute(f'DROP TABLE "{name}"')
+    for statement in RESEARCH_STATEMENTS:
         connection.execute(statement)
 
 
-def _add_first_operation_23(connection: sqlite3.Connection) -> None:
-    """22 → 23: a research turn records when its first research operation came, where its research time starts (the
-    turn may have started earlier). The table is rebuilt as in 21 → 22; turns recorded before count from their start,
-    as they did."""
-    _rebuild_research_tables(connection, ("research_execution",))
-    connection.execute("UPDATE research_execution SET first_operation_at=created_at WHERE first_operation_at IS NULL")
+def _nothing(connection: sqlite3.Connection) -> None:
+    """A step that only changed the research tables, which 28 → 29 replaces."""
 
 
 def _rebuild_story_gate_24(connection: sqlite3.Connection) -> None:
@@ -465,12 +445,6 @@ def _rebuild_story_gate_24(connection: sqlite3.Connection) -> None:
     connection.execute("DROP TABLE story_gate_copy")
     if connection.execute("SELECT count(*) FROM story_gate").fetchone()[0] != before:
         raise DridhError(ErrorCode.STATE_CORRUPT, "Story gates were not all carried over; nothing was changed.")
-
-
-def _rebuild_research_usage_25(connection: sqlite3.Connection) -> None:
-    """24 → 25: research_usage may record cache reads apart from the counted tokens (they are never counted against
-    the token budget). Rebuilt with exactly the statement a new workspace runs, as in 21 → 22."""
-    _rebuild_research_tables(connection, ("research_usage",))
 
 
 def _add_form_use_26(connection: sqlite3.Connection) -> None:
@@ -492,16 +466,14 @@ def _add_action_job_28(connection: sqlite3.Connection) -> None:
 
 
 def _register() -> None:
-    from dridh.research.schema import RESEARCH_STATEMENTS
-    ADDITIVE[20] = (SCHEMA_MIGRATION_DDL, *RESEARCH_STATEMENTS)  # 20 → 21: the migration log and research
+    ADDITIVE[20] = (SCHEMA_MIGRATION_DDL,)  # 20 → 21: the migration log
     STEPS[20] = _rebuild_human_decision
-    STEPS[21] = _rebuild_research_22  # 21 → 22: the brief, MCP and browser evidence, reports
-    STEPS[22] = _add_first_operation_23  # 22 → 23: when each research turn's first operation came
+    STEPS[21] = STEPS[22] = STEPS[24] = _nothing
     STEPS[23] = _rebuild_story_gate_24  # 23 → 24: the feature-wide engineering gate
-    STEPS[24] = _rebuild_research_usage_25  # 24 → 25: cache reads are recorded apart from the counted tokens
     STEPS[25] = _add_form_use_26  # 25 → 26: one row per answered decision form (a replayed form is refused)
     STEPS[26] = _rebuild_human_decision  # 26 → 27: a human decision may come from the chat (source CHAT)
     STEPS[27] = _add_action_job_28  # 27 → 28: actions chosen in a chat form, queued and run once
+    STEPS[28] = _replace_research_29  # 28 → 29: research anew
 
 
 _register()

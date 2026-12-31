@@ -12,9 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from dridh.research import sessions
-from dridh.state.store import StateStore
-from dridh.workspace.layout import init_workspace
+import pytest
+from research_driver import make_project, running
 
 PLUGIN = Path(__file__).resolve().parents[2] / "opencode" / "plugins" / "dridh-bridge"
 DRIDH = str(Path(sys.executable).with_name("dridh"))
@@ -34,35 +33,24 @@ def test_jev_check_takes_the_provider_as_an_option_and_the_panel_passes_it_so() 
     assert '["jev", "check", "--provider"' in source and '["jev", "check", name]' not in source and '["jev", "check", provider]' not in source
 
 
-def test_a_research_pages_next_action_is_an_object_the_panel_can_press(tmp_path: Path) -> None:
-    root = tmp_path / "orders"
-    root.mkdir()
-    subprocess.run(["git", "-C", str(root), "init", "-q", "-b", "main"], check=True)
-    info, _ = init_workspace(root, mode="new")
-    store = StateStore(info.state_db, info.workspace_id)
-    store.open()
-    with store.transaction() as connection:
-        sessions.start(connection, info, question="Why do refunds post twice?", mode="codebase", actor="agent:dridh/researcher")
-        sessions.stop(connection, "RS-001", "cli:person")
-    store.close()
-    view = json.loads(cli("ui", "research-view", "RS-001", "--json", "--project", str(root)).stdout)
-    assert isinstance(view["now"], str)
-    assert isinstance(view["next_action"], dict) and {"args", "label", "typed", "verb"} <= set(view["next_action"])
-    assert view["next_action"]["args"][:2] == ["research", "resume"]
-    for need in view["needs_you"]:
-        assert isinstance(need["title"], str) and isinstance(need["action"]["args"], list)
+@pytest.fixture
+def researched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project with a finished report that waits for the person."""
+    monkeypatch.setenv("DRIDH_SITE_RANKS", "off")
+    info = make_project(tmp_path)
+    running(info).run()
+    return Path(info.project_root)
 
 
-def test_the_research_page_finds_the_report_and_its_readable_text(tmp_path: Path) -> None:
-    """Open report draws `report_reader` of `ui research-dossier`; the button is there when `ui research-view` names a report."""
-    root = tmp_path / "orders"
-    root.mkdir()
-    seeded = subprocess.run([sys.executable, str(PLUGIN.parents[2] / "tests" / "e2e" / "research_fixture.py"), "report", str(root)],
-                            capture_output=True, text=True, timeout=120, env=ENV, check=False)
-    assert seeded.returncode == 0, seeded.stderr[-500:]
-    view = json.loads(cli("ui", "research-view", "RS-001", "--json", "--project", str(root)).stdout)
-    assert (root / view["report"]["path"]).is_file() and (root / view["dossier"]["path"]).is_file()
-    read = json.loads(cli("ui", "research-dossier", "RS-001", "--json", "--project", str(root)).stdout)
-    assert read["report_reader"].startswith("# ") and "[^" not in read["report_reader"] and "report_note" in read
+def test_the_research_page_has_what_the_panel_draws(researched: Path) -> None:
+    view = json.loads(cli("ui", "research-view", "RS-001", "--json", "--project", str(researched)).stdout)
+    assert view["state"] == "REVIEW" and view["says"] == "the report waits for you" and view["questions"]
+    assert (researched / view["report"]["path"]).is_file() and (researched / view["dossier"]["path"]).is_file()
     source = (PLUGIN / "rune" / "init.js").read_text(encoding="utf-8")
-    assert '["ui", "research-dossier", session]' in source and ".report_reader" in source and ".report_note" in source
+    assert '["ui", "research-view", session]' in source and '["ui", "research-read", session]' in source
+
+
+def test_the_panels_reader_gets_the_report_and_the_dossier_with_their_sections(researched: Path) -> None:
+    read = json.loads(cli("ui", "research-read", "RS-001", "--json", "--project", str(researched)).stdout)
+    for part in ("report", "dossier"):
+        assert read[part]["text"].startswith("# ") and read[part]["sections"][0]["level"] == 1 and read[part]["display"]

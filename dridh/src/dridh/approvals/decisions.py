@@ -34,7 +34,7 @@ class Answer:
 class Decision:
     """What a person is asked, once, for one object and revision."""
     kind: str                     # research.approve, designer.approve, deliver.merge, ...
-    subject: str                  # RS-003, the TDD path, the run id
+    subject: str                  # RS-001, the TDD path, the run id
     title: str                    # one line: what is decided
     detail: str = ""              # the readable body (what was checked, where it is)
     revision: int | None = None

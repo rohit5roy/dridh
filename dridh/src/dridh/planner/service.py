@@ -33,6 +33,8 @@ from dridh.document_contracts.validator import (
     validate_test_plan,
 )
 from dridh.integrations.opencode import AgentRunError, OpenCodeRunner
+from dridh.observability import model_choice
+from dridh.orchestration import reviewer as second_look
 from dridh.orchestration.repair import RepairOutcome, call_with_repair
 from dridh.planner import journey
 from dridh.planner.contract import approved_signatures, contract_conflicts, ownership_problem, reference_text, story_contract
@@ -391,7 +393,7 @@ class PlannerService:
 
         def run(call_prompt: str, **kwargs: Any) -> Any:
             return self._runner().run_sync(
-                agent=agent, prompt=call_prompt, model=model, title=f"Dridh Planner: {agent}", **kwargs,
+                agent=agent, prompt=call_prompt, model=model_choice.expected(self.workspace, agent) or model, title=f"Dridh Planner: {agent}", **kwargs,
             )
 
         with doing(self.workspace, agent):
@@ -733,8 +735,8 @@ class PlannerService:
     ) -> Any | None:
         """Invoke a worker; return its validated reply, or None after recording a resumable failure.
 
-        Content problems are repaired inside the worker loop. Provider failures and an exhausted repair
-        budget are persisted as ``worker_error`` so the session stays BLOCKED and resumable.
+        Content problems are repaired inside the worker loop. A provider failure, and work that is still wrong after
+        the last try, are persisted as ``worker_error`` so the session stays BLOCKED and resumable.
         """
         try:
             outcome = self._worker(agent, prompt, model=model, validate=validate)
@@ -1474,6 +1476,29 @@ class PlannerService:
                     pass
             raise
 
+    def _sent_back(self, payload: dict[str, Any], source: dict[str, Any], tdd: Any, use_cases: Any, code_index: dict[str, Any], *, model: str | None) -> bool:
+        """The Reviewer reads the whole plan. What must be fixed goes back to the planner, at most twice; True when it did."""
+        baseline = self._baseline(source, tdd, use_cases, code_index)
+        asked = {k: v for k, v in baseline.items() if k != "code_index"}
+        work = json.dumps({"stories": payload["indexer"]["stories"], "test_phases": payload["testing"]["phases"]}, ensure_ascii=False)
+        earlier = [c["answer"] for c in payload.get("clarifications", []) if c.get("source") == "reviewer"]
+        try:
+            reply = self._worker(second_look.AGENT, second_look.prompt("plan", asked, work, earlier[-1].splitlines() if earlier else None), model=model, validate=second_look.check).value
+            fixes, summary, rest = second_look.fixes(reply), reply["summary"], reply["consider"]
+        except Exception as error:  # noqa: BLE001 - a Reviewer that cannot answer never loses the plan; the person is told
+            seen = second_look.unseen(error)
+            fixes, summary, rest = [], seen["summary"], seen["consider"]
+        if fixes and len(earlier) < second_look.REWRITES:
+            payload.setdefault("clarifications", []).append({"question": "What did the Reviewer find wrong in the plan?", "answer": "\n".join(fixes)[:4000], "source": "reviewer", "recorded_at": _now()})
+            payload["previous_indexer"], payload["previous_identifiers"] = payload["indexer"], payload.get("identifiers") or payload.get("previous_identifiers")
+            for key in ("indexer", "components", "testing", "identifiers"):
+                payload[key] = None
+            self._save(payload)
+            return True
+        payload["handoff"] = {"summary": summary[:5000], "conflicts": fixes, "concerns": rest}
+        self._save(payload)
+        return False
+
     def clarify(self, session_id: str, *, question: str, answer: str, source: str = "user", model: str | None = None,
                 rerun: bool = True) -> dict[str, Any]:
         """Record a human clarification and revise the plan in the same resumable session.
@@ -1516,6 +1541,7 @@ class PlannerService:
         payload["testing"] = None
         payload["identifiers"] = None
         payload["generated"] = None
+        payload["handoff"] = None
         payload["status"] = "INDEXING"
         payload["last_error"] = None
         payload.pop("worker_error", None)
@@ -1531,7 +1557,7 @@ class PlannerService:
                                                          "source": "user", "recorded_at": _now()})
         payload["previous_indexer"] = payload["indexer"]
         payload["previous_identifiers"] = payload.get("identifiers")
-        for key in ("indexer", "components", "testing", "identifiers", "generated", "review", "last_error"):
+        for key in ("indexer", "components", "testing", "identifiers", "generated", "review", "last_error", "handoff"):
             payload[key] = None
         payload["status"] = "INQUIRY"
         self._save(payload)
@@ -1634,6 +1660,9 @@ class PlannerService:
             payload["last_error"] = "Testing Planner reported unresolved blockers."
             self._save(payload)
             return self.status(session_id)
+
+        if payload.get("handoff") is None and self._sent_back(payload, source, tdd, use_cases, code_index, model=model):
+            return self.generate(session_id, model=model)
 
         stories = indexer["stories"]
         order_keys, depths = _topological(stories)

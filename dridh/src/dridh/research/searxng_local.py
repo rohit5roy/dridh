@@ -1,4 +1,4 @@
-"""Dridh's own SearXNG: web search that works without setup (RESEARCH.md §16.3).
+"""Dridh's own SearXNG: web search that works without setup.
 
 When a project lists no search provider, research uses a SearXNG that Dridh runs on this machine: reachable only from
 127.0.0.1, with its own random secret, JSON answers on, and the engines that answered real queries when this release
@@ -91,7 +91,7 @@ def settings_text(secret: str) -> str:
         f"  engines:\n    keep_only: [{', '.join(ENGINES)}]\n"
         "general:\n  instance_name: dridh\n"
         f"server:\n  secret_key: \"{secret}\"\n  limiter: false\n  public_instance: false\n  image_proxy: false\n"
-        "search:\n  formats: [html, json]\n  safe_search: 0\n"
+        "search:\n  formats: [html, json]\n  safe_search: 1\n"
         "outgoing:\n  request_timeout: 6.0\n  max_request_timeout: 10.0\n"
         f"engines:\n{engines}"
     )

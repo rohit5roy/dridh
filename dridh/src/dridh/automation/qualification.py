@@ -6,7 +6,7 @@ model), the digest of the shipped agent instructions, the document standards, th
 policy. Any change to one of them makes the qualification unusable until a new one is signed off.
 
 Every installation qualifies its own runtime: ``dridh automation pilot`` runs the shipped scenario corpus with the
-configured models (about 20-45 minutes and 60k-150k tokens, capped by ``workflow.automation.qualification``). No
+configured models (about 20-45 minutes and 60k-150k tokens). No
 report ships with Dridh and none is imported: there is no pre-signed qualification.
 
 A passing report is stored as ``PASSED_PENDING_SIGNOFF``. It becomes ``QUALIFIED`` only through an interactive human

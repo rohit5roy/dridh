@@ -168,7 +168,7 @@ test("a spinner shows in the status line while Dridh is working, and only then",
 })
 
 test("in the side panel, t in the research reader turns to the dossier and does not open the Files tab", () => {
-  assert.match(source, /if \(key\.name === "t" && view\(\)\?\.report_text\) \{ setShowDossier/, "the reader turns between the report and the dossier on t")
+  assert.match(source, /if \(key\.name === "t" && view\(\)\?\.report\) \{ setShowDossier/, "the reader turns between the report and the dossier on t")
   const guard = source.indexOf('if (key.name === "t" && panelView().name === "research" && panelView().data?.reader) return')
   assert.ok(guard > 0 && guard < source.indexOf('t: "files" }[key.name'), "the panel lets the reader keep t before its tab keys")
 })
@@ -193,15 +193,11 @@ test("a decision that is a form in the chat says so before asking anything (no n
   // The terminal smoke pressed a decision key and the name dialog hid the "form in your chat" notice: every handler whose
   // action has a chat form checks the route first.
   const handlers = [
-    ["const decideNow", /inChat\(.*\["research", verb\]\)/],
+    ["function researchControl", /inChat\(.*\["research", "stop"/],
     ["async function approveDocument", /inChat\(.*doc\.approve/],
-    ["async function researchBudget", /inChat\(.*\["research", "budget"\]\)/],
-    ["async function researchContinue", /inChat\(.*\["research", "continue"\]\)/],
-    ['if (verb === "confirm")', /inChat\(.*\["research", "confirm"\]\)/],
     ["async function lotVerdict", /inChat\(.*\["execute", "review"\]\)/],
     ['if (a.kind === "execute")', /inChat\(.*\["execute", "start"\]\)/],
     ['if (a.kind === "complete")', /inChat\(.*\["feature", "complete"\]\)/],
-    ['if (verb === "accept")', /inChat\(.*\["research", "accept"\]\)/],
     ['if (a.kind === "deviations")', /inChat\(.*\["ledger", "approve"\]\)/],
     ['const acceptFinding = async', /inChat\(.*\["quality", "accept"\]\)/],
   ]
@@ -222,7 +218,7 @@ test("every shell hand-off left in the terminal panel is a command OpenCode answ
   const { inOpenCodeRoute } = await import("../dist/in-opencode.js")
   const source = readFileSync(new URL("../tui/index.tsx", import.meta.url), "utf8")
   const calls = [...source.matchAll(/onTerminal\([^;]*?\[\s*"([a-z-]+)",\s*"([a-z-]+)"/gs)].map((m) => [m[1], m[2]])
-  assert.ok(calls.length >= 10, `found ${calls.length} hand-offs`)
+  assert.ok(calls.length >= 9, `found ${calls.length} hand-offs`)
   for (const args of calls) assert.ok(inOpenCodeRoute(args), `${args.join(" ")} would open a shell`)
 })
 
@@ -240,7 +236,7 @@ test("a form Dridh posts shows in an open terminal: its event names no location,
 
 test("the reader tells Python the room a diagram has, in the panel and in the home screen's dialog", () => {
   assert.match(source, /\["ui", "document", props\.stage, \.\.\.drawingRoom\(width\)\]/)
-  assert.match(source, /\["ui", "research-dossier", props\.session, \.\.\.drawingRoom\(textWidth\(\)\)\]/)
+  assert.match(source, /\["ui", "research-read", props\.session, \.\.\.drawingRoom\(textWidth\(\)\)\]/)
   assert.match(source, /Math\.min\(116, \(ctx\.renderer\.width \?\? 160\) - 2\) - 4/)  // the dialog never grows past 116 columns
   assert.doesNotMatch(source, /decision\.toLowerCase\(\)/)  // Jev's codes are said in words
 })

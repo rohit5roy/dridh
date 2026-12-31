@@ -38,6 +38,20 @@ def run(argv: list[str], env: dict[str, str], cwd: Path | None = None, timeout: 
         return subprocess.CompletedProcess(argv, 124, str(exc.stdout or ""), f"timed out after {timeout}s")
 
 
+PAUSED = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+import research_driver
+from dridh.state.store import StateStore
+from dridh.workspace.layout import open_workspace
+info = open_workspace(Path(sys.argv[2]))
+research_driver.Driver(info).start(sys.argv[3], kinds=("problem",))
+with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
+    connection.execute("UPDATE research_session SET state='PAUSED'")  # stopped while it ran
+"""
+
+
 def workspace(base: Path, dridh: str, env: dict[str, str], request: dict | None = None) -> Path:
     project = base / "app"
     (project / "app").mkdir(parents=True)
@@ -48,10 +62,9 @@ def workspace(base: Path, dridh: str, env: dict[str, str], request: dict | None 
     run([dridh, "init", "--mode", "existing"], env, cwd=project)
     run([dridh, "index"], env, cwd=project)
     if (request or {}).get("setup") == "paused_research":  # a person opened research on this question and stopped it
-        for args in (["research", "start", request["question"], "--mode", "problem"], ["research", "stop", "RS-001"]):
-            done = run([dridh, *args], env, cwd=project)
-            if done.returncode != 0:
-                raise RuntimeError(f"setup failed: {done.stderr[-400:]}")
+        done = run([str(Path(dridh).with_name("python")), "-c", PAUSED, str(HERE), str(project), request["question"]], env)
+        if done.returncode != 0:
+            raise RuntimeError(f"setup failed: {done.stderr[-400:]}")
     return project
 
 

@@ -27,7 +27,7 @@ from dridh.common.redaction import redact
 
 # The database version this Dridh writes. An older database from MIN_MIGRATABLE_SCHEMA onwards is upgraded the first
 # time it is opened (dridh.state.migrations); anything else is refused before anything writes to it.
-STATE_SCHEMA_VERSION = 28
+STATE_SCHEMA_VERSION = 29
 GENESIS_HASH = "0" * 64
 
 # execution/Git, Code Reacher and Jev canonical records.
@@ -770,9 +770,8 @@ def busy_error(waited_ms: int) -> DridhError:
 
 
 class RecordedRefusal(DridhError):
-    """A refusal that recorded why before refusing (a research session paused at a budget limit, an execution settled
-    as outcome unknown). Raised only before the refused operation has written anything: the transaction commits the
-    recorded state, then the refusal propagates."""
+    """A refusal that recorded why before refusing (an execution settled as outcome unknown). Raised only before
+    the refused operation has written anything: the transaction commits the recorded state, then the refusal propagates."""
 
 
 def unsupported_version(found: str | None) -> DridhError:
@@ -867,7 +866,7 @@ class StateStore:
 
     def _prepare(self, workspace_dir: Path | None, is_new: bool) -> None:
         """Before anything reads or writes: refuse during a rollback, finish an interrupted upgrade, and upgrade an
-        older database (RESEARCH.md §2). Then hold the workspace lock shared for as long as this store is open."""
+        older database (MIGRATIONS.md). Then hold the workspace lock shared for as long as this store is open."""
         from dridh.workspace.lock import WorkspaceLock, refuse_during_rollback
 
         if workspace_dir is None:
@@ -1065,6 +1064,18 @@ class StateStore:
             from dridh.state import stamp as _stamp
 
             _stamp.write(workspace_dir, self.connection)
+
+    @contextmanager
+    def reading(self) -> Iterator[sqlite3.Connection]:
+        """One unchanging view of the database, for work that only reads: it never waits for a writer, and no writer waits for it."""
+        connection = self.read()
+        connection.execute("PRAGMA query_only = ON")  # a write in here would be a mistake: it fails at once instead of taking the lock
+        connection.execute("BEGIN")
+        try:
+            yield connection
+        finally:
+            connection.execute("ROLLBACK")
+            connection.execute("PRAGMA query_only = OFF")
 
     def read(self) -> sqlite3.Connection:
         if self.connection is None:

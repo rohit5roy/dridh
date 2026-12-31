@@ -315,7 +315,7 @@ class DeliveryEngine:
         rounds = self._ci_rounds(run_id, story_id)
         if rounds >= self.config.max_ci_repairs:
             return {**before, "repaired": False, "rounds": rounds, "exhausted": True,
-                    "message": "The CI repair budget is spent; a human must decide (Dridh never retries without bound)."}
+                    "message": "The tries to repair CI are used up; a human must decide (Dridh never retries without bound)."}
         findings = [f"Check '{f['name']}' concluded {f['conclusion']}" + (f": {f['summary']}" if f["summary"] else "") + (f" ({f['url']})" if f["url"] else "")
                     for f in before["failures"]] or list(before["reasons"])
         run, story, _stories, _feature = self._run_and_story(run_id, story_id)
@@ -336,7 +336,7 @@ class DeliveryEngine:
                 "previous_failures": before["failures"]}
 
     def repair_until_green(self, run_id: str, story_id: str, *, runner: Any, sleep=time.sleep) -> dict[str, Any]:  # type: ignore[no-untyped-def]
-        """Wait for checks; while they fail and budget remains, repair, push and wait again."""
+        """Wait for checks; while they fail and tries are left, repair, push and wait again."""
         if (engine := self._route(story_id, run_id)) is not self:
             return engine.repair_until_green(run_id, story_id, runner=runner, sleep=sleep)
         result = self.wait_for_checks(story_id, sleep=sleep)

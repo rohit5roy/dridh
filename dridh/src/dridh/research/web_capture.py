@@ -1,4 +1,4 @@
-"""Fetching a web page for evidence, safely (RESEARCH.md §7).
+"""Fetching a web page for evidence, safely.
 
 * ``http`` and ``https`` only; size, content-type and time limits; no cookies, credentials or local headers sent.
 * **Connects only to the address it checked.** The host name is resolved once; if **any** address it resolves to is
@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import http.client
 import ipaddress
 import os
@@ -34,7 +35,9 @@ from urllib.parse import urljoin, urlparse
 from dridh.common.errors import DridhError, ErrorCode
 
 USER_AGENT = "dridh-research"
-TEXT_TYPES = ("text/html", "application/xhtml+xml", "text/plain", "application/json", "text/markdown", "application/pdf")
+ELSEWHERE = "The site refuses to be read this way; nothing is wrong here. Look for the same fact in another source, or open the page in the browser when the plan has it."
+GONE = "There is no such page. Search for its new address, or use another source."
+TEXT_TYPES = ("application/rdap+json", "application/sparql-results+json", "text/html", "application/xhtml+xml", "text/plain", "application/json", "text/markdown", "application/pdf")
 METADATA = {ipaddress.ip_address(a) for a in ("169.254.169.254", "169.254.170.2", "100.100.100.200", "168.63.129.16",
                                               "fd00:ec2::254")}
 SHARED = ipaddress.ip_network("100.64.0.0/10")
@@ -190,13 +193,13 @@ def fetch(url: str, *, resolver: Resolver = system_resolver, opener: Opener = _o
         parsed = urlparse(current)
         path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
         headers = {"Host": host if port in (80, 443) else f"{host}:{port}", "User-Agent": USER_AGENT,
-                   "Accept": "text/html,application/xhtml+xml,text/plain,application/json,application/pdf;q=0.9",
+                   "Accept": "text/html,application/xhtml+xml,text/plain,application/json,application/pdf;q=0.9,*/*;q=0.8",
                    "Accept-Encoding": "identity", "Connection": "close"}
         try:
             response = opener(scheme, host, port, address, path, headers, timeout, proxy)
         except (OSError, http.client.HTTPException) as exc:
             raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "The page could not be fetched.",
-                             details=(current, type(exc).__name__)) from None
+                             details=(current, type(exc).__name__), recovery=ELSEWHERE) from None
         if response.status in (301, 302, 303, 307, 308):
             location = response.getheader("Location")
             response.close()
@@ -207,7 +210,7 @@ def fetch(url: str, *, resolver: Resolver = system_resolver, opener: Opener = _o
             continue
         if response.status != 200:
             response.close()
-            raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, f"The page answered {response.status}.", details=(current,))
+            raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, f"The page answered {response.status}.", details=(current,), recovery=ELSEWHERE if response.status != 404 else GONE)
         content_type = (response.getheader("Content-Type") or "").split(";")[0].strip().lower()
         if content_type not in TEXT_TYPES:
             response.close()
@@ -281,8 +284,8 @@ def extract(fetched: Fetched) -> tuple[str, dict[str, Any]]:
 
             from pypdf import PdfReader
         except ImportError:
-            raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "Capturing PDFs needs the research-web extra.",
-                             recovery="Install dridh[research-web].") from None
+            raise DridhError(ErrorCode.DEPENDENCY_UNAVAILABLE, "The PDF reader (pypdf) is not available.",
+                             recovery="Reinstall Dridh; pypdf is a runtime dependency.") from None
         reader = PdfReader(io.BytesIO(fetched.body))
         meta = {"extractor": "pypdf", "pages": len(reader.pages)}
         return normalise("\n".join(page.extract_text() or "" for page in reader.pages)), meta
@@ -295,7 +298,7 @@ def extract(fetched: Fetched) -> tuple[str, dict[str, Any]]:
             found = trafilatura.extract_metadata(text)
             if main:
                 meta = {"extractor": "trafilatura", "title": page_title(getattr(found, "title", None)), "published": getattr(found, "date", None),
-                        "site": getattr(found, "sitename", None)}
+                        "site": getattr(found, "sitename", None), "author": getattr(found, "author", None)}
                 return normalise(main), meta
         except ImportError:
             pass
@@ -323,16 +326,22 @@ def page_title(raw: str | None) -> str | None:
     return " ".join(normalise(text).split()) or None
 
 
-def registered_domain(host: str) -> str:
-    """The registrable domain (example.co.uk) from a bundled Public Suffix List snapshot, offline."""
+@functools.cache
+def _suffixes() -> Any:
+    """Reads the whole list of internet endings, which takes a good part of a second in all: once is enough."""
     try:
         import tldextract
+    except ImportError:
+        return None
+    return tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
 
-        extractor = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+
+@functools.lru_cache(maxsize=4096)
+def registered_domain(host: str) -> str:
+    """The registrable domain (example.co.uk) from a bundled Public Suffix List snapshot, offline."""
+    if (extractor := _suffixes()) is not None:
         parts = extractor(host)
         if parts.domain and parts.suffix:
             return f"{parts.domain}.{parts.suffix}".lower()
-    except ImportError:
-        pass
     labels = host.lower().rstrip(".").split(".")
     return ".".join(labels[-3:]) if len(labels) >= 3 and len(labels[-1]) == 2 and len(labels[-2]) <= 3 else ".".join(labels[-2:])

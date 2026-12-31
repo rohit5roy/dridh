@@ -23,6 +23,8 @@ from dridh.document_contracts.identifiers import CoordinatorIdAllocator
 from dridh.document_contracts.validator import JOURNEY_RELATIONS, STANDARDS_VERSION, cyclic_nodes, validate_use_cases
 from dridh.integrations.opencode import OpenCodeRunner
 from dridh.jev import JevClient
+from dridh.observability import model_choice
+from dridh.orchestration import reviewer as second_look
 from dridh.orchestration.repair import call_with_repair
 from dridh.orchestration.steps import StepStore
 from dridh.research.handoff import research_references
@@ -284,7 +286,7 @@ def _string_list(value: Any, field: str) -> list[str]:
 _WORKER_LABELS = {
     "dridh/workers/ideator-inquirer": "Ideator Inquirer",
     "dridh/workers/ideator-doc-generator": "Ideator Document Generator",
-    "dridh/workers/ideator-handoff": "Ideator Handoff",
+    second_look.AGENT: "Reviewer",
 }
 
 
@@ -558,7 +560,7 @@ class IdeatorService:
 
         def run(call_prompt: str, **kwargs: Any) -> Any:
             return self._runner().run_sync(
-                agent=agent, prompt=call_prompt, model=model, title=f"Dridh Ideator: {agent}", **kwargs,
+                agent=agent, prompt=call_prompt, model=model_choice.expected(self.workspace, agent) or model, title=f"Dridh Ideator: {agent}", **kwargs,
             )
 
         with doing(self.workspace, agent):
@@ -580,16 +582,6 @@ class IdeatorService:
             )
         for field in ("key_facts", "gaps", "unresolved"):
             _string_list(inquirer[field], f"inquirer.{field}")
-
-    @staticmethod
-    def _check_handoff(handoff: dict[str, Any]) -> None:
-        if not isinstance(handoff.get("summary"), str) or not isinstance(handoff.get("concerns"), list):
-            raise DridhError(
-                ErrorCode.WORKER_FAILED,
-                "Ideator Handoff output does not match its JSON contract.",
-                details=("required keys: summary (string) and concerns (array of strings)",),
-            )
-        _string_list(handoff["concerns"], "concerns")
 
     def generate(
         self,
@@ -617,6 +609,7 @@ class IdeatorService:
         steps = StepStore(self._session_dir(session_id))
         earlier = self._earlier_version(self._use_cases_path(session_id))
         changes = payload.get("changes_requested") or []
+        reviewed: dict[str, Any] | None = None
         if proposal is None:
             if not run_workers:
                 raise IdeatorError("A structured proposal is required when run_workers=False")
@@ -630,8 +623,18 @@ class IdeatorService:
                 steps=steps,
             )
             payload["discovery_summary"] = inquirer
-            proposal = self._worker(
-                "dridh/workers/ideator-doc-generator",
+            asked = {"objective": payload["objective"], "existing_context": payload["existing_context"], "questions": payload["questions"], "changes_asked_for": [c["wanted"] for c in changes]}
+
+            def write(again: str) -> dict[str, Any]:
+                return self._worker(
+                    "dridh/workers/ideator-doc-generator",
+                    instructions + again,
+                    model=model, validate=self._validate_proposal, steps=steps)
+
+            def look(work: Any, earlier_fixes: list[str], number: int) -> dict[str, Any]:
+                return self._worker(second_look.AGENT, second_look.prompt("use_cases", asked, json.dumps(work, ensure_ascii=False), earlier_fixes, number), model=model, validate=second_look.check, steps=steps)
+
+            instructions = (
                 "Create a complete structured Use Case proposal from this discovery log and analysis. Return JSON only. "
                 "Required shape: {title, problem_statement, scope, out_of_scope, assumptions, constraints, priority, "
                 "actors:[{name,type,status,description}], use_cases:[{title,primary_actor,trigger,category,objective,priority,"
@@ -652,11 +655,8 @@ class IdeatorService:
                 + ("CURRENT VERSION: revise it, do not start over. Give every use case and flow that continues one of these its id in an \"id\" field, "
                    "keep what the discovery and the changes do not touch word for word, and leave something out only when the person asked for that. "
                    "What is new has no id.\n" + json.dumps(earlier, ensure_ascii=False) + "\n" if earlier else "")
-                + "DISCOVERY:\n" + json.dumps(payload, ensure_ascii=False) + "\nANALYSIS:\n" + json.dumps(inquirer, ensure_ascii=False),
-                model=model,
-                validate=self._validate_proposal,
-                steps=steps,
-            )
+                + "DISCOVERY:\n" + json.dumps(payload, ensure_ascii=False) + "\nANALYSIS:\n" + json.dumps(inquirer, ensure_ascii=False))
+            proposal, reviewed = second_look.back_and_forth(write, look)
         self._validate_proposal(proposal)
         rel = self._use_cases_path(session_id)
         canonical_path = self.project_root / rel
@@ -693,31 +693,16 @@ class IdeatorService:
             )
         projection_model = validated_model(document, Path(rel).name)
         handoff: dict[str, Any] = {"summary": "Deterministic validation passed.", "items": list(CHECKLIST)}
-        if run_workers:
-            handoff_result = self._worker(
-                "dridh/workers/ideator-handoff",
-                "Review this generated Use Case document against the supplied checklist. Return JSON only with "
-                "keys summary (string) and concerns (array of strings). Do not approve the document. "
-                "Do not claim validation that you did not perform. "
-                    "Dridh has already checked and passed the format, the identifiers, the references and the validator: raise nothing about them. A concern is "
-                    "something the person should know about what the document says.\nCHECKLIST:\n"
-                + json.dumps([*CHECKED_BY_DRIDH, *CHECKLIST])
-                + "\nDISCOVERY:\n"
-                + json.dumps(
-                    {
-                        "objective": payload["objective"],
-                        "existing_context": payload["existing_context"],
-                        "questions": payload["questions"],
-                        "discovery_summary": payload.get("discovery_summary"),
-                        "proposal": proposal,
-                    },
-                    ensure_ascii=False,
-                )
-                + "\nDOCUMENT:\n" + document,
-                model=model,
-                validate=self._check_handoff,
-            )
-            handoff = {"summary": handoff_result["summary"], "concerns": _string_list(handoff_result["concerns"], "concerns"), "items": list(CHECKLIST)}
+        if run_workers and reviewed is None:  # a proposal that was given: looked at once
+            given = proposal
+            try:
+                reply = self._worker(second_look.AGENT, second_look.prompt("use_cases", {"objective": payload["objective"], "questions": payload["questions"]}, json.dumps(given, ensure_ascii=False)),
+                                     model=model, validate=second_look.check)
+                reviewed = {"summary": reply["summary"], "must_fix": second_look.fixes(reply), "consider": reply["consider"]}
+            except Exception as error:  # noqa: BLE001 - the document is never lost because nobody else could look at it
+                reviewed = second_look.unseen(error)
+        if reviewed is not None:
+            handoff = {"summary": reviewed["summary"], "concerns": [*reviewed["must_fix"], *reviewed["consider"]], "items": list(CHECKLIST)}
         jev = self._jev_checkpoint(session_id, payload, proposal, document)
         previous_document = canonical_path.read_bytes() if canonical_path.exists() else None
         _atomic_write(canonical_path, document)
@@ -798,7 +783,7 @@ class IdeatorService:
         checklist_lines.extend([*(f"- [ ] {item}" for item in CHECKLIST), "", "## Checked by Dridh", "", *(f"- [x] {item}" for item in CHECKED_BY_DRIDH)])
         concerns = handoff.get("concerns", [])
         if concerns:
-            checklist_lines.extend(["", "## Handoff concerns", ""])
+            checklist_lines.extend(["", "## What the Reviewer says", ""])
             checklist_lines.extend(f"- {item}" for item in concerns)
         checklist_lines.extend(["", "## Human decision", "", "Approve or reject it on its form in the chat (it waits for you there) after review.", ""])
         _atomic_write(checklist_path, "\n".join(checklist_lines))

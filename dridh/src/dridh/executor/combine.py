@@ -3,7 +3,7 @@
 Each story is built and tested on a branch of its own, on top of the stories it depends on. Two stories that never met can
 still disagree, so before a feature may leave execution its stories are merged on one branch (``dridh/combined/<feature>``)
 in the plan's order, and the project's whole test suite runs there. A failure is repaired by the Executor within the
-usual repair budget, or shown to the person with its reason.
+usual tries, or shown to the person with its reason.
 
 Without a delivery through GitHub, that branch is also how the program reaches the person: ``hand_over`` merges it into the
 branch they have checked out. Their own uncommitted work is never overwritten (Git refuses first), and nothing is pushed.
@@ -151,7 +151,7 @@ class Combiner:
         return shown
 
     async def _test(self, runner: StoryRunner, run: dict[str, Any], path: Any, worktree_id: str, shown: dict[str, Any]) -> None:
-        """Run the whole suite on the combined program; let the Executor repair a failure within the usual budget."""
+        """Run the whole suite on the combined program; let the Executor repair a failure within the usual tries."""
         from dridh.executor.policy import detect_test_command
 
         manager, session_id, earlier = runner.worktrees, None, None
@@ -163,29 +163,45 @@ class Combiner:
             test = await runner._run_tests(command, path, run_id=run["id"], story_id="combined", worktree_id=None)  # noqa: SLF001
             shown["tests"] = {**{k: test.get(k) for k in ("command", "exit_code", "passed")}, "said": describe_tests(test), "tail": str(test.get("output") or "")[-3000:]}
             shown["repairs"] = attempt
+            wrong: list[str] = []
             if test["passed"]:
                 shown["passed"] = True
                 shown.pop("problem", None)
+                wrong = await self._reviewed(runner, path, shown)
+                if not wrong or attempt == self.controller.settings.max_repair_attempts:
+                    return  # what is still open stands in shown["review"], for the person who decides
+            else:
+                shown["problem"] = f"The stories do not work together yet: {bad_result(test)}"
+            if not wrong and (test.get("infrastructure_failure") or attempt == self.controller.settings.max_repair_attempts or shown["tests"]["said"] == earlier):
                 return
-            shown["problem"] = f"The stories do not work together yet: {bad_result(test)}"
-            if test.get("infrastructure_failure") or attempt == self.controller.settings.max_repair_attempts or shown["tests"]["said"] == earlier:
-                return
-            earlier = shown["tests"]["said"]
+            earlier = None if wrong else shown["tests"]["said"]
             try:
-                result = await runner.runner.run(agent=AGENT, prompt=_repair_prompt(shown), session_id=session_id, model=runner.model,
+                result = await runner.runner.run(agent=AGENT, prompt=_repair_prompt(shown, wrong), session_id=session_id, model=runner.model,
                                                  title="Dridh: the stories together", worktree_path=path)
             except AgentRunError as error:
-                shown["problem"] += f" The repair could not run: {error.message}"
+                shown["problem"] = f"{shown.get('problem', '')} The repair could not run: {error.message}".strip()
                 return
             session_id = getattr(result, "session_id", None) or session_id
             await asyncio.to_thread(manager._git, "add", "-A", cwd=path)  # noqa: SLF001
             changed = (await asyncio.to_thread(manager._git, "diff", "--cached", "--name-only", "HEAD", cwd=path)).splitlines()  # noqa: SLF001
             refused = [item for item in changed if PROTECTED.search(item)]
             if refused or not changed:
-                shown["problem"] += " The repair changed protected files." if refused else " The repair changed nothing."
+                shown["problem"] = (shown.get("problem", "") + (" The repair changed protected files." if refused else " The repair changed nothing.")).strip()
                 await asyncio.to_thread(manager._git, "reset", "-q", "--hard", "HEAD", cwd=path)  # noqa: SLF001
                 return
             await asyncio.to_thread(manager.commit_changes, worktree_id, "Make the stories work together")
+
+    async def _reviewed(self, runner: StoryRunner, path: Any, shown: dict[str, Any]) -> list[str]:
+        """The Reviewer reads the finished feature against the approved use cases. What must be fixed goes back to the Executor."""
+        from dridh.orchestration import reviewer
+
+        diff = await asyncio.to_thread(runner.worktrees._git, "diff", shown["base"], "HEAD", cwd=path)  # noqa: SLF001
+        work = diff if len(diff) <= reviewer.MAX_DIFF else diff[:reviewer.MAX_DIFF] + "\n(The change is longer; this is its first part.)"
+        flows = [flow for story in shown["stories"] for flow in runner._flows(story)]  # noqa: SLF001
+        reply = await reviewer.look(runner.runner, "feature", {"stories": shown["stories"], "approved_flows": flows}, work,
+                                    (shown.get("review") or {}).get("must_fix") or [], workspace=self.workspace, path=path)
+        shown["review"] = reply
+        return list(reply["must_fix"])
 
     def hand_over(self, run_id: str, *, reviewer: str) -> dict[str, Any]:
         """Human-only: merge the combined, tested program into the branch checked out in the person's folder."""
@@ -212,11 +228,12 @@ class Combiner:
         return payload
 
 
-def _repair_prompt(shown: dict[str, Any]) -> str:
+def _repair_prompt(shown: dict[str, Any], wrong: list[str]) -> str:
+    said = ("The project's tests pass, but the Reviewer found this wrong in the whole:\n" + "\n".join(f"- {item}" for item in wrong) + "\n" if wrong
+            else f"The project's tests fail there:\n{shown['tests']['tail'][-2500:]}\n")
     return (
         f"You are {AGENT}. The approved stories {', '.join(shown['stories'])} were each built and tested on their own, and are now together in "
-        "this worktree for the first time. The project's tests fail there:\n"
-        f"{shown['tests']['tail'][-2500:]}\n"
+        "this worktree for the first time. " + said +
         "Make the parts work together with the smallest change. Keep what every story does. Never remove, skip or weaken a test; change a "
         "test only when it states something another approved story deliberately changed, and say which. Add no mocks. You cannot run "
         "commands: Dridh runs the tests after you finish.\n"

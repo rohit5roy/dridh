@@ -127,6 +127,13 @@ and the discovery record — never specific result contents.
 - Never reuse older results as proof for a newer request set or revision.
 - Never run live evaluations automatically after a code change.
 
+Whole researches with real models run in a container with a home folder of its own; your own OpenCode and Dridh are neither read nor changed:
+
+```bash
+export OPENCODE_API_KEY=...                       # your OpenCode Go key; passed on by name, never written down
+./scripts/test-local.sh live-research code        # also: web, four, double-refund, docs-versus-code, review, ...
+```
+
 ## Inspecting evidence and cleaning up
 
 - pytest runs print to the terminal; pass `-rs` (already the default) to list

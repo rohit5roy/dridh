@@ -1,4 +1,4 @@
-"""Rollback after a migration (RESEARCH.md §2.3, acceptance tests in §14).
+"""Rollback after a migration (MIGRATIONS.md §3, acceptance tests in §14).
 
 A newer Dridh (here 0.14.0, writing schema NEXT) upgrades one or more projects; `dridh update rollback` puts 0.13.0
 back and restores every upgraded project's ``state/`` from its pre-migration backup, as one unit, holding every

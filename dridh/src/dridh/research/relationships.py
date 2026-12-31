@@ -1,4 +1,4 @@
-"""Relationships between pieces of evidence, and when two sources count as independent (RESEARCH.md §5.4).
+"""Relationships between pieces of evidence, and when two sources count as independent.
 
 Two excerpts in different files are not automatically independent. At capture time Dridh records **facts** about the
 captured code (which commits introduced the lines, whether the file is generated, vendored or names a copied origin,
@@ -127,12 +127,11 @@ def _between(a: dict[str, Any], b: dict[str, Any]) -> list[tuple[str, str]]:
     """Relationships between the code facts of two captures, each with the reason it was found."""
     found: list[tuple[str, str]] = []
     if a.get("kind") == "web" and b.get("kind") == "web":
-        from dridh.research.web_independence import similar
+        from dridh.research.trust import similar
 
         if a["path"] == b["path"]:
             return [("same_source", "the same page")]
-        pairs = [(x, y) for x in a.get("excerpts", []) for y in b.get("excerpts", []) if similar(x, y)]
-        return [("copied_from", "near-identical text: copied or syndicated")] if pairs else []
+        return [("copied_from", "near-identical text: copied or syndicated")] if similar(a.get("start", ""), b.get("start", "")) else []
     if a.get("kind") == "web" or b.get("kind") == "web":
         return []
     same_file = a["repository"] == b["repository"] and a["path"] == b["path"]
@@ -166,7 +165,7 @@ def _between(a: dict[str, Any], b: dict[str, Any]) -> list[tuple[str, str]]:
             symbols = sorted(set(two["defines"]) & set(one["mentions"]))
             if one["is_test"] and not two["is_test"]:
                 graph_one, graph_two = one.get("graph", {}), two.get("graph", {})
-                if graph_one.get("indexed") and graph_two.get("indexed"):  # the call graph decides (§5.4)
+                if graph_one.get("indexed") and graph_two.get("indexed"):  # the call graph decides
                     called = sorted({c for c in graph_one.get("calls", []) for d in graph_two.get("defines", [])
                                      if c == d or _simple(c) == _simple(d)})
                     if called:
@@ -227,7 +226,7 @@ def relationships(connection: sqlite3.Connection, a: tuple[str, int], b: tuple[s
 
 
 def independence(connection: sqlite3.Connection, a: tuple[str, int], b: tuple[str, int], claim_kind: str) -> dict[str, Any]:
-    """Whether two evidence revisions count as independent sources for a claim of this kind (§5.4).
+    """Whether two evidence revisions count as independent sources for a claim of this kind.
 
     Returns ``{"independent": True | False | None, "reason": ..., "relationships": [...]}``; ``None`` means unknown,
     which never counts towards CORROBORATED."""
@@ -249,9 +248,12 @@ def independence(connection: sqlite3.Connection, a: tuple[str, int], b: tuple[st
         "SELECT type FROM research_evidence_revision WHERE (evidence_id=? AND revision=?) OR (evidence_id=? AND revision=?)",
         (*a, *b))}
     if "WEB" in types:
-        from dridh.research.web_independence import web_independence
+        if len(types) > 1 or "CODE" in types:
+            return {"independent": True, "reason": "a web source and code from a repository, with no recorded relationship", "relationships": found}
+        from dridh.research.trust import same_origin
 
-        return web_independence(connection, a, b, found)
+        same, why = same_origin(connection, a, b)
+        return {"independent": None if same is None else not same, "reason": why, "relationships": found}
     reason = ("an implementation and the test that exercises it, for a claim about behaviour" if "tests_symbol" in kinds
               else "documentation and the code it names, introduced by different changes" if "documents_symbol" in kinds
               else "different sources with no recorded relationship")

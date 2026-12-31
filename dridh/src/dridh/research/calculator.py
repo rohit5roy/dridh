@@ -1,4 +1,4 @@
-"""The research calculator (RESEARCH.md §5.5, ranges from §5.7).
+"""The research calculator.
 
 Formulas are **parsed by Dridh and never passed to eval**::
 
@@ -59,9 +59,15 @@ def _error(message: str, *details: str) -> DridhError:
 _UNIT_TOKEN = re.compile(r"^([A-Za-z%][A-Za-z0-9_%]*)(?:\^(-?\d+))?$")
 
 
+_NO_UNIT = frozenset({"ratio", "rate", "fraction", "share", "factor", "multiple", "times"})  # said of a bare number: USD times a ratio is USD
+
+
 def parse_unit(text: str) -> Unit:
     """``INR/person/year`` → ``{INR: 1, person: -1, year: -1}``; ``m^2`` → ``{m: 2}``; ``1`` → ``{}``."""
-    text = text.strip()
+    # As people write it: "USD per month", "% delivered", "score (1-5)", "jobs a day".
+    text = re.sub(r"\s*\([^)]*\)", "", text.strip())
+    text = re.sub(r"\s+(?:per|a|an|each)\s+", "/", re.sub(r"^%\s+.+$", "%", text))
+    text = re.sub(r"(?<=[A-Za-z])-(?=[A-Za-z])", "_", re.sub(r"(?<=\w)\s+(?=\w)", "_", text))  # person-week
     if text in ("", "1"):
         return {}
     unit: Unit = {}
@@ -77,7 +83,17 @@ def parse_unit(text: str) -> Unit:
             if not match:
                 raise _error("A unit is symbols with optional integer exponents, joined by * and /.", text)
             unit[match.group(1)] = unit.get(match.group(1), 0) + sign * int(match.group(2) or 1)
-    return {symbol: power for symbol, power in sorted(unit.items()) if power != 0}
+    return {symbol: power for symbol, power in sorted(unit.items()) if power != 0 and symbol.lower() not in _NO_UNIT}
+
+
+_KNOWN_SHORT = {"KB", "MB", "GB", "TB", "PB", "KW", "MW", "GW", "HP", "AH", "WH"}
+
+
+def written_out(text: str) -> None:
+    """Refuse a unit only its writer understands ("PW" for person-weeks): it stands in the report as it is recorded."""
+    odd = [token for token in re.findall(r"(?<![A-Za-z])[A-Z]{2}(?![A-Za-z])", text) if token not in _KNOWN_SHORT]
+    if odd:
+        raise _error("Write the unit out: the person reads it in the report.", ", ".join(odd), "for example person_week, person_month or job/s")
 
 
 def format_unit(unit: Unit) -> str:
@@ -138,8 +154,8 @@ class Quantity:
 
 
 def _decimal(text: Any) -> Decimal:
-    if isinstance(text, bool) or not isinstance(text, str | int):
-        raise _error("Write numbers as strings or integers so they are exact (no floating point).", repr(text))
+    if isinstance(text, bool) or not isinstance(text, str | int | float):
+        raise _error("A number is written as 24.95 or \"24.95\".", repr(text))
     try:
         value = Decimal(str(text).strip())
     except InvalidOperation:
@@ -345,8 +361,8 @@ def compute(record: dict[str, Any]) -> dict[str, Any]:
         name = item.get("name", "")
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name in FUNCTIONS or name in inputs:
             raise _error("Each input has a unique name (letters, digits, underscore; not a function name).", name)
-        if bool(item.get("evidence_ref")) == bool(item.get("assumption")):
-            raise _error("Each input cites evidence or is marked as an assumption, not both.", name)
+        if bool(item.get("finding")) == bool(item.get("assumption")):
+            raise _error("Each input names the finding its number is in, or is marked as an assumption; not both.", name)
         if item.get("assumption") and not str(item.get("rationale", "")).strip():
             raise _error("An assumption input gives its rationale.", name)
         lo, hi = parse_value(item.get("value"))
@@ -358,6 +374,7 @@ def compute(record: dict[str, Any]) -> dict[str, Any]:
         used.append({**item, "used": inputs[name].to_json()})
     formula = str(record.get("formula", ""))
     output = evaluate(parse_formula(formula, set(inputs)), inputs)
+    written_out(str(record.get("unit", "")))
     declared = parse_unit(str(record.get("unit", "")))
     if output.unit != declared:
         raise _error("The result's unit is not the declared unit.",
@@ -367,17 +384,29 @@ def compute(record: dict[str, Any]) -> dict[str, Any]:
             "engine_version": ENGINE_VERSION, "conservative_bounds": output.is_range}
 
 
+def _stated(connection: sqlite3.Connection, session_id: str, item: dict[str, Any]) -> None:
+    """An input that names a finding is a number that finding records, in the same unit."""
+    from dridh.research.findings import get_finding
+
+    finding = get_finding(connection, session_id, str(item["finding"]))
+    for number in finding["numbers"]:
+        if parse_value(number["value"]) == parse_value(item["value"]) and parse_unit(str(number["unit"])) == parse_unit(str(item["unit"])):
+            return
+    recorded = "; ".join(f"{n['value']} {n['unit']}" for n in finding["numbers"]) or "no number"
+    raise _error(f"{item['finding']} does not record {item['value']} {item['unit']}.", f"it records {recorded}")
+
+
 def record_calculation(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id: str,
                        record: dict[str, Any], actor: str) -> dict[str, Any]:
     """`research.calculate`: Dridh computes the output; the model never supplies it. Evidence inputs must resolve."""
-    from dridh.research.findings import _next_id, _require_writable, resolve_ref
+    from dridh.research.findings import _next_id, _require_writable
 
     _require_writable(connection, session_id)
     if "output" in record or "result" in record:
         raise _error("Do not supply the result: Dridh computes it from the inputs and the formula.")
     for item in record.get("inputs") or []:
-        if item.get("evidence_ref"):
-            item["evidence_ref"] = resolve_ref(connection, workspace, str(item["evidence_ref"]))["ref"]
+        if item.get("finding"):
+            _stated(connection, session_id, item)
     computed = compute(record)
     calculation_id = _next_id(connection, "research_calculation", session_id, "CAL")
     full = {"calculation_id": calculation_id, "metric": str(record.get("metric", "")), "unit": str(record.get("unit")),
@@ -397,14 +426,6 @@ def get_calculation(connection: sqlite3.Connection, session_id: str, calculation
     if row is None:
         raise _error("No such calculation in this session.", calculation_id)
     return json.loads(row[0])
-
-
-def reproduce(connection: sqlite3.Connection, session_id: str, calculation_id: str) -> bool:
-    """Re-run a stored record from its inputs and formula; True when the output is identical."""
-    stored = get_calculation(connection, session_id, calculation_id)
-    again = compute({"inputs": [{k: v for k, v in i.items() if k != "used"} for i in stored["inputs"]],
-                     "formula": stored["formula"], "unit": stored["unit"]})
-    return again["output"] == stored["output"]
 
 
 def check_number_against_calculation(connection: sqlite3.Connection, session_id: str, number: dict[str, Any]) -> None:

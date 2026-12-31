@@ -81,6 +81,8 @@ def _role(system: str) -> str:
     for role in (
         "dridh/coordinator",
         "dridh/researcher",
+        "dridh/investigator",
+        "dridh/reviewer",
         "dridh/workers/planner-indexer",
         "dridh/workers/planner-component",
         "dridh/workers/planner-testing",
@@ -243,6 +245,14 @@ def decide(request: dict) -> dict:
             return _tool_call(said["tool"], said["arguments"], f"call_feature_{len(messages)}") if "tool" in said else {"content": said["text"]}
     if not request.get("tools"):
         return {"content": "Dridh E2E session"}
+    import research_script
+
+    asked = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
+    first = next((i for i, m in enumerate(messages) if m.get("role") == "user"), 0)  # an agent asked to go on keeps its task and what it did
+    said = research_script.reply(" ".join(_text(m) for m in messages if m.get("role") == "system"), _text(messages[first]) if messages else "",
+                                 [_text(m) for m in messages[first + 1:] if m.get("role") == "tool"], _control())
+    if said is not None:
+        return _tool_call("dridh_research", said, f"call_research_{asked}_{len(messages)}") if "operation" in said else {"content": said["text"]}
 
     system = " ".join(_text(m) for m in messages if m.get("role") == "system")
     role = _role(system)
@@ -260,12 +270,15 @@ def decide(request: dict) -> dict:
     _state["results"] = [_text(r)[:600] for r in results]
 
     route = _route(user_text)
+    typed = next((script for text, script in (_control().get("said") or {}).items() if text in user_text), None)  # a person's plain message, and what the Coordinator does with it
+    if route is None and typed is not None:
+        route = re.fullmatch(r"(.*)", json.dumps(typed), re.S)
     packed = re.search(r"ROUTE64:([A-Za-z0-9+/=]+)", user_text)  # a script inside another (a subagent's prompt), base64
     if packed and route is None:  # the Coordinator's own message carries it too, inside its plain ROUTE
         import base64
 
         route = re.match(r"(.*)", base64.b64decode(packed.group(1)).decode(), re.S)
-    if route and role in ("dridh/coordinator", "dridh/ideator", "dridh/researcher"):  # a scenario: the agent's scripted choices
+    if route and role in ("dridh/coordinator", "dridh/ideator"):  # a scenario: the agent's scripted choices
         script = json.loads(route.group(1), strict=False)
         calls, waiting = [], 0.0
         for item in script.get("calls", []):  # a wait is no call of its own: it delays the next call within the turn
@@ -298,27 +311,6 @@ def decide(request: dict) -> dict:
     if role == "dridh/workers/code-summarizer":  # one sentence per entity asked for, ids copied
         entities = _json_after_marker(user_text, "INPUT:").get("entities", []) if "INPUT:" in user_text else []
         return {"content": json.dumps({"summaries": [{"id": e["id"], "summary": f"Scripted summary of {e['name']}."} for e in entities]})}
-
-    if role == "dridh/reporter":  # the Report Writer: reads the context and every page of the dossier, then writes what a scenario put in the control file
-        session = re.search(r"research session (RS-\d+)", user_text)
-        sid = session.group(1) if session else ""
-        pages = 1
-        if results:
-            try:
-                pages = int(json.loads(_text(results[0])).get("pages", 1))
-            except (ValueError, AttributeError, TypeError):
-                pages = 1
-        if step == 0:
-            return _tool_call("dridh_research", {"operation": "research.report.context", "payload": {"session_id": sid}}, "call_report_context")
-        if step <= pages:
-            return _tool_call("dridh_research", {"operation": "research.report.context", "payload": {"session_id": sid, "page": step}},
-                              f"call_report_page_{step}")
-        if step == pages + 1:
-            time.sleep(float(_control().get("report_delay", 0)))  # a scenario that photographs the form while the report is still being written
-            synthesis = (_control().get("report_synthesis") or {}).get(sid, {})
-            return _tool_call("dridh_research", {"operation": "research.report.write", "payload": {"session_id": sid, "synthesis": synthesis}},
-                              "call_report_write")
-        return {"content": "REPORT_DONE"}
 
     if role == "dridh/ideator":
         if not results:

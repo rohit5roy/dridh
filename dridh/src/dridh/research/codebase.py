@@ -1,4 +1,4 @@
-"""Higher-level codebase research (RESEARCH.md §4 Codebase and Problem investigation modes, §12 R7).
+"""Higher-level codebase research.
 
 Everything here produces R1 evidence; nothing here captures differently:
 
@@ -67,7 +67,7 @@ def capture_commit(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
     """One commit as evidence: its metadata, message and changed files, with the full SHA. Excerpt 1 is the subject."""
     from dridh.research import relationships
 
-    evidence._require_open_session(connection, session_id)
+    evidence.require_running(connection, session_id)
     resolved = _git(root, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}").stdout.strip()
     if not _SHA.match(resolved):
         raise DridhError(ErrorCode.VALIDATION_FAILED, "No such commit.", details=(sha,))
@@ -103,9 +103,7 @@ def capture_commit(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, 
 def history(connection: sqlite3.Connection, workspace: WorkspaceInfo, *, session_id: str, repository: str, root: Path,
             path: str | None = None, text: str | None = None, change: str | None = None, limit: int = 10,
             actor: str) -> dict[str, Any]:
-    """Search Git history (by path, message text or a changed string) and capture each commit found."""
-    if not (path or text or change):
-        raise DridhError(ErrorCode.VALIDATION_FAILED, "Search history by path, message text or changed string.")
+    """Search Git history (by path, message text or a changed string; without any of them, the latest commits) and capture each commit found."""
     args = ["log", "--format=%H", f"-n{max(1, min(int(limit), MAX_COMMITS))}"]
     if text:
         args += ["-i", f"--grep={text}"]

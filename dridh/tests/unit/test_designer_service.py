@@ -37,8 +37,6 @@ class StubWorkers:
             }
         elif agent == "dridh/workers/ideator-doc-generator":
             result = json.loads((FIXTURES / "valid-proposal.json").read_text(encoding="utf-8"))
-        elif agent == "dridh/workers/ideator-handoff":
-            result = {"summary": "Use Case handoff ready for human review.", "concerns": []}
         elif agent == "dridh/workers/designer-inquirer":
             result = {
                 "summary": "The approved order-intake scope needs a verified component and integration design.",
@@ -98,12 +96,8 @@ class StubWorkers:
                     }
                 ],
             }
-        elif agent == "dridh/workers/designer-handoff":
-            result = {
-                "summary": "Both approved flows are mapped to the Order Intake component.",
-                "concerns": ["Confirm the persistent store and API ownership before implementation."],
-                "open_blockers": ["Architecture owner must confirm repository and data-store placement."],
-            }
+        elif agent == "dridh/reviewer":
+            result = {"summary": "It would behave as approved.", "must_fix": [], "consider": ["Confirm the persistent store and API ownership before implementation."]}
         else:
             raise AssertionError(f"Unexpected worker: {agent}")
         return SimpleNamespace(text=json.dumps(result))
@@ -221,7 +215,6 @@ def test_designer_inquiry_generation_table13_reconciliation_and_terminal_approva
     assert generated["status"] == "IN_REVIEW"
     assert generated["parity"]["ok"] is True
     assert generated["handoff"]["concerns"]
-    assert generated["handoff"]["open_blockers"]
     assert generated["gate"]["unlocked"] is False
     assert generated["jev_checkpoint"]["advisory"] is True and generated["jev_checkpoint"]["flagged"] is False  # recorded, never a gate
 
@@ -319,8 +312,8 @@ def test_tdd_traceability_must_cover_every_approved_flow(tmp_path: Path) -> None
     assert "EF-01.1" in error.value.details
 
 
-def test_every_designer_worker_gets_the_model_name_and_the_handoff_actually_runs(tmp_path: Path) -> None:
-    """Regression: generate() reused `model` for the parsed TDD, so the Handoff call got an object as --model and failed."""
+def test_every_designer_worker_gets_the_model_name_and_the_reviewer_actually_runs(tmp_path: Path) -> None:
+    """Regression: generate() reused `model` for the parsed TDD, so the next call got an object as --model and failed."""
     _, info = workspace(tmp_path)
     designer, session_id = complete_designer(info)
     seen: list[tuple[str, object]] = []
@@ -334,10 +327,10 @@ def test_every_designer_worker_gets_the_model_name_and_the_handoff_actually_runs
 
     designer.runner = Recording()
     generated = designer.generate(session_id, model="opencode/test-model")
-    assert [agent for agent, _ in seen] == ["dridh/workers/designer-doc-generator", "dridh/workers/designer-handoff"]
+    assert [agent for agent, _ in seen] == ["dridh/workers/designer-doc-generator", "dridh/reviewer"]
     assert {model for _, model in seen} == {"opencode/test-model"}
     assert not any("subprocess argument" in concern for concern in generated["handoff"]["concerns"])
-    assert generated["handoff"]["summary"] != "Automated Handoff review did not complete; human review remains mandatory."
+    assert generated["handoff"]["summary"] == "It would behave as approved."
 
 
 def test_an_existing_codebase_design_gets_code_reacher_evidence_from_the_index(tmp_path: Path) -> None:
@@ -363,29 +356,28 @@ def test_an_existing_codebase_design_gets_code_reacher_evidence_from_the_index(t
 
 
 @pytest.mark.parametrize("code", ["PROVIDER_FAILURE", "QUOTA_EXHAUSTED", "TIMEOUT"])
-def test_a_provider_failure_in_the_advisory_handoff_keeps_the_generated_tdd(tmp_path: Path, code: str) -> None:
-    """Found in a benchmark: the handoff worker hit a provider error after the TDD was written and saved IN_REVIEW. The
-    error was not a DridhError, so it reached the rollback, which deleted the document and left the session in review
-    with nothing to review. The handoff is advisory: the document stays and the review says the handoff is missing."""
+def test_a_provider_failure_in_the_review_keeps_the_generated_tdd(tmp_path: Path, code: str) -> None:
+    """Found in a benchmark: the second look hit a provider error, which is not a DridhError, and the document was lost.
+    The document stays, and the person reads that nobody else looked at it."""
     from dridh.integrations.opencode import AgentErrorCode, AgentRunError
 
     _, info = workspace(tmp_path)
     designer, session_id = complete_designer(info)
     workers = designer.runner
 
-    class HandoffDown:
+    class ReviewerDown:
         def run_sync(self, **kwargs):
-            if kwargs["agent"] == "dridh/workers/designer-handoff":
+            if kwargs["agent"] == "dridh/reviewer":
                 raise AgentRunError(AgentErrorCode(code), "the provider is unavailable")
             return workers.run_sync(**kwargs)
 
-    designer.runner = HandoffDown()
+    designer.runner = ReviewerDown()
     generated = designer.generate(session_id, model="m")
     target = info.project_root / generated["document"]["path"]
     assert target.is_file() and generated["status"] == "IN_REVIEW"
     assert validate_tdd(target.read_text(encoding="utf-8")).ok
-    assert generated["handoff"]["summary"].startswith("Automated Handoff review did not complete")
-    assert any(code in concern for concern in generated["handoff"]["concerns"])
+    assert generated["handoff"]["summary"]== "The Reviewer could not look at this."
+    assert "the provider is unavailable" in generated["handoff"]["concerns"][0]
     assert designer.gate(session_id)["unlocked"] is False  # still needs the human review it is waiting for
 
 

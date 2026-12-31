@@ -32,7 +32,6 @@ class ErrorCode(str, Enum):
     ACCEPTANCE_FAILED = "ACCEPTANCE_FAILED"
     CANCELLED = "CANCELLED"
     JEV_UNAVAILABLE = "JEV_UNAVAILABLE"
-    BUDGET_EXCEEDED = "BUDGET_EXCEEDED"
     SESSION_UNSAFE = "SESSION_UNSAFE"
 
 
@@ -58,7 +57,6 @@ DEFAULT_RETRYABLE: dict[ErrorCode, bool] = {
     ErrorCode.ACCEPTANCE_FAILED: False,
     ErrorCode.CANCELLED: False,
     ErrorCode.JEV_UNAVAILABLE: True,
-    ErrorCode.BUDGET_EXCEEDED: False,
     ErrorCode.SESSION_UNSAFE: False,
 }
 
@@ -136,9 +134,6 @@ RECOVERY_GUIDANCE.update(
         ),
         ErrorCode.JEV_UNAVAILABLE: (
             "The optional Jev service did not answer within its bounds. The deterministic fallback was used."
-        ),
-        ErrorCode.BUDGET_EXCEEDED: (
-            "Raise the limit from the form in your chat (it appears by itself; /dridh-decisions lists what waits) or with Raise budget… in the panel, then resume."
         ),
     }
 )

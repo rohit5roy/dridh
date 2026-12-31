@@ -1,4 +1,4 @@
-"""MCP servers and the browser as research sources (RESEARCH-GAPS.md items 2 and 7): OpenCode's servers are reused;
+"""MCP servers and the browser as research sources: OpenCode's servers are reused;
 the agreed brief names which ones a session uses; only tools that read run, enforced by Dridh; results become evidence
 the Researcher quotes. Synthetic data only."""
 from __future__ import annotations
@@ -9,19 +9,19 @@ import uuid
 from pathlib import Path
 
 import pytest
+from research_driver import AGENTS, CODE_PLAN, MODELS, Driver
 
 from dridh.common.protocol import handle_request
-from dridh.research import brief
 from dridh.state.store import StateStore
 from dridh.workspace.layout import init_workspace
 
-OPENCODE_SESSION = "ses_researcher_0001"
+OPENCODE_SESSION = "ses_investigator_0001"
 
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "opencode-config"))
-    monkeypatch.setenv("DRIDH_RESEARCH_BRIEF", "wait")
+    monkeypatch.setenv("DRIDH_SITE_RANKS", "off")
 
 
 @pytest.fixture
@@ -39,9 +39,9 @@ def project(tmp_path: Path):
     return info
 
 
-def call(info, operation: str, payload: dict | None = None, *, agent: str = "dridh/researcher") -> dict:
+def call(info, operation: str, payload: dict | None = None, *, agent: str = "dridh/investigator") -> dict:
     request = {"protocol_version": 1, "request_id": str(uuid.uuid4()), "workspace_root": str(info.project_root),
-               "operation": operation, "payload": {**(payload or {}), **({} if operation.startswith("hook.") else {"observation": {"state": "unset"}})},
+               "operation": operation, "payload": payload or {},
                "caller": {"source": "plugin", "agent": agent, "session_id": OPENCODE_SESSION}}
     return handle_request(json.dumps(request)).model_dump()
 
@@ -52,35 +52,57 @@ def ok(response: dict) -> dict:
 
 
 def check(info, tool: str) -> dict:
-    return ok(call(info, "hook.mcp_check", {"agent": "dridh/researcher", "session_id": OPENCODE_SESSION, "tool": tool}))
+    return ok(call(info, "hook.mcp_check", {"agent": "dridh/investigator", "session_id": OPENCODE_SESSION, "tool": tool}))
+
+
+def plan_for(info, sources: list[dict]) -> Driver:
+    """A research whose plan names these sources and waits for the person."""
+    def write(send, task):
+        send("dossier")
+        if any(source["kind"] == "browser" for source in sources):  # Dridh wants to see it work before a plan counts on it
+            for hook, more in (("mcp_check", {}), ("mcp_capture", {"output": "a page"})):
+                driver.hook(hook, task["agent"], task["chat"], tool="browse_snapshot", arguments={"tab": 1}, **more)
+        send("plan", {**CODE_PLAN, "sources": sources})
+
+    (info.root / "models-live.json").write_text(json.dumps(MODELS))
+    driver = Driver(info, {**AGENTS, "plan": write})
+    driver.start(parts={"decide": "if we fix it or replace it", "area": "our queue", "change": "fix it or replace it", "limits": "need to know"})
+    driver.run()
+    return driver
+
+
+def looking(info, sources: list[dict]) -> str:
+    """The research runs, and an Investigator works in the conversation OPENCODE_SESSION."""
+    driver = plan_for(info, sources)
+    driver.answer("start")
+    task = driver.hook("research_next", "dridh/coordinator", owner="w")["start"][0]
+    assert task["agent"] == "dridh/investigator"
+    driver.hook("research_began", task["agent"], OPENCODE_SESSION, task=task["task"])
+    return "RS-001"
+
+
+NOTES = [{"kind": "mcp", "name": "team notes", "why": "the team's notes"}, {"kind": "browser", "why": "pages behind the login"}]
 
 
 @pytest.fixture
 def agreed(project):
-    session = ok(call(project, "research.start", {"question": "Which notes mention refunds?", "mode": "technology", "sources": ["provided"]}))["session_id"]
-    ok(call(project, "research.brief", {"session_id": session, "brief": {
-        "title": "Refund notes", "restated": "Find what the team notes say about refunds.", "questions": ["What do the notes say?"],
-        "sources": [{"kind": "mcp", "name": "team notes", "why": "the team's notes"}, {"kind": "browser", "why": "pages behind the login"}],
-        "deliverables": ["a summary"], "method": "Search the notes, read the pages."}}))
-    return project, session
+    return project, looking(project, NOTES)
 
 
 def test_capabilities_list_opencodes_mcp_servers_and_the_browser(project) -> None:
-    servers = {s["name"]: s for s in ok(call(project, "research.capabilities"))["mcp_servers"]}
+    servers = {s["name"]: s for s in ok(call(project, "research.capabilities", agent="dridh/researcher"))["mcp_servers"]}
     assert set(servers) == {"browse", "team notes", "tickets"}
-    assert servers["browse"]["browser"] and servers["team notes"]["tool_prefix"] == "team_notes_"
+    assert servers["browse"]["browser"]
 
 
-def test_nothing_runs_before_the_brief_is_agreed(agreed) -> None:
-    project, _ = agreed
+def test_only_an_agent_dridh_started_may_use_one(project) -> None:
+    plan_for(project, NOTES)
     verdict = check(project, "team_notes_search")
-    assert verdict["allowed"] is False and "after the brief is agreed" in verdict["reason"]
+    assert verdict["allowed"] is False and "only an agent that Dridh started" in verdict["reason"]
 
 
 def test_only_named_servers_and_only_tools_that_read(agreed) -> None:
     project, session = agreed
-    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
-        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
     assert check(project, "team_notes_search")["allowed"] is True  # named, and listed as read-only
     assert check(project, "browse_navigate")["allowed"] is True and check(project, "browse_snapshot")["allowed"] is True
     for tool, reason in (("team_notes_delete_note", "not known to only read"), ("browse_click", "does not allow actions on a page"),
@@ -90,33 +112,26 @@ def test_only_named_servers_and_only_tools_that_read(agreed) -> None:
         assert verdict["allowed"] is False and reason in verdict["reason"], (tool, verdict)
 
 
-def test_a_result_becomes_evidence_the_researcher_quotes_and_cites(agreed) -> None:
+def test_a_result_becomes_evidence_the_agent_quotes(agreed) -> None:
     project, session = agreed
-    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
-        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
     page = "Refunds over 100 need a second approval. Refunds are paid within 5 days."
-    captured = ok(call(project, "hook.mcp_capture", {"agent": "dridh/researcher", "session_id": OPENCODE_SESSION,
+    captured = ok(call(project, "hook.mcp_capture", {"agent": "dridh/investigator", "session_id": OPENCODE_SESSION,
                                                      "tool": "browse_snapshot", "arguments": {"tab": "t1"}, "output": page}))
     assert captured["captured"] and captured["type"] == "BROWSER"
-    refused = call(project, "research.excerpt", {"session_id": session, "evidence_id": captured["evidence_id"],
-                                                 "excerpts": ["Refunds are instant."]})
-    assert not refused["ok"] and "word for word" in refused["error"]["message"]
-    quoted = ok(call(project, "research.excerpt", {"session_id": session, "evidence_id": captured["evidence_id"],
-                                                   "excerpts": ["Refunds over 100 need a second approval."]}))
-    finding = ok(call(project, "research.finding.record", {"session_id": session, "claim": "Refunds over 100 need a second approval.",
-                                                           "classification": "VERIFIED", "evidence": quoted["excerpts"], "question": "Q1"}))
-    assert finding["finding_id"] == "F-001"
+    finding = {"claim": "Refunds over 100 need a second approval.", "proves": "Who may pay out", "about": "other", "classification": "VERIFIED"}
+    refused = call(project, "research.finding", {**finding, "quotes": [{"source": captured["evidence_id"], "words": "Refunds are instant."}]})
+    assert not refused["ok"] and "prove nothing" in refused["error"]["message"]
+    kept = ok(call(project, "research.finding", {**finding, "quotes": [{"source": captured["evidence_id"], "words": "Refunds over 100 need a second approval."}]}))
+    assert kept["finding"] == "Q1-F1"
     with StateStore(project.state_db, project.workspace_id) as store:
         source = json.loads(store.read().execute("SELECT source_json FROM research_evidence_revision WHERE evidence_id=?",
                                                  (captured["evidence_id"],)).fetchone()[0])
-    assert source["private"] is True and source["server"] == "browse"  # marked as the person's signed-in browser
+    assert source["browser"] == "OpenCode Browse" and source["server"] == "browse"
 
 
 def test_a_refused_tool_is_never_captured(agreed) -> None:
     project, session = agreed
-    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
-        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
-    result = ok(call(project, "hook.mcp_capture", {"agent": "dridh/researcher", "session_id": OPENCODE_SESSION,
+    result = ok(call(project, "hook.mcp_capture", {"agent": "dridh/investigator", "session_id": OPENCODE_SESSION,
                                                    "tool": "tickets_search", "arguments": {}, "output": "a ticket"}))
     assert result == {"captured": False}
 
@@ -131,26 +146,16 @@ def other_server(project):
     return project
 
 
-def _agree(info, sources: list[dict], question: str = "What do the pages say about refunds?") -> str:
-    session = ok(call(info, "research.start", {"question": question, "mode": "technology", "sources": ["provided"]}))["session_id"]
-    ok(call(info, "research.brief", {"session_id": session, "brief": {
-        "title": "Pages", "restated": "Read pages.", "questions": ["What do they say?"], "sources": sources,
-        "deliverables": ["a summary"], "method": "Read."}}))
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
-    return session
-
-
-def test_a_brief_with_source_browser_does_not_authorise_another_server(other_server) -> None:
-    _agree(other_server, [{"kind": "browser", "why": "OpenCode Browse"}])
+def test_a_plan_with_source_browser_does_not_authorise_another_server(other_server) -> None:
+    looking(other_server, [{"kind": "browser", "why": "OpenCode Browse"}])
     assert check(other_server, "browse_navigate")["allowed"] is True  # Browse itself
     verdict = check(other_server, "docs-search_navigate")
     assert verdict["allowed"] is False and "does not name the MCP server docs-search" in verdict["reason"]
 
 
-def test_a_another_servers_tool_needs_its_name_in_the_brief_and_a_read_only_listing(other_server) -> None:
-    _agree(other_server, [{"kind": "browser", "why": "Browse"}, {"kind": "mcp", "name": "docs-search", "why": "named"}])
-    # Named in the brief, but `navigate` is only known to read for Browse: a plain MCP server needs research.mcp.read_only.
+def test_another_servers_tool_needs_its_name_in_the_plan_and_a_read_only_listing(other_server) -> None:
+    looking(other_server, [{"kind": "browser", "why": "Browse"}, {"kind": "mcp", "name": "docs-search", "why": "named"}])
+    # Named in the plan, but `navigate` is only known to read for Browse: a plain MCP server needs research.mcp.read_only.
     verdict = check(other_server, "docs-search_navigate")
     assert verdict["allowed"] is False and "not known to only read" in verdict["reason"]
     with open(other_server.root / "dridh.yaml", "a", encoding="utf-8") as handle:
@@ -178,8 +183,6 @@ def test_servers_are_read_where_opencode_writes_them_and_where_it_used_to(projec
 
 def test_browse_added_the_way_opencode_does_it_reads_pages_for_research(agreed) -> None:
     info, session = agreed
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
     (info.project_root / "opencode.json").write_text(json.dumps({"mcp": {"servers": {"browse": {"type": "local", "command": ["browse", "mcp"]}}}}))
     assert check(info, "browse_navigate")["allowed"] is True
     assert check(info, "browse_snapshot")["allowed"] is True
@@ -194,8 +197,6 @@ def test_a_server_opencode_reports_connected_counts_even_when_no_file_here_names
     from dridh.research import mcp
 
     info, session = agreed
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
     (info.project_root / "opencode.json").write_text("{}")
     refused = check(info, "browse_navigate")
     assert refused["allowed"] is False and "no MCP server" in refused["reason"]
@@ -210,18 +211,11 @@ def test_a_server_opencode_reports_connected_counts_even_when_no_file_here_names
     assert mcp.servers(info.project_root) == []  # a stale list says nothing about now
 
 
-def test_a_new_researcher_conversation_may_read_its_session_and_then_open_the_browser(agreed, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Research that is continued gets a new conversation. "Try the browser first" must work there too."""
-    info, session = agreed
-    with StateStore(info.state_db, info.workspace_id) as store, store.transaction() as connection:
-        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
-    monkeypatch.setitem(globals(), "OPENCODE_SESSION", "ses_researcher_0002")
-    refused = check(info, "browse_navigate")
-    assert refused["allowed"] is False and "research.status" in refused["recovery"]
-    ok(call(info, "research.status", {"session_id": session}, agent="dridh/coordinator"))
-    assert check(info, "browse_navigate")["allowed"] is False  # another agent's look ties nothing
-    ok(call(info, "research.status", {"session_id": session}))
-    assert check(info, "browse_navigate")["allowed"] is True
+def test_the_next_agents_conversation_may_open_the_browser_and_the_ended_one_no_more(agreed) -> None:
+    info, _ = agreed
+    driver = Driver(info, AGENTS)
+    driver.hook("research_ended", "dridh/investigator", OPENCODE_SESSION, outcome="failed")
+    assert check(info, "browse_navigate")["allowed"] is False
 
 
 PAGE = ('- dialog "Cookies"\n  - p "We use cookies."\n  - button "Reject all" [ref=e1]\n  - button "Accept all" [ref=e2]\n- searchbox "Search reviews" [ref=e3]\n'
@@ -230,23 +224,18 @@ PAGE = ('- dialog "Cookies"\n  - p "We use cookies."\n  - button "Reject all" [r
 
 @pytest.fixture
 def acting(project):
-    """An agreed brief that allows page actions, and what the plugin sends before and after a browser call."""
-    session = ok(call(project, "research.start", {"question": "What do reviews say?", "mode": "technology", "sources": ["provided"]}))["session_id"]
-    ok(call(project, "research.brief", {"session_id": session, "brief": {
-        "title": "Reviews", "restated": "What do reviews say?", "questions": ["What do they say?"],
-        "sources": [{"kind": "browser", "why": "review pages", "page_actions": True}], "deliverables": ["a list"], "method": "Read them."}}))
-    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
-        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
+    """A plan that allows page actions, and what the plugin sends before and after a browser call."""
+    session = looking(project, [{"kind": "browser", "why": "review pages", "page_actions": True}])
 
     def ask(tool: str, **arguments) -> dict:
-        return ok(call(project, "hook.mcp_check", {"agent": "dridh/researcher", "session_id": OPENCODE_SESSION, "tool": f"browse_{tool}", "arguments": arguments}))
+        return ok(call(project, "hook.mcp_check", {"agent": "dridh/investigator", "session_id": OPENCODE_SESSION, "tool": f"browse_{tool}", "arguments": arguments}))
 
     def outline(tab: int = 5, text: str = PAGE) -> dict:
         assert ask("snapshot", tab=tab)["allowed"]
         return result("snapshot", text, tab=tab)
 
     def result(tool: str, text: str, **arguments) -> dict:
-        return ok(call(project, "hook.mcp_capture", {"agent": "dridh/researcher", "session_id": OPENCODE_SESSION, "tool": f"browse_{tool}",
+        return ok(call(project, "hook.mcp_capture", {"agent": "dridh/investigator", "session_id": OPENCODE_SESSION, "tool": f"browse_{tool}",
                                                      "arguments": arguments, "output": text}))
     return project, session, ask, outline, result
 
@@ -300,21 +289,12 @@ def test_an_outline_from_before_the_tab_moved_on_never_counts(acting) -> None:
     assert "may have changed" in ask("click", tab=5, ref="e6")["reason"]
 
 
-def test_the_plan_the_person_agrees_says_what_may_be_pressed() -> None:
-    from dridh.approvals import chat_cards
-
-    summary, full = chat_cards.plan_texts({"session_id": "RS-009", "brief": {"restated": "What do reviews say?", "questions": ["Q"],
-                                           "sources": [{"kind": "browser", "why": "reviews", "page_actions": True}]}}, "")
-    assert "In your browser it may expand pages, close cookie notices and use search boxes." in summary
-    assert "Nothing else is pressed or typed" in full
+def test_the_form_the_person_starts_says_what_may_be_pressed(project) -> None:
+    driver = plan_for(project, [{"kind": "browser", "why": "review pages", "page_actions": True}])
+    assert "expand pages, close cookie notices and use search boxes" in driver.waiting()["detail"]
 
 
-def test_a_brief_without_page_actions_allows_no_click(agreed) -> None:
+def test_a_plan_without_page_actions_allows_no_click(agreed) -> None:
     project, session = agreed
-    with StateStore(project.state_db, project.workspace_id) as store, store.transaction() as connection:
-        brief.decide(connection, session, "AGREED", actor="human:test", source="TEST")
-    refused = ok(call(project, "hook.mcp_check", {"agent": "dridh/researcher", "session_id": OPENCODE_SESSION, "tool": "browse_click", "arguments": {"tab": 5, "ref": "e6"}}))
-    assert refused["allowed"] is False and "page_actions" in refused["recovery"] and "aria" in refused["recovery"]
-    wrong = call(project, "research.brief", {"session_id": session, "brief": {"title": "T", "restated": "R", "questions": ["Q"], "deliverables": ["d"], "method": "m",
-                                             "sources": [{"kind": "web", "why": "w", "page_actions": True}]}})
-    assert not wrong["ok"]
+    refused = ok(call(project, "hook.mcp_check", {"agent": "dridh/investigator", "session_id": OPENCODE_SESSION, "tool": "browse_click", "arguments": {"tab": 5, "ref": "e6"}}))
+    assert refused["allowed"] is False and "aria" in refused["recovery"]

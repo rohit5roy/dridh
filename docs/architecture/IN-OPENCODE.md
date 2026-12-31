@@ -12,10 +12,13 @@ fails when a command that needs a person has no entry, or has no way in OpenCode
 
 | Action | Commands it replaces |
 |---|---|
-| Agree the research plan, or ask for a change | `dridh research agree`, `dridh research change` |
-| Decide on a research dossier | `dridh research approve`, `dridh research reject`, `dridh research request-changes` |
-| Raise a paused limit and continue | `dridh research budget`, `dridh research continue` |
-| Confirm a comparison (proposed with the plan: agreeing the plan confirms it) | `dridh research confirm` |
+| Answer what your question does not say yet, one part at a time | `dridh research answer` |
+| Start this research: the plan and the two models; or have it changed | `dridh research begin`, `dridh research change` |
+| Approve the finished report, or ask for changes | `dridh research approve`, `dridh research request-changes` |
+| Choose a model from the list OpenCode offers now; change it later (`/dridh-actions`) | `dridh models set`, `dridh models choose` |
+| Stop, resume, write up or close a research (`/dridh-actions`) | `dridh research stop`, `dridh research resume`, `dridh research write-up`, `dridh research close` |
+| Remove old captures never cited (`/dridh-actions`, when there are any) | `dridh research prune` |
+| Use findings of an approved report for a feature (`/dridh-actions`) | `dridh research accept` |
 | Approve the use cases | `dridh ideator approve` |
 | Approve the technical design | `dridh designer approve` |
 | Approve the plan | `dridh planner approve` |
@@ -25,14 +28,9 @@ fails when a command that needs a person has no entry, or has no way in OpenCode
 | Review a lot, with each story's evidence (it waits for you); discard a story's work (`/dridh-actions`) | `dridh execute review`, `dridh execute discard` |
 | Deliver a run, and merge its pull requests in dependency order (`/dridh-actions`) | `dridh deliver run`, `dridh deliver merge` |
 | Complete a feature (it waits for you in delivery review) | `dridh feature complete` |
-| Cancel research before it starts (on the plan's form) | `dridh research cancel` |
-| Stop, resume or close a research session (`/dridh-actions`) | `dridh research stop`, `dridh research resume`, `dridh research close` |
-| Remove old captures never cited (`/dridh-actions`, when there are any) | `dridh research prune` |
-| Record who owns a web domain (`/dridh-actions`) | `dridh research owner` |
 | Start the run, making the project's first Git commit when there is none (it waits for you) | `dridh execute start --first-commit` |
 | Put the finished stories together and test them as one program (it waits for you when that failed) | `dridh execute combine` |
 | Put the finished program in your folder (it waits for you in delivery review) | `dridh execute hand-over` |
-| Accept findings of an approved dossier for a feature (`/dridh-actions`) | `dridh research accept` |
 | Comment on a review ("Add a comment" on the document's form) | `dridh reviews comment` |
 | Open the plan's review (it waits for you once the plan is generated) | `dridh planner review` |
 | Prepare, start or stop Dridh's web search (`/dridh-actions`) | `dridh searxng install`, `dridh searxng start`, `dridh searxng stop` |

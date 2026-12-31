@@ -61,7 +61,7 @@ def test_post_approval_is_off_by_default_and_requires_docker_verification(worksp
         DridhConfig.model_validate({"workspace": {"id": "w", "root": "."}, "workflow": {"automation": {"mode": "post_approval"}}})
     config = DridhConfig.model_validate({"workspace": {"id": "w", "root": "."}, "execution": {"containers": {"mode": "docker"}},
                                          "workflow": {"automation": {"mode": "post_approval"}}})
-    assert config.workflow.automation.qualification.max_total_tokens == 225_000  # 1.5x the 150k upper estimate
+    assert config.workflow.automation.mode == "post_approval"
 
 
 # ---------------------------------------------------------------- risk engine
@@ -325,53 +325,3 @@ def test_agent_instructions_keep_decisions_with_people_and_the_executor_in_its_w
     permissions = yaml.safe_load(executor.split("---")[1])["permissions"]
     assert {"action": "external_directory", "resource": "*", "effect": "deny"} in permissions
     assert "ownership_request" in executor
-
-
-def test_token_and_cost_budgets_are_read_from_the_usage_log(tmp_path):
-    from dridh.automation.budget import exceeded, usage_since
-    from dridh.observability.usage import USAGE_LOG
-
-    log = tmp_path / USAGE_LOG
-    log.parent.mkdir(parents=True)
-    log.write_text("\n".join(json.dumps(e) for e in (
-        {"at": "2026-01-01T09:00:00+00:00", "input": 900, "output": 100, "cost": 5.0},          # before the run
-        {"at": "2026-01-01T10:05:00+00:00", "input": 400, "output": 50, "reasoning": 50, "cache_read": 99999, "cost": 0.4},
-        {"at": "2026-01-01T10:06:00+00:00", "input": 400, "output": 100, "cost": 0.2},
-    )) + "\n", encoding="utf-8")
-    used = usage_since(tmp_path, "2026-01-01T10:00:00+00:00")
-    assert used == {"invocations": 2, "tokens": 1000, "cost_usd": 0.6}
-    assert exceeded(tmp_path, "2026-01-01T10:00:00+00:00", max_tokens=5000, max_cost_usd=1.0) is None
-    assert "token budget" in exceeded(tmp_path, "2026-01-01T10:00:00+00:00", max_tokens=999, max_cost_usd=1.0)
-    assert "cost budget" in exceeded(tmp_path, "2026-01-01T10:00:00+00:00", max_tokens=5000, max_cost_usd=0.5)
-
-
-def test_an_open_notification_is_the_next_action_only_when_the_lifecycle_asks_nothing():
-    from dridh.ui.state import _automation_action
-
-    assert _automation_action({"open": 0, "notifications": []}) is None
-    one = {"open": 1, "notifications": [{"title": "Lot 2 is held for your review"}]}
-    assert _automation_action(one) == {"kind": "automation", "text": "Lot 2 is held for your review: dridh automation notifications."}
-    three = {"open": 3, "notifications": [{"title": "Lot 2 is held for your review"}]}
-    assert "(and 2 more)" in _automation_action(three)["text"]
-
-
-def test_the_supervisor_pauses_a_run_whose_recorded_usage_passes_the_budget(workspace, monkeypatch):
-    from dridh.observability.usage import USAGE_LOG
-
-    _post_approval(workspace, "    budgets:\n      max_total_tokens: 1000\n")
-    log = workspace.project_root / USAGE_LOG
-    log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text(json.dumps({"at": datetime.now(UTC).isoformat(), "input": 900, "output": 200, "cost": 0}) + "\n")
-    paused: list[tuple] = []
-
-    class Controller:
-        def status(self, run_id):
-            return {"run": {"status": "RUNNING", "created_at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat()}, "lots": []}
-
-        def _set_run(self, run_id, status, reason, actor):
-            paused.append((run_id, status, reason, actor))
-
-    monkeypatch.setattr("dridh.notifications.inbox.deliver_to_os", lambda *a, **k: "UNAVAILABLE")
-    actions = AutomationSupervisor(workspace)._drive(Controller(), {"id": "feature-1", "slug": "f"}, "run-1", None)
-    assert actions and actions[0]["action"] == "budget_pause" and "token budget of 1000" in actions[0]["reason"]
-    assert paused == [("run-1", "PAUSED", "Run token budget of 1000 exhausted (1100 used).", "system:DRIDH-AUTO")]

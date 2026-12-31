@@ -30,6 +30,9 @@ def _integer(payload: dict[str, Any], key: str, default: int, low: int, high: in
     return value
 
 
+RESEARCH = frozenset({"dridh/researcher", "dridh/investigator", "dridh/reviewer"})  # nobody has indexed the code for a research
+
+
 def dispatch_code_reacher(request: BridgeRequest) -> dict[str, Any]:
     caller = request.caller
     if caller is None or caller.source != "plugin" or not (caller.agent or "").startswith("dridh/"):
@@ -42,6 +45,10 @@ def dispatch_code_reacher(request: BridgeRequest) -> dict[str, Any]:
     info = open_workspace(validate_workspace_root(request.workspace_root))
     from dridh.code_reacher.search import CodeSearch
 
+    if caller.agent in RESEARCH and operation in ("code_reacher.lookup", "code_reacher.symbol", "code_reacher.dependencies"):
+        from dridh.code_reacher.indexer import ensure_index
+
+        ensure_index(info)
     search = CodeSearch(info)
     if operation == "code_reacher.lookup":
         semantic = payload.get("semantic", True)

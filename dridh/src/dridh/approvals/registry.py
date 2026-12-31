@@ -27,15 +27,14 @@ class Action:
 
 ACTIONS: tuple[Action, ...] = (
     # ---- research (decisions the chat already carries)
-    Action("research.plan", ("research agree", "research change"), CHAT, "Agree the research plan, or ask for a change"),
-    Action("research.dossier", ("research approve", "research reject", "research request-changes"), CHAT, "Decide on a research dossier"),
-    Action("research.budget", ("research budget", "research continue"), CHAT, "Raise a paused limit and continue"),
-    Action("research.comparison", ("research confirm",), CHAT, "Confirm a comparison (one proposed with the plan is confirmed by agreeing the plan)"),
-    Action("research.cancel", ("research cancel",), CHAT, "Cancel research before it starts (on the plan's form)"),
-    Action("research.stop", ("research stop", "research resume", "research close"), CHAT, "Stop, resume or close a session (/dridh-actions)"),
+    Action("research.question", ("research answer",), CHAT, "Answer what your question does not say yet, one part at a time"),
+    Action("research.start", ("research begin", "research change"), CHAT, "Start this research: the plan and the two models; or have it changed"),
+    Action("research.report", ("research approve", "research request-changes"), CHAT, "Approve the finished report, or ask for changes"),
+    Action("models.pick", ("models set",), CHAT, "Choose a model from the list OpenCode offers now"),
+    Action("models.change", ("models choose",), CHAT, "Change the small or the strong model (/dridh-actions)"),
+    Action("research.stop", ("research stop", "research resume", "research write-up", "research close"), CHAT, "Stop, resume, write up or close a research (/dridh-actions)"),
     Action("research.prune", ("research prune",), CHAT, "Remove old captures never cited (/dridh-actions, when there are any)"),
-    Action("research.owner", ("research owner",), CHAT, "Record who owns a web domain (/dridh-actions)"),
-    Action("research.accept", ("research accept",), CHAT, "Accept findings of an approved dossier for a feature (/dridh-actions)"),
+    Action("research.accept", ("research accept",), CHAT, "Use findings of an approved report for a feature (/dridh-actions)"),
     # ---- documents: the card, the checklist on one page, then Approve, Request changes or Reject
     Action("document.use_cases", ("ideator approve",), CHAT, "Approve the use cases"),
     Action("document.design", ("designer approve",), CHAT, "Approve the technical design"),

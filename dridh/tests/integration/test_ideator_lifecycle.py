@@ -27,8 +27,8 @@ class DeterministicWorkers:
             }
         elif agent == "dridh/workers/ideator-doc-generator":
             response = json.loads((FIXTURES / "valid-proposal.json").read_text(encoding="utf-8"))
-        elif agent == "dridh/workers/ideator-handoff":
-            response = {"summary": "The discovery and Use Case document are aligned.", "concerns": []}
+        elif agent == "dridh/reviewer":
+            response = {"summary": "It says what was asked.", "must_fix": [], "consider": []}
         else:
             raise AssertionError(f"Unexpected worker: {agent}")
         return SimpleNamespace(text=json.dumps(response))

@@ -68,6 +68,8 @@ class _Doubles:
             return SimpleNamespace(text=json.dumps(_planner_reply(agent, prompt)), session_id="ses_autorelease0001")
 
         async def run(self: Any, **kwargs: Any) -> Any:
+            if kwargs["agent"] == "dridh/reviewer":  # it finds nothing wrong
+                return SimpleNamespace(text=json.dumps({"summary": "It does what the story asks.", "must_fix": [], "consider": []}), session_id="ses-reviewer")
             story_id = kwargs["title"].split()[-1]
             reply = _execute(kwargs["prompt"], Path(kwargs["worktree_path"]), story_id)
             return SimpleNamespace(text=json.dumps(reply), session_id=f"ses-{story_id}")

@@ -56,13 +56,11 @@ def test_no_agent_sends_a_person_to_a_terminal_for_a_decision_that_has_a_form() 
         assert not re.search(r"dridh research (approve|reject|confirm)[^.\n]*terminal", text), path.name
 
 
-def test_the_advice_the_runtime_relays_names_the_chat_form_not_a_terminal_command() -> None:
-    from dridh.common.errors import RECOVERY_GUIDANCE, ErrorCode
-    from dridh.research import sessions
+def test_the_advice_the_runtime_relays_names_no_terminal_command_for_research() -> None:
+    from dridh.common.errors import RECOVERY_GUIDANCE
 
-    for text in (sessions.BUDGET_ADVICE, sessions.RESEARCHER_PAUSED_NEXT, sessions.NEXT_STEP["budget"]):
-        assert "form in your chat" in text and "dridh research" not in text, text
-    assert "form in your chat" in RECOVERY_GUIDANCE[ErrorCode.BUDGET_EXCEEDED]
+    for text in RECOVERY_GUIDANCE.values():
+        assert "dridh research" not in text, text
 
 
 def test_every_command_an_agent_suggests_runs_with_its_exact_arguments() -> None:

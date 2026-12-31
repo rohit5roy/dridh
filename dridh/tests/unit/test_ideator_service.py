@@ -261,14 +261,14 @@ class FakeRunner:
             payload = {"summary": "Order intake needs a reliable path.", "key_facts": ["Customer submits orders."], "gaps": [], "unresolved": []}
         elif agent.endswith("ideator-doc-generator"):
             payload = load_proposal()
-        elif agent.endswith("ideator-handoff"):
-            payload = {"summary": "All required topics are represented.", "concerns": []}
+        elif agent == "dridh/reviewer":
+            payload = {"summary": "It says what was asked.", "must_fix": [], "consider": []}
         else:
             raise AssertionError(f"Unexpected Ideator worker: {agent}")
         return SimpleNamespace(text=json.dumps(payload))
 
 
-def test_full_worker_pipeline_calls_all_three_bounded_workers(tmp_path: Path) -> None:
+def test_the_whole_pipeline_calls_each_worker_and_the_reviewer_once(tmp_path: Path) -> None:
     _, info = workspace(tmp_path)
     runner = FakeRunner()
     service = IdeatorService(info, runner=runner)
@@ -280,9 +280,9 @@ def test_full_worker_pipeline_calls_all_three_bounded_workers(tmp_path: Path) ->
     assert [call["agent"] for call in runner.calls] == [
         "dridh/workers/ideator-inquirer",
         "dridh/workers/ideator-doc-generator",
-        "dridh/workers/ideator-handoff",
+        "dridh/reviewer",
     ]
-    assert "DISCOVERY:" in runner.calls[2]["prompt"]
+    assert "WHAT THE PERSON ASKED FOR" in runner.calls[2]["prompt"]
     assert "Please clarify problem." in runner.calls[2]["prompt"]
     assert service.parity(session_id)["ok"] is True
 

@@ -50,7 +50,7 @@ def test_every_finished_step_is_summed_and_other_events_are_ignored() -> None:
 
 
 def test_an_agent_maps_to_its_stage() -> None:
-    assert [stage_of(a) for a in ("dridh/workers/ideator-inquirer", "dridh/workers/designer-handoff", "dridh/workers/planner-testing",
+    assert [stage_of(a) for a in ("dridh/workers/ideator-inquirer", "dridh/workers/designer-inquirer", "dridh/workers/planner-testing",
                                   "dridh/executor", "dridh/coordinator", "dridh/code-reacher", "build")] == \
         ["ideator", "designer", "planner", "executor", "coordinator", "code-reacher", "other"]
 
